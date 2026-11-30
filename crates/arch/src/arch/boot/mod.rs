@@ -34,8 +34,35 @@ pub fn kernel_entry(bi_ptr: usize) -> ! {
     if bi_ptr != 0 {
         let candidate = unsafe { &*(bi_ptr as *const BootInfo) };
         if candidate.is_valid() {
+            #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+            super::mips64el::QEMU_VIRT_BOOT.store(
+                candidate.installed_ram_bytes != 0,
+                core::sync::atomic::Ordering::Release,
+            );
             crate::kernel_main::kernel_main(candidate);
         }
     }
     crate::kernel_main::kernel_main(&BootInfo::defaults())
+}
+
+#[doc(hidden)]
+#[cfg(not(target_arch = "mips64"))]
+#[macro_export]
+macro_rules! define_firmware_entry {
+    ($entry:expr) => {
+        #[unsafe(no_mangle)]
+        pub extern "efiapi" fn efi_main(first: usize, second: usize) -> ! {
+            ($entry)(first, second)
+        }
+
+        #[used]
+        static EFI_MAIN_LINK_KEEP: extern "efiapi" fn(usize, usize) -> ! = efi_main;
+    };
+}
+
+#[doc(hidden)]
+#[cfg(target_arch = "mips64")]
+#[macro_export]
+macro_rules! define_firmware_entry {
+    ($entry:expr) => {};
 }

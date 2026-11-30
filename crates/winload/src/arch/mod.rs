@@ -29,6 +29,10 @@ pub mod current;
 #[path = "aarch64.rs"]
 pub mod current;
 
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+#[path = "mips64el.rs"]
+pub mod current;
+
 /// Return the target architecture tag used by boot diagnostics.
 pub const fn architecture_name() -> &'static str {
     #[cfg(target_arch = "x86_64")]
@@ -46,5 +50,9 @@ pub const fn architecture_name() -> &'static str {
     #[cfg(target_arch = "loongarch64")]
     {
         "loongarch64"
+    }
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+    {
+        "mips64el"
     }
 }

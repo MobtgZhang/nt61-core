@@ -467,6 +467,7 @@ fn read_data_stream(
     reader: &dyn crate::SectorReader,
     ntfs: &NtfsBoot,
     record_num: u64,
+    max_bytes: u64,
 ) -> Option<Vec<u8>> {
     let record = read_mft_record(reader, ntfs, record_num)?;
     if &record[0..4] != b"FILE" {
@@ -507,7 +508,7 @@ fn read_data_stream(
                     record[off + 0x12],
                     record[off + 0x13],
                 ]) as usize;
-                if off + value_offset + content_size <= end {
+                if content_size as u64 <= max_bytes && off + value_offset + content_size <= end {
                     return Some(
                         record[off + value_offset..off + value_offset + content_size].to_vec(),
                     );
@@ -531,7 +532,7 @@ fn read_data_stream(
                     record[off + 0x36],
                     record[off + 0x37],
                 ]);
-                if standard_run_offset > 0 && standard_run_offset < end {
+                if real_size <= max_bytes && standard_run_offset > 0 && standard_run_offset < end {
                     if let Some(data) = read_nonresident_runs(
                         reader,
                         ntfs,
@@ -557,7 +558,7 @@ fn read_data_stream(
                 ]);
                 let builder_run_offset =
                     u16::from_le_bytes([record[off + 0x38], record[off + 0x39]]) as usize;
-                if builder_run_offset > 0 && builder_run_offset < end {
+                if builder_real_size <= max_bytes && builder_run_offset > 0 && builder_run_offset < end {
                     if let Some(data) = read_nonresident_runs(
                         reader,
                         ntfs,
@@ -737,10 +738,18 @@ fn read_nonresident_runs(
 
 /// Read a volume-relative path using 512-byte sectors.
 pub fn read_file(reader: &dyn crate::SectorReader, path: &str) -> Option<Vec<u8>> {
+    read_file_with_limit(reader, path, u64::MAX)
+}
+
+pub fn read_file_with_limit(
+    reader: &dyn crate::SectorReader,
+    path: &str,
+    max_bytes: u64,
+) -> Option<Vec<u8>> {
     let sector = reader.read_sectors(0, 1)?;
     let ntfs = NtfsBoot::parse(sector.as_slice().try_into().ok()?)?;
     let record = resolve_mft_record(reader, &ntfs, path)?;
-    read_data_stream(reader, &ntfs, record)
+    read_data_stream(reader, &ntfs, record, max_bytes)
 }
 
 #[cfg(test)]
@@ -820,5 +829,7 @@ mod tests {
         put16(node, 2048+104+12, 2);
         protect(node);
         assert_eq!(read_file(&volume, "/last.exe"), Some(b"payload".to_vec()));
+        assert_eq!(read_file_with_limit(&volume, "/last.exe", 6), None);
+        assert_eq!(read_file_with_limit(&volume, "/last.exe", 7), Some(b"payload".to_vec()));
     }
 }

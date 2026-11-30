@@ -11,7 +11,7 @@ static ALLOCATOR: nt61::mm::heap::KernelHeap = nt61::mm::heap::KernelHeap::new()
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_entry() -> ! {
-    efi_main(0, 0)
+    init_hal()
 }
 
 #[cfg(not(test))]
@@ -20,8 +20,9 @@ pub extern "C" fn _start() -> ! {
     kernel_entry()
 }
 
-#[unsafe(no_mangle)]
-pub extern "efiapi" fn efi_main(_image_handle: usize, _system_table: usize) -> ! {
+ntoskrnl::define_firmware_entry!(|_, _| init_hal());
+
+fn init_hal() -> ! {
     hal::native_exports::retain();
     hal::init();
     loop {

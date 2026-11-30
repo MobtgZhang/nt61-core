@@ -8,25 +8,22 @@ publish = false
 
 [dependencies]
 nt61-boot-types = { path = "../boot-types" }
+nt61-bootfs = { path = "../bootfs" }
+
+[target.'cfg(not(target_arch = "mips64"))'.dependencies]
 nt61-crypto = { path = "../crypto" }
 nt61-loader = { path = "../loader" }
 ntoskrnl = { path = "../ntoskrnl", features = ["binary_panic"] }
 uefi = { version = "0.37.0", features = ["alloc", "logger"] }
 uefi-raw = "0.14.0"
-nt61-bootfs = { path = "../bootfs" }
 
 # The OS Loader (`winload.efi`) links against the kernel
 # executive crate (`ntoskrnl`) for the shared kernel heap and the
 # `kernel_main` trampolines in `winload/src/arch/`. Architecture
 # features are forwarded to `nt61-core` so the bare-metal kernel
 # entry keeps its panic handler.
-[target.'cfg(target_arch = "x86_64")'.dependencies]
-
-[target.'cfg(target_arch = "aarch64")'.dependencies]
-
-[target.'cfg(target_arch = "riscv64")'.dependencies]
-
-[target.'cfg(target_arch = "loongarch64")'.dependencies]
+[target.'cfg(all(target_arch = "mips64", target_endian = "little"))'.dependencies]
+nt61-arch = { path = "../arch", default-features = false, features = ["mips64el-boot"], optional = true }
 
 [[bin]]
 name = "nt61-winload"
@@ -41,6 +38,7 @@ x86_64 = []
 aarch64 = []
 riscv64 = []
 loongarch64 = []
+mips64el = ["dep:nt61-arch"]
 log_level_warn = []
 log_level_debug = ["log_level_warn"]
 

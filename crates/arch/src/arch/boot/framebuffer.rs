@@ -85,30 +85,38 @@ pub fn adopt_bootinfo_framebuffer(boot: &BootInfo) -> bool {
 /// A zero `size` is treated as "guess based on dimensions" (8 MiB
 /// is enough for any sane 32 bpp panel up to ~1080p).
 fn map_framebuffer_region(pa: u64, size: u64) -> u64 {
-    let size = if size == 0 { 8 * 1024 * 1024 } else { size };
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
     {
-        let page_offset = pa & 0xfff;
-        let page_base = pa - page_offset;
-        let page_count = (size + page_offset).div_ceil(0x1000);
-        crate::boot_debug_println!("[FBR1] mapping framebuffer");
-        let mapped = crate::mm::syspte::map_io_space(page_base, page_count)
-            .map(|base| base + page_offset);
-        crate::boot_debug_println!("[FBR2] framebuffer mapped");
-        mapped.unwrap_or(pa) // Identity fallback remains valid only for firmware-exposed low addresses.
+        let _ = size;
+        crate::arch::mips64el::paging::io_alias(pa)
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(not(all(target_arch = "mips64", target_endian = "little")))]
     {
-        let _ = crate::arch::aarch64::paging::identity_map_region(pa, size);
+        let size = if size == 0 { 8 * 1024 * 1024 } else { size };
+        #[cfg(target_arch = "x86_64")]
+        {
+            let page_offset = pa & 0xfff;
+            let page_base = pa - page_offset;
+            let page_count = (size + page_offset).div_ceil(0x1000);
+            crate::boot_debug_println!("[FBR1] mapping framebuffer");
+            let mapped = crate::mm::syspte::map_io_space(page_base, page_count)
+                .map(|base| base + page_offset);
+            crate::boot_debug_println!("[FBR2] framebuffer mapped");
+            mapped.unwrap_or(pa) // Identity fallback remains valid only for firmware-exposed low addresses.
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            let _ = crate::arch::aarch64::paging::identity_map_region(pa, size);
+        }
+        #[cfg(target_arch = "riscv64")]
+        {
+            let _ = crate::arch::riscv64::paging::identity_map_region(pa, size);
+        }
+        #[cfg(target_arch = "loongarch64")]
+        {
+            let _ = crate::arch::loongarch64::paging::identity_map_region(pa, size);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        return pa;
     }
-    #[cfg(target_arch = "riscv64")]
-    {
-        let _ = crate::arch::riscv64::paging::identity_map_region(pa, size);
-    }
-    #[cfg(target_arch = "loongarch64")]
-    {
-        let _ = crate::arch::loongarch64::paging::identity_map_region(pa, size);
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    return pa;
 }

@@ -12,7 +12,9 @@ pub struct Color(pub u32);
 pub struct Framebuffer {
     ptr: *mut u8,
     info: FramebufferInfo,
+    #[cfg(not(target_arch = "mips64"))]
     backing: Option<alloc::vec::Vec<uefi::proto::console::gop::BltPixel>>,
+    #[cfg(not(target_arch = "mips64"))]
     gop: Option<core::ptr::NonNull<uefi::proto::console::gop::GraphicsOutput>>,
     dirty: bool,
 }
@@ -37,7 +39,9 @@ impl Framebuffer {
         Self {
             ptr,
             info,
+            #[cfg(not(target_arch = "mips64"))]
             backing: None,
+            #[cfg(not(target_arch = "mips64"))]
             gop: None,
             dirty: false,
         }
@@ -48,6 +52,7 @@ impl Framebuffer {
     /// # Safety
     /// `gop` must remain open at the same address until this framebuffer is
     /// dropped. The caller must not access GOP concurrently with `present`.
+    #[cfg(not(target_arch = "mips64"))]
     pub unsafe fn with_blt(gop: &mut uefi::proto::console::gop::GraphicsOutput) -> Self {
         let (width, height) = gop.current_mode_info().resolution();
         let mut pixels =
@@ -77,6 +82,7 @@ impl Framebuffer {
         if !self.dirty {
             return;
         }
+        #[cfg(not(target_arch = "mips64"))]
         if let (Some(pixels), Some(mut gop)) = (self.backing.as_ref(), self.gop) {
             use uefi::proto::console::gop::{BltOp, BltRegion};
             // SAFETY: with_blt's caller keeps the exclusive protocol open.

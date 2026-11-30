@@ -10,9 +10,17 @@ test = false
 
 
 [features]
-binary_panic = []
+default = ["kernel"]
+kernel = ["dep:nt61-abi", "dep:ntoskrnl"]
+binary_panic = ["kernel"]
+mips64el-boot = ["dep:nt61-bootfs"]
+
+[[test]]
+name = "mips64el_boot"
+required-features = ["mips64el-boot"]
 
 [dependencies]
-nt61-abi = { path = "../abi" }
+nt61-abi = { path = "../abi", optional = true }
 nt61-boot-types = { path = "../boot-types" }
-ntoskrnl = { path = "../ntoskrnl" }
+nt61-bootfs = { path = "../bootfs", optional = true }
+ntoskrnl = { path = "../ntoskrnl", optional = true }

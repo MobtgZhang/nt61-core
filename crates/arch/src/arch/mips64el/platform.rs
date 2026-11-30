@@ -1,0 +1,4 @@
+pub const LOW_RAM_END: u64 = 0x1000_0000;
+pub const QEMU_RAM_HOLE: u64 = 0x8000_0000;
+pub const QEMU_HIGH_RAM_BASE: u64 = LOW_RAM_END + QEMU_RAM_HOLE;
+pub const QEMU_RTC_BASE: u64 = 0x1008_1000;

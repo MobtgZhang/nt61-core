@@ -38,7 +38,22 @@ extern crate alloc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::bcd_registry::{Hive, HiveError, KeyNode, REG_DWORD};
+use crate::bcd::BcdStore;
+use crate::bcd_registry::{Hive, HiveError, REG_DWORD};
+#[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
+use crate::bcd_registry::KeyNode;
+
+pub(crate) const BCD_PATHS: [&str; 3] = ["EFI/Microsoft/Boot/BCD", "BCD", "EFI/Boot/BCD"];
+
+pub(crate) fn read_boot_store(
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<(&'static str, Vec<u8>, BcdStore)> {
+    BCD_PATHS.into_iter().find_map(|path| {
+        let bytes = read(path)?;
+        let store = BcdHive::parse(&bytes).ok()?.into_store();
+        (store.entry_count != 0).then_some((path, bytes, store))
+    })
+}
 
 static BOOT_MANAGER_WINDOWS_GUID: [u8; 16] = [
     0x2c, 0x86, 0xea, 0x9d, 0xdd, 0x5c, 0x70, 0x4e, 0xac, 0xc1, 0xf3, 0x2b, 0x34, 0x4d, 0x47, 0x95,
@@ -280,7 +295,7 @@ impl<'a> BcdHive<'a> {
         Some(options)
     }
 
-    #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
+    #[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
     pub fn windows_recovery_entries(&self, guid: [u8; 16], automatic: bool) -> Option<Vec<([u8; 16], String)>> {
         self.windows_boot_manager_device()?;
         let mut entries = Vec::new();
@@ -315,7 +330,7 @@ impl<'a> BcdHive<'a> {
         Some(entries)
     }
 
-    #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
+    #[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
     fn windows_boot_manager_device(&self) -> Option<Vec<u8>> {
         let manager = self.try_open_boot_manager()?;
         let device = self.hive.open_at(&manager, "Elements/11000001").ok()?;
@@ -327,7 +342,7 @@ impl<'a> BcdHive<'a> {
         Some(device.data.get(16..16usize.checked_add(size)?)?.to_vec())
     }
 
-    #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
+    #[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
     fn find_object(&self, objects: &KeyNode, guid: [u8; 16]) -> Option<KeyNode> {
         self.hive.subkeys(objects).ok()?.into_iter().find(|node| {
             let mut raw = [0; 16];
@@ -335,7 +350,7 @@ impl<'a> BcdHive<'a> {
         })
     }
 
-    #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
+    #[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
     fn collect_application_options(
         &self,
         objects: &crate::bcd_registry::KeyNode,
@@ -431,7 +446,7 @@ impl<'a> BcdHive<'a> {
         let objects = match self.try_open_objects() {
             Some(o) => o,
             None => {
-                uefi::println!("[BCD] ERROR: Could not find Objects key");
+                crate::debug_println!("[BCD] ERROR: Could not find Objects key");
                 return Ok(Vec::new());
             }
         };
@@ -719,6 +734,24 @@ impl<'a> BcdHive<'a> {
 
         store
     }
+
+    #[cfg(target_arch = "mips64")]
+    pub fn application_partition(&self, guid: [u8; 16]) -> Option<([u8; 16], u32, u64, u64)> {
+        let objects = self.try_open_objects()?;
+        let object = self.find_object(&objects, guid)?;
+        let key = self.hive.open_at(&object, "Elements/11000001").ok()?;
+        let value = self.hive.get_value(&key, "Element").ok()??;
+        let data = value.data.as_slice();
+        if value.value_type != 3 || data.len() != 40 || data[..4] != [4, 1, 40, 0] {
+            return None;
+        }
+        Some((
+            windows_guid(data[4..20].try_into().ok()?),
+            u32::from_le_bytes(data[20..24].try_into().ok()?),
+            u64::from_le_bytes(data[24..32].try_into().ok()?),
+            u64::from_le_bytes(data[32..40].try_into().ok()?),
+        ))
+    }
 }
 
 // ============================================================================
@@ -758,7 +791,7 @@ fn parse_guid_braced(s: &str, out: &mut [u8; 16]) -> Option<()> {
     Some(())
 }
 
-#[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
+#[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
 fn decode_utf16(bytes: &[u8]) -> Option<String> {
     if bytes.len() % 2 != 0 {
         return None;

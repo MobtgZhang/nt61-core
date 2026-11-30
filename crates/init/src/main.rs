@@ -21,9 +21,8 @@ static ALLOCATOR: nt61::mm::heap::KernelHeapAllocator = nt61::mm::heap::KernelHe
 /// selected independently from the host C runtime entry point.
 ///
 /// `bi_ptr` carries the boot-loader-provided `BootInfo` pointer; winload
-/// passes it in both RCX (Win7 `KiSystemStartup` convention) and RDI
-/// (System V first argument), so either ABI reaches the same value.
-/// Passing 0 selects the built-in defaults.
+/// supplies it using the platform's calling convention. Passing 0 selects
+/// the built-in defaults.
 #[no_mangle]
 pub extern "C" fn kernel_entry(bi_ptr: usize) -> ! {
     nt61::arch::boot::kernel_entry(bi_ptr)
@@ -42,23 +41,7 @@ pub extern "C" fn _start() -> ! {
 /// `ntoskrnl.exe`.  This is the same initialization path as the
 /// bare-metal ELF, so winload can load and run the image without a
 /// synthetic handoff trampoline.
-#[unsafe(no_mangle)]
-pub extern "efiapi" fn efi_main(boot_info_ptr: usize, _system_table: usize) -> ! {
-    if boot_info_ptr == 0 {
-        nt61::arch::boot::kernel_entry(0)
-    }
-
-    let boot_info = unsafe { &*(boot_info_ptr as *const nt61::boot_types::BootInfo) };
-    kernel_main(boot_info)
-}
-
-/// Keep the PE entry alive when the image is linked as a bare-metal
-/// ELF: --gc-sections drops no_mangle functions that nothing
-/// references, and the UEFI entry must survive the ELF-to-PE
-/// conversion so winload can also boot the image through efi_main
-/// directly.
-#[used]
-pub static EFI_MAIN_LINK_KEEP: unsafe extern "efiapi" fn(usize, usize) -> ! = efi_main;
+ntoskrnl::define_firmware_entry!(|boot_info_ptr, _| kernel_entry(boot_info_ptr));
 
 // Re-export `kernel_main` so it appears in the symbol table of the
 // bare-metal ELF as well — the UEFI winload never references it

@@ -19,3 +19,7 @@ pub mod current;
 #[cfg(target_arch = "loongarch64")]
 #[path = "loongarch64.rs"]
 pub mod current;
+
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+#[path = "mips64el.rs"]
+pub mod current;

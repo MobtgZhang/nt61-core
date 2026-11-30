@@ -30,11 +30,14 @@ pub unsafe fn early_write_byte(c: u8) {
     {
         let _ = crate::hal::loongarch64::serial::write_char(c);
     }
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+    crate::arch::mips64el::serial::write_char(c);
     #[cfg(not(any(
         target_arch = "x86_64",
         target_arch = "aarch64",
         target_arch = "riscv64",
-        target_arch = "loongarch64"
+        target_arch = "loongarch64",
+        all(target_arch = "mips64", target_endian = "little")
     )))]
     {
         let _ = c;

@@ -6,15 +6,26 @@ description = "NT6.1.7601 UEFI Boot Manager"
 authors = ["NT6.1.7601 Team"]
 
 [dependencies]
-uefi = { version = "0.37.0", features = ["alloc", "logger"] }
-uefi-raw = "0.14.0"
-nt61-bootfs = { path = "../bootfs" }
 nt61-boot-types = { path = "../boot-types" }
 nt61-fonts = { path = "../fonts" }
+nt61-bootfs = { path = "../bootfs" }
+
+[target.'cfg(all(target_arch = "mips64", target_endian = "little"))'.dependencies]
+nt61-arch = { path = "../arch", default-features = false, features = ["mips64el-boot"], optional = true }
+
+[target.'cfg(not(target_arch = "mips64"))'.dependencies]
+uefi = { version = "0.37.0", features = ["alloc", "logger"] }
+uefi-raw = "0.14.0"
 
 [[bin]]
 name = "nt61-boot"
 path = "src/main.rs"
+test = false
+
+[[bin]]
+name = "boot-probe-mips64el"
+path = "src/probe.rs"
+required-features = ["mips64el"]
 test = false
 
 [features]
@@ -23,6 +34,7 @@ x86_64 = []
 aarch64 = []
 riscv64 = []
 loongarch64 = []
+mips64el = ["dep:nt61-arch"]
 log_level_warn = []
 log_level_debug = ["log_level_warn"]
 
