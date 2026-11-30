@@ -109,6 +109,7 @@ pub(super) fn invoke(
     image: &mut GuestImage, name: &str, args: &[u64], services: &mut dyn GuestServices,
 ) -> Result<u64, ApiError> {
     match name {
+        "LoadImageW" if args[2] as u32 == 0 => gui::load_bitmap(image, args, services),
         "LoadImageW" => load_image(image, services, args[0], args[1], args[2] as u32,
             (args[3] as u32 as u64, args[4] as u32 as u64), args[5] as u32),
         "LoadIconW" | "LoadCursorW" => load_image(image, services, args[0], args[1],

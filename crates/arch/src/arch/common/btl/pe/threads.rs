@@ -10,7 +10,6 @@ use crate::arch::common::btl::exec::GuestState;
 use crate::arch::common::btl::{abi::GuestAbi, ir::X86Reg, nt61::GuestServices, runtime::StopReason};
 
 const RETURN_GATE: u64 = 0x7fbe_0000;
-const CLOCK: u64 = 0x7fbd_0000;
 const HANDLE_BASE: u64 = 0x1000_0000;
 const MAX_THREADS: usize = 128;
 const MAX_HANDLES: usize = 4096;
@@ -140,6 +139,7 @@ pub(super) struct State {
     completed_retired: u64,
     rotate: bool,
     slice: u64,
+    clock_scratch: Option<u64>,
 }
 impl State {
     pub(super) fn new(tls_base: u64) -> Self {
@@ -147,7 +147,7 @@ impl State {
             priority_boost_disabled: false, wait_boost: false, suspended: 0, exit: None,
             detaching: None, wait: None, apcs: Apcs::default(), allocations: Vec::new(), tls_base, return_sp: 0 },
             parked: Vec::new(), next_id: 2, handles: Vec::new(), next_handle: HANDLE_BASE + 4,
-            completed_retired: 0, rotate: false, slice: 4096 }
+            completed_retired: 0, rotate: false, slice: 4096, clock_scratch: None }
     }
 
     pub(super) fn invalidate_code(&mut self) {
@@ -233,9 +233,6 @@ pub(super) fn create(image: &mut GuestImage, a: &[u64]) -> Result<u64, u32> {
         for &(off, val) in fields { if !image.memory.write_virt(teb+off, &val.to_le_bytes()[..width]) { return Err(998); } }
         if !image.memory.regions.iter().any(|r| r.base == RETURN_GATE) {
             image.memory.regions.push(Region::new(RETURN_GATE, PAGE, READ).map_err(|_| 8u32)?);
-        }
-        if !image.memory.regions.iter().any(|r| r.base == CLOCK) {
-            image.memory.regions.push(Region::new(CLOCK, PAGE, READ | WRITE).map_err(|_| 8u32)?);
         }
         if !image.memory.write_virt(sp,&RETURN_GATE.to_le_bytes()[..width]) { return Err(998); }
         if x86 && !image.memory.write_virt(sp+4,&(a[3] as u32).to_le_bytes()) { return Err(998); }
@@ -373,7 +370,15 @@ pub(super) fn handle_flags(image: &GuestImage, handle: u64) -> Result<u32, u32> 
 }
 fn clock(image: &mut GuestImage, services: &mut dyn GuestServices) -> Result<(u64,u64),u32> {
     let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
-    win32::sleep_counter(abi,services,&mut image.memory,CLOCK).map_err(|_| 120)
+    let scratch = match image.threads.clock_scratch {
+        Some(scratch) => scratch,
+        None => {
+            let scratch = win32::reserve_clock_scratch(image)?;
+            image.threads.clock_scratch = Some(scratch);
+            scratch
+        }
+    };
+    win32::sleep_counter(abi, services, &mut image.memory, scratch).map_err(|_| 120)
 }
 fn deadline(image: &mut GuestImage, milliseconds: u32, services: &mut dyn GuestServices) -> Result<Option<Deadline>,u32> {
     if milliseconds == u32::MAX { return Ok(None); }

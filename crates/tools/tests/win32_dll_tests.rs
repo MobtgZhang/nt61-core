@@ -245,6 +245,7 @@ fn the_user32_dll_exports_the_documented_win7_surface() {
         "GetDC",
         "ReleaseDC",
         "BeginPaint",
+        "DrawTextW",
         "EndPaint",
         "InvalidateRect",
         "GetWindowTextW",
@@ -602,7 +603,8 @@ fn guest_runtime_catalog_preserves_bitness_calling_convention_and_stable_service
 fn notepad_runtime_exports_preserve_reference_ordinals() {
     for x64 in [false, true] {
         for (library, exports) in [
-            ("comctl32.dll", &[("TaskDialogIndirect", 345)][..]),
+            ("comctl32.dll", &[("TaskDialogIndirect", 345), ("ImageList_AddMasked", if x64 { 41 } else { 40 })][..]),
+            ("user32.dll", &[("BeginPaint", 1516), ("DrawTextW", 1717), ("EndPaint", 1729)]),
             ("version.dll", &[("GetFileVersionInfoExW", 3), ("GetFileVersionInfoSizeExW", 5), ("VerQueryValueW", 15)]),
             ("winspool.drv", &[("ClosePrinter", 146), ("GetPrinterDriverW", 283), ("OpenPrinterW", 293)]),
         ] {

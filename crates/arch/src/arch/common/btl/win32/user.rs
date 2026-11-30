@@ -47,7 +47,7 @@ struct Window {
     user_data: u32,
     extra: Vec<u8>,
     scroll_positions: [i32; 2],
-    paint_pending: bool,
+    update_region: Option<UpdateRegion>,
 }
 impl Window {
     fn client_dimensions(&self) -> (u32, u32) {
@@ -59,6 +59,23 @@ impl Window {
     }
 }
 #[derive(Clone, Copy)]
+struct UpdateRegion {
+    bounds: [i32; 4],
+    erase: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ClientDc {
+    handle: u64,
+    hwnd: u64,
+    thread: u32,
+    paint: bool,
+}
+
+const WM_PAINT: u32 = 0x000f;
+const WM_ERASEBKGND: u32 = 0x0014;
+
+#[derive(Clone, Copy)]
 struct Message {
     hwnd: u64,
     message: u32,
@@ -68,6 +85,7 @@ struct Message {
 pub(super) enum Completion {
     Value, FreeValue(u64), Fixed(u64),
     Create { hwnd: u32, data: u64, procedure: u64, phase: u8 },
+    PaintErase { dc: ClientDc, erase_field: u64 },
     DialogInit { hwnd: u32, focus: u32, show: bool, modal: bool },
     DialogMessage { close: bool, notification: Option<u64> },
     DialogDestroy { hwnd: u32, procedure: u64, final_message: bool },
@@ -93,7 +111,7 @@ pub(super) struct State {
     notifications:Vec<u64>,
     resources: resource_handles::State,
     registered_messages: Vec<String>,
-    client_dcs: Vec<(u64, u64, u32)>,
+    client_dcs: Vec<ClientDc>,
     menus: menu::Menus,
 }
 #[derive(Default)]
@@ -136,14 +154,100 @@ impl State {
     }
 
     pub(super) fn owns_client_dc(&self, handle: u64) -> bool {
-        self.client_dcs.iter().any(|entry| entry.0 == handle)
+        self.client_dcs.iter().any(|entry| entry.handle == handle)
     }
 
-    fn remove_windows(&mut self, hwnd: u32) {
+    fn create_client_dc(&mut self, hwnd: u64, thread: u32, paint: bool, services: &mut dyn GuestServices) -> Option<ClientDc> {
+        if self.client_dcs.len() >= 256 || self.client_dcs.try_reserve(1).is_err() {
+            return None;
+        }
+        let dc = ClientDc { handle: services.create_memory_dc(0)?, hwnd, thread, paint };
+        self.client_dcs.push(dc);
+        Some(dc)
+    }
+
+    fn release_client_dc(&mut self, dc: ClientDc, services: &mut dyn GuestServices) -> bool {
+        let Some(index) = self.client_dcs.iter().position(|candidate| *candidate == dc) else {
+            return false;
+        };
+        if !services.delete_memory_dc(dc.handle) {
+            return false;
+        }
+        self.client_dcs.swap_remove(index);
+        true
+    }
+
+    fn remove_windows(&mut self, hwnd: u32, services: &mut dyn GuestServices) {
+        self.client_dcs.retain(|dc| {
+            if dc.paint && self.windows.iter().any(|window| {
+                (window.hwnd == hwnd || window.parent == hwnd) && u64::from(window.hwnd) == dc.hwnd
+            }) {
+                services.delete_memory_dc(dc.handle);
+                false
+            } else {
+                true
+            }
+        });
         self.windows.retain(|window| window.hwnd != hwnd && window.parent != hwnd);
         self.menus.release_window(hwnd);
     }
 }
+
+fn invalidate(window: &mut Window, bounds: Option<[i32; 4]>, erase: bool) {
+    let (width, height) = window.client_dimensions();
+    let client_right = width.min(i32::MAX as u32) as i32;
+    let client_bottom = height.min(i32::MAX as u32) as i32;
+    let [left, top, right, bottom] = bounds.unwrap_or([0, 0, client_right, client_bottom]);
+    let bounds = [left.max(0), top.max(0), right.min(client_right), bottom.min(client_bottom)];
+    if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+        return;
+    }
+    window.update_region = Some(match window.update_region {
+        None => UpdateRegion { bounds, erase },
+        Some(previous) => UpdateRegion {
+            bounds: [
+                previous.bounds[0].min(bounds[0]), previous.bounds[1].min(bounds[1]),
+                previous.bounds[2].max(bounds[2]), previous.bounds[3].max(bounds[3]),
+            ],
+            erase: previous.erase || erase,
+        },
+    });
+}
+
+fn begin_paint(image: &mut GuestImage, hwnd: u64, output: u64, services: &mut dyn GuestServices) -> Result<u64, ApiError> {
+    let thread = image.thread_id();
+    let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+    let size = if width == 4 { 64 } else { 72 };
+    let state = &mut image.win32.user;
+    let index = state.windows.iter().position(|window| u64::from(window.hwnd) == hwnd).ok_or(1400u32)?;
+    let window = &state.windows[index];
+    if window.thread_id != thread {
+        return Err(120u32.into());
+    }
+    if !image.memory.probe_write(output, size) {
+        return Err(NOACCESS.into());
+    }
+    let update = window.update_region.unwrap_or(UpdateRegion { bounds: [0; 4], erase: false });
+    let procedure = window.procedure;
+    let Some(dc) = state.create_client_dc(hwnd, thread, true, services) else { return Ok(0); };
+    let mut paint = [0; 72];
+    paint[..width].copy_from_slice(&dc.handle.to_le_bytes()[..width]);
+    paint[width..width + 4].copy_from_slice(&u32::from(update.erase).to_le_bytes());
+    for (field, coordinate) in paint[width + 4..width + 20].chunks_exact_mut(4).zip(update.bounds) {
+        field.copy_from_slice(&coordinate.to_le_bytes());
+    }
+    if !image.memory.write_virt(output, &paint[..size]) {
+        state.release_client_dc(dc, services);
+        return Err(NOACCESS.into());
+    }
+    state.windows[index].update_region = None;
+    if update.erase && procedure != 0 {
+        image.win32.local.user.completion = Some(Completion::PaintErase { dc, erase_field: output + width as u64 });
+        image.win32.local.user.callback = Some((procedure, [hwnd, u64::from(WM_ERASEBKGND), dc.handle, 0]));
+    }
+    Ok(dc.handle)
+}
+
 fn send(services: &mut dyn GuestServices, mut packet: w::Packet) -> Result<w::Packet, ApiError> {
     packet.values[0] = w::WINDOW;
     let mut bytes = vec![0; w::PACKET_SIZE];
@@ -283,6 +387,17 @@ pub(super) fn callback_return(image:&mut GuestImage,services:&mut dyn GuestServi
         Completion::BrowseFolder { hwnd, pidl } => {
             return browse::callback_complete(image, services, hwnd, pidl).map_err(|_| failure());
         }
+        Completion::PaintErase { dc, erase_field } => {
+            if !image.win32.user.owns_client_dc(dc.handle) {
+                0
+            } else {
+                if put(&mut image.memory, erase_field, u64::from(result == 0), 4).is_err() {
+                    image.win32.user.release_client_dc(dc, services);
+                    return Err(failure());
+                }
+                dc.handle
+            }
+        }
         Completion::RunOnce{address,output,native}=>super::runonce::callback_complete(image,address,output,native,result).map_err(|error| match error {
             super::ApiError::Unsupported => StopReason::UnsupportedApi { id: if native { 1048 } else { 139 } },
             _ => failure(),
@@ -296,7 +411,7 @@ pub(super) fn callback_return(image:&mut GuestImage,services:&mut dyn GuestServi
             heap_free(image,data).map_err(|_|failure())?;
             if (phase==0&&result==0)||(phase==1&&result as u32==u32::MAX){
                 let _=send(services,packet(2,hwnd));
-                image.win32.user.remove_windows(hwnd);
+                image.win32.user.remove_windows(hwnd, services);
                 0
             }else{hwnd as u64}
         }
@@ -351,14 +466,11 @@ fn receive_message(
         }
         if polled {
             let thread = image.thread_id();
-            if let Some(window) = image.win32.user.windows.iter_mut().find(|window| {
-                window.thread_id == thread && window.paint_pending
+            if let Some(window) = image.win32.user.windows.iter().find(|window| {
+                window.thread_id == thread && window.procedure != 0 && window.update_region.is_some()
                     && (a[1] == 0 || a[1] == u64::from(window.hwnd))
             }) {
-                if !peek || a[4] & 1 != 0 {
-                    window.paint_pending = false;
-                }
-                let message = Message { hwnd: u64::from(window.hwnd), message: 0x000f, wp: 0, lp: 0 };
+                let message = Message { hwnd: u64::from(window.hwnd), message: WM_PAINT, wp: 0, lp: 0 };
                 message_write(image, a[0], message)?;
                 return Ok(1);
             }
@@ -480,14 +592,17 @@ pub(super) fn invoke(
             Ok(previous as u64)
         }
         "InvalidateRect" => {
-            if a[1] != 0 {
-                read(&mut image.memory, a[1], 16)?;
-            }
+            let bounds = if a[1] == 0 { None } else {
+                let bytes = read(&mut image.memory, a[1], 16)?;
+                Some(core::array::from_fn(|index| {
+                    i32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
+                }))
+            };
             let mut found = a[0] == 0;
             for window in &mut image.win32.user.windows {
                 if a[0] == 0 || u64::from(window.hwnd) == a[0] {
                     found = true;
-                    window.paint_pending = window.procedure != 0;
+                    invalidate(window, bounds, a[2] as u32 != 0);
                 }
             }
             if found { Ok(1) } else { Err(1400u32.into()) }
@@ -579,26 +694,18 @@ pub(super) fn invoke(
             if hwnd != 0 && !state.windows.iter().any(|window| u64::from(window.hwnd) == hwnd) {
                 return Ok(0);
             }
-            if state.client_dcs.len() >= 256 || state.client_dcs.try_reserve(1).is_err() {
-                return Ok(0);
-            }
-            let Some(handle) = services.create_memory_dc(0) else { return Ok(0); };
-            state.client_dcs.push((handle, hwnd, thread));
-            Ok(handle)
+            Ok(state.create_client_dc(hwnd, thread, false, services).map_or(0, |dc| dc.handle))
         }
-        "ReleaseDC" => {
-            let entry = (a[1], a[0], image.thread_id());
-            let state = &mut image.win32.user;
-            let Some(index) = state.client_dcs.iter().position(|candidate| *candidate == entry) else {
-                return Ok(0);
-            };
-            if !services.delete_memory_dc(a[1]) {
-                return Ok(0);
-            }
-            state.client_dcs.swap_remove(index);
-            Ok(1)
+        "BeginPaint" => begin_paint(image, a[0], a[1], services),
+        "ReleaseDC" | "EndPaint" => {
+            let paint = name == "EndPaint";
+            let handle = if paint {
+                word(&mut image.memory, a[1], if x86 { 4 } else { 8 })?
+            } else { a[1] };
+            let dc = ClientDc { handle, hwnd: a[0], thread: image.thread_id(), paint };
+            Ok(u64::from(image.win32.user.release_client_dc(dc, services)))
         }
-        "DrawTextExW" => text_layout::invoke(image, a, services),
+        "DrawTextW" | "DrawTextExW" => text_layout::invoke(image, a, name == "DrawTextExW", services),
         "GetForegroundWindow" => Ok(scalar(&send(services, packet(w::FOREGROUND_WINDOW, 0))?)),
         "SetForegroundWindow" => {
             let target = image.win32.user.windows.iter().find(|window| {
@@ -937,7 +1044,7 @@ pub(super) fn invoke(
                 user_data: 0,
                 extra: vec![0; extra_size],
                 scroll_positions: [0; 2],
-                paint_pending: false,
+                update_region: None,
             });
             if procedure != 0 {
                 let data=heap_allocate(image,if x86{48}else{80})?;
@@ -1013,6 +1120,13 @@ pub(super) fn invoke(
             Ok(0)
         }
         "IsWindow" => Ok(u64::from(image.win32.user.windows.iter().any(|w| u64::from(w.hwnd) == a[0]))),
+        "IsWindowEnabled" => {
+            let Some(window) = image.win32.user.windows.iter().find(|window| u64::from(window.hwnd) == a[0]) else {
+                return Ok(0);
+            };
+            let response = send(services, packet(w::IS_WINDOW_ENABLED, window.hwnd))?;
+            Ok(u64::from(scalar(&response) != 0))
+        }
         "IsIconic" => {
             let Some(window) = image.win32.user.windows.iter().find(|w| u64::from(w.hwnd) == a[0]) else {
                 return Ok(0);
@@ -1033,7 +1147,12 @@ pub(super) fn invoke(
                 .ok_or(ApiError::Windows(1400))?;
             match name {
                 "DefWindowProcA" | "DefWindowProcW" => {
-                    if a[1] == 0x10 {
+                    if a[1] as u32 == WM_PAINT {
+                        if let Some(entry) = image.win32.user.windows.iter_mut().find(|entry| entry.hwnd == window.hwnd) {
+                            entry.update_region = None;
+                        }
+                        Ok(0)
+                    } else if a[1] == 0x10 {
                         invoke(image, "DestroyWindow", &a[..1], services)
                     } else {
                         Ok(u64::from(a[1]==0x81))
@@ -1044,7 +1163,7 @@ pub(super) fn invoke(
                         return dialog::end(image, a[0], 0);
                     }
                     send(services, packet(2, window.hwnd))?;
-                    image.win32.user.remove_windows(window.hwnd);
+                    image.win32.user.remove_windows(window.hwnd, services);
                     if window.procedure != 0 {
                         image.win32.local.user.completion=Some(Completion::Fixed(1));
                         image.win32.local.user.callback = Some((window.procedure, [a[0], 2, 0, 0]));
@@ -1130,15 +1249,12 @@ pub(super) fn invoke(
                     Ok(scalar(&send(services, request)?))
                 }
                 "UpdateWindow" => {
-                    if window.paint_pending && window.procedure != 0 {
+                    if window.update_region.is_some() && window.procedure != 0 {
                         if window.thread_id != image.thread_id() {
                             return Err(120u32.into());
                         }
-                        if let Some(entry) = image.win32.user.windows.iter_mut().find(|entry| entry.hwnd == window.hwnd) {
-                            entry.paint_pending = false;
-                        }
                         image.win32.local.user.completion = Some(Completion::Fixed(1));
-                        image.win32.local.user.callback = Some((window.procedure, [a[0], 0x000f, 0, 0]));
+                        image.win32.local.user.callback = Some((window.procedure, [a[0], u64::from(WM_PAINT), 0, 0]));
                     }
                     Ok(1)
                 }

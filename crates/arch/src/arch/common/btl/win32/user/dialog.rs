@@ -232,7 +232,7 @@ pub(super) fn create_window(
         user_data: 0,
         extra: Vec::new(),
         scroll_positions: [0; 2],
-        paint_pending: false,
+        update_region: None,
     });
     Ok(hwnd)
 }
@@ -266,7 +266,7 @@ pub(super) fn remove(
             u64::from(window.hwnd) == message.hwnd && (window.hwnd == hwnd || window.parent == hwnd)
         })
     });
-    state.remove_windows(hwnd);
+    state.remove_windows(hwnd, services);
     Ok(())
 }
 

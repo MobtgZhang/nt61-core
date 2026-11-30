@@ -1179,7 +1179,7 @@ fn invoke(
                 return Ok(services.create_font_w(&logical).unwrap_or(0));
             }
             "SelectObject" => return Ok(services.select_font(a[0], a[1]).unwrap_or(0)),
-            "DeleteObject" => return Ok(u64::from(services.delete_font(a[0])
+            "DeleteObject" => return Ok(u64::from(image.win32.gui.delete_bitmap(a[0]) || services.delete_font(a[0])
                 || (!image.win32.user.owns_client_dc(a[0]) && services.delete_memory_dc(a[0])))),
             "EnumFontsW" => return font_enum::start(image, a, services),
             "GetTextFaceW" => {
@@ -2609,6 +2609,12 @@ pub(super) fn sleep_counter(
         return Err(ApiError::Unsupported);
     }
     Ok((counter, frequency))
+}
+
+pub(super) fn reserve_clock_scratch(image: &mut GuestImage) -> Result<u64, u32> {
+    let scratch = allocate(image, 0, 16, READ | WRITE)?;
+    image.win32.allocations.pop();
+    Ok(scratch)
 }
 fn flush_slist(memory: &mut super::ImageMemory, address: u64, x86: bool) -> Result<u64, ApiError> {
     let size = if x86 { 8 } else { 16 };

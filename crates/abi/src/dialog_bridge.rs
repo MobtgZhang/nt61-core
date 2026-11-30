@@ -76,6 +76,7 @@ pub const SET_SYSTEM_CLOSE_ENABLED: u32 = 22;
 pub const OPEN_CLIPBOARD: u32 = 23;
 pub const CLOSE_CLIPBOARD: u32 = 24;
 pub const CLIPBOARD_FORMAT_AVAILABLE: u32 = 25;
+pub const IS_WINDOW_ENABLED: u32 = 26;
 pub const WINDOW_PLACEMENT_FIELDS: core::ops::Range<usize> = 20..30;
 pub const EDIT_CONTROL: u32 = 7;
 pub const STATUS_CONTROL: u32 = 8;

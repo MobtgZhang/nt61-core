@@ -364,7 +364,7 @@ fn resume(image: &mut GuestImage) -> Result<Outcome, ApiError> {
 
 fn cleanup(image: &mut GuestImage, services: &mut dyn GuestServices, folder: &Folder) {
     if dialog::remove(image, services, folder.hwnd).is_err() {
-        image.win32.user.remove_windows(folder.hwnd);
+        image.win32.user.remove_windows(folder.hwnd, services);
     }
     if folder.restore_owner {
         let _ = enable(services, folder.owner, true);

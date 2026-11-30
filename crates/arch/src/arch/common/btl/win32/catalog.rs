@@ -244,6 +244,11 @@ pub const APIS: &[Api] = &[
     Api { id: 4170, dll: "ole32.dll", name: "OleInitialize", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 4171, dll: "ole32.dll", name: "OleUninitialize", arguments: 0, x86_arguments: 0, cdecl: false },
     Api { id: 4172, dll: "ole32.dll", name: "IIDFromString", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4173, dll: "comctl32.dll", name: "ImageList_AddMasked", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4174, dll: "user32.dll", name: "BeginPaint", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4175, dll: "user32.dll", name: "EndPaint", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4176, dll: "user32.dll", name: "DrawTextW", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 4177, dll: "user32.dll", name: "IsWindowEnabled", arguments: 1, x86_arguments: 1, cdecl: false },
     // Process/thread token gateway used by the SP1 Kernel32 API-set
     // processthreads contract. These entries define ABI only: token handling
     // remains explicitly unsupported until a guest-owned token backend exists.
@@ -4762,7 +4767,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         }
     } else if dll.eq_ignore_ascii_case("comctl32.dll") {
         match name {
-            "DllGetVersion" | "InitMUILanguage" | "GetMUILanguage" | "ImageList_Create" | "ImageList_Destroy" | "ImageList_GetImageCount" | "ImageList_GetIconSize" | "ImageList_SetIconSize" | "ImageList_SetImageCount" | "ImageList_Remove" => (L, "Checked metadata and bounded process-private image-list storage; no GDI bitmap ingestion or icon rendering"),
+            "DllGetVersion" | "InitMUILanguage" | "GetMUILanguage" | "ImageList_Create" | "ImageList_Destroy" | "ImageList_GetImageCount" | "ImageList_GetIconSize" | "ImageList_SetIconSize" | "ImageList_SetImageCount" | "ImageList_Remove" => (L, "Checked metadata and bounded process-private image-list storage"),
+            "ImageList_AddMasked" => (L, "Copies indexed bitmap strips and applies a color-key mask to process-private list entries"),
             "InitCommonControls" | "InitCommonControlsEx" => (L, "Registers process-private list, tree and toolbar classes for the desktop HWND transport"),
             "CreateStatusWindowW" => (H, "Creates a single-pane text status control through the desktop window transport"),
             "TaskDialogIndirect" => (U, "Returns E_NOTIMPL; no task dialog backend"),
@@ -4772,13 +4778,14 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         match name {
             "SetProcessDPIAware" | "IsProcessDPIAware" => (L, "Process-owned DPI awareness for the current fixed 96-DPI session; initial aware state, repeated calls, cross-thread visibility and preserved LastError observed on native unmanifested SP1 EXEs; manifest activation, other DPI settings and coordinate virtualization unsupported"),
             "LoadStringW" => (H, "Checked UTF-16 RT_STRING resources and associated read-only en-US and zh-CN EXE/DLL satellites, with thread preferences and external fallback"),
-            "LoadImageW" | "LoadIconW" | "LoadCursorW" | "SetCursor" => (L, "Validated module icon/cursor resources and process-owned handles; image rendering and file loading are not connected"),
+            "LoadImageW" => (H, "Validated icon and cursor resources, and uncompressed indexed bitmaps from PE resources or authorized guest files"),
+            "LoadIconW" | "LoadCursorW" | "SetCursor" => (L, "Validated module icon/cursor resources and process-owned handles"),
             "LoadAcceleratorsW" | "TranslateAcceleratorW" => (L, "Validated module accelerator tables and synchronous command callbacks for matching guest messages; desktop modifier routing and menu-state integration are not connected"),
             "GetWindowLongW" | "SetWindowLongW" => (L, "Process-owned window metadata and class extra bytes; changes to visual styles and owner relationships are unsupported"),
             "RegisterWindowMessageW" => (L, "Case-insensitive message registration within the guest process"),
             "GetAncestor" => (L, "Parent and root lookup on process-owned window records"),
             "SetScrollPos" => (L, "Process-owned standard scrollbar position in the default range; thumb rendering is unsupported"),
-            "InvalidateRect" => (L, "Coalesced guest WM_PAINT delivery; rectangular clipping and background erasure are unsupported"),
+            "InvalidateRect" => (L, "Coalesces clipped client update bounds and background erase requests for guest WM_PAINT delivery"),
             "CharNextW" => (L, "Advance one UTF-16 code unit or stay on the terminator"),
             "GetSysColor" => (H, "Captured SP1 Basic default COLORREFs only; invalid indices return zero; guest theme changes and per-user color overrides are not connected"),
             "GetSystemMetrics" => (H, "Captured SP1 Basic 96 DPI metrics for the current single display and 40-pixel bottom taskbar; max-track limits retain session mode-change state; other DPI/themes and configurable work areas are not connected"),
@@ -4789,7 +4796,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "SetForegroundWindow" => (H, "Activate a visible process-owned top-level guest window under desktop foreground rules"),
             "FindWindowW" => (L, "Case-insensitive class and title matching among this process's top-level windows"),
             "GetDC" | "ReleaseDC" => (L, "Guest-owned client and display metric contexts with thread-bound release; no desktop client raster target"),
-            "DrawTextExW" => (L, "UTF-16 text layout and measurement using the selected font, with clipped PostScript output on printer contexts"),
+            "BeginPaint" | "EndPaint" => (L, "Bitness-specific PAINTSTRUCT, validation of coalesced bounds, background erase callback and paired thread-owned DC; no desktop client raster target"),
+            "DrawTextW" | "DrawTextExW" => (L, "Bounded UTF-16 text layout and measurement using the selected font, with clipped PostScript output on printer contexts"),
             "GetCursorPos" => (H, "Current pointer on the project desktop in screen pixels"),
             "ScreenToClient" => (H, "Convert screen pixels using the project desktop geometry of an owned guest window or control"),
             "ChildWindowFromPoint" => (H, "Hit-test direct children of an owned guest window in parent client coordinates"),
@@ -4797,6 +4805,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "OpenClipboard" | "CloseClipboard" | "IsClipboardFormatAvailable" => (H, "Desktop clipboard lock and text format availability across guest clients"),
             "GetSystemMenu" | "GetMenuState" | "EnableMenuItem" | "CheckMenuItem" => (L, "Guest-owned menu state and item queries; system menu Close state is connected to the desktop"),
             "IsIconic" => (H, "Query the minimized state of an owned desktop window"),
+            "IsWindowEnabled" => (H, "Query the input enabled state of an owned window or control"),
             "GetFocus" | "SetFocus" => (H, "Query or update focus in a window scene owned by the calling guest thread"),
             "GetWindowTextLengthW" | "MoveWindow" => (H, "Query UTF-16 text length or move and resize an owned desktop window"),
             "MessageBeep" => (H, "Queue an installed system sound or simple PCM tone through the desktop audio backend"),

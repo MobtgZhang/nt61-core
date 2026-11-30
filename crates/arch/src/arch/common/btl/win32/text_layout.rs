@@ -152,12 +152,19 @@ fn capture(memory: &mut dyn GuestMemory, address: u64, count: i32) -> Result<Vec
 pub(super) fn invoke(
     image: &mut GuestImage,
     args: &[u64],
+    extended: bool,
     services: &mut dyn GuestServices,
 ) -> Result<u64, ApiError> {
-    let [dc, text, count, rect, format, params] =
-        *<&[u64; 6]>::try_from(args.get(..6).ok_or(INVALID_PARAMETER)?)
+    let [dc, text, count, rect, format] =
+        *<&[u64; 5]>::try_from(args.get(..5).ok_or(INVALID_PARAMETER)?)
             .map_err(|_| INVALID_PARAMETER)?;
-    let flags = format as u32;
+    let params = if extended { *args.get(5).ok_or(INVALID_PARAMETER)? } else { 0 };
+    let mut flags = format as u32;
+    let mut legacy_tabs = 0;
+    if !extended && flags & TABSTOP != 0 {
+        legacy_tabs = ((flags >> 8) & 0xff) as i32;
+        flags &= !0xff00;
+    }
     if flags & !SUPPORTED != 0 {
         return Err(120u32.into());
     }
@@ -180,13 +187,13 @@ pub(super) fn invoke(
             read_i32(&parameters, 12),
         )
     } else {
-        (0, 0, 0)
+        (legacy_tabs, 0, 0)
     };
     if flags & CALCRECT != 0 && !image.memory.probe_write(rect, 16) {
         return Err(NOACCESS.into());
     }
     let tab_chars = if flags & TABSTOP != 0 && tab_chars != 0 {
-        tab_chars.clamp(1, 32)
+        if extended { tab_chars.clamp(1, 32) } else { tab_chars }
     } else {
         8
     } as usize;
@@ -224,13 +231,9 @@ pub(super) fn invoke(
     })
     .ok_or(INVALID_PARAMETER)?;
     let total_height = line_height.saturating_mul(lines.len() as i32);
+    let mut result = total_height;
     if flags & CALCRECT != 0 {
-        let maximum = lines.iter().map(|line| line.width).max().unwrap_or(0);
-        let width = if flags & SINGLELINE != 0 || maximum > available {
-            maximum
-        } else {
-            available
-        };
+        let width = lines.iter().map(|line| line.width).max().unwrap_or(0);
         put(
             &mut image.memory,
             rect + 8,
@@ -251,6 +254,9 @@ pub(super) fn invoke(
         } else {
             top
         };
+        if flags & SINGLELINE != 0 && flags & (BOTTOM | VCENTER) != 0 {
+            result = line_top.saturating_sub(top).saturating_add(total_height);
+        }
         let mut fragments = Vec::new();
         for line in &lines {
             if flags & EDITCONTROL != 0
@@ -286,7 +292,7 @@ pub(super) fn invoke(
     if params != 0 {
         put(&mut image.memory, params + 16, units.len() as u64, 4)?;
     }
-    Ok(total_height as u64)
+    Ok(result as u32 as u64)
 }
 
 #[cfg(test)]

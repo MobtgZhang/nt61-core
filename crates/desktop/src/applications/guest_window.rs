@@ -829,6 +829,15 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         return;
     }
     let scene = shell.applications[index].guest_window.as_mut().unwrap();
+    if action == w::IS_WINDOW_ENABLED {
+        let enabled = if scene.hwnd == hwnd {
+            scene.enabled
+        } else {
+            scene.controls.iter().any(|control| control.hwnd == hwnd && control.enabled)
+        };
+        scalar(p, u64::from(enabled));
+        return;
+    }
     if action == w::ENABLE_WINDOW {
         let enabled = p.values[9] != 0;
         let previous = if scene.hwnd == hwnd {
@@ -1474,7 +1483,10 @@ mod tests {
     call(&mut shell, 1, 102, 100, w::FOLDER_TREE_CONTROL, 0, 0, 0, "");
     call(&mut shell, 1, 103, 100, 6, 0, 0, 0, "OK");
     call(&mut shell, 1, 104, 100, 6, 0, 0, 0, "Cancel");
+    assert_eq!(call(&mut shell, w::IS_WINDOW_ENABLED, 103, 0, 0, 0, 0, 0, "").values[20], 1);
     call(&mut shell, w::ENABLE_WINDOW, 103, 0, 0, 0, 0, 0, "");
+    assert_eq!(call(&mut shell, w::IS_WINDOW_ENABLED, 103, 0, 0, 0, 0, 0, "").values[20], 0);
+    assert_eq!(call(&mut shell, w::IS_WINDOW_ENABLED, 100, 0, 0, 0, 0, 0, "").values[20], 1);
     let disk = value(&call(&mut shell, 3, 102, 0, 0, 0x1132, 0, 0, "Local Disk (C:)"), 20);
     call(&mut shell, 3, 102, 0, 0, w::FOLDER_TREE_SET_EXPANDABLE, 1, disk, "");
     call(&mut shell, 3, 102, 0, 0, 0x110b, 9, disk, "");

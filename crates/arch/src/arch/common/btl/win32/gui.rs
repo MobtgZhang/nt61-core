@@ -1,9 +1,13 @@
-//! Checked common-dialog ABI and image-list metadata for isolated guests.
+//! Checked common-dialog ABI and process-private common control objects.
 //!
 //! Modal requests cross a copied, pointer-free transport after validation.
 use super::{put, read, string, word, write_string, ApiError, DecodeMode, GuestImage, GuestMemory};
 use alloc::vec::Vec;
 use super::dialogs::modal;
+
+#[path = "gui/bitmap.rs"]
+mod bitmap;
+pub(super) use bitmap::load_bitmap;
 
 const CDERR_STRUCTSIZE: u32 = 1;
 const CDERR_INITIALIZATION: u32 = 2;
@@ -16,12 +20,15 @@ struct ImageList {
     width: i32,
     height: i32,
     count: u32,
+    masked: bool,
+    entries: Vec<bitmap::ImageEntry>,
 }
 
 pub(super) struct State {
     dialog_error: u32,
     language: u16,
     image_lists: Vec<ImageList>,
+    bitmaps: bitmap::Bitmaps,
     next_handle: u64,
 }
 impl State {
@@ -30,8 +37,13 @@ impl State {
             dialog_error: 0,
             language: 0,
             image_lists: Vec::new(),
+            bitmaps: bitmap::Bitmaps::new(),
             next_handle: 0x4c00_0000,
         }
+    }
+
+    pub(super) fn delete_bitmap(&mut self, handle: u64) -> bool {
+        self.bitmaps.delete(handle)
     }
 }
 
@@ -280,6 +292,8 @@ pub(super) fn invoke(
                 width,
                 height,
                 count: 0,
+                masked: a[2] & 1 != 0,
+                entries: Vec::new(),
             });
             handle
         }
@@ -325,6 +339,7 @@ pub(super) fn invoke(
                     list.width = width;
                     list.height = height;
                     list.count = 0;
+                    list.entries.clear();
                     1
                 }
                 "ImageList_SetImageCount" => {
@@ -333,14 +348,24 @@ pub(super) fn invoke(
                         return Ok(0);
                     }
                     list.count = count;
+                    list.entries.retain(|entry| entry.index < count);
                     1
                 }
                 _ => {
                     let index = a[1] as u32;
                     if index == u32::MAX {
                         list.count = 0;
+                        list.entries.clear();
                     } else if index < list.count {
                         list.count -= 1;
+                        list.entries.retain_mut(|entry| {
+                            if entry.index > index {
+                                entry.index -= 1;
+                                true
+                            } else {
+                                entry.index < index
+                            }
+                        });
                     } else {
                         return Ok(0);
                     }
@@ -348,8 +373,7 @@ pub(super) fn invoke(
                 }
             }
         }
-        // Registering a class requires USER state and cannot be simulated by
-        // returning TRUE here. Rendering and bitmap APIs use the same boundary.
+        "ImageList_AddMasked" => bitmap::add_masked(state, a[0], a[1], a[2] as u32),
         _ => return Err(ApiError::Unsupported),
     })
 }
