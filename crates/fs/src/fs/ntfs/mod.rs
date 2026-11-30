@@ -3799,8 +3799,9 @@ fn directory_record_for_components(
             }
             current_record = record;
         } else if create_missing {
-            current_record =
-                create_directory_in_parent(ntfs, current_record, component)?.mft_record;
+            current_record = create_directory_in_parent(
+                ntfs, current_record, component, default_creation_security(ntfs)?,
+            )?.mft_record;
         } else {
             return Err(STATUS_UNSUCCESSFUL);
         }
@@ -3815,7 +3816,7 @@ fn parent_and_leaf(
 ) -> Result<(u64, Vec<u16>), NTSTATUS> {
     let components = ntfs_path_components(path)?;
     let leaf = components.last().ok_or(STATUS_UNSUCCESSFUL)?.clone();
-    if leaf.iter().any(|c|*c<32||matches!(*c,34|42|58|60|62|63|124))||matches!(leaf.last(),Some(32|46)){return Err(0xc000000du32 as NTSTATUS);}
+    validate_creation_name(&leaf)?;
     let parent = directory_record_for_components(
         ntfs,
         &components[..components.len() - 1],
@@ -3824,11 +3825,22 @@ fn parent_and_leaf(
     Ok((parent, leaf))
 }
 
-fn create_directory_in_parent(
+fn validate_creation_name(name: &[u16]) -> Result<(), NTSTATUS> {
+    if name.is_empty() || name.len() > 255 || matches!(name.last(), Some(32 | 46))
+        || name.iter().any(|&unit| unit < 32 || matches!(unit, 34 | 42 | 47 | 58 | 60 | 62 | 63 | 92 | 124))
+    {
+        return Err(0xc000000du32 as NTSTATUS);
+    }
+    Ok(())
+}
+
+pub(super) fn create_directory_in_parent(
     ntfs: &NtfsFileSystem,
     parent_record: u64,
     name: &[u16],
+    security_id: security::SecurityId,
 ) -> Result<NtfsHandle, NTSTATUS> {
+    validate_creation_name(name)?;
     if find_file_in_directory(ntfs, parent_record, name).is_some() {
         return Err(0xc0000035u32 as NTSTATUS);
     }
@@ -3857,7 +3869,7 @@ fn create_directory_in_parent(
     record[0x28..0x2A].copy_from_slice(&0x91u16.to_le_bytes());
     record[0x2C..0x30].copy_from_slice(&(record_number as u32).to_le_bytes());
 
-    append_resident_attribute(&mut record, 0x10, &build_standard_information_value(), 0);
+    append_resident_attribute(&mut record, 0x10, &standard_security::new_value(security_id), 0);
     let file_name = build_file_name_value(parent_record, name, true);
     append_resident_attribute(&mut record, 0x30, &file_name, 1);
     append_resident_attribute(&mut record, 0x90, &build_index_root(&[])[24..], 2);
@@ -3869,25 +3881,7 @@ fn create_directory_in_parent(
     }
     record.resize(record_size, 0);
 
-    if write_mft_record(&ntfs.ntfs_data, record_number, &record).is_err() {
-        return Err(STATUS_UNSUCCESSFUL);
-    }
-
-    let security_id = security::DEFAULT_SECURITY_ID;
-    let descriptor = crate::fs::ntfs::security::serialize_sds_descriptor(
-        &crate::fs::ntfs::security::NtfsSecurityDescriptor::new_default(),
-    );
-    crate::fs::ntfs::security::update_secure_sds(ntfs, security_id, &descriptor)?;
-
-    let current_entries = list_directory_checked(ntfs, parent_record)?;
-    let mut entries = current_entries;
-    let mut directory_entry = DirectoryEntry::new();
-    directory_entry.record_number = record_number;
-    directory_entry.parent_record = parent_record;
-    directory_entry.name = name.to_vec();
-    directory_entry.is_directory = true;
-    entries.push(directory_entry);
-    persist_directory_entries(ntfs, parent_record, &entries)?;
+    publish_file_record(ntfs, parent_record, record_number, name, true, &record)?;
 
     Ok(NtfsHandle::new(record_number, true, 0, name))
 }
@@ -3895,12 +3889,37 @@ fn create_directory_in_parent(
 /// Create a directory at a full Win32-style path.
 pub fn create_directory(ntfs: &NtfsFileSystem, path: &[u16]) -> Result<NtfsHandle, NTSTATUS> {
     let (parent_record, name) = parent_and_leaf(ntfs, path, false)?;
-    create_directory_in_parent(ntfs, parent_record, &name)
+    create_directory_in_parent(ntfs, parent_record, &name, default_creation_security(ntfs)?)
 }
 
-/// Build a $STANDARD_INFORMATION resident value.
-fn build_standard_information_value() -> Vec<u8> {
-    standard_security::new_value(security::DEFAULT_SECURITY_ID).to_vec()
+fn default_creation_security(ntfs: &NtfsFileSystem) -> Result<security::SecurityId, NTSTATUS> {
+    let id = security::DEFAULT_SECURITY_ID;
+    security::update_secure_sds(ntfs, id, &security::default_sds_entry(id))?;
+    Ok(id)
+}
+
+fn publish_file_record(
+    ntfs: &NtfsFileSystem,
+    parent: u64,
+    number: u64,
+    name: &[u16],
+    directory: bool,
+    bytes: &[u8],
+) -> Result<(), NTSTATUS> {
+    let original = read_mft_slot(&ntfs.ntfs_data, number).ok_or(STATUS_UNSUCCESSFUL)?;
+    let result = write_mft_record(&ntfs.ntfs_data, number, bytes)
+        .and_then(|()| insert_directory_entry(ntfs, parent, number, name, directory));
+    if result.is_err() && list_directory_checked(ntfs, parent).is_ok_and(|entries| {
+        entries.iter().all(|entry| entry.record_number != number)
+    }) {
+        let first = ntfs.ntfs_data.mft_start + number * (original.len() / SECTOR_SIZE) as u64;
+        for (index, sector) in original.chunks_exact(SECTOR_SIZE).enumerate() {
+            if !write_mounted_sector(&ntfs.ntfs_data, first + index as u64, sector) {
+                return Err(STATUS_UNSUCCESSFUL);
+            }
+        }
+    }
+    result
 }
 
 mod standard_security;
@@ -3916,12 +3935,14 @@ const FIXUP_ENTRY_SIZE: usize = 2;
 const NEXT_ATTRIBUTE_ID_AFTER_CREATE: u16 = 4;
 
 /// Create a file in a specific parent directory.
-fn create_file_in_parent(
+pub(super) fn create_file_in_parent(
     ntfs: &NtfsFileSystem,
     parent_record: u64,
     name: &[u16],
     initial_data: &[u8],
+    security_id: security::SecurityId,
 ) -> Result<NtfsHandle, NTSTATUS> {
+    validate_creation_name(name)?;
     if find_file_in_directory(ntfs, parent_record, name).is_some() {
         return Err(0xc0000035u32 as NTSTATUS);
     }
@@ -3960,7 +3981,7 @@ fn create_file_in_parent(
     append_resident_attribute(
         &mut record,
         AttributeHeader::TYPE_STANDARD_INFO,
-        &build_standard_information_value(),
+        &standard_security::new_value(security_id),
         1,
     );
     append_resident_attribute(
@@ -3979,17 +4000,7 @@ fn create_file_in_parent(
     }
     record.resize(record_size, 0);
 
-    if write_mft_record(&ntfs.ntfs_data, record_number, &record).is_err() {
-        return Err(STATUS_UNSUCCESSFUL);
-    }
-
-    let security_id = security::DEFAULT_SECURITY_ID;
-    let descriptor = crate::fs::ntfs::security::serialize_sds_descriptor(
-        &crate::fs::ntfs::security::NtfsSecurityDescriptor::new_default(),
-    );
-    crate::fs::ntfs::security::update_secure_sds(ntfs, security_id, &descriptor)?;
-
-    insert_directory_entry(ntfs, parent_record, record_number, name, false)?;
+    publish_file_record(ntfs, parent_record, record_number, name, false, &record)?;
 
     Ok(NtfsHandle::new(
         record_number,
@@ -4006,7 +4017,7 @@ pub fn create_file(
     initial_data: &[u8],
 ) -> Result<NtfsHandle, NTSTATUS> {
     let (parent_record, name) = parent_and_leaf(ntfs, path, false)?;
-    create_file_in_parent(ntfs, parent_record, &name, initial_data)
+    create_file_in_parent(ntfs, parent_record, &name, initial_data, default_creation_security(ntfs)?)
 }
 
 fn file_attribute_offset(record: &[u8]) -> Result<usize, NTSTATUS> {
@@ -5499,6 +5510,8 @@ mod nonresident_stream;
 pub mod security;
 pub(crate) mod security_target;
 pub(crate) mod relative_security_descriptor;
+pub(crate) mod creation_security;
+mod bootstrap_security;
 
 /// Check if an MFT record has a reparse point.
 pub fn has_reparse_point(record: &[u8]) -> bool {

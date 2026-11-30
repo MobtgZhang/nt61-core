@@ -14,8 +14,7 @@ use super::security_target::FileSecurityTarget;
 
 #[path = "secure_stream.rs"]
 mod secure_stream;
-#[path = "bootstrap_security.rs"]
-mod bootstrap_security;
+use super::bootstrap_security;
 
 /// Shared descriptor used by newly created files, referenced by STANDARD_INFORMATION.
 pub use bootstrap_security::DEFAULT_SECURITY_ID;
@@ -658,10 +657,6 @@ pub fn read_file_security_descriptor(
     descriptor_for_record(ntfs, &record)
 }
 
-pub(crate) fn read_default_descriptor_bytes(ntfs: &super::NtfsData) -> Option<alloc::vec::Vec<u8>> {
-    read_descriptor_bytes(ntfs, DEFAULT_SECURITY_ID)
-}
-
 fn descriptor_for_record(ntfs: &super::NtfsData, record: &[u8]) -> Option<alloc::vec::Vec<u8>> {
     if let Some(id) = super::standard_security::security_id(record) {
         return read_descriptor_bytes(ntfs, id);
@@ -756,7 +751,7 @@ pub(crate) fn update_file_security_descriptor(
 
 /// Intern a descriptor without changing any already published SecurityId.
 /// The caller holds the volume guard and supplies a durable write barrier.
-pub(super) fn intern_security_descriptor(
+pub(crate) fn intern_security_descriptor(
     fs: &super::NtfsFileSystem,
     descriptor: &[u8],
     mut persist: impl FnMut() -> Result<(), NTSTATUS>,

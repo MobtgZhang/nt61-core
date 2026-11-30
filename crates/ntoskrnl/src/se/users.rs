@@ -102,7 +102,8 @@ const BUILTIN: &[AccountEntry] = &[SYSTEM, ADMINISTRATOR, GUEST, ADMINS, GUESTS,
 /// caller; a real registry-backed SAM can replace this storage later.
 static RUNTIME_ACCOUNTS: Spinlock<Vec<UserRecord>> = Spinlock::new(Vec::new());
 static SAM_MUTATION:Spinlock<()>=Spinlock::new(());
-static NEXT_DYNAMIC_RID: AtomicU32 = AtomicU32::new(0x1002);
+pub(super) const FIRST_DYNAMIC_RID: u32 = 0x1002;
+static NEXT_DYNAMIC_RID: AtomicU32 = AtomicU32::new(FIRST_DYNAMIC_RID);
 
 const MAX_NAME_LENGTH: usize = 64;
 
@@ -167,7 +168,7 @@ pub fn all_accounts() -> Vec<AccountEntry> {
 
 pub fn init() {
     RUNTIME_ACCOUNTS.lock().clear();
-    NEXT_DYNAMIC_RID.store(0x1002, Ordering::SeqCst);
+    NEXT_DYNAMIC_RID.store(FIRST_DYNAMIC_RID, Ordering::SeqCst);
     for user in crate::registry::cm::sam_runtime_users() {
         NEXT_DYNAMIC_RID.fetch_max(user.rid.saturating_add(1), Ordering::SeqCst);
         let mut account = BUILTIN.iter().find(|a|a.rid==user.rid).copied().unwrap_or(AccountEntry {

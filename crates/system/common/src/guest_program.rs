@@ -160,9 +160,7 @@ impl VolumeIo {
     ), u32> {
         use crate::libs::ntdll::status::STATUS_NOT_SUPPORTED;
         let token = self.file_identity()?;
-        let (file, _, _, lease) = crate::fs::system_volume::open_native_file(path, 1, 0,
-            |descriptor, access| crate::libs::ntdll::access_check::check_file_descriptor(descriptor, token, access)
-                .map_err(|status| status as u32), desired, 7)?;
+        let (file, _, _, lease) = crate::fs::system_volume::open_native_file(path, 1, 0, token, desired, 7)?;
         Ok((file.security_target.ok_or(STATUS_NOT_SUPPORTED as u32)?, lease))
     }
 
@@ -468,11 +466,7 @@ impl IoHost for VolumeIo {
         if status < 0 { Err(status as u32) } else { Ok(()) }
     }
     fn create_directory(&mut self, path: &str) -> Result<(), u32> {
-        let token = self.file_identity()?;
-        crate::fs::system_volume::mkdir_authorized(path, |descriptor, access| {
-            crate::libs::ntdll::access_check::check_file_descriptor(descriptor, token, access)
-                .map_err(|status| status as u32)
-        })
+        crate::fs::system_volume::mkdir_authorized(path, self.file_identity()?)
     }
     fn file_attributes(&mut self, path: &str) -> Result<u32, u32> {
         crate::fs::system_volume::file_attributes(path)
@@ -628,17 +622,11 @@ impl IoHost for VolumeIo {
         let token = self.file_identity()?;
         if options & (0x4000 | 1) == 0 { options |= 0x40; }
         crate::fs::system_volume::open_guest_file(
-            path, disposition, options,
-            |descriptor, access| crate::libs::ntdll::access_check::check_file_descriptor(descriptor, token, access)
-                .map_err(|status| status as u32), desired, share,
+            path, disposition, options, token, desired, share,
         )
     }
     fn commit_file_copy(&mut self, path: &str, overwrite: bool, contents: &[u8]) -> Result<(), u32> {
-        let token = self.file_identity()?;
-        crate::fs::system_volume::commit_guest_file_copy(path, overwrite, contents, |descriptor, access| {
-            crate::libs::ntdll::access_check::check_file_descriptor(descriptor, token, access)
-                .map_err(|status| status as u32)
-        })
+        crate::fs::system_volume::commit_guest_file_copy(path, overwrite, contents, self.file_identity()?)
     }
     fn retain_open_file(&mut self, _path: &str, identity: Option<u64>, _writable: bool) -> Result<(), u32> {
         identity.map_or(Ok(()), crate::fs::system_volume::retain_guest_file)
@@ -690,13 +678,13 @@ impl IoHost for VolumeIo {
         crate::fs::system_volume::release_guest_file_range_locks(key);
     }
     fn delete_file(&mut self, path: &str) -> Result<(), u32> {
-        crate::fs::system_volume::delete_guest_file(path)
+        crate::fs::system_volume::delete_guest_file(path, self.file_identity()?)
     }
     fn remove_directory(&mut self, path: &str) -> Result<(), u32> {
-        crate::fs::system_volume::remove_guest_directory(path)
+        crate::fs::system_volume::remove_guest_directory(path, self.file_identity()?)
     }
     fn move_file(&mut self, source: &str, destination: &str) -> Result<(), u32> {
-        crate::fs::system_volume::move_guest_file(source, destination)
+        crate::fs::system_volume::move_guest_file(source, destination, self.file_identity()?)
     }
     fn file_size(&mut self, path: &str) -> Result<u64, u32> {
         crate::fs::system_volume::file_size(path)

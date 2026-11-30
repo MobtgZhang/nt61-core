@@ -77,6 +77,9 @@ pub fn logon_user(name: &str) -> Option<*mut Token> {
 pub fn interactive_logon(name: &str, password: &[u8], session_id: u32) -> Option<*mut Token> {
     if !users::verify_interactive_password(name,password) {return None;}
     let account=users::lookup_by_name(name)?;
+    if account.rid >= users::FIRST_DYNAMIC_RID {
+        crate::fs::system_volume::prepare_interactive_profile(name, &account.sid).ok()?;
+    }
     let mut id=super::token::luid::new();
     // SAFETY: id is writable stack storage and account.sid lives for the call.
     if !unsafe {super::logonsession::se_create_logon_session(

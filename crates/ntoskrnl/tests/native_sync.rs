@@ -4,6 +4,10 @@
 extern crate alloc;
 #[path = "../../fs/src/fs/ntfs/relative_security_descriptor.rs"]
 pub mod relative_security_descriptor;
+#[path = "../../fs/src/fs/ntfs/bootstrap_security.rs"]
+pub mod bootstrap_security;
+#[path = "../../fs/src/fs/ntfs/creation_security.rs"]
+pub mod creation_security;
 pub mod fs {
     pub mod ntfs {
         pub(crate) use crate::relative_security_descriptor;
