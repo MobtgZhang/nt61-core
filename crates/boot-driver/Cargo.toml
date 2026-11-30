@@ -5,37 +5,43 @@ edition = "2021"
 
 [dependencies]
 nt61-boot-types = { path = "../boot-types" }
-nt61-drivers = { path = "../drivers" }
-ntoskrnl = { path = "../ntoskrnl", features = ["binary_panic"] }
+nt61-drivers = { path = "../drivers", optional = true }
+ntoskrnl = { path = "../ntoskrnl", features = ["binary_panic"], optional = true }
 
 [lib]
 test = false
 
 [features]
 default = ["driver-x86_64"]
-driver-x86_64 = []
-driver-aarch64 = []
-driver-riscv64 = []
-driver-loongarch64 = []
+driver-x86_64 = ["legacy-boot-driver"]
+driver-aarch64 = ["legacy-boot-driver"]
+driver-riscv64 = ["legacy-boot-driver"]
+driver-loongarch64 = ["legacy-boot-driver"]
+legacy-boot-driver = ["dep:nt61-drivers", "dep:ntoskrnl"]
+native-boot-driver = []
 
 [[bin]]
 name = "nt61-driver"
 path = "src/main.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-disk"
 path = "src/bin/disk.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-classpnp"
 path = "src/bin/classpnp.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-partmgr"
 path = "src/bin/partmgr.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
@@ -46,54 +52,65 @@ test = false
 [[bin]]
 name = "nt61-driver-storahci"
 path = "src/bin/storahci.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-iastor"
 path = "src/bin/iastor.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-stornvme"
 path = "src/bin/stornvme.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-pci"
 path = "src/bin/pci.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-acpi"
 path = "src/bin/acpi.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-intelppm"
 path = "src/bin/intelppm.rs"
+required-features = ["driver-x86_64"]
 test = false
 
 [[bin]]
 name = "nt61-driver-mssmbios"
 path = "src/bin/mssmbios.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-hpet"
 path = "src/bin/hpet.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-vga"
 path = "src/bin/vga.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-vgapnp"
 path = "src/bin/vgapnp.rs"
+required-features = ["legacy-boot-driver"]
 test = false
 
 [[bin]]
 name = "nt61-driver-videoprt"
 path = "src/bin/videoprt.rs"
+required-features = ["legacy-boot-driver"]
 test = false

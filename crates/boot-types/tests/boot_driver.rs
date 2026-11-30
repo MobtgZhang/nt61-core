@@ -24,19 +24,25 @@ fn private_boot_contract_rejects_version_size_and_magic_drift() {
 }
 
 #[test]
-fn boot_info_v11_publishes_the_complete_stack_reservation() {
+fn boot_info_v14_preserves_stack_reservation_and_platform_capacity() {
     use nt61_boot_types::boot_types::BootInfo;
-    assert_eq!(BootInfo::VERSION, 11);
+    assert_eq!(BootInfo::VERSION, 14);
     assert_eq!(core::mem::offset_of!(BootInfo, kernel_stack_base),
         core::mem::offset_of!(BootInfo, _reserved_boot_records) + 4);
     assert_eq!(core::mem::offset_of!(BootInfo, kernel_stack_size),
         core::mem::offset_of!(BootInfo, kernel_stack_base) + 8);
-    assert_eq!(core::mem::size_of::<BootInfo>(),
+    assert_eq!(core::mem::offset_of!(BootInfo, installed_ram_bytes),
         core::mem::offset_of!(BootInfo, kernel_stack_size) + 8);
+    assert_eq!(core::mem::offset_of!(BootInfo, firmware_cpu_count),
+        core::mem::offset_of!(BootInfo, installed_ram_bytes) + 8);
+    assert_eq!(core::mem::size_of::<BootInfo>(),
+        core::mem::offset_of!(BootInfo, firmware_cpu_count) + 8);
     let mut info = BootInfo::defaults();
     assert!(info.is_valid());
-    info.version = 10;
+    info.version = 13;
     assert!(!info.is_valid());
     assert_eq!(info.kernel_stack_base, 0);
     assert_eq!(info.kernel_stack_size, 0);
+    assert_eq!(info.installed_ram_bytes, 0);
+    assert_eq!(info.firmware_cpu_count, 0);
 }

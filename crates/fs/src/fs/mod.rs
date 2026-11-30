@@ -750,7 +750,9 @@ fn read_file_from_fat32(path: &str, limit: usize) -> Option<Vec<u8>> {
         if file_size > limit {
             return None;
         }
-        let mut buffer = vec![0u8; file_size];
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(file_size).ok()?;
+        buffer.resize(file_size, 0);
         let read_size = fat32::read_file(
             filesystem,
             entry.first_cluster(),
@@ -1043,10 +1045,30 @@ pub fn esp_ramdisk_read(offset: u64, buf: &mut [u8]) -> usize {
     n
 }
 
-/// read a contiguous range of bytes from the System partition
-/// mirror. Same semantics as `esp_ramdisk_read`. Returns 0 when
+type SystemVolumeReader = fn(u64, &mut [u8]) -> usize;
+static SYS_VOLUME_READER: Spinlock<Option<SystemVolumeReader>> = Spinlock::new(None);
+
+pub fn install_sys_volume_reader(reader: SystemVolumeReader) {
+    *SYS_VOLUME_READER.lock() = Some(reader);
+}
+
+fn read_mounted_sys_volume(base: *const u8, offset: u64, buf: &mut [u8]) -> Option<usize> {
+    let reader = (*SYS_VOLUME_READER.lock())?;
+    (sys_mirror_address() == Some(base)).then(|| reader(offset, buf))
+}
+
+/// Read a contiguous range from the System partition mirror. Returns 0 when
 /// the mirror is not registered.
 pub fn sys_ramdisk_read(offset: u64, buf: &mut [u8]) -> usize {
+    let reader = *SYS_VOLUME_READER.lock();
+    if let Some(reader) = reader {
+        reader(offset, buf)
+    } else {
+        read_sys_mirror_backing(offset, buf)
+    }
+}
+
+pub fn read_sys_mirror_backing(offset: u64, buf: &mut [u8]) -> usize {
     let guard = SYS_RAMDISK.lock();
     let disk = match guard.as_ref() {
         Some(d) => d,
@@ -1374,9 +1396,9 @@ impl FsType {
 /// read the boot sector of a partition mirror and identify which
 /// filesystem driver should own it.
 ///
-/// * FAT32/NTFS share the 0x55AA signature at offset 510; they
-///   distinguish themselves via the OEM ID at offset 0x03 (`"FAT32   "`
-///   vs. `"NTFS    "`).
+/// * FAT32/NTFS share the 0x55AA signature at offset 510. FAT32 can
+///   be identified by its BIOS Parameter Block even when the OEM ID
+///   names the formatter rather than the filesystem.
 /// * EXT2/3/4 put the magic word 0xEF53 at offset 0x438 (i.e. 1024 + 56),
 ///   because the ext superblock lives at byte offset 1024. The first
 ///   sector is therefore checked twice: once for the FAT/NTFS OEM
@@ -1392,7 +1414,6 @@ pub unsafe fn detect_fs_type(base_ptr: *const u8) -> FsType {
     let sector = unsafe { core::slice::from_raw_parts(base_ptr, 0x1000) };
     // 1) FAT32 / NTFS share the 0x55AA boot signature at offset 510.
     if sector[510] == 0x55 && sector[511] == 0xAA {
-        // OEM ID lives at offset 3 .. 11.
         let oem = &sector[3..11];
         if oem == b"FAT32   " || oem == b"FAT16   " || oem == b"FAT12   " || oem == b"FAT     " {
             return FsType::Fat32;
@@ -1400,6 +1421,18 @@ pub unsafe fn detect_fs_type(base_ptr: *const u8) -> FsType {
         if oem == b"ReFS    " { return FsType::Refs; }
         if oem == b"NTFS    " {
             return FsType::Ntfs;
+        }
+        if matches!(sector[0], 0xeb | 0xe9)
+            && u16::from_le_bytes([sector[11], sector[12]]) == 512
+            && sector[13].is_power_of_two()
+            && u16::from_le_bytes([sector[14], sector[15]]) != 0
+            && matches!(sector[16], 1 | 2)
+            && sector[17..21] == [0; 4]
+            && sector[22..24] == [0; 2]
+            && u32::from_le_bytes(sector[36..40].try_into().unwrap()) != 0
+            && u32::from_le_bytes(sector[44..48].try_into().unwrap()) >= 2
+        {
+            return FsType::Fat32;
         }
     }
     // 2) ext2/3/4 magic 0xEF53 at offset 0x438 (1024 + 56).

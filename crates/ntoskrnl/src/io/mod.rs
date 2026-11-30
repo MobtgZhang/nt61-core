@@ -855,6 +855,7 @@ pub unsafe fn io_call_driver(device: *mut DeviceObject, irp: *mut Irp) -> i32 {
 
 mod completion;
 pub mod synchronous_request;
+pub(crate) mod native_boot_driver;
 pub(crate) mod file_lifecycle;
 use completion::invoke_completion_routines;
 
@@ -1581,8 +1582,7 @@ unsafe extern "C" fn fs_create_dispatch(device: *mut DeviceObject, irp: *mut Irp
             let token = subject.effective_token().as_ref().ok_or(STATUS_ACCESS_DENIED)?;
             let create = (*stack).parameters.create;
             crate::fs::system_volume::open_native_file(path, create.disposition, create.options,
-                |descriptor, access| crate::libs::ntdll::access_check::check_file_descriptor(descriptor, token, access)
-                    .map_err(|status| status as u32), desired, (*file_obj_ptr).native_file_share)
+                token, desired, (*file_obj_ptr).native_file_share)
                 .map_err(|status| status as i32)
         });
         match result {

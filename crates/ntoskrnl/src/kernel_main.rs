@@ -265,12 +265,8 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
         crate::rtl::ntbtlog::begin_boot_sequence();
         crate::rtl::ntbtlog::log_ntoskrnl();
         crate::rtl::ntbtlog::log_hal();
-        if boot_info.boot_driver_records != 0 && boot_info.boot_driver_records_count <= 64 {
-            // SAFETY: loader-owned records remain live through kernel initialization.
-            let records = unsafe { core::slice::from_raw_parts(
-                boot_info.boot_driver_records as *const nt61_boot_types::boot_types::BootDriverLoadRecord,
-                boot_info.boot_driver_records_count as usize) };
-            for record in records {
+        for record in unsafe { boot_info.driver_records() } {
+            if record.native.virtual_base == 0 {
                 let length = record.name.iter().position(|&b| b == 0).unwrap_or(record.name.len());
                 if record.loaded { crate::rtl::ntbtlog::log_driver_load(&record.name[..length]); }
                 else { crate::rtl::ntbtlog::log_driver_not_load(&record.name[..length]); }
@@ -319,11 +315,12 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
 
     boot_debug_print!("Initializing processor state... ");
     arch::init_hardware();
+    io::native_boot_driver::map_before_smp(boot_info);
     crate::arch::boot::early_write_str(b"[TRACE] hardware-done\r\n");
     boot_println!("OK");
 
     boot_debug_print!("Bringing up secondary processors... ");
-    arch::start_smp();
+    arch::start_smp(boot_info.firmware_cpu_count);
     crate::arch::boot::early_write_str(b"[TRACE] smp-done\r\n");
     boot_println!("OK");
 
@@ -411,6 +408,7 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     // as the X: drive. This is only populated for ISO boot;
     // for disk-booted configurations this is a no-op.
     fs::mount_ramdisk_from_bootinfo(boot_info);
+    io::native_boot_driver::initialize(boot_info);
     fs::init();
 
     // ============================================================================
@@ -545,6 +543,8 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
         }
     }
     crate::ke::memdiag::publish_boot_result(boot_info);
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+    crate::ke::time::report_boot_clock();
     crate::rtl::klog::phase_trace_marker(14);
     boot_header!("NT6.1.7601 - System Ready");
     boot_debug_println!("NT6.1.7601 reached IDLE");
@@ -1005,6 +1005,8 @@ fn create_system_processes() {
     // 5. create Idle thread for BSP
     boot_println!("  Phase 11: Creating Idle thread for BSP...");
     ke::scheduler::create_idle_thread();
+    #[cfg(target_arch = "mips64")]
+    arch::mips64el::smp::check_dispatch();
     boot_println!("  Phase 11: System processes created: Idle(PID 0), System(PID 4)");
 }
 

@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), no_std)]
+#![cfg(feature = "legacy-boot-driver")]
 
 extern crate alloc;
 

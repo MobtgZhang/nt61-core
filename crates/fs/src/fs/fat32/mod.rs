@@ -294,11 +294,14 @@ pub unsafe fn read_sector(device: *mut (), sector: u64, buffer: &mut [u8]) -> Re
     // through `mount_partition_detected` still see the ESP.
     if let Some(context) = unsafe { crate::fs::mount_context_from_device(device) } {
         let base = context.base;
-        let off = (sector as usize) * 512;
+        let off = usize::try_from(sector)
+            .ok()
+            .and_then(|sector| sector.checked_mul(512))
+            .ok_or(STATUS_UNSUCCESSFUL)?;
         // Check if the read is within the ESP/System mirror bounds
         // to prevent stack faults when reading beyond the partition.
         let max_size = context.size;
-        if off + 512 > max_size {
+        if max_size.saturating_sub(off) < 512 {
             crate::boot_println!(
                 "[FAT32] read_sector: out of bounds (off=0x{:x} max=0x{:x} sector={})",
                 off,
@@ -306,6 +309,9 @@ pub unsafe fn read_sector(device: *mut (), sector: u64, buffer: &mut [u8]) -> Re
                 sector
             );
             return Err(STATUS_UNSUCCESSFUL);
+        }
+        if let Some(read) = crate::fs::read_mounted_sys_volume(base, off as u64, &mut buffer[..512]) {
+            return if read == 512 { Ok(()) } else { Err(STATUS_UNSUCCESSFUL) };
         }
         // Read directly from the mount context so a filesystem instance
         // always observes its own partition image. Volatile byte copies

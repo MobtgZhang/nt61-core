@@ -166,6 +166,47 @@ impl Header {
         })
     }
 
+    pub fn native_boot_driver(
+        self, data: &[u8], machine: u16,
+    ) -> Result<crate::boot_driver::NativeBootImage, &'static str> {
+        use crate::boot_driver::*;
+        let base = native_driver_base(machine).ok_or("no native boot driver address")?;
+        if self.machine != machine || self.is_dll || self.subsystem != 1 || self.image_base != base
+            || self.entry_rva == 0 || self.image_size > NATIVE_DRIVER_MAX_PAGES * NATIVE_DRIVER_PAGE
+            || self.headers_size != NATIVE_DRIVER_PAGE
+            || range(data, self.optional_offset + 0x70, self.directory_count * 8)
+                .is_none_or(|bytes| bytes.iter().any(|&byte| byte != 0))
+        {
+            return Err("unsupported native boot driver layout");
+        }
+        let mut mapping = NativeBootImage { virtual_base: base, entry_rva: self.entry_rva.into(),
+            ..NativeBootImage::EMPTY };
+        let mut has_marker = false;
+        for index in 0..self.section_count {
+            let section = self.section(data, index)?;
+            let bytes = section.virtual_size.max(section.raw_size);
+            if section.rva % NATIVE_DRIVER_PAGE != 0 || bytes % NATIVE_DRIVER_PAGE != 0 {
+                return Err("native driver section is not page aligned");
+            }
+            let execute = section.characteristics & IMAGE_SCN_MEM_EXECUTE != 0;
+            let writable = section.characteristics & 0x8000_0000 != 0;
+            if !execute && !writable && section.raw_size != 0 {
+                has_marker |= range(data, section.raw_offset, section.raw_size)
+                    .is_some_and(|bytes| bytes.windows(NATIVE_DRIVER_MARKER.len())
+                        .any(|window| window == NATIVE_DRIVER_MARKER));
+            }
+            let first = section.rva / NATIVE_DRIVER_PAGE;
+            for page in first..first + bytes / NATIVE_DRIVER_PAGE {
+                if execute { mapping.executable |= 1 << page; }
+                if writable { mapping.writable |= 1 << page; }
+            }
+        }
+        if !has_marker || !mapping.is_valid(self.image_size) {
+            return Err("native boot driver ABI or protection mismatch");
+        }
+        Ok(mapping)
+    }
+
     /// Map validated sections, including raw data whose VirtualSize is zero.
     pub fn map(self, raw: &[u8], destination: &mut [u8]) -> Result<usize, &'static str> {
         // Revalidate: callers cannot turn an arbitrary/mismatched Header into a write primitive.
@@ -333,7 +374,7 @@ mod tests {
     }
     #[test]
     fn nonzero_entry_must_be_initialized_executable_code() {
-        for machine in [0x8664, 0xaa64, 0x5064, 0x6264] {
+        for machine in [0x8664, 0xaa64, 0x5064, 0x6264, 0x0166] {
             for (entry, virtual_size, raw_size, flags) in [
                 (0x100, 0x200, 0x200, IMAGE_SCN_MEM_EXECUTE),
                 (0x1000, 0x200, 0x200, 0x4000_0040),
@@ -353,9 +394,47 @@ mod tests {
             assert!(Header::parse(&raw, machine).is_ok());
         }
     }
+
     #[test]
-    fn all_four_machines_and_raw_with_zero_virtual_size() {
-        for machine in [0x8664, 0xaa64, 0x5064, 0x6264] {
+    fn native_boot_driver_requires_native_machine_marker_and_disjoint_page_permissions() {
+        use crate::boot_driver::{native_driver_base, NATIVE_DRIVER_MARKER};
+
+        for machine in [0xaa64, 0x5064, 0x6264, 0x0166] {
+            let base = native_driver_base(machine).unwrap();
+            let mut raw = image(machine);
+            raw.resize(0x3000, 0);
+            put16(&mut raw, 0x86, 2);
+            raw[0xb0..0xb8].copy_from_slice(&base.to_le_bytes());
+            put32(&mut raw, 0xd0, 0x3000);
+            put32(&mut raw, 0xd4, 0x1000);
+            put16(&mut raw, 0xdc, 1);
+            put32(&mut raw, 0x190, 0x1000);
+            put32(&mut raw, 0x198, 0x1000);
+            put32(&mut raw, 0x19c, 0x1000);
+            put32(&mut raw, 0x1b8, 0x1000);
+            put32(&mut raw, 0x1bc, 0x2000);
+            put32(&mut raw, 0x1c0, 0x1000);
+            put32(&mut raw, 0x1c4, 0x2000);
+            put32(&mut raw, 0x1d4, 0x4000_0040);
+            raw[0x2000..0x2010].copy_from_slice(&NATIVE_DRIVER_MARKER);
+
+            let check = |raw: &[u8]| Header::parse(raw, machine)?.native_boot_driver(raw, machine);
+            let mapping = check(&raw).unwrap();
+            assert_eq!(mapping.virtual_base, base);
+            assert_eq!(mapping.executable, 2);
+            assert_eq!(mapping.writable, 0);
+            assert!(Header::parse(&raw, 0x8664).is_err());
+            raw[0x2000] ^= 1;
+            assert!(check(&raw).is_err());
+            raw[0x2000] ^= 1;
+            put32(&mut raw, 0x1ac, IMAGE_SCN_MEM_EXECUTE | 0x8000_0000);
+            assert!(check(&raw).is_err());
+        }
+    }
+
+    #[test]
+    fn native_machines_and_raw_with_zero_virtual_size() {
+        for machine in [0x8664, 0xaa64, 0x5064, 0x6264, 0x0166] {
             let mut raw = image(machine);
             put32(&mut raw, 0x190, 0);
             raw[0x200] = 0xcc;
@@ -365,6 +444,14 @@ mod tests {
             assert_eq!(mapped[0x1000], 0xcc);
             assert_eq!(mapped[0x1800], 0);
             assert!(Header::parse(&raw, machine ^ 1).is_err());
+        }
+    }
+
+    #[test]
+    fn non_x86_boot_images_reject_amd64_pe() {
+        let amd64_image = image(0x8664);
+        for native_machine in [0xaa64, 0x5064, 0x6264, 0x0166] {
+            assert_eq!(Header::parse(&amd64_image, native_machine), Err("PE machine mismatch"));
         }
     }
     #[test]

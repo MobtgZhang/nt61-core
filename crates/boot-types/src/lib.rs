@@ -9,7 +9,7 @@ pub mod image_cache;
 
 pub mod boot_options;
 
-/// Private loader payload contract; deliberately separate from WDM DRIVER_OBJECT.
+/// Native kernel driver and legacy firmware payload contracts.
 pub mod boot_driver;
 
 /// ABI-reviewed native PE exports shared with the image builder.

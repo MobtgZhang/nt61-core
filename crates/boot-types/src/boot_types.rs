@@ -35,6 +35,31 @@ pub struct BootDriverLoadRecord {
     pub loaded: bool,
     pub base: u64,
     pub size: u64,
+    pub native: crate::boot_driver::NativeBootImage,
+}
+
+impl BootDriverLoadRecord {
+    pub const EMPTY: Self = Self {
+        name: [0; 128], loaded: false, base: 0, size: 0,
+        native: crate::boot_driver::NativeBootImage::EMPTY,
+    };
+
+    pub fn native_volume_driver(base: u64, size: usize, native: crate::boot_driver::NativeBootImage) -> Self {
+        let path = crate::boot_driver::BOOT_VOLUME_DRIVER_PATH.as_bytes();
+        let mut record = Self { loaded: true, base, size: size as u64, native, ..Self::EMPTY };
+        record.name[..path.len()].copy_from_slice(path);
+        record
+    }
+}
+
+impl BootInfo {
+    pub unsafe fn driver_records(&self) -> &[BootDriverLoadRecord] {
+        if self.boot_driver_records == 0 || self.boot_driver_records_count > 64 {
+            return &[];
+        }
+        unsafe { core::slice::from_raw_parts(self.boot_driver_records as *const BootDriverLoadRecord,
+            self.boot_driver_records_count as usize) }
+    }
 }
 
 /// Selected boot environment passed from bootmgr through winload.
@@ -315,6 +340,8 @@ pub struct BootInfo {
     /// Identity VA/PA extent of the loader-owned live kernel stack.
     pub kernel_stack_base: u64,
     pub kernel_stack_size: u64,
+    pub installed_ram_bytes: u64,
+    pub firmware_cpu_count: u32,
 }
 
 impl BootInfo {
@@ -322,7 +349,7 @@ impl BootInfo {
     pub const MAGIC: u64 = 0x4E543631_424F4F54;
     /// Current contract version. Bumped whenever a field is added
     /// or removed. Match this against the loader's build constant.
-    pub const VERSION: u64 = 11;
+    pub const VERSION: u64 = 14;
 
     pub fn is_valid(&self) -> bool {
         self.magic == Self::MAGIC && self.version == Self::VERSION
@@ -388,6 +415,8 @@ impl BootInfo {
             device_tree_hardware: DeviceTreeHardware::default(),
             boot_driver_records: 0, boot_driver_records_count: 0, _reserved_boot_records: 0,
             kernel_stack_base: 0, kernel_stack_size: 0,
+            installed_ram_bytes: 0,
+            firmware_cpu_count: 0,
         }
     }
 
@@ -450,6 +479,8 @@ impl BootInfo {
             device_tree_hardware: DeviceTreeHardware::default(),
             boot_driver_records: 0, boot_driver_records_count: 0, _reserved_boot_records: 0,
             kernel_stack_base: 0, kernel_stack_size: 0,
+            installed_ram_bytes: 0,
+            firmware_cpu_count: 0,
         }
     }
 }
