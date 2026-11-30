@@ -376,7 +376,7 @@ pub fn draw(
                 c,
                 page,
                 model.process_snapshot.as_ref().map(|s| s.cpu_count),
-                model.monitor_sample.as_ref().map(|s| s.total),
+                model.monitor_sample.as_ref().and_then(|s| s.installed),
                 &font,
                 t,
             ),

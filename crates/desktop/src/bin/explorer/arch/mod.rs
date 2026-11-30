@@ -22,6 +22,12 @@ pub mod loongarch64;
 #[cfg(target_arch = "loongarch64")]
 pub use loongarch64::*;
 
+#[cfg(target_arch = "mips64")]
+#[path = "../../../mips64el_syscall.rs"]
+mod mips64el;
+#[cfg(target_arch = "mips64")]
+pub use mips64el::*;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DesktopFramebufferInfo {

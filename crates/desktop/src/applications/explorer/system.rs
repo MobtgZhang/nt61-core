@@ -197,15 +197,19 @@ pub fn draw_page(
 ) {
     draw_scrolled(f, b, b, cpu, memory, font, text);
 }
-fn architecture() -> &'static str {
+pub fn architecture() -> &'static str {
     if cfg!(target_arch = "x86_64") {
         "x64"
     } else if cfg!(target_arch = "aarch64") {
         "ARM64"
     } else if cfg!(target_arch = "riscv64") {
         "RISC-V 64"
-    } else {
+    } else if cfg!(all(target_arch = "mips64", target_endian = "little")) {
+        "mips64el"
+    } else if cfg!(target_arch = "loongarch64") {
         "LoongArch64"
+    } else {
+        "Unknown architecture"
     }
 }
 pub fn draw(

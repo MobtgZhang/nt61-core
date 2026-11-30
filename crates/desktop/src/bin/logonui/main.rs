@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
+#![cfg_attr(target_arch = "mips64", feature(asm_experimental_arch))]
 #![deny(warnings)]
 
 mod arch;
@@ -46,12 +47,14 @@ const CONTROL_EASE: u32 = 1003;
 const CONTROL_POWER: u32 = 1004;
 const CONTROL_POWER_ARROW:u32=1005;
 
-#[cfg(not(test))]
-use nt61_desktop::user_allocator::StaticHeapAllocator;
+#[cfg(all(not(test), target_arch = "mips64"))]
+use nt61_desktop::user_allocator::ApplicationHeap as LogonHeap;
+#[cfg(all(not(test), not(target_arch = "mips64")))]
+use nt61_desktop::user_allocator::StaticHeapAllocator as LogonHeap;
 
 #[cfg(not(test))]
 #[global_allocator]
-static LOGONUI_ALLOCATOR: StaticHeapAllocator<{ 64 * 1024 * 1024 }> = StaticHeapAllocator::new();
+static LOGONUI_ALLOCATOR: LogonHeap<{ 64 * 1024 * 1024 }> = LogonHeap::new();
 
 #[cfg(not(test))]
 #[panic_handler]

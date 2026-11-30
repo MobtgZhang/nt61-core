@@ -72,6 +72,18 @@ fn main() {
             println!("cargo:rustc-link-arg-bin={binary}=--image-base=0x400000000");
         }
     }
+    if target_arch == "mips64" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
+        let path = Path::new("../arch/src/arch/mips64el/boot/user.ld")
+            .canonicalize()
+            .expect("MIPS64EL user image linker script");
+        println!("cargo:rerun-if-changed={}", path.display());
+        for binary in ["explorer", "logonui", "application-host"] {
+            for arg in ["-static", "-no-pie", "--build-id=none", "-zmax-page-size=4096"] {
+                println!("cargo:rustc-link-arg-bin={binary}={arg}");
+            }
+            println!("cargo:rustc-link-arg-bin={binary}=-T{}", path.display());
+        }
+    }
     let path = "../../docs/desktop/win7-metrics.toml";
     println!("cargo:rerun-if-changed={path}");
     let source = fs::read_to_string(path).expect("desktop metrics");

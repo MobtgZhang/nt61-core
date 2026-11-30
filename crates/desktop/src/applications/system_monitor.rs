@@ -20,6 +20,7 @@ pub struct Sample {
     pub uptime: u64,
     pub total: u64,
     pub available: u64,
+    pub installed: Option<u64>,
     pub threads: u64,
     pub pool: u64,
     pub ticks: u64,
@@ -53,6 +54,7 @@ impl Sample {
             uptime: number(b, 0)?,
             total: number(b, 8)?,
             available: number(b, 16)?,
+            installed: None,
             threads: number(b, 24)?,
             pool: number(b, 32)?,
             ticks: number(b, 40)?,
@@ -83,7 +85,8 @@ impl Sample {
                 return Err(INVALID);
             }
             let count = word(b, at + 4)? as usize;
-            if count == 0 || count > 256 || b.len() != at + 8 + count * 24 {
+            let end = at + 8 + count * 24;
+            if count == 0 || count > 256 || b.len() < end {
                 return Err(INVALID);
             }
             for i in 0..count {
@@ -97,6 +100,13 @@ impl Sample {
                     return Err(INVALID);
                 }
                 sample.cpus.push(cpu);
+            }
+            if b.len() != end {
+                if b.len() != end + 12 || b.get(end..end + 4) != Some(b"RAM1") {
+                    return Err(INVALID);
+                }
+                let bytes = number(b, end + 4)?;
+                sample.installed = (bytes != 0).then_some(bytes);
             }
         }
         Ok(sample)

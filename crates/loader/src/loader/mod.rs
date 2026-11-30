@@ -54,6 +54,7 @@ pub enum MachineType {
     IA64 = 0x0200,
     LOONGARCH64 = 0x6264,
     RISCV64 = 0x5064,
+    MIPS64EL = 0x0166,
 }
 
 /// Optional header magic
@@ -119,6 +120,7 @@ impl FileHeader {
             0x0200 => Some(MachineType::IA64),
             0x6264 => Some(MachineType::LOONGARCH64),
             0x5064 => Some(MachineType::RISCV64),
+            0x0166 => Some(MachineType::MIPS64EL),
             _ => None,
         }
     }
@@ -1718,8 +1720,11 @@ pub fn load_into_process_address_space(
     let root = process.pml4_phys;
     #[cfg(not(target_arch = "x86_64"))]
     {
-        let (_, _, magic, optional) = parse_headers(image)?;
+        let (header, _, magic, optional) = parse_headers(image)?;
         if magic != 0x20b || read_data_directory_pe32plus(image, optional, 13) != (0, 0) {
+            return None;
+        }
+        if cfg!(target_arch = "mips64") && header.machine_type() != Some(MachineType::MIPS64EL) {
             return None;
         }
         if read_data_directory_pe32plus(image, optional, 1) != (0, 0) {
@@ -1738,7 +1743,7 @@ pub fn load_into_process_address_space(
             return Some(mapping);
         }
     }
-    let mapping = load_named_user_image(root, image, "user.exe", cfg!(target_arch = "x86_64"))?;
+    let mapping = load_named_user_image(root, image, "user.exe", true)?;
     #[cfg(target_arch = "x86_64")]
     {
         let node = pool::allocate(pool::PoolType::NonPaged, core::mem::size_of::<VadEntry>()) as *mut VadEntry;
@@ -1781,19 +1786,28 @@ fn load_named_user_image(
 ) -> Option<UserImageMapping> {
     #[cfg(not(target_arch = "x86_64"))]
     {
-        let _ = allow_demand_zero;
-        let (_, _, magic, optional) = parse_headers(image)?;
+        let (header, _, magic, optional) = parse_headers(image)?;
         if magic != 0x20b || [1, 13].into_iter()
             .any(|directory| read_data_directory_pe32plus(image, optional, directory) != (0, 0)) {
             return None;
         }
+        if cfg!(target_arch = "mips64") && header.machine_type() != Some(MachineType::MIPS64EL) {
+            return None;
+        }
+    }
+    #[cfg(target_arch = "mips64")]
+    {
+        let _ = image_name;
+        let (_, _, _, optional) = parse_headers(image)?;
+        let (base, size, _, _) = read_opt64(image, optional)?;
+        map_user_image_pages(pml4_phys, image, base, size as usize, allow_demand_zero, true)
     }
     #[cfg(target_arch = "riscv64")]
     {
-        let _ = image_name;
+        let _ = (image_name, allow_demand_zero);
         return load_raw_image_into_user_address_space(pml4_phys, image);
     }
-    #[cfg(not(target_arch = "riscv64"))]
+    #[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
     {
         // Run the full PE pipeline (section layout, base relocations
         // and import resolution) against the global image database
@@ -1834,6 +1848,7 @@ fn load_native_image_with_system_dlls(
 
     let machine = if cfg!(target_arch = "aarch64") { MachineType::ARM64 }
         else if cfg!(target_arch = "riscv64") { MachineType::RISCV64 }
+        else if cfg!(target_arch = "mips64") { MachineType::MIPS64EL }
         else { MachineType::LOONGARCH64 };
     let (program_header, _, _, program_optional) = parse_headers(program).ok_or("invalid executable PE header")?;
     if program_header.machine_type() != Some(machine) || program_header.characteristics & 0x2000 != 0
@@ -2227,36 +2242,54 @@ fn map_prebuilt_image_into_user_address_space(
     loaded: &LoadedImage,
     allow_demand_zero: bool,
 ) -> Option<UserImageMapping> {
+    map_user_image_pages(pml4_phys, &loaded.bytes, loaded.image_base,
+        loaded.image_size as usize, allow_demand_zero, false)
+}
+
+fn map_user_image_pages(
+    pml4_phys: u64,
+    image: &[u8],
+    image_base: u64,
+    size_of_image: usize,
+    allow_demand_zero: bool,
+    fixed_file_layout: bool,
+) -> Option<UserImageMapping> {
     use ntoskrnl::mm::vas;
-    let prebuilt = &loaded.bytes;
-    let image_base = loaded.image_base;
-    let size_of_image = loaded.image_size as usize;
-    if prebuilt.is_empty() || size_of_image == 0 || image_base & 0xfff != 0
-        || prebuilt.len() > size_of_image
+    if image.is_empty() || size_of_image == 0 || image_base & 0xfff != 0
+        || (!fixed_file_layout && image.len() > size_of_image)
         || !vas::user_mapping_available(image_base, size_of_image as u64)
     {
         return None;
     }
-    let (file_hdr, _, magic, opt_off) = parse_headers(prebuilt)?;
-    let aep = if magic == 0x10B { read_opt32(prebuilt, opt_off)?.2 }
-              else { read_opt64(prebuilt, opt_off)?.2 };
+    let (file_hdr, _, magic, opt_off) = parse_headers(image)?;
+    let aep = if magic == 0x10B { read_opt32(image, opt_off)?.2 }
+              else { read_opt64(image, opt_off)?.2 };
     if aep as usize >= size_of_image { return None; }
+    let headers_size = u32::from_le_bytes(image.get(opt_off + 0x3c..opt_off + 0x40)?.try_into().ok()?) as usize;
+    if fixed_file_layout && (headers_size > image.len() || headers_size > size_of_image) {
+        return None;
+    }
     #[derive(Copy, Clone)]
-    struct SectInfo { start: usize, end: usize, raw_end: usize, chars: u32 }
+    struct SectInfo { start: usize, end: usize, raw_start: usize, raw_end: usize, chars: u32 }
     let sect_off = opt_off.checked_add(file_hdr.size_of_optional_header as usize)?;
     let mut sections = alloc::vec::Vec::with_capacity(file_hdr.number_of_sections as usize);
     for i in 0..file_hdr.number_of_sections as usize {
         let offset = sect_off.checked_add(i.checked_mul(40)?)?;
-        prebuilt.get(offset..offset.checked_add(40)?)?;
+        image.get(offset..offset.checked_add(40)?)?;
         let sh: SectionHeader = unsafe {
-            core::ptr::read_unaligned(prebuilt.as_ptr().add(offset) as *const SectionHeader)
+            core::ptr::read_unaligned(image.as_ptr().add(offset) as *const SectionHeader)
         };
         let start = sh.virtual_address as usize;
         let end = start.checked_add(sh.virtual_size.max(sh.size_of_raw_data) as usize)?;
         if end > size_of_image { return None; }
         if end > start {
+            let raw_size = sh.size_of_raw_data as usize;
+            let raw_start = sh.pointer_to_raw_data as usize;
+            if fixed_file_layout && raw_size != 0 {
+                image.get(raw_start..raw_start.checked_add(raw_size)?)?;
+            }
             sections.push(SectInfo { start, end,
-                raw_end: start.checked_add(sh.size_of_raw_data as usize)?, chars: sh.characteristics });
+                raw_start, raw_end: start.checked_add(raw_size)?, chars: sh.characteristics });
         }
     }
     let page_count = size_of_image.div_ceil(4096);
@@ -2278,15 +2311,21 @@ fn map_prebuilt_image_into_user_address_space(
                 if flags & vas::PTE_NX == 0 { final_flags &= !vas::PTE_NX; }
             }
         }
-        let zero_bss = allow_demand_zero && cfg!(target_arch = "x86_64") && !shared_page
+        let zero_bss = allow_demand_zero && cfg!(any(target_arch = "x86_64", target_arch = "mips64")) && !shared_page
             && end - start == 4096
             && first.is_some_and(|s| start >= s.raw_end && end <= s.end && start >= s.start)
             && final_flags == (vas::PTE_US | vas::PTE_RW | vas::PTE_NX)
-            && prebuilt.get(start..end.min(prebuilt.len())).is_none_or(|bytes| bytes.iter().all(|&b| b == 0));
+            && (fixed_file_layout || image.get(start..end.min(image.len()))
+                .is_none_or(|bytes| bytes.iter().all(|&byte| byte == 0)));
         let va = image_base + start as u64;
         if zero_bss {
             #[cfg(target_arch = "x86_64")]
             if vas::reserve_image_zero_page(pml4_phys, va) != vas::MmStatus::Ok {
+                let _ = vas::unmap_user_pages(pml4_phys, image_base, start as u64);
+                return None;
+            }
+            #[cfg(target_arch = "mips64")]
+            if !ntoskrnl::arch::mips64el::paging::reserve_image_zero(pml4_phys >> 12, va) {
                 let _ = vas::unmap_user_pages(pml4_phys, image_base, start as u64);
                 return None;
             }
@@ -2308,9 +2347,25 @@ fn map_prebuilt_image_into_user_address_space(
     for (i, &(pa, flags)) in pages.iter().enumerate() {
         if pa == 0 { continue; }
         let start = i * 4096;
-        if start < prebuilt.len() {
-            let end = (start + 4096).min(prebuilt.len());
-            unsafe { core::ptr::copy_nonoverlapping(prebuilt[start..end].as_ptr(), pa as *mut u8, end - start); }
+        #[cfg(target_arch = "mips64")]
+        let destination = ntoskrnl::arch::mips64el::paging::ram_alias(pa) as *mut u8;
+        #[cfg(not(target_arch = "mips64"))]
+        let destination = pa as *mut u8;
+        let base_len = if fixed_file_layout { headers_size } else { image.len() };
+        if start < base_len {
+            let end = (start + 4096).min(base_len);
+            unsafe { core::ptr::copy_nonoverlapping(image[start..end].as_ptr(), destination, end - start); }
+        }
+        if fixed_file_layout {
+            for section in &sections {
+                let first = start.max(section.start);
+                let end = (start + 4096).min(section.raw_end);
+                if first < end {
+                    let source = section.raw_start + (first - section.start);
+                    unsafe { core::ptr::copy_nonoverlapping(image[source..].as_ptr(),
+                        destination.add(first - start), end - first); }
+                }
+            }
         }
         let va = image_base + start as u64;
         if vas::map_page_in_pml4(pml4_phys, va, pa, flags) != vas::MmStatus::Ok {

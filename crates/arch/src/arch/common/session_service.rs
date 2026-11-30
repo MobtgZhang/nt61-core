@@ -118,6 +118,8 @@ pub fn monitor()->Result<Vec<u8>,u32>{
     let cpus=crate::ke::scheduler::cpu_activity();
     bytes.extend(b"CPU1");bytes.extend((cpus.len() as u32).to_le_bytes());
     for (total,idle,kernel) in cpus {for value in [total,idle,kernel]{bytes.extend(value.to_le_bytes());}}
+    bytes.extend(b"RAM1");
+    bytes.extend(crate::mm::get_installed_physical().to_le_bytes());
     Ok(bytes)
 }
 pub fn services()->Result<Vec<u8>,u32>{
@@ -253,8 +255,10 @@ pub fn account_control(name:&str,input:&[u8])->Result<Vec<u8>,u32>{
             if !crate::se::users::valid_account_name(name)||value.len()>32{return Err(STATUS_INVALID_PARAMETER);}
             if crate::se::users::lookup_by_name(name).is_some(){return Err(STATUS_INVALID_PARAMETER);}
             // A user profile has actual directories, shared by shell namespaces and desktop.
-            for suffix in ["", "\\Desktop", "\\Documents", "\\Downloads", "\\Music", "\\Pictures", "\\Videos", "\\Recent"] {
-                let path=alloc::format!("C:\\Users\\{name}{suffix}");
+            let profile = crate::fs::system_volume::interactive_profile_path(name)?;
+            if crate::fs::system_volume::list(&profile).is_err(){crate::fs::system_volume::mkdir(&profile)?;}
+            for folder in crate::fs::system_volume::PROFILE_FOLDERS {
+                let path=alloc::format!("{profile}\\{folder}");
                 if crate::fs::system_volume::list(&path).is_err(){crate::fs::system_volume::mkdir(&path)?;}
             }
             crate::fs::system_volume::flush()?;

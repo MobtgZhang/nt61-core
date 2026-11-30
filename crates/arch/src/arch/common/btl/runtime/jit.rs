@@ -254,7 +254,40 @@ fn encode(operation: RegisterOp) -> Vec<u8> {
     words.into_iter().flat_map(u32::to_le_bytes).collect()
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64", target_arch = "loongarch64")))]
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+fn encode(operation: RegisterOp) -> Vec<u8> {
+    const BANK: u32 = 4;
+    const VALUE: u32 = 5;
+    const LEFT: u32 = 6;
+    let memory = |opcode: u32, reg: u32, slot: X86Reg| {
+        (opcode << 26) | (BANK << 21) | (reg << 16) | (u32::from(slot as u8) * 8)
+    };
+    let mut words = Vec::with_capacity(7);
+    if let Some(source) = operation.source {
+        let opcode = if operation.width == 8 { 0x37 } else { 0x27 };
+        words.push(memory(opcode, VALUE, source));
+    }
+    if operation.complement {
+        words.push((VALUE << 21) | (VALUE << 11) | 0x27);
+    }
+    if let Some(op) = operation.alu {
+        let function = match op {
+            AluOp::Add => 0x2d,
+            AluOp::Sub => 0x2f,
+            AluOp::And => 0x24,
+            AluOp::Or => 0x25,
+            AluOp::Xor => 0x26,
+            _ => return Vec::new(),
+        };
+        words.push(memory(0x37, LEFT, operation.destination));
+        words.push((LEFT << 21) | (VALUE << 16) | (VALUE << 11) | function);
+    }
+    words.push(memory(0x3f, VALUE, operation.destination));
+    words.extend_from_slice(&[0x03e0_0008, 0]);
+    words.into_iter().flat_map(u32::to_le_bytes).collect()
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64", target_arch = "loongarch64", all(target_arch = "mips64", target_endian = "little"))))]
 fn encode(_: RegisterOp) -> Vec<u8> {
     Vec::new()
 }

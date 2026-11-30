@@ -500,7 +500,10 @@ pub unsafe fn init_teb(ethread: *mut crate::ps::thread::Ethread) -> *mut crate::
     #[cfg(target_arch = "riscv64")]
     const TEB_BASE: u64 = 0x0000_003F_FFFF_E000;
 
-    #[cfg(not(target_arch = "riscv64"))]
+    #[cfg(target_arch = "mips64")]
+    const TEB_BASE: u64 = crate::mm::constants::TEB_BASE;
+
+    #[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
     const TEB_BASE: u64 = 0x0000_7FFF_FFDF_0000;
     const TEB_SIZE: u64 = 0x2000; // 8KB TEB for x64
 
@@ -598,7 +601,10 @@ pub unsafe fn init_peb(process: *mut crate::ps::process::Eprocess) -> *mut crate
     #[cfg(target_arch = "riscv64")]
     const PEB_BASE: u64 = 0x0000_003F_FFFF_D000;
 
-    #[cfg(not(target_arch = "riscv64"))]
+    #[cfg(target_arch = "mips64")]
+    const PEB_BASE: u64 = crate::ps::process::PEB_VIRTUAL_ADDRESS;
+
+    #[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
     const PEB_BASE: u64 = 0x0000_7FFF_FFDE_0000;
     const PEB_SIZE: u64 = 0x1000;
 
@@ -725,7 +731,10 @@ fn init_process_parameters(
     #[cfg(target_arch = "riscv64")]
     const PARAMS_BASE: u64 = 0x0000_003F_B000_0000;
 
-    #[cfg(not(target_arch = "riscv64"))]
+    #[cfg(target_arch = "mips64")]
+    const PARAMS_BASE: u64 = 0x0000_0000_7E00_0000;
+
+    #[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
     const PARAMS_BASE: u64 = 0x0000_7FFF_B000_0000;
     const PARAMS_SIZE: u64 = 0x1000;
 
@@ -1378,6 +1387,9 @@ pub fn load_and_create_process(
 
         // Step 1: read the PE file from the mounted disk
         crate::hal::serial::write_string_always("[SMSS] read PE begin\r\n");
+        #[cfg(target_arch = "mips64")]
+        let pe_data = crate::fs::read_file_from_disk(disk_path).ok_or(ExeLoadError::FileNotFound)?;
+        #[cfg(not(target_arch = "mips64"))]
         let pe_data = match read_pe_from_disk(disk_path) {
             Some(data) => data,
             None => {
@@ -1989,7 +2001,6 @@ fn parse_pe_headers(pe_data: &[u8]) -> Option<(u64, u64)> {
 
     let machine = u16::from_le_bytes([pe_data[coff_offset], pe_data[coff_offset + 1]]);
 
-    // Verify machine type (x64 = 0x8664, x86 = 0x014c)
     let expected_machine = crate::arch::common::machine::current_pe_machine();
 
     if machine != expected_machine {
@@ -2011,7 +2022,7 @@ fn parse_pe_headers(pe_data: &[u8]) -> Option<(u64, u64)> {
 
     if magic == 0x20B {
         // PE32+ (64-bit)
-        if pe_data.len() < optional_offset + 24 {
+        if pe_data.len() < optional_offset + 32 {
             return None;
         }
         // AddressOfEntryPoint is a 4-byte RVA at optional-header
@@ -2038,7 +2049,7 @@ fn parse_pe_headers(pe_data: &[u8]) -> Option<(u64, u64)> {
         ]);
     } else if magic == 0x10B {
         // PE32 (32-bit)
-        if pe_data.len() < optional_offset + 28 {
+        if pe_data.len() < optional_offset + 32 {
             return None;
         }
         entry_point = u32::from_le_bytes([

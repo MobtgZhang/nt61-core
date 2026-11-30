@@ -217,5 +217,12 @@ pub fn processor(architecture: &str, count: Option<u32>) -> String {
     )
 }
 pub fn memory_mb(bytes: u64) -> String {
-    format!("{} MB", bytes / 1048576)
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    if bytes >= GIB {
+        let hundredths = (bytes % GIB * 100) / GIB;
+        format!("{}.{hundredths:02} GB", bytes / GIB)
+    } else {
+        format!("{} MB", bytes / MIB)
+    }
 }

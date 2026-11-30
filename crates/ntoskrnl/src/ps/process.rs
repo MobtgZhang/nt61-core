@@ -2241,7 +2241,9 @@ fn release_bootstrap_image(process: &mut Eprocess) {
         process.user_image_size = 0;
     }
     #[cfg(not(target_arch = "x86_64"))]
-    if process.pml4_phys != 0 && process.bootstrap_system_dlls.iter().any(|(_, size)| *size != 0) {
+    if process.pml4_phys != 0 && (cfg!(target_arch = "mips64")
+        || process.bootstrap_system_dlls.iter().any(|(_, size)| *size != 0))
+    {
         for (base, size) in core::mem::take(&mut process.bootstrap_system_dlls) {
             if size != 0 {
                 let _ = crate::mm::vas::unmap_user_pages(process.pml4_phys, base, size);

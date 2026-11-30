@@ -116,7 +116,7 @@ impl Shell {
         let lines: alloc::vec::Vec<alloc::string::String> = match kind {
             WindowKind::System => alloc::vec![
                 "NT 6.1".into(),
-                alloc::format!("System type: {}", if cfg!(target_arch="x86_64") {"x86-64"} else if cfg!(target_arch="aarch64") {"ARM64"} else if cfg!(target_arch="riscv64") {"RISC-V 64"} else {"LoongArch64"}),
+                alloc::format!("System type: {}", nt61_desktop::applications::explorer::system::architecture()),
                 "Version 6.1.7601".into(),
                 alloc::format!("Network adapters detected: {}",self.model.network_adapters),
                 alloc::format!("Audio device available: {}",self.model.audio_available),

@@ -13,7 +13,10 @@ use core::ptr;
 #[cfg(target_arch = "riscv64")]
 pub const HEAP_BASE: u64 = 0x0000_003F_C000_0000;
 
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(target_arch = "mips64")]
+pub const HEAP_BASE: u64 = 0x0000_0000_7C00_0000;
+
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
 pub const HEAP_BASE: u64 = 0x0000_7FFF_C000_0000;
 pub const HEAP_PAGE_BUDGET: u64 = 0x0010_0000;
 const BLOCK_MAGIC: u32 = 0x4B4F_4C42;
