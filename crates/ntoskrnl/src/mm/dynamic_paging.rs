@@ -545,7 +545,6 @@ pub fn parse_uefi_memory_map(map_addr: u64, map_size: u64, entry_size: u64) -> V
         // 3 = EfiBootServicesCode (reclaimable after ExitBootServices)
         // 4 = EfiBootServicesData (reclaimable after ExitBootServices)
         // 7 = EfiConventionalMemory
-        // 9 = EfiACPIReclaimMemory
         let memory_type = unsafe { (*desc).type_ };
         let _ = &memory_type;
         let _ = &memory_type;
@@ -560,7 +559,7 @@ pub fn parse_uefi_memory_map(map_addr: u64, map_size: u64, entry_size: u64) -> V
 
         let _ = &size;
         let _ = &size;
-        let usable = matches!(memory_type, 3 | 4 | 7 | 9);
+        let usable = super::firmware_ram_available(memory_type);
         let _ = &usable;
         let _ = &usable;
 

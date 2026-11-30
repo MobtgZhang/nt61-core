@@ -205,6 +205,8 @@ fn drain_serial_fifo() {
 
 /// True when the architecture's UART has a byte pending.
 fn serial_data_available() -> bool {
+    #[cfg(target_arch = "mips64")]
+    return crate::arch::mips64el::serial::data_available();
     #[cfg(target_arch = "aarch64")]
     {
         crate::hal::aarch64::serial::data_available()
@@ -221,6 +223,8 @@ fn serial_data_available() -> bool {
 
 /// Non-blocking single-byte poll of the architecture's UART.
 fn poll_serial_once() -> Option<u8> {
+    #[cfg(target_arch = "mips64")]
+    return crate::arch::mips64el::serial::read_char();
     #[cfg(target_arch = "aarch64")]
     {
         crate::hal::aarch64::serial::try_get_char()

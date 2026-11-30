@@ -163,6 +163,7 @@ pub unsafe extern "C" fn ntoskrnl_kisystemstartup_thunk(
     // OVMF "Loading..." splash forever.
     if !boot_info.is_null() {
         let bi: &crate::boot_types::BootInfo = unsafe { &*boot_info };
+        crate::hal::common::acpi::set_rsdp(bi.acpi_rsdp);
         crate::boot_println!(
             "[NTOSKRNL-HOST] K00: framebuffer_base=0x{:x} ({}x{} stride={})",
             bi.framebuffer_base,

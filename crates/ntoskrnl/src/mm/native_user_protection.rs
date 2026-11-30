@@ -23,6 +23,8 @@ pub fn protect_user_range(root_phys: u64, va: u64, size: u64, new_protect: u32) 
     let architecture = Architecture::Riscv64;
     #[cfg(target_arch = "loongarch64")]
     let architecture = Architecture::Loong64;
+    #[cfg(target_arch = "mips64")]
+    let architecture = Architecture::Mips64;
     let success = protect_range(
         architecture,
         root_phys,

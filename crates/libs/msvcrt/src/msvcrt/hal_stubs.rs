@@ -30,6 +30,8 @@ pub fn rdtsc() -> u64 {
 
 /// Get TSC frequency in Hz
 pub fn tsc_frequency() -> u64 {
+    #[cfg(target_arch = "mips64")]
+    return crate::arch::mips64el::timer::FREQUENCY;
     #[cfg(target_arch = "x86_64")]
     {
         crate::hal::x86_64::pit::tsc_frequency_hz()

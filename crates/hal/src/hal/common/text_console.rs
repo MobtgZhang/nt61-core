@@ -387,9 +387,9 @@ mod riscv64;
 #[cfg(target_arch = "riscv64")]
 use self::riscv64 as b;
 
-#[cfg(target_arch = "loongarch64")]
+#[cfg(any(target_arch = "loongarch64", target_arch = "mips64"))]
 mod loong64;
-#[cfg(target_arch = "loongarch64")]
+#[cfg(any(target_arch = "loongarch64", target_arch = "mips64"))]
 use self::loong64 as b;
 
 fn backend_init() {

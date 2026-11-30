@@ -8,6 +8,7 @@ pub enum Architecture {
     Arm64,
     Riscv64,
     Loong64,
+    Mips64,
 }
 
 #[derive(Clone, Copy)]
@@ -49,7 +50,7 @@ impl Architecture {
     fn noaccess_marker(self) -> u64 {
         match self {
             // Hardware PTE bit 9 already belongs to copy-on-write.
-            Self::X64 => 1 << 58,
+            Self::X64 | Self::Mips64 => 1 << 58,
             Self::Arm64 => 1 << 55,
             Self::Riscv64 => 1 << 8,
             Self::Loong64 => 1 << 11,
@@ -61,7 +62,7 @@ impl Architecture {
     /// restoration does not mistake a pre-existing kernel leaf for user memory.
     pub fn protect(self, old: u64, protection: Protection) -> Option<u64> {
         let user = match self {
-            Self::X64 => old & 4 != 0,
+            Self::X64 | Self::Mips64 => old & 4 != 0,
             Self::Arm64 => old & (1 << 6) != 0,
             Self::Riscv64 => old & (1 << 4) != 0,
             Self::Loong64 => old & 12 == 12,
@@ -77,7 +78,7 @@ impl Architecture {
         }
         let mut value = old & !marker;
         match self {
-            Self::X64 => {
+            Self::X64 | Self::Mips64 => {
                 value &= !(2 | 4 | 256 | (1 << 63));
                 if protection.user {
                     value |= 4;
@@ -150,16 +151,16 @@ impl Architecture {
         if root == 0 || root & 0xfff != 0 {
             return None;
         }
-        let limit = if self == Self::Riscv64 {
-            1u64 << 38
-        } else {
-            1u64 << 47
+        let limit = match self {
+            Self::Riscv64 => 1u64 << 38,
+            Self::Mips64 => 1u64 << 40,
+            _ => 1u64 << 47,
         };
         if va < 0x1000 || va >= limit {
             return None;
         }
         let shifts: &[u32] = match self {
-            Self::X64 | Self::Arm64 => &[39, 30, 21, 12],
+            Self::X64 | Self::Arm64 | Self::Mips64 => &[39, 30, 21, 12],
             Self::Riscv64 => &[30, 21, 12],
             Self::Loong64 => &[48, 39, 30, 21, 12],
         };
@@ -225,6 +226,18 @@ impl Architecture {
                             return None;
                         }
                         table = value;
+                    }
+                }
+                Self::Mips64 => {
+                    if value & 1 == 0 {
+                        return None;
+                    }
+                    if !last {
+                        let address = value & 0x000f_ffff_ffff_f000;
+                        if address == 0 || value != address | 1 {
+                            return None;
+                        }
+                        table = address;
                     }
                 }
             }

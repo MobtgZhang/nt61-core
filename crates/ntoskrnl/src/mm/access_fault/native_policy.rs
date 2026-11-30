@@ -7,6 +7,7 @@ pub enum Architecture {
     Arm64,
     Riscv64,
     LoongArch64,
+    Mips64,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +51,7 @@ fn allows(p: Permissions, access: AccessFlags) -> bool {
 pub fn user_address(architecture: Architecture, va: u64) -> bool {
     let bits = match architecture {
         Architecture::Riscv64 => 38,
+        Architecture::Mips64 => 40,
         _ => 47,
     };
     va >= 0x1000 && va < (1u64 << bits)
@@ -90,6 +92,15 @@ fn present(architecture: Architecture, raw: u64, write: bool) -> Option<(Permiss
             },
             raw & 12 == 12,
             raw | if write { 2 } else { 0 },
+        )),
+        Architecture::Mips64 if raw & 1 != 0 => Some((
+            Permissions {
+                read: true,
+                write: raw & 2 != 0,
+                execute: raw & (1 << 63) == 0,
+            },
+            raw & 4 != 0,
+            raw,
         )),
         _ => None,
     }

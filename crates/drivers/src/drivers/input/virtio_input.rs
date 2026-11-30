@@ -1080,6 +1080,7 @@ fn map_region(dev: &pci::PciDevice, region: &CapRegion) -> Option<*mut u8> {
     if bar_base == 0 {
         return None;
     }
+    #[cfg(not(target_arch = "mips64"))]
     let pages = region.length.div_ceil(4096).max(1);
     // Non-x86_64 kernels map PCI configuration space by identity, but
     // dynamically assigned PCI BARs are not covered automatically. Map
@@ -1089,7 +1090,12 @@ fn map_region(dev: &pci::PciDevice, region: &CapRegion) -> Option<*mut u8> {
         let mapped = crate::mm::syspte::map_io_space(bar_base + region.offset, pages)?;
         Some(mapped as *mut u8)
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "mips64")]
+    {
+        let _ = region.length;
+        Some(crate::arch::mips64el::paging::io_alias(bar_base + region.offset) as *mut u8)
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "mips64")))]
     {
         if !crate::arch::identity_map_region(bar_base, pages * 4096) {
             return None;

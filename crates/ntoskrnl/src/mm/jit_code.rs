@@ -7,7 +7,9 @@ use crate::arch::common::btl::runtime::jit::{Entry, Executable, Publisher};
 
 #[cfg(target_arch = "riscv64")]
 const BASE: u64 = 0xffff_ffd4_0000_0000;
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(target_arch = "mips64")]
+const BASE: u64 = crate::arch::mips64el::paging::XKSEG + 0x10_0000_0000;
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
 const BASE: u64 = 0xffff_b900_0000_0000;
 const PAGE: u64 = 4096;
 const RW_NX: u64 = 0x8000_0000_0000_0003;
@@ -34,6 +36,8 @@ pub(super) fn shared_branch(levels: u8, index: usize, prefix: u64) -> bool {
     const LEVEL: u8 = 3;
     #[cfg(target_arch = "loongarch64")]
     const LEVEL: u8 = 4;
+    #[cfg(target_arch = "mips64")]
+    const LEVEL: u8 = 4;
 
     if !READY.load(Ordering::Acquire) || levels != LEVEL {
         return false;
@@ -45,7 +49,8 @@ pub(super) fn shared_branch(levels: u8, index: usize, prefix: u64) -> bool {
         shift + 9
     };
     let prefix_mask = ((1u64 << root_bits) - 1) & !((1u64 << shift) - 1);
-    (prefix | ((index as u64) << shift)) == BASE & prefix_mask
+    let base = if cfg!(target_arch = "mips64") { BASE | (1 << 47) } else { BASE };
+    (prefix | ((index as u64) << shift)) == base & prefix_mask
 }
 
 struct Slot(usize);

@@ -511,7 +511,11 @@ unsafe impl GlobalAlloc for KernelHeapAllocator {
         // pages are available. Retain the fallback for early MM startup.
         let pages = super::large_heap::allocate(layout);
         if !pages.is_null() { return pages; }
-        KERNEL_HEAP.alloc(layout)
+        let heap = KERNEL_HEAP.alloc(layout);
+        if !heap.is_null() || layout.size() >= super::large_heap::THRESHOLD {
+            return heap;
+        }
+        super::large_heap::allocate_after_heap_exhaustion(layout)
     }
 
     /// # Safety

@@ -16,9 +16,11 @@ pub struct TimeFields {
     pub weekday: i16,
 }
 
+macro_rules! define_hal_exports {
+    ($abi:literal) => {
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_HalQueryRealTimeClock(out: *mut TimeFields) -> u8 {
+pub unsafe extern $abi fn nt61_export_HalQueryRealTimeClock(out: *mut TimeFields) -> u8 {
     if out.is_null() {
         return 0;
     }
@@ -69,8 +71,16 @@ pub unsafe extern "efiapi" fn nt61_export_HalQueryRealTimeClock(out: *mut TimeFi
 }
 
 #[used]
-static EXPORT_ROOT: unsafe extern "efiapi" fn(*mut TimeFields) -> u8 =
+static EXPORT_ROOT: unsafe extern $abi fn(*mut TimeFields) -> u8 =
     nt61_export_HalQueryRealTimeClock;
+
+    };
+}
+
+#[cfg(not(target_arch = "mips64"))]
+define_hal_exports!("efiapi");
+#[cfg(target_arch = "mips64")]
+define_hal_exports!("C");
 
 pub fn retain() {
     unsafe {

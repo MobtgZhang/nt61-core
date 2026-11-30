@@ -113,6 +113,22 @@ pub fn enter_kernel_cmd_fallback() -> ! {
     crate::servers::cmd::run_shell(crate::servers::cmd::ShellMode::SafeModeCmd)
 }
 
+#[cfg(target_arch = "mips64")]
+const fn machine_code() -> [u8; 8] {
+    [0xff, 0xff, 0x00, 0x10, 0, 0, 0, 0]
+}
+
+#[cfg(target_arch = "mips64")]
+unsafe fn dispatch_enter_user_mode(user_rip: u64, user_rsp: u64) -> ! {
+    crate::arch::mips64el::trap::enter_user(user_rip, user_rsp)
+}
+
+#[cfg(target_arch = "mips64")]
+unsafe fn dispatch_enter_first_user_thread(root: u64, user_rip: u64, user_rsp: u64) -> ! {
+    crate::arch::load_page_root(root >> 12);
+    dispatch_enter_user_mode(user_rip, user_rsp)
+}
+
 fn create_stub_process() -> *mut crate::ps::process::Eprocess {
     crate::boot_println!("Creating ring3 stub process");
     let process = crate::ps::process::create_user_process(

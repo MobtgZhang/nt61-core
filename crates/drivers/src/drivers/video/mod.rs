@@ -68,12 +68,6 @@ pub mod vga;
 #[cfg(target_arch = "x86_64")]
 pub mod smoke;
 
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "loongarch64",
-    target_arch = "riscv64"
-))]
 pub mod core;
 
 // Video driver logging utilities

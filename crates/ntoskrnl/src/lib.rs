@@ -2,6 +2,7 @@
 
 #![no_std]
 #![allow(dead_code)]
+#![cfg_attr(target_arch = "mips64", feature(asm_experimental_arch))]
 
 extern crate alloc;
 extern crate self as ntoskrnl;

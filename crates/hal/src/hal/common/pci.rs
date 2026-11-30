@@ -50,12 +50,17 @@ pub fn setup_config_method() {
     } else if let Some(ecam) = crate::arch::common::device_tree::hardware().pci_ecam {
         (ecam.base, ecam.size)
     } else {
-        //         // // kprintln!("  [PCI] MCFG not found — using legacy CF8/CFC");
+        #[cfg(target_arch = "mips64")]
+        let window = crate::arch::mips64el::QEMU_PCIE_ECAM;
+        #[cfg(not(target_arch = "mips64"))]
         return;
+        #[cfg(target_arch = "mips64")]
+        window
     };
     // Map the whole ECAM window into the kernel address space: on
     // non-x86 targets there is no firmware identity map, and
     // reading an unmapped ECAM window would fault.
+    #[cfg(not(target_arch = "mips64"))]
     if !crate::arch::identity_map_region(ecam_base, ecam_size) {
         crate::boot_debug_println!(
             "[PCI] ECAM identity map FAILED base=0x{:x} size={}",
@@ -64,6 +69,11 @@ pub fn setup_config_method() {
         );
         return;
     }
+    #[cfg(target_arch = "mips64")]
+    let ecam_base = {
+        let _ = ecam_size;
+        crate::arch::mips64el::paging::io_alias(ecam_base)
+    };
     PCI_ECAM_BASE.store(ecam_base, Ordering::Release);
 }
 

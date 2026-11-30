@@ -118,6 +118,12 @@ pub fn invalidate_va_all_cpus_complete(va: u64) {
     }
 }
 
+#[cfg(target_arch = "mips64")]
+pub fn invalidate_all_cpus_complete() {
+    local_flush_and_publish();
+    request_all_cpus(true);
+}
+
 /// Execute a full memory fence on every online processor before returning.
 /// Called at passive level with no dispatcher/object locks held. While waiting
 /// a concurrent sender also services incoming generations locally, even when

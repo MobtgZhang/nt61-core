@@ -90,3 +90,6 @@ mod loongarch_timer {
 
 #[cfg(target_arch = "loongarch64")]
 pub use loongarch_timer::*;
+#[cfg(target_arch = "mips64")]
+pub use crate::arch::mips64el::timer::{get_system_time_ms, get_system_time_us, get_ticks, increment_ticks};
+

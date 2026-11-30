@@ -173,6 +173,10 @@ pub unsafe fn smp_boot_aps(pml4_pfn: u64) {
     }
     crate::arch::boot::early_write_str(b"[SMP] madt_ok\r\n");
     let info = madt_info();
+    crate::hal::serial::write_string_always(&alloc::format!(
+        "[SMP] enumerated={}\r\n",
+        info.lapic_count
+    ));
     // // kprintln!("[smp] MADT parsed:");
     // // kprintln!("  - LAPIC base: 0x{:x}", info.local_apic_address);
     // // kprintln!("  - LAPIC flags: 0x{:x}", info.flags);
@@ -376,6 +380,7 @@ pub unsafe fn smp_boot_aps(pml4_pfn: u64) {
             }
         }
         if arrived {
+            crate::hal::serial::write_string_always(&alloc::format!("[SMP] online cpu={}\r\n", i));
             brought_up += 1;
         }
     }

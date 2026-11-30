@@ -26,7 +26,15 @@ fn pages_for(layout: Layout) -> Option<u64> {
 
 /// Null means no pages were retained. The caller can try its bootstrap heap.
 pub(super) unsafe fn allocate(layout: Layout) -> *mut u8 {
-    if layout.size() < THRESHOLD || !crate::mm::is_initialized() {
+    allocate_at_least(layout, THRESHOLD)
+}
+
+pub(super) unsafe fn allocate_after_heap_exhaustion(layout: Layout) -> *mut u8 {
+    allocate_at_least(layout, PAGE)
+}
+
+unsafe fn allocate_at_least(layout: Layout, minimum: usize) -> *mut u8 {
+    if layout.size() < minimum || !crate::mm::is_initialized() {
         return ptr::null_mut();
     }
     let Some(pages) = pages_for(layout) else { return ptr::null_mut(); };

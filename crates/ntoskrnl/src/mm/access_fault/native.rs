@@ -5,6 +5,8 @@ use super::{AccessFlags, FaultStatus};
 use crate::arch::aarch64::paging;
 #[cfg(target_arch = "loongarch64")]
 use crate::arch::loongarch64::paging;
+#[cfg(target_arch = "mips64")]
+use crate::arch::mips64el::paging;
 #[cfg(target_arch = "riscv64")]
 use crate::arch::riscv64::paging;
 use crate::ke::sync::Spinlock;
@@ -56,6 +58,8 @@ pub fn handle(va: u64, access: AccessFlags) -> FaultStatus {
     let architecture = Architecture::Riscv64;
     #[cfg(target_arch = "loongarch64")]
     let architecture = Architecture::LoongArch64;
+    #[cfg(target_arch = "mips64")]
+    let architecture = Architecture::Mips64;
     if !native_policy::user_address(architecture, va)
         || !access.user
         || !crate::mm::vas::user_mapping_available(va, 1)

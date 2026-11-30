@@ -73,7 +73,7 @@ pub fn put_byte(b: u8) {
         // The canonical serial backend for loongarch64 lives at
         // `crate::arch::loongarch64::serial`. The function name is
         // `write_char` (matching the x86_64 driver), not `put_char`.
-        crate::arch::loongarch64::serial::write_char(b);
+        crate::hal::serial::write_char(b);
     }
 
     // 3. Accumulate into the half-built line and commit on
@@ -131,7 +131,7 @@ pub fn clear() {
     }
     // ANSI: ESC [ 2 J   clear entire screen
     //        ESC [ H     move cursor to (0, 0)
-    crate::arch::loongarch64::serial::write_string("\x1b[2J\x1b[H\r\n[screen cleared]\r\n");
+    crate::hal::serial::write_string("\x1b[2J\x1b[H\r\n[screen cleared]\r\n");
     let _guard = RING_LOCK.lock();
     unsafe {
         commit_line();
@@ -151,7 +151,7 @@ pub fn set_cursor(x: u8, y: u8) {
     // ANSI: ESC [ <row> ; <col> H
     let mut buf = [0u8; 16];
     let s = format_ansi_cup(&mut buf, x as u32 + 1, y as u32 + 1);
-    crate::arch::loongarch64::serial::write_string(s);
+    crate::hal::serial::write_string(s);
 }
 
 fn format_ansi_cup<'a>(buf: &'a mut [u8; 16], row: u32, col: u32) -> &'a str {

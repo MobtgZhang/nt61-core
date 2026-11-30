@@ -141,11 +141,17 @@ mod backend {
         crate::hal::loongarch64::rtc::set_real_time_clock(time)
     }
 
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+    pub fn set_real_time_clock(time: &super::TimeFields) -> bool {
+        crate::hal::mips64el::rtc::set_real_time_clock(time)
+    }
+
     #[cfg(not(any(
         target_arch = "x86_64",
         target_arch = "aarch64",
         target_arch = "riscv64",
-        target_arch = "loongarch64"
+        target_arch = "loongarch64",
+        all(target_arch = "mips64", target_endian = "little")
     )))]
     pub fn set_real_time_clock(_: &super::TimeFields) -> bool {
         false
@@ -178,11 +184,17 @@ mod backend {
         crate::hal::loongarch64::rtc::query_real_time_clock()
     }
 
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+    pub fn query_real_time_clock() -> Option<super::TimeFields> {
+        crate::hal::mips64el::rtc::query_real_time_clock()
+    }
+
     #[cfg(not(any(
         target_arch = "x86_64",
         target_arch = "aarch64",
         target_arch = "riscv64",
-        target_arch = "loongarch64"
+        target_arch = "loongarch64",
+        all(target_arch = "mips64", target_endian = "little")
     )))]
     pub fn query_real_time_clock() -> Option<super::TimeFields> {
         None

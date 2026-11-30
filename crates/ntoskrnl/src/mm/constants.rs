@@ -113,7 +113,10 @@ pub const USER_ENTRY_BASE: u64 = 0x0000_1000_0000_0000;
 #[cfg(target_arch = "riscv64")]
 pub const TEB_BASE: u64 = 0x0000_0000_7F_D0_0000;
 
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(target_arch = "mips64")]
+pub const TEB_BASE: u64 = 0x0000_0000_7FDF_0000;
+
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
 pub const TEB_BASE: u64 = 0x0000_7FFF_FFDF_0000;
 
 /// TEB size (8KB per TEB in Windows 7 x64).
@@ -140,7 +143,10 @@ pub const PPE_BASE: u64 = 0xFFFF_F6FB_7DA0_0000;
 pub const PXE_BASE: u64 = 0xFFFF_F6FB_7DBE_D000;
 
 /// Hyperspace base address. Per-CPU temporary mapping window.
+#[cfg(not(target_arch = "mips64"))]
 pub const HYPERSPACE_BASE: u64 = 0xFFFF_F700_0000_0000;
+#[cfg(target_arch = "mips64")]
+pub const HYPERSPACE_BASE: u64 = 0xc000_0030_0000_0000;
 
 /// Number of hyperspace entries (one per CPU slot).
 pub const HYPERSPACE_ENTRIES: u64 = 512;
@@ -154,7 +160,10 @@ pub const HYPERSPACE_END: u64 = HYPERSPACE_BASE + HYPERSPACE_ENTRIES * 4096;
 
 /// System PTE pool base address.
 /// Reserves VA region for system PTEs (I/O space, MDL, kernel stacks).
+#[cfg(not(target_arch = "mips64"))]
 pub const SYSTEM_PTE_BASE: u64 = 0xFFFF_F900_0000_0000;
+#[cfg(target_arch = "mips64")]
+pub const SYSTEM_PTE_BASE: u64 = 0xc000_0040_0000_0000;
 
 /// System PTE pool end address (16 GiB region = 4M PTEs).
 pub const SYSTEM_PTE_END: u64 = 0xFFFF_F9A0_0000_0000;
@@ -179,8 +188,7 @@ pub const BOOT_RAM_BASE: u64 = 0x0010_0000;
 /// Default boot RAM size (8 GiB, QEMU default).
 pub const BOOT_RAM_SIZE: u64 = 8 * 1024 * 1024 * 1024;
 
-/// Maximum supported RAM bytes (192 GiB hard upper bound for
-/// static bookkeeping buffers with 48-bit VA space).
+/// Maximum amount of supported physical RAM, not counting address holes.
 pub const MAX_RAM_BYTES: u64 = 192 * 1024 * 1024 * 1024;
 
 /// Maximum supported RAM frames.

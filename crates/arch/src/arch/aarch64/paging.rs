@@ -328,20 +328,12 @@ fn arch_flags_for(flags: u64) -> u64 {
     )
 }
 
-/// Walk an arbitrary page-table root and return a writable pointer to
-/// the leaf PTE that maps `va`. Allocates any missing intermediates.
-/// Unlike `leaf_pte_ptr_for`, this never changes the hardware root, so
-/// it is safe to call while executing from a different address space.
-unsafe fn leaf_pte_ptr_for_root(root_phys: u64, va: u64, sync: bool) -> *mut u64 {
+unsafe fn level2_entry(root_phys: u64, va: u64, use_alias: bool, sync: bool) -> *mut u64 {
     let l0_phys = root_phys & 0x0000_FFFF_FFFF_F000;
     let l0_idx = ((va >> 39) & 0x1FF) as usize;
     let l1_idx = ((va >> 30) & 0x1FF) as usize;
     let l2_idx = ((va >> 21) & 0x1FF) as usize;
-    let l3_idx = ((va >> 12) & 0x1FF) as usize;
-
-    let current_root = current_l0_phys();
     let scratch = ptr::addr_of!(CROSS_ROOT_SCRATCH) as u64;
-    let use_alias = !sync && l0_phys != current_root;
     let root_visible = !use_alias || map_cross_root_scratch(l0_phys);
     if !root_visible {
         return core::ptr::null_mut();
@@ -417,7 +409,18 @@ unsafe fn leaf_pte_ptr_for_root(root_phys: u64, va: u64, sync: bool) -> *mut u64
     } else {
         l2_phys as *mut u64
     };
-    let l2e = core::ptr::read_volatile(l2.add(l2_idx));
+    l2.add(l2_idx)
+}
+
+/// Walk an arbitrary page-table root and return a writable pointer to
+/// the leaf PTE that maps `va`. Allocates any missing intermediates.
+unsafe fn leaf_pte_ptr_for_root(root_phys: u64, va: u64, sync: bool) -> *mut u64 {
+    let use_alias = !sync && (root_phys & 0x0000_FFFF_FFFF_F000) != current_l0_phys();
+    let l2_entry = level2_entry(root_phys, va, use_alias, sync);
+    if l2_entry.is_null() {
+        return ptr::null_mut();
+    }
+    let l2e = core::ptr::read_volatile(l2_entry);
     let l3_phys = if (l2e & 0x3) == 0x3 {
         l2e & 0x0000_FFFF_FFFF_F000
     } else {
@@ -449,7 +452,7 @@ unsafe fn leaf_pte_ptr_for_root(root_phys: u64, va: u64, sync: bool) -> *mut u64
             }
         }
         let new_desc = table_desc_at(new_phys);
-        core::ptr::write_volatile(l2.add(l2_idx), new_desc);
+        core::ptr::write_volatile(l2_entry, new_desc);
         if sync {
             sync_new_page_table();
         }
@@ -460,11 +463,11 @@ unsafe fn leaf_pte_ptr_for_root(root_phys: u64, va: u64, sync: bool) -> *mut u64
         if !map_cross_root_scratch(l3_phys) {
             return core::ptr::null_mut();
         }
-        scratch as *mut u64
+        ptr::addr_of!(CROSS_ROOT_SCRATCH) as *mut u64
     } else {
         l3_phys as *mut u64
     };
-    l3.add(l3_idx)
+    l3.add(((va >> 12) & 0x1FF) as usize)
 }
 
 /// Map a page-table page used by a foreign root into the active root.
@@ -510,6 +513,34 @@ pub fn map_page(va: u64, pa: u64, flags: u64) -> bool {
         let verify = core::ptr::read_volatile(l3_pte);
         debug_assert_eq!(verify, desc);
     }
+    true
+}
+
+/// Map a previously unused supervisor RAM alias before secondary CPUs start.
+pub(crate) fn map_kernel_ram_alias(mut va: u64, mut pa: u64, mut len: u64, flags: u64) -> bool {
+    const BLOCK: u64 = 0x20_0000;
+    let root = current_l0_phys();
+    while len != 0 {
+        let mapped = if (va | pa) & (BLOCK - 1) == 0 && len >= BLOCK {
+            unsafe {
+                let entry = level2_entry(root, va, false, true);
+                if entry.is_null() || is_valid_page(ptr::read_volatile(entry)) {
+                    return false;
+                }
+                let descriptor = make_page_desc(pa, arch_flags_for(flags)) & !0x2;
+                ptr::write_volatile(entry, descriptor);
+            }
+            BLOCK
+        } else if map_page(va, pa, flags) {
+            PAGE_SIZE
+        } else {
+            return false;
+        };
+        va += mapped;
+        pa += mapped;
+        len -= mapped;
+    }
+    sync_new_page_table();
     true
 }
 

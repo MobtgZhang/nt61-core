@@ -25,6 +25,7 @@
 //! half. The result is a PML4 with the same kernel mappings but a
 //! private user space.
 
+#[cfg(not(target_arch = "mips64"))]
 use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -55,7 +56,13 @@ pub fn reserve_boot_stack(base: u64, size: u64) {
 }
 
 pub fn user_mapping_available(base: u64, size: u64) -> bool {
-    let limit = if cfg!(target_arch = "riscv64") { 1u64 << 38 } else { 1u64 << 47 };
+    let limit = if cfg!(target_arch = "riscv64") {
+        1u64 << 38
+    } else if cfg!(target_arch = "mips64") {
+        1u64 << 40
+    } else {
+        1u64 << 47
+    };
     if !user_mapping_range::user_extent(base, size, limit) {
         return false;
     }
@@ -185,12 +192,17 @@ pub static MM_SYSTEM_VAS: Spinlock<MmSystemAddressSpace> =
 /// this), so the physical address is also a valid virtual address
 /// in the kernel half.
 pub fn system_pml4_ptr() -> *const MMPTE {
-    system_root_phys() as *const MMPTE
+    #[cfg(target_arch = "mips64")]
+    return crate::arch::mips64el::paging::ram_alias(system_root_phys()) as *const MMPTE;
+    #[cfg(not(target_arch = "mips64"))]
+    {
+        system_root_phys() as *const MMPTE
+    }
 }
 /// Return a mutable virtual pointer to the system PML4.
 /// See `system_pml4_ptr` for why we read the page root here.
 pub fn system_pml4_mut() -> *mut MMPTE {
-    system_root_phys() as *mut MMPTE
+    system_pml4_ptr().cast_mut()
 }
 
 /// Physical address of the system (kernel) page root.
@@ -444,7 +456,7 @@ pub fn create_user_address_space() -> Option<u64> {
 }
 
 /// Copy the native page-table tree; leaf frames retain their kernel mappings.
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "mips64")))]
 unsafe fn copy_native_tables(src: *const u64, dst: *mut u64, levels: u8, prefix: u64) -> bool {
     for index in 0..PT_ENTRIES {
         let entry = core::ptr::read_volatile(src.add(index));
@@ -476,6 +488,12 @@ unsafe fn copy_native_tables(src: *const u64, dst: *mut u64, levels: u8, prefix:
     true
 }
 
+#[cfg(target_arch = "mips64")]
+fn create_user_address_space_inner() -> Option<u64> {
+    crate::arch::mips64el::paging::clone_system_root(system_root_phys())
+}
+
+#[cfg(not(target_arch = "mips64"))]
 fn create_user_address_space_inner() -> Option<u64> {
     let pfn = pfn::allocate_pfn()?;
     // The root page is handed out by the PFN allocator. On non-x86
@@ -1438,7 +1456,7 @@ pub fn map_user_phys_range(
 
 /// Unmap a user range and free the backing physical pages.
 /// Intermediate tables remain owned by the process address space.
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "mips64")))]
 pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
     if size == 0 {
         return MmStatus::Ok;
@@ -1499,6 +1517,40 @@ pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
         cur += 0x1000;
     }
     MmStatus::Ok
+}
+
+#[cfg(target_arch = "mips64")]
+pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
+    if size == 0 {
+        return MmStatus::Ok;
+    }
+    let Some(end) = va.checked_add(size).and_then(|end| end.checked_next_multiple_of(4096)) else {
+        return MmStatus::InvalidAddress;
+    };
+    let mut released = [0; 64];
+    let mut count = 0;
+    for page in (va & !4095..end).step_by(4096) {
+        if let Some(physical) = crate::arch::mips64el::paging::unmap_page_in_root(root_phys >> 12, page, true) {
+            released[count] = physical >> 12;
+            count += 1;
+            if count == released.len() {
+                release_unmapped_user_pfns(&released);
+                count = 0;
+            }
+        }
+    }
+    release_unmapped_user_pfns(&released[..count]);
+    MmStatus::Ok
+}
+
+#[cfg(target_arch = "mips64")]
+fn release_unmapped_user_pfns(frames: &[u64]) {
+    if !frames.is_empty() {
+        crate::ke::tlb_shootdown::invalidate_all_cpus_complete();
+        for &frame in frames {
+            pfn::free_pfn(frame);
+        }
+    }
 }
 
 /// Unmap x86 user pages using x86 descriptors.
@@ -1770,10 +1822,10 @@ pub fn self_test_user_address_space() -> bool {
 /// images at 0x1000_0000 therefore overwrites the UART PTE and silently
 /// kills kernel serial output (and any MMIO behind shared tables), so the
 /// image base lives at 0x4000_0000, which is neither RAM nor device MMIO.
-#[cfg(target_arch = "riscv64")]
+#[cfg(any(target_arch = "riscv64", target_arch = "mips64"))]
 pub const DEFAULT_USER_IMAGE_BASE: u64 = 0x0000_0000_4000_0000;
 
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
 pub const DEFAULT_USER_IMAGE_BASE: u64 = 0x0000_1000_0000_0000;
 
 /// Default user entry point (the first bytes of the mapped image).
@@ -1788,10 +1840,10 @@ pub const DEFAULT_USER_ENTRY_RIP: u64 = 0x0000_0000_0010_1000;
 /// stack's top was less than 16 MiB from `0x0000_7FFF_FFFF_FFFF`
 /// and too close to `PEB_VIRTUAL_ADDRESS` for any non-trivial
 /// loader to fit safely.
-#[cfg(target_arch = "riscv64")]
+#[cfg(any(target_arch = "riscv64", target_arch = "mips64"))]
 pub const USER_STACK_BASE: u64 = 0x0000_0000_7F_00_0000;
 
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
 pub const USER_STACK_BASE: u64 = 0x0000_7FFF_DE00_0000;
 pub const USER_STACK_SIZE: u64 = 0x0010_0000; // 1 MiB
 pub const USER_STACK_TOP: u64 = USER_STACK_BASE + USER_STACK_SIZE;
@@ -1810,10 +1862,10 @@ pub const USER_STACK_INITIAL_HEAD: u64 = 0x2000;
 /// address space at `0x0000_0000_0010_0000`, which is a true user
 /// VA. This matches what NT 6.1 does for `csrss.exe` /
 /// `smss.exe` minimal stubs.
-#[cfg(target_arch = "riscv64")]
+#[cfg(any(target_arch = "riscv64", target_arch = "mips64"))]
 pub const USER_ENTRY_BASE: u64 = 0x0000_0000_0010_0000;
 
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
 pub const USER_ENTRY_BASE: u64 = 0x0000_1000_0000_0000;
 
 /// User entry RIP where the minimal ring3 stub starts executing.

@@ -19,3 +19,6 @@ pub fn read_counter() -> u64 {
 pub fn read_counter() -> u64 {
     crate::arch::loongarch64::pit::read_count()
 }
+
+#[cfg(target_arch = "mips64")]
+pub use crate::arch::mips64el::timer::read_counter;

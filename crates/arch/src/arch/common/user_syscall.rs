@@ -3,8 +3,11 @@
 #[cfg(target_arch = "x86_64")]
 pub use crate::arch::x86_64::user_syscall::*;
 
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+pub use crate::arch::mips64el::syscall::syscall_varargs;
+
 #[cfg(not(target_arch = "x86_64"))]
-fn padded_arguments(args: &[u64]) -> Option<[u64; 17]> {
+pub(crate) fn padded_arguments(args: &[u64]) -> Option<[u64; 17]> {
     if args.len() > 17 {
         return None;
     }

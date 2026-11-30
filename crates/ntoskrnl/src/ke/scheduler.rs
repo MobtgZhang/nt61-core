@@ -1311,6 +1311,11 @@ pub unsafe fn add_ready(thread: *mut Ethread, priority: u8) {
                 (*thread).kthread.queued_priority = priority;
                 (*thread).kthread.queued_cpu = target_cpu as u16;
             }
+            #[cfg(target_arch = "mips64")]
+            if target_cpu != get_current_cpu() {
+                drop(_queue_guard);
+                crate::arch::request_reschedule_ipi(target_cpu as u32);
+            }
             // // kprintln!(
             // //                 level: crate::rtl::logging::LogLevel::Debug,
             // //                 subsystem: "SCHED",
@@ -1778,18 +1783,28 @@ pub fn cpu_activity()->alloc::vec::Vec<(u64,u64,u64)>{
 }
 pub fn tick(){tick_with_mode(false);}
 pub fn tick_with_mode(user:bool) {
+    let previous_irql = irql::raise_irql(Irql::ClockLevel);
+    crate::ke::time::advance_tick();
+    crate::libs::ntdll::file::tick_timers();
+    let poll = tick_current_processor(user);
+    irql::lower_irql(previous_irql);
+    if poll {
+        poll_services();
+    }
+}
+
+#[cfg(target_arch = "mips64")]
+pub fn tick_user_on_mips() {
+    let previous_irql = irql::raise_irql(Irql::ClockLevel);
+    let poll = tick_current_processor(true);
+    irql::lower_irql(previous_irql);
+    if poll {
+        crate::drivers::audio::hda_pcm::poll();
+    }
+}
+
+fn tick_current_processor(user: bool) -> bool {
     unsafe {
-        // The clock ISR runs at CLOCK_LEVEL (28). A context switch is only
-        // legal at DISPATCH_LEVEL, so the ISR records a reschedule request
-        // and the dispatcher performs the swap once IRQL has been lowered
-        // (`dispatch_pending_reschedule`, called from the ISR exit path).
-        let previous_irql = irql::raise_irql(Irql::ClockLevel);
-
-        // Advance the authoritative clock once per tick.
-        crate::ke::time::advance_tick();
-        crate::libs::ntdll::file::tick_timers();
-
-        // Use get_current_cpu() to get the real CPU ID from GS base
         let cpu = get_current_cpu();
         let mut scheduler = SCHEDULER.lock();
 
@@ -1797,10 +1812,7 @@ pub fn tick_with_mode(user:bool) {
         if let Some(ref mut prcb) = scheduler.prcb_mut(cpu) {
             let current = prcb.current_thread;
             if current.is_null() {
-                drop(scheduler);
-                irql::lower_irql(previous_irql);
-                poll_services();
-                return;
+                return true;
             }
             ACTIVITY_TOTAL.fetch_add(1,Ordering::Relaxed);
             if cpu<MAX_CPUS {CPU_TOTAL[cpu].fetch_add(1,Ordering::Relaxed);if current==prcb.idle_thread{CPU_IDLE[cpu].fetch_add(1,Ordering::Relaxed);}else if !user{CPU_KERNEL[cpu].fetch_add(1,Ordering::Relaxed);}}
@@ -1809,14 +1821,12 @@ pub fn tick_with_mode(user:bool) {
             if current==prcb.idle_thread {ACTIVITY_IDLE.fetch_add(1,Ordering::Relaxed);}
             if (*current).execution_request.is_terminating() {
                 (*current).kthread.state=KThreadState::Terminated;
-                drop(scheduler);request_reschedule(cpu);irql::lower_irql(previous_irql);return;
+                request_reschedule(cpu);
+                return false;
             }
             let remaining = (*current).kthread.quantum_remaining;
             if remaining == 0 {
-                drop(scheduler);
-                irql::lower_irql(previous_irql);
-                poll_services();
-                return;
+                return true;
             }
             let remaining = remaining.saturating_sub(1);
             (*current).kthread.quantum_remaining = remaining;
@@ -1833,11 +1843,8 @@ pub fn tick_with_mode(user:bool) {
             }
         }
 
-        drop(scheduler);
-        irql::lower_irql(previous_irql);
     }
-
-    poll_services();
+    true
 }
 
 /// Drain network RX and advance long-lived kernel services.
@@ -1981,13 +1988,13 @@ pub fn idle_loop() -> ! {
             }
         } else if has_pending_reschedule(cpu) {
             dispatch_pending_reschedule();
+        } else if has_work() {
+            schedule();
         } else if cpu > 0
             && EARLY_AP_POLLING.load(Ordering::Acquire)
             && crate::arch::boot::is_boot_animation_running()
         {
             crate::arch::boot::poll_boot_animation();
-        } else if has_work() {
-            schedule();
         } else {
             if crate::arch::boot::is_boot_animation_running() {
                 core::hint::spin_loop();

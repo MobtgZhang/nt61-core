@@ -176,6 +176,9 @@ mod loong64;
 #[cfg(target_arch = "loongarch64")]
 use self::loong64 as b;
 
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+use crate::arch::mips64el::keyboard as b;
+
 mod backend {
     pub use super::b::*;
 }

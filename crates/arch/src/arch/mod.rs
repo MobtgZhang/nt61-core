@@ -38,6 +38,10 @@ pub mod loongarch64;
 #[cfg(target_arch = "riscv64")]
 pub mod riscv64;
 
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+#[path = "mips64el/kernel.rs"]
+pub mod mips64el;
+
 // Boot module
 //pub mod boot;
 
@@ -57,6 +61,8 @@ pub use x86_64::*;
 /// which is where the page-fault handler's PFN dependencies are
 /// satisfied. Idempotent.
 pub fn install_exception_vectors() {
+    #[cfg(target_arch = "mips64")]
+    mips64el::trap::init();
     #[cfg(target_arch = "loongarch64")]
     {
         // Firmware may leave EUEN.FPE clear. The boot renderer runs before
@@ -81,6 +87,11 @@ pub fn install_exception_vectors() {
 /// it must NOT use // kprintln! (which requires the MM page fault handler).
 /// Use UART directly for debug output.
 pub fn init_hardware() {
+    #[cfg(target_arch = "mips64")]
+    {
+        unsafe { common::percpu::init(0) };
+        mips64el::trap::enable_timer_interrupt();
+    }
     // Make sure interrupts are off before we touch the IDT. UEFI
     // (or a buggy earlier step) may have left IF=1, and a stray
     // IRQ into an empty IDT slot causes #GP, which causes #GP, …
@@ -215,7 +226,9 @@ pub fn init_hardware() {
 /// allocates identity-mapped trampoline and stack pages. Callers do not
 /// need architecture-specific branches; unsupported targets remain at one
 /// CPU until their platform bring-up is implemented in this facade.
-pub fn start_smp() {
+pub fn start_smp(_firmware_cpu_count: u32) {
+    #[cfg(target_arch = "mips64")]
+    mips64el::smp::set_firmware_cpu_count(_firmware_cpu_count);
     let page_root_pfn = read_current_page_root() >> 12;
     if page_root_pfn != 0 {
         unsafe {
@@ -283,7 +296,9 @@ pub fn hardware_counter() -> u64 {
     unsafe {
         core::arch::x86_64::_rdtsc()
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "mips64")]
+    return mips64el::timer::read_counter();
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "mips64")))]
     0
 }
 
@@ -317,6 +332,8 @@ pub fn platform_timer() -> PlatformTimer {
 /// Most targets install their paging root during early hardware
 /// bring-up; x86_64 exposes an explicit late initialization hook.
 pub unsafe fn init_paging() {
+    #[cfg(target_arch = "mips64")]
+    mips64el::paging::init();
     #[cfg(target_arch = "x86_64")]
     x86_64::paging::init();
     #[cfg(target_arch = "aarch64")]
@@ -329,6 +346,8 @@ pub unsafe fn init_paging() {
 
 /// Map one physical page at `va` using architecture-specific paging flags.
 pub fn map_page(va: u64, pa: u64, flags: u64) -> bool {
+    #[cfg(target_arch = "mips64")]
+    return mips64el::paging::map_page(va, pa, flags);
     #[cfg(target_arch = "x86_64")]
     return x86_64::paging::map_page(va, pa, flags);
     #[cfg(target_arch = "aarch64")]
@@ -353,6 +372,14 @@ pub unsafe fn map_page_in_root(root_pfn: u64, va: u64, pa: u64, flags: u64) -> b
 #[cfg(target_arch = "loongarch64")]
 pub unsafe fn map_page_in_root(root_pfn: u64, va: u64, pa: u64, flags: u64) -> bool {
     loongarch64::paging::map_page_in_root(root_pfn, va, pa, flags)
+}
+
+#[cfg(target_arch = "mips64")]
+pub use mips64el::paging::page_is_mapped_in_root;
+
+#[cfg(target_arch = "mips64")]
+pub unsafe fn map_page_in_root(root_pfn: u64, va: u64, pa: u64, flags: u64) -> bool {
+    mips64el::paging::map_page_in_root(root_pfn, va, pa, flags)
 }
 
 /// # Safety
@@ -393,7 +420,7 @@ pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
     loongarch64::paging::page_is_mapped_in_root(root_pfn, va)
 }
 
-#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64", target_arch = "mips64")))]
 pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -411,6 +438,8 @@ pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
 
 /// Unmap one page and return its physical address when available.
 pub fn unmap_page(va: u64) -> Option<u64> {
+    #[cfg(target_arch = "mips64")]
+    return mips64el::paging::unmap_page(va);
     #[cfg(target_arch = "x86_64")]
     return x86_64::paging::unmap_page(va);
     #[cfg(target_arch = "aarch64")]
@@ -423,6 +452,8 @@ pub fn unmap_page(va: u64) -> Option<u64> {
 
 /// Translate a virtual address to a physical address.
 pub fn translate_virt(va: u64) -> Option<u64> {
+    #[cfg(target_arch = "mips64")]
+    return mips64el::paging::translate_virt(va);
     #[cfg(target_arch = "x86_64")]
     return x86_64::paging::translate_virt(va);
     #[cfg(target_arch = "aarch64")]
@@ -435,6 +466,8 @@ pub fn translate_virt(va: u64) -> Option<u64> {
 
 /// Return the architecture-specific leaf PTE backing a virtual address.
 pub fn leaf_entry(va: u64) -> Option<u64> {
+    #[cfg(target_arch = "mips64")]
+    return mips64el::paging::leaf_entry(va);
     #[cfg(target_arch = "x86_64")]
     return x86_64::paging::leaf_entry(va);
     #[cfg(target_arch = "aarch64")]
@@ -447,6 +480,8 @@ pub fn leaf_entry(va: u64) -> Option<u64> {
 
 /// Interpret a leaf PTE for user-space access checks.
 pub fn page_user_accessible(entry: u64, require_write: bool) -> bool {
+    #[cfg(target_arch = "mips64")]
+    return mips64el::paging::page_user_accessible(entry, require_write);
     #[cfg(target_arch = "x86_64")]
     {
         (entry & 4) != 0 && (!require_write || (entry & 2) != 0)
@@ -470,7 +505,7 @@ pub fn page_user_accessible(entry: u64, require_write: bool) -> bool {
 /// Check user execute permissions in an architecture-specific leaf PTE.
 pub fn page_user_executable(entry: u64) -> bool {
     if !page_user_accessible(entry, false) { return false; }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "mips64"))]
     { entry & 1 != 0 && entry & (1 << 63) == 0 }
     #[cfg(target_arch = "aarch64")]
     { entry & 1 != 0 && entry & (1 << 54) == 0 }
@@ -486,7 +521,7 @@ pub fn kernel_page_root() -> Option<u64> {
     #[cfg(any(
         target_arch = "x86_64",
         target_arch = "riscv64",
-        target_arch = "loongarch64"
+        target_arch = "loongarch64", target_arch = "mips64"
     ))]
     {
         Some(read_current_page_root())
@@ -656,6 +691,8 @@ pub fn init_per_cpu(cpu_id: u32) {
 /// boundary rather than letting kernel subsystems query hardware
 /// directly.
 pub fn request_reschedule_ipi(target_cpu: u32) {
+    #[cfg(target_arch = "mips64")]
+    mips64el::smp::send_reschedule(target_cpu as usize);
     #[cfg(target_arch = "x86_64")]
     {
         match x86_64::percpu::get_cpu_data(target_cpu) {
@@ -663,12 +700,14 @@ pub fn request_reschedule_ipi(target_cpu: u32) {
             None => x86_64::ipi::broadcast_reschedule_ipi(),
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "mips64")))]
     let _ = target_cpu;
 }
 
 /// Return the compact CPU architecture name for boot banners.
 pub const fn architecture_name() -> &'static str {
+    #[cfg(target_arch = "mips64")]
+    return "mips64el";
     #[cfg(target_arch = "x86_64")]
     {
         "x86_64"
@@ -689,6 +728,7 @@ pub const fn architecture_name() -> &'static str {
         target_arch = "x86_64",
         target_arch = "aarch64",
         target_arch = "riscv64",
+        target_arch = "mips64",
         target_arch = "loongarch64"
     )))]
     {
@@ -768,6 +808,15 @@ pub fn interrupt_priority_encoding(level: u8, fallback: u8) -> u8 {
 /// space after a bulk PE load. Targets without a separate system/user
 /// root return `None` and leave the address space unchanged.
 pub fn switch_to_system_address_space() -> Option<u64> {
+    #[cfg(target_arch = "mips64")]
+    {
+        let root = crate::mm::vas::MM_SYSTEM_VAS.lock().pml4_phys;
+        let saved = read_current_page_root();
+        if root != 0 && root != saved {
+            unsafe { load_page_root(root >> 12) };
+        }
+        return (root != 0).then_some(saved);
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let per_cpu = x86_64::syscall::get_per_cpu();
@@ -826,7 +875,7 @@ pub fn switch_to_system_address_space() -> Option<u64> {
     #[cfg(not(any(
         target_arch = "x86_64",
         target_arch = "riscv64",
-        target_arch = "loongarch64"
+        target_arch = "loongarch64", target_arch = "mips64"
     )))]
     None
 }
@@ -843,13 +892,15 @@ pub fn restore_system_address_space(saved_root: Option<u64>) {
 
 /// Return the current kernel stack pointer, when the architecture exposes it.
 pub fn stack_pointer() -> u64 {
+    #[cfg(target_arch = "mips64")]
+    return get_stack_pointer();
     #[cfg(target_arch = "x86_64")]
     {
         let value: u64;
         unsafe { core::arch::asm!("mov {}, rsp", out(reg) value) };
         value
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "mips64")))]
     0
 }
 
@@ -911,6 +962,8 @@ pub fn bugcheck_screen(code: u32, message: &str) {
 
 /// Halt the CPU until the next interrupt arrives.
 pub fn halt() {
+    #[cfg(target_arch = "mips64")]
+    unsafe { core::arch::asm!("wait", options(nostack)) };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("hlt");
@@ -944,6 +997,8 @@ pub fn halt_loop() -> ! {
 
 /// Enable maskable interrupts on the current CPU.
 pub fn enable_interrupts() {
+    #[cfg(target_arch = "mips64")]
+    unsafe { core::arch::asm!("ei", "ehb", options(nostack)) };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("sti");
@@ -967,6 +1022,8 @@ pub fn enable_interrupts() {
 
 /// Disable maskable interrupts on the current CPU.
 pub fn disable_interrupts() {
+    #[cfg(target_arch = "mips64")]
+    unsafe { core::arch::asm!("di", "ehb", options(nostack)) };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("cli");
@@ -1062,6 +1119,10 @@ pub fn interrupts_enabled() -> bool {
         unsafe { asm!("csrrd {}, 0x0", out(reg) mode, options(nomem, nostack)); }
         mode & 4 != 0
     }
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+    {
+        mips64el::interrupts_enabled()
+    }
 }
 
 /// Host tools link pure loader/PE helpers from the kernel crate. Their locks
@@ -1116,6 +1177,8 @@ pub fn enable_interrupts_once() -> bool {
 
 /// Wait for interrupt (enable + halt in one atomic step).
 pub fn wait_for_interrupt() {
+    #[cfg(target_arch = "mips64")]
+    unsafe { core::arch::asm!("ei", "ehb", "wait", options(nostack)) };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("sti; hlt");
@@ -1163,6 +1226,8 @@ pub fn cpu_relax() {
 /// Full memory barrier, ordering all loads/stores before to all
 /// loads/stores after.
 pub fn memory_barrier() {
+    #[cfg(target_arch = "mips64")]
+    unsafe { core::arch::asm!("sync", options(nostack)) };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         core::arch::asm!("mfence", options(nostack));
@@ -1185,6 +1250,8 @@ pub fn memory_barrier() {
 /// suitable for `irql_state_restore`. The token encodes the previous
 /// "interrupts enabled" state in its LSB.
 pub fn irql_state_save() -> u64 {
+    #[cfg(target_arch = "mips64")]
+    return u64::from(mips64el::interrupts_enabled());
     #[cfg(target_arch = "x86_64")]
     unsafe {
         let rflags: u64;
@@ -1229,6 +1296,8 @@ pub fn irql_state_restore(token: u64) {
 /// ID, on aarch64 it is `MPIDR_EL1`, on riscv64 it is `mhartid`,
 /// on loongarch64 it is `cpuid`.
 pub fn get_cpu_id() -> u32 {
+    #[cfg(target_arch = "mips64")]
+    return 0;
     #[cfg(target_arch = "x86_64")]
     {
         common::percpu::get_current_cpu_id()
@@ -1267,6 +1336,8 @@ pub fn get_cpu_id() -> u32 {
 /// platform equivalent). After this call the MMU will translate
 /// virtual addresses through the new root.
 pub unsafe fn load_page_root(pml4_pfn: u64) {
+    #[cfg(target_arch = "mips64")]
+    mips64el::paging::load_page_root(pml4_pfn);
     #[cfg(target_arch = "x86_64")]
     {
         x86_64::paging::load_page_root(pml4_pfn);
@@ -1287,6 +1358,8 @@ pub unsafe fn load_page_root(pml4_pfn: u64) {
 
 /// read the current page-table root PFN.
 pub fn read_page_root_pfn() -> u64 {
+    #[cfg(target_arch = "mips64")]
+    return mips64el::paging::read_page_root_pfn();
     #[cfg(target_arch = "x86_64")]
     {
         x86_64::paging::read_page_root_pfn()
@@ -1306,6 +1379,8 @@ pub fn read_page_root_pfn() -> u64 {
 }
 /// Invalidate the TLB entry for a single virtual address.
 pub fn invalidate_tlb(va: u64) {
+    #[cfg(target_arch = "mips64")]
+    mips64el::paging::invalidate_tlb(va);
     #[cfg(target_arch = "x86_64")]
     {
         x86_64::paging::invalidate_tlb(va);
@@ -1326,6 +1401,8 @@ pub fn invalidate_tlb(va: u64) {
 
 /// Flush the entire TLB (all entries).
 pub fn flush_tlb() {
+    #[cfg(target_arch = "mips64")]
+    mips64el::paging::flush_tlb();
     #[cfg(target_arch = "x86_64")]
     {
         x86_64::paging::flush_tlb();
@@ -1351,6 +1428,8 @@ pub fn flush_tlb() {
 /// full local flush and publishes the shootdown generation so the
 /// sender can wait for acknowledgements (see `ke::tlb_shootdown`).
 pub fn send_tlb_shootdown_ipi() {
+    #[cfg(target_arch = "mips64")]
+    mips64el::smp::broadcast_shootdown();
     #[cfg(target_arch = "x86_64")]
     {
         x86_64::ipi::broadcast_tlb_shootdown();
@@ -1374,6 +1453,12 @@ pub fn send_tlb_shootdown_ipi() {
 }
 
 pub fn get_stack_pointer() -> u64 {
+    #[cfg(target_arch = "mips64")]
+    {
+        let stack: u64;
+        unsafe { core::arch::asm!("move {stack}, $29", stack = out(reg) stack, options(nomem, nostack)) };
+        return stack;
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let sp: u64;
@@ -1418,6 +1503,8 @@ pub fn read_current_page_root() -> u64 {
 
 #[cfg(not(all(test, target_arch = "x86_64")))]
 pub fn read_current_page_root() -> u64 {
+    #[cfg(target_arch = "mips64")]
+    return mips64el::paging::fault_root();
     #[cfg(target_arch = "x86_64")]
     {
         let cr3: u64;
@@ -1455,6 +1542,8 @@ pub fn read_current_page_root() -> u64 {
 /// `arch::*` layer because the call site (`ke::scheduler`) is
 /// architecture-agnostic.
 pub unsafe fn swap_context(out_rsp: *mut u64, new_rsp: u64) {
+    #[cfg(target_arch = "mips64")]
+    mips64el::context::nt61_mips64el_swap_context(out_rsp, new_rsp);
     #[cfg(target_arch = "x86_64")]
     {
         x86_64::context_switch::swap_context(out_rsp, new_rsp);
@@ -1484,7 +1573,7 @@ pub unsafe fn swap_context_address_space(out_rsp: *mut u64, new_rsp: u64, root: 
     x86_64::context_switch::swap_context_address_space(out_rsp, new_rsp, root);
     #[cfg(target_arch = "aarch64")]
     aarch64::context_switch::swap_context_address_space(out_rsp, new_rsp, root);
-    #[cfg(any(target_arch = "riscv64", target_arch = "loongarch64"))]
+    #[cfg(any(target_arch = "riscv64", target_arch = "loongarch64", target_arch = "mips64"))]
     {
         // These ports currently keep kernel stacks in shared mappings.
         if root != 0 {
@@ -1518,6 +1607,10 @@ pub fn seed_thread_stack(stack_top: u64, entry: u64, arg: u64) -> u64 {
             {
                 loongarch64::context_switch::seed_thread_frame(stack_top as *mut u64, entry, arg)
             }
+            #[cfg(target_arch = "mips64")]
+            {
+                mips64el::context::seed_thread_stack(stack_top, entry, arg)
+            }
         }
     }
 }
@@ -1541,6 +1634,8 @@ pub fn seed_thread_stack(stack_top: u64, entry: u64, arg: u64) -> u64 {
 /// mid-way the function returns `false` and the caller should fall
 /// back to its existing fast path.
 pub fn identity_map_region(pa: u64, size: u64) -> bool {
+    #[cfg(target_arch = "mips64")]
+    return mips64el::paging::identity_map_region(pa, size);
     #[cfg(target_arch = "x86_64")]
     {
         // Delegate to the 2 MiB large-page mapper. For RAM the

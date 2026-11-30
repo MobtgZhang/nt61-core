@@ -251,6 +251,10 @@ impl BuddyAllocator {
     /// two). Returns the base physical address or `None` if no
     /// suitable block is free.
     pub fn allocate(&mut self, count: u64) -> Option<u64> {
+        self.allocate_in(count, 0, u64::MAX)
+    }
+
+    fn allocate_in(&mut self, count: u64, min: u64, end: u64) -> Option<u64> {
         if !self.initialised || count == 0 {
             return None;
         }
@@ -264,7 +268,7 @@ impl BuddyAllocator {
             // it. PFN-owned page tables may still appear free in buddy metadata.
             let candidate = {
                 let mut lock = self.free_lists[current_order].lock();
-                self.take_allocatable(&mut lock, current_order, order)
+                self.take_allocatable(&mut lock, current_order, order, min, end)
             };
             let Some((frame, selected)) = candidate else {
                 continue;
@@ -305,14 +309,16 @@ impl BuddyAllocator {
     /// Find a requested-order extent within a free block and atomically claim
     /// its PFNs. Keep the rest available, including around live PFN allocations.
     /// Lock order is buddy -> PFN; the PFN allocator never takes the buddy lock.
-    fn take_allocatable(&self, list: &mut FreeListHead, order: usize, requested: usize) -> Option<(u32, u32)> {
+    fn take_allocatable(&self, list: &mut FreeListHead, order: usize, requested: usize, min: u64, end: u64) -> Option<(u32, u32)> {
         let mut cur = list.head;
         while cur != FREE_LIST_END {
             let pages = 1u64 << requested;
             for offset in (0..1u64 << order).step_by(pages as usize) {
                 let selected = cur + offset as u32;
-                if !self.block_contains_reserved(selected, requested)
-                    && crate::mm::pfn::frame_sync_claim(self.base_address / 4096 + selected as u64, pages)
+                let physical = self.base_address + u64::from(selected) * PAGE_SIZE;
+                if physical >= min && physical + pages * PAGE_SIZE <= end
+                    && !self.block_contains_reserved(selected, requested)
+                    && crate::mm::pfn::frame_sync_claim(physical / PAGE_SIZE, pages)
                 {
                     remove_node(list, cur, self.buddy_nodes);
                     return Some((cur, selected));
@@ -494,18 +500,19 @@ static TOTAL_PAGES: AtomicU64 = AtomicU64::new(0);
 static FREE_PAGES: AtomicU64 = AtomicU64::new(0);
 
 /// Statically-allocated bookkeeping table for the bootstrap phase.
-/// Sized to describe a 64 MiB region (16384 frames).  The
+/// Sized to describe a 512 MiB region (131072 frames). The
 /// buffer holds BOTH the FrameInfo and BuddyNode arrays side
 /// by side: the buddy's `init` splits the buffer using
 /// `num_frames * sizeof(FrameInfo)` for the first half and
 /// `num_frames * sizeof(BuddyNode)` for the second half, so
 /// the buffer must be at least
 ///   num_frames * (sizeof(FrameInfo) + sizeof(BuddyNode))
-/// bytes.  At 32768 frames and 8 + 12 = 20 bytes per frame, that's
-/// ~2.4 MiB of BSS — still well within winload.efi's 5 MiB BSS region.
-const FRAME_TABLE_ENTRIES: usize = 131072; // 512 MiB of RAM
+/// bytes.
+const FRAME_TABLE_ENTRIES: usize = 131072;
+pub(super) const STATIC_COVERAGE: u64 = FRAME_TABLE_ENTRIES as u64 * PAGE_SIZE;
+const ENTRY_BYTES: usize = core::mem::size_of::<FrameInfo>() + core::mem::size_of::<BuddyNode>();
 const FRAME_TABLE_BYTES: usize =
-    FRAME_TABLE_ENTRIES * (core::mem::size_of::<FrameInfo>() + core::mem::size_of::<BuddyNode>());
+    FRAME_TABLE_ENTRIES * ENTRY_BYTES;
 
 // Static bookkeeping buffer.  Kept as `static mut` (rather than
 // `static` + interior mutability) because every accessor already
@@ -518,7 +525,12 @@ const FRAME_TABLE_BYTES: usize =
 // tries to zero it.  `FRAME_TABLE_ENTRIES = 32768` keeps us at
 // ~640 KiB which is far below the ~5 MiB available.
 #[link_section = ".bss"]
-static mut FRAME_TABLE: [u8; FRAME_TABLE_BYTES] = [0u8; FRAME_TABLE_BYTES];
+static mut FRAME_TABLE: FrameTable = FrameTable([0u8; FRAME_TABLE_BYTES]);
+
+#[repr(align(8))]
+struct FrameTable([u8; FRAME_TABLE_BYTES]);
+
+static DYNAMIC_TABLE_PHYS: AtomicU64 = AtomicU64::new(0);
 
 // NOTE: the "dynamic bookkeeping tables" (DYN_FRAME_INFOS,
 // DYN_BUDDY_NODES, DYN_LEN, ...) were removed. They were only ever
@@ -541,38 +553,45 @@ pub fn init() {
 }
 
 /// Bootstrap region limit for the buddy's static-bookkeeping path.
-/// 16384 frames × 4 KiB = 64 MiB.  The kernel heap (up to 32 MiB)
+/// 131072 frames × 4 KiB = 512 MiB. The kernel heap (up to 32 MiB)
 /// fits comfortably inside this window.  The dynamic phase-2 init can
 /// re-configure the buddy over a larger range once the dynamic
 /// bookkeeping tables have been allocated.
 pub const BOOTSTRAP_REGION: u64 = 512 * 1024 * 1024; // 512 MiB
 
-/// Initialise the frame allocator for an arbitrary physical
-/// memory range. Supports the 2 GiB – 192 GiB range that
-/// QEMU / production firmware can hand us.
-///
-/// The implementation is two-phase:
-/// 1. Bring the buddy up with a 1 GiB static-table bootstrap
-///    window (clamped down to the requested range).  The
-///    static BSS has metadata for exactly 1 GiB of RAM.
-/// 2. Allocate the full-size FrameInfo + BuddyNode tables
-///    from the bootstrap window, then re-initialise the
-///    buddy with the full range using those tables.
+/// Initialise the frame allocator with the static bootstrap table.
+/// The firmware-map path uses `init_dynamic` for larger spans.
 pub fn init_with_range(region_base: u64, region_size: u64) {
-    // For now, we go through the legacy single-phase path. The
-    // legacy path uses a static BSS bookkeeping buffer (5 MiB
-    // FRAME_TABLE, ~80 KiB usable → 4096 frame entries → 16 MiB
-    // of managed RAM) and accepts a small region, which is
-    // enough to bring the buddy up so that the rest of MM (PFN
-    // DB, heap, pool) can allocate.
-    //
-    // A future change will allocate a dynamic bookkeeping
-    // buffer out of the bootstrap window and re-init the buddy
-    // over the full range; the current coalesce / free-list
-    // algorithms expect the static-table layout, so we stay on
-    // the legacy path until those algorithms are made
-    // dynamic-friendly.
     legacy_init(region_base, region_size);
+}
+
+pub(super) fn table_bytes(region_size: u64) -> u64 {
+    (region_size / PAGE_SIZE * ENTRY_BYTES as u64).next_multiple_of(PAGE_SIZE)
+}
+
+pub(super) fn init_dynamic(base: u64, size: u64, physical: u64) -> bool {
+    let bytes = table_bytes(size);
+    let Some(mapped) = super::bootstrap_ram_address(physical, bytes) else {
+        return false;
+    };
+    unsafe { BUDDY_ALLOCATOR.lock().init(base, size, mapped as *mut u8, bytes as usize) };
+    reserve_range_deferred(physical, bytes);
+    DYNAMIC_TABLE_PHYS.store(physical, Ordering::Relaxed);
+    true
+}
+
+pub(super) fn protect_table() -> bool {
+    let physical = DYNAMIC_TABLE_PHYS.load(Ordering::Relaxed);
+    if physical == 0 {
+        return true;
+    }
+    let mut buddy = BUDDY_ALLOCATOR.lock();
+    let Some(alias) = super::kernel_heap_map::address(physical, table_bytes(buddy.num_frames * PAGE_SIZE)) else {
+        return false;
+    };
+    buddy.frame_infos = alias as *mut FrameInfo;
+    buddy.buddy_nodes = (alias + buddy.num_frames * core::mem::size_of::<FrameInfo>() as u64) as *mut BuddyNode;
+    true
 }
 
 /// Legacy single-phase init used as phase 1 of `init_with_range`
@@ -583,7 +602,7 @@ fn legacy_init(region_base: u64, region_size: u64) {
     crate::hal::serial::write_string("LI_INIT_RNG_OK\r\n");
 
     unsafe {
-        let table_ptr = (*core::ptr::addr_of_mut!(FRAME_TABLE)).as_mut_ptr();
+        let table_ptr = core::ptr::addr_of_mut!(FRAME_TABLE.0).cast::<u8>();
         crate::hal::serial::write_string("LI2\r\n");
 
         let mut alloc = BUDDY_ALLOCATOR.lock();
@@ -611,15 +630,25 @@ pub fn free_frame(phys_addr: u64) {
 /// Used to protect the kernel stack from PFN-database zeroing and
 /// other bulk writes during early boot.
 pub fn reserve_range(base: u64, size: u64) {
-    // Bail out if the buddy allocator has not been initialised yet —
-    // the caller should invoke this after `init` / `init_with_range`.
+    let mut alloc = BUDDY_ALLOCATOR.lock();
+    if mark_reserved(&mut alloc, base, size) {
+        rebuild_free_lists(&mut alloc, false);
+    }
+}
+
+pub(super) fn reserve_range_deferred(base: u64, size: u64) {
+    mark_reserved(&mut BUDDY_ALLOCATOR.lock(), base, size);
+}
+
+fn mark_reserved(alloc: &mut BuddyAllocator, base: u64, size: u64) -> bool {
     let aligned_base = base & !0xFFF;
-    let aligned_end = (base + size + 0xFFF) & !0xFFF;
+    let Some(aligned_end) = base.checked_add(size).and_then(|end| end.checked_next_multiple_of(4096)) else {
+        return false;
+    };
     let start_frame = aligned_base / 4096;
     let end_frame = aligned_end / 4096;
-    let mut alloc = BUDDY_ALLOCATOR.lock();
-    if alloc.frame_infos.is_null() || alloc.num_frames == 0 {
-        return;
+    if size == 0 || alloc.frame_infos.is_null() || alloc.num_frames == 0 {
+        return false;
     }
     let region_base = alloc.base_address;
     let region_end = region_base + alloc.num_frames * 4096;
@@ -627,7 +656,7 @@ pub fn reserve_range(base: u64, size: u64) {
     let lo = start_frame.max(region_base / 4096);
     let hi = end_frame.min(region_end / 4096);
     if lo >= hi {
-        return;
+        return false;
     }
     for frame in lo..hi {
         let idx = (frame - region_base / 4096) as usize;
@@ -635,14 +664,30 @@ pub fn reserve_range(base: u64, size: u64) {
             (*alloc.frame_infos.add(idx)).flags = FRAME_RESERVED;
         }
     }
+    true
+}
+
+pub(super) fn finish_boot_reservations(publish_total: bool) {
+    rebuild_free_lists(&mut BUDDY_ALLOCATOR.lock(), publish_total);
+}
+
+fn rebuild_free_lists(alloc: &mut BuddyAllocator, publish_total: bool) {
     alloc.rebuild_free_lists();
-    FREE_PAGES.store(alloc.free_count(), Ordering::SeqCst);
+    let free = alloc.free_count();
+    FREE_PAGES.store(free, Ordering::SeqCst);
+    if publish_total {
+        TOTAL_PAGES.store(free, Ordering::SeqCst);
+    }
 }
 
 /// Allocate `count` contiguous physical frames.
 pub fn allocate_pages(count: u64) -> Option<u64> {
+    allocate_pages_in(count, 0, u64::MAX)
+}
+
+pub(super) fn allocate_pages_in(count: u64, min: u64, end: u64) -> Option<u64> {
     let mut alloc = BUDDY_ALLOCATOR.lock();
-    let result = alloc.allocate(count);
+    let result = alloc.allocate_in(count, min, end);
     if let Some(addr) = result {
         let allocation_pages = alloc.last_allocation_pages;
         FREE_PAGES.fetch_sub(
@@ -715,17 +760,7 @@ pub fn allocate_zone(zone: MemoryZone, count: u64) -> Option<u64> {
     match zone {
         MemoryZone::Reserve => None,
         MemoryZone::Usual | MemoryZone::Movable => allocate_pages(count),
-        MemoryZone::Lowmem => {
-            let phys = allocate_pages(count)?;
-            let span_end = phys.checked_add(count.checked_mul(4096)?);
-            match span_end {
-                Some(end) if end <= 0x1_0000_0000 => Some(phys),
-                _ => {
-                    free_pages(phys, count);
-                    None
-                }
-            }
-        }
+        MemoryZone::Lowmem => allocate_pages_in(count, 0, 0x1_0000_0000),
     }
 }
 

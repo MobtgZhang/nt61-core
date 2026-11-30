@@ -22,11 +22,13 @@ unsafe fn time_to_seconds(time: *const i64, seconds: *mut u32, epoch: i64) -> u8
     1
 }
 
+macro_rules! define_native_exports {
+    ($abi:literal) => {
 /// # Safety
 /// `time` is readable and `seconds` is writable on a successful conversion.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlTimeToSecondsSince1970(time: *const i64, seconds: *mut u32) -> u8 {
+pub unsafe extern $abi fn nt61_export_RtlTimeToSecondsSince1970(time: *const i64, seconds: *mut u32) -> u8 {
     unsafe { time_to_seconds(time, seconds, epoch::EPOCH_1970) }
 }
 
@@ -34,7 +36,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlTimeToSecondsSince1970(time: *const
 /// `time` is readable and `seconds` is writable on a successful conversion.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlTimeToSecondsSince1980(time: *const i64, seconds: *mut u32) -> u8 {
+pub unsafe extern $abi fn nt61_export_RtlTimeToSecondsSince1980(time: *const i64, seconds: *mut u32) -> u8 {
     unsafe { time_to_seconds(time, seconds, epoch::EPOCH_1980) }
 }
 
@@ -42,7 +44,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlTimeToSecondsSince1980(time: *const
 /// `time` must be writable for eight bytes.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlSecondsSince1970ToTime(seconds: u32, time: *mut i64) {
+pub unsafe extern $abi fn nt61_export_RtlSecondsSince1970ToTime(seconds: u32, time: *mut i64) {
     unsafe { time.write_unaligned(epoch::from_seconds(seconds, epoch::EPOCH_1970)) };
 }
 
@@ -50,7 +52,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlSecondsSince1970ToTime(seconds: u32
 /// `time` must be writable for eight bytes.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlSecondsSince1980ToTime(seconds: u32, time: *mut i64) {
+pub unsafe extern $abi fn nt61_export_RtlSecondsSince1980ToTime(seconds: u32, time: *mut i64) {
     unsafe { time.write_unaligned(epoch::from_seconds(seconds, epoch::EPOCH_1980)) };
 }
 
@@ -59,7 +61,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlSecondsSince1980ToTime(seconds: u32
 /// bits. The caller synchronizes later bitmap access.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlInitializeBitMap(
+pub unsafe extern $abi fn nt61_export_RtlInitializeBitMap(
     header: *mut RtlBitmap,
     buffer: *mut u32,
     size: u32,
@@ -71,7 +73,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlInitializeBitMap(
 /// The initialized header and backing buffer must be readable and synchronized.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindClearBits(
+pub unsafe extern $abi fn nt61_export_RtlFindClearBits(
     header: *mut RtlBitmap,
     count: u32,
     hint: u32,
@@ -83,7 +85,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindClearBits(
 /// The initialized header and backing buffer must be readable and synchronized.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindSetBits(
+pub unsafe extern $abi fn nt61_export_RtlFindSetBits(
     header: *mut RtlBitmap,
     count: u32,
     hint: u32,
@@ -93,7 +95,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindSetBits(
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindClearRuns(
+pub unsafe extern $abi fn nt61_export_RtlFindClearRuns(
     header: *const RtlBitmap,
     runs: *mut RtlBitmapRun,
     capacity: u32,
@@ -104,7 +106,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindClearRuns(
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindFirstRunClear(
+pub unsafe extern $abi fn nt61_export_RtlFindFirstRunClear(
     header: *const RtlBitmap,
     start: *mut u32,
 ) -> u32 {
@@ -113,7 +115,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindFirstRunClear(
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindNextForwardRunClear(
+pub unsafe extern $abi fn nt61_export_RtlFindNextForwardRunClear(
     header: *const RtlBitmap,
     from: u32,
     start: *mut u32,
@@ -125,7 +127,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindNextForwardRunClear(
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindLastBackwardRunClear(
+pub unsafe extern $abi fn nt61_export_RtlFindLastBackwardRunClear(
     header: *const RtlBitmap,
     from: u32,
     start: *mut u32,
@@ -137,7 +139,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindLastBackwardRunClear(
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindLongestRunClear(
+pub unsafe extern $abi fn nt61_export_RtlFindLongestRunClear(
     header: *const RtlBitmap,
     start: *mut u32,
 ) -> u32 {
@@ -148,13 +150,13 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindLongestRunClear(
 
 #[no_mangle]
 #[inline(never)]
-pub extern "efiapi" fn nt61_export_RtlFindLeastSignificantBit(value: u64) -> i8 {
+pub extern $abi fn nt61_export_RtlFindLeastSignificantBit(value: u64) -> i8 {
     if value == 0 { -1 } else { value.trailing_zeros() as i8 }
 }
 
 #[no_mangle]
 #[inline(never)]
-pub extern "efiapi" fn nt61_export_RtlFindMostSignificantBit(value: u64) -> i8 {
+pub extern $abi fn nt61_export_RtlFindMostSignificantBit(value: u64) -> i8 {
     63 - value.leading_zeros() as i8
 }
 
@@ -162,7 +164,7 @@ pub extern "efiapi" fn nt61_export_RtlFindMostSignificantBit(value: u64) -> i8 {
 /// The header and its synchronized bitmap buffer must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlAreBitsClear(header: *const RtlBitmap, start: u32, count: u32) -> u8 {
+pub unsafe extern $abi fn nt61_export_RtlAreBitsClear(header: *const RtlBitmap, start: u32, count: u32) -> u8 {
     unsafe { bitmap::rtl_are_bits_clear(header, start, count) }
 }
 
@@ -170,7 +172,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlAreBitsClear(header: *const RtlBitm
 /// The header must be readable and its synchronized bitmap buffer writable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlClearAllBits(header: *mut RtlBitmap) {
+pub unsafe extern $abi fn nt61_export_RtlClearAllBits(header: *mut RtlBitmap) {
     unsafe { bitmap::rtl_clear_all_bits(header) }
 }
 
@@ -178,7 +180,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlClearAllBits(header: *mut RtlBitmap
 /// The header must be readable and its synchronized bitmap buffer writable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlClearBits(header: *mut RtlBitmap, start: u32, count: u32) {
+pub unsafe extern $abi fn nt61_export_RtlClearBits(header: *mut RtlBitmap, start: u32, count: u32) {
     unsafe { bitmap::rtl_clear_bits(header, start, count) }
 }
 
@@ -186,7 +188,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlClearBits(header: *mut RtlBitmap, s
 /// The header must be readable and the caller must synchronize the bitmap search and update.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindClearBitsAndSet(header: *mut RtlBitmap, count: u32, hint: u32) -> u32 {
+pub unsafe extern $abi fn nt61_export_RtlFindClearBitsAndSet(header: *mut RtlBitmap, count: u32, hint: u32) -> u32 {
     let start = unsafe { bitmap::rtl_find_clear_bits(header, count, hint) };
     if start != u32::MAX && count != 0 {
         unsafe { bitmap::rtl_set_bits(header, start, count) };
@@ -198,7 +200,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindClearBitsAndSet(header: *mut Rt
 /// The header must be readable and the caller must synchronize the bitmap search and update.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFindSetBitsAndClear(header: *mut RtlBitmap, count: u32, hint: u32) -> u32 {
+pub unsafe extern $abi fn nt61_export_RtlFindSetBitsAndClear(header: *mut RtlBitmap, count: u32, hint: u32) -> u32 {
     let start = unsafe { bitmap::rtl_find_set_bits(header, count, hint) };
     if start != u32::MAX && count != 0 {
         unsafe { bitmap::rtl_clear_bits(header, start, count) };
@@ -210,7 +212,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFindSetBitsAndClear(header: *mut Rt
 /// The header must be readable and its synchronized bitmap buffer writable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlSetBits(header: *mut RtlBitmap, start: u32, count: u32) {
+pub unsafe extern $abi fn nt61_export_RtlSetBits(header: *mut RtlBitmap, start: u32, count: u32) {
     unsafe { bitmap::rtl_set_bits(header, start, count) }
 }
 
@@ -218,7 +220,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlSetBits(header: *mut RtlBitmap, sta
 /// The header and its synchronized bitmap buffer must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlTestBit(header: *mut RtlBitmap, index: u32) -> u8 {
+pub unsafe extern $abi fn nt61_export_RtlTestBit(header: *mut RtlBitmap, index: u32) -> u8 {
     unsafe { bitmap::rtl_test_bit(header, index) }
 }
 
@@ -226,7 +228,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlTestBit(header: *mut RtlBitmap, ind
 /// The header and its synchronized bitmap buffer must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlAreBitsSet(header: *const RtlBitmap, start: u32, count: u32) -> u8 {
+pub unsafe extern $abi fn nt61_export_RtlAreBitsSet(header: *const RtlBitmap, start: u32, count: u32) -> u8 {
     unsafe { bitmap::rtl_are_bits_set(header, start, count) }
 }
 
@@ -234,7 +236,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlAreBitsSet(header: *const RtlBitmap
 /// The header must be readable and its synchronized bitmap buffer writable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlClearBit(header: *mut RtlBitmap, index: u32) {
+pub unsafe extern $abi fn nt61_export_RtlClearBit(header: *mut RtlBitmap, index: u32) {
     unsafe { bitmap::rtl_clear_bit(header, index) }
 }
 
@@ -242,7 +244,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlClearBit(header: *mut RtlBitmap, in
 /// The header and its synchronized bitmap buffer must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlNumberOfClearBits(header: *mut RtlBitmap) -> u32 {
+pub unsafe extern $abi fn nt61_export_RtlNumberOfClearBits(header: *mut RtlBitmap) -> u32 {
     unsafe { bitmap::rtl_number_of_clear_bits(header) }
 }
 
@@ -250,13 +252,13 @@ pub unsafe extern "efiapi" fn nt61_export_RtlNumberOfClearBits(header: *mut RtlB
 /// The header and its synchronized bitmap buffer must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlNumberOfSetBits(header: *mut RtlBitmap) -> u32 {
+pub unsafe extern $abi fn nt61_export_RtlNumberOfSetBits(header: *mut RtlBitmap) -> u32 {
     unsafe { bitmap::rtl_number_of_set_bits(header) }
 }
 
 #[no_mangle]
 #[inline(never)]
-pub extern "efiapi" fn nt61_export_RtlNumberOfSetBitsUlongPtr(value: usize) -> u32 {
+pub extern $abi fn nt61_export_RtlNumberOfSetBitsUlongPtr(value: usize) -> u32 {
     value.count_ones()
 }
 
@@ -264,7 +266,7 @@ pub extern "efiapi" fn nt61_export_RtlNumberOfSetBitsUlongPtr(value: usize) -> u
 /// The header must be readable and its synchronized bitmap buffer writable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlSetAllBits(header: *mut RtlBitmap) {
+pub unsafe extern $abi fn nt61_export_RtlSetAllBits(header: *mut RtlBitmap) {
     unsafe { bitmap::rtl_set_all_bits(header) }
 }
 
@@ -272,7 +274,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlSetAllBits(header: *mut RtlBitmap) 
 /// The header must be readable and its synchronized bitmap buffer writable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlSetBit(header: *mut RtlBitmap, index: u32) {
+pub unsafe extern $abi fn nt61_export_RtlSetBit(header: *mut RtlBitmap, index: u32) {
     unsafe { bitmap::rtl_set_bit(header, index) }
 }
 
@@ -299,7 +301,7 @@ const STATUS_BUFFER_TOO_SMALL: i32 = 0xc0000023u32 as i32;
 /// the destination buffer must be writable through its maximum length.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlAppendStringToString(
+pub unsafe extern $abi fn nt61_export_RtlAppendStringToString(
     destination: *mut AnsiString,
     source: *const AnsiString,
 ) -> i32 {
@@ -342,7 +344,7 @@ unsafe fn append_unicode(destination: *mut UnicodeString, source: *const u16, by
 /// the destination buffer must be writable through its maximum length.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlAppendUnicodeStringToString(
+pub unsafe extern $abi fn nt61_export_RtlAppendUnicodeStringToString(
     destination: *mut UnicodeString,
     source: *const UnicodeString,
 ) -> i32 {
@@ -356,7 +358,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlAppendUnicodeStringToString(
 /// Source may be null or must point to a readable NUL-terminated UTF-16 string.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlAppendUnicodeToString(
+pub unsafe extern $abi fn nt61_export_RtlAppendUnicodeToString(
     destination: *mut UnicodeString,
     source: *const u16,
 ) -> i32 {
@@ -388,7 +390,7 @@ unsafe fn compare_ansi_bytes(left: &AnsiString, right: &AnsiString, count: u16, 
 /// Both descriptors and their nonempty counted buffers must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlCompareString(
+pub unsafe extern $abi fn nt61_export_RtlCompareString(
     left: *const AnsiString,
     right: *const AnsiString,
     ignore_case: u8,
@@ -406,7 +408,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlCompareString(
 /// Both descriptors and their nonempty counted buffers must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlEqualString(
+pub unsafe extern $abi fn nt61_export_RtlEqualString(
     left: *const AnsiString,
     right: *const AnsiString,
     ignore_case: u8,
@@ -420,7 +422,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlEqualString(
 /// Both descriptors and their nonempty counted buffers must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlPrefixString(
+pub unsafe extern $abi fn nt61_export_RtlPrefixString(
     prefix: *const AnsiString,
     string: *const AnsiString,
     ignore_case: u8,
@@ -435,7 +437,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlPrefixString(
 /// NUL-terminated byte string. The descriptor borrows source's storage.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlInitAnsiString(
+pub unsafe extern $abi fn nt61_export_RtlInitAnsiString(
     dst: *mut AnsiString,
     source: *const u8,
 ) {
@@ -462,7 +464,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlInitAnsiString(
 /// readable NUL-terminated byte string that outlives the descriptor's use.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlInitString(
+pub unsafe extern $abi fn nt61_export_RtlInitString(
     dst: *mut AnsiString,
     source: *const u8,
 ) {
@@ -474,7 +476,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlInitString(
 /// Source may be null. Otherwise its descriptor and indicated buffer must be readable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlCopyString(
+pub unsafe extern $abi fn nt61_export_RtlCopyString(
     dst: *mut AnsiString,
     source: *const AnsiString,
 ) {
@@ -495,7 +497,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlCopyString(
 /// UTF-16 writes. This follows the supplied NT 6.1 image even for odd byte counts.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlCopyUnicodeString(
+pub unsafe extern $abi fn nt61_export_RtlCopyUnicodeString(
     dst: *mut UnicodeString,
     source: *const UnicodeString,
 ) {
@@ -523,7 +525,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlCopyUnicodeString(
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlCompareMemory(
+pub unsafe extern $abi fn nt61_export_RtlCompareMemory(
     a: *const u8,
     b: *const u8,
     len: usize,
@@ -540,7 +542,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlCompareMemory(
 /// `source` must be readable through the last complete ULONG in `length`.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlCompareMemoryUlong(
+pub unsafe extern $abi fn nt61_export_RtlCompareMemoryUlong(
     source: *const u8,
     length: usize,
     pattern: u32,
@@ -574,7 +576,7 @@ const CRC32_TABLE: [u32; 256] = {
 /// For nonzero length, `buffer` must be readable for `length` bytes.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlComputeCrc32(initial: u32, buffer: *const u8, length: u32) -> u32 {
+pub unsafe extern $abi fn nt61_export_RtlComputeCrc32(initial: u32, buffer: *const u8, length: u32) -> u32 {
     if length == 0 { return initial; }
     let bytes = unsafe { core::slice::from_raw_parts(buffer, length as usize) };
     let mut crc = !initial;
@@ -586,7 +588,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlComputeCrc32(initial: u32, buffer: 
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlCopyMemory(dst: *mut u8, src: *const u8, len: usize) {
+pub unsafe extern $abi fn nt61_export_RtlCopyMemory(dst: *mut u8, src: *const u8, len: usize) {
     if len != 0 {
         core::ptr::copy_nonoverlapping(src, dst, len);
     }
@@ -594,7 +596,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlCopyMemory(dst: *mut u8, src: *cons
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlMoveMemory(dst: *mut u8, src: *const u8, len: usize) {
+pub unsafe extern $abi fn nt61_export_RtlMoveMemory(dst: *mut u8, src: *const u8, len: usize) {
     if len != 0 {
         core::ptr::copy(src, dst, len);
     }
@@ -602,7 +604,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlMoveMemory(dst: *mut u8, src: *cons
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlFillMemory(dst: *mut u8, len: usize, value: u8) {
+pub unsafe extern $abi fn nt61_export_RtlFillMemory(dst: *mut u8, len: usize, value: u8) {
     if len != 0 {
         core::ptr::write_bytes(dst, value, len);
     }
@@ -610,7 +612,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlFillMemory(dst: *mut u8, len: usize
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlZeroMemory(dst: *mut u8, len: usize) {
+pub unsafe extern $abi fn nt61_export_RtlZeroMemory(dst: *mut u8, len: usize) {
     if len != 0 {
         core::ptr::write_bytes(dst, 0, len);
     }
@@ -629,7 +631,7 @@ unsafe fn string_length(source: *const u16) -> usize {
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlInitUnicodeString(
+pub unsafe extern $abi fn nt61_export_RtlInitUnicodeString(
     dst: *mut UnicodeString,
     source: *const u16,
 ) {
@@ -648,7 +650,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlInitUnicodeString(
 
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlInitUnicodeStringEx(
+pub unsafe extern $abi fn nt61_export_RtlInitUnicodeStringEx(
     dst: *mut UnicodeString,
     source: *const u16,
 ) -> i32 {
@@ -679,7 +681,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlInitUnicodeStringEx(
 /// A non-null descriptor must be readable. Its buffer is never dereferenced.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlValidateUnicodeString(
+pub unsafe extern $abi fn nt61_export_RtlValidateUnicodeString(
     flags: u32,
     string: *const UnicodeString,
 ) -> u32 {
@@ -703,7 +705,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlValidateUnicodeString(
 /// Source must be NUL-terminated and readable. Value must be writable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlCharToInteger(
+pub unsafe extern $abi fn nt61_export_RtlCharToInteger(
     mut source: *const u8,
     radix: u32,
     value: *mut u32,
@@ -726,7 +728,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlCharToInteger(
 /// Destination must cover the indicated field in bytes when the conversion fits.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlIntegerToChar(
+pub unsafe extern $abi fn nt61_export_RtlIntegerToChar(
     value: u32,
     radix: u32,
     capacity: i32,
@@ -756,7 +758,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlIntegerToChar(
 /// Destination must cover the indicated field in UTF-16 units when it fits.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlIntegerToUnicode(
+pub unsafe extern $abi fn nt61_export_RtlIntegerToUnicode(
     value: u32,
     radix: u32,
     capacity: i32,
@@ -784,7 +786,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlIntegerToUnicode(
 /// Destination must be a writable descriptor backed by its indicated buffer.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlIntegerToUnicodeString(
+pub unsafe extern $abi fn nt61_export_RtlIntegerToUnicodeString(
     value: u32,
     radix: u32,
     destination: *mut UnicodeString,
@@ -810,7 +812,7 @@ pub unsafe extern "efiapi" fn nt61_export_RtlIntegerToUnicodeString(
 /// The descriptor and its counted UTF-16 buffer must be readable, and value writable.
 #[no_mangle]
 #[inline(never)]
-pub unsafe extern "efiapi" fn nt61_export_RtlUnicodeStringToInteger(
+pub unsafe extern $abi fn nt61_export_RtlUnicodeStringToInteger(
     string: *const UnicodeString,
     base: u32,
     value: *mut u32,
@@ -825,6 +827,14 @@ pub unsafe extern "efiapi" fn nt61_export_RtlUnicodeStringToInteger(
     unsafe { value.write(result.unwrap_or_default()) };
     result.err().unwrap_or_default()
 }
+
+    };
+}
+
+#[cfg(not(target_arch = "mips64"))]
+define_native_exports!("efiapi");
+#[cfg(target_arch = "mips64")]
+define_native_exports!("C");
 
 // A reached volatile read roots these relocations through LTO and --gc-sections.
 // The common erased pointer type is used for retention only, never for calling.

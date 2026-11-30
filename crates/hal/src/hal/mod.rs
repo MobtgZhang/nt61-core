@@ -28,6 +28,9 @@ pub mod loongarch64;
 #[cfg(target_arch = "riscv64")]
 pub mod riscv64;
 
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+pub mod mips64el;
+
 // Common HAL submodules
 pub mod pit {
     //! Timer interface
@@ -52,6 +55,8 @@ pub mod serial {
     // the unified `crate::hal::serial` facade.
     #[cfg(target_arch = "loongarch64")]
     pub use crate::arch::loongarch64::serial::*;
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+    pub use crate::arch::mips64el::serial::*;
 
     /// Re-export the runtime serial-disable gate at the unified
     /// `hal::serial` facade so call sites don't need to know about
@@ -170,6 +175,12 @@ pub fn init() {
 /// opaque to us. Returns 0 on success, NTSTATUS-style negative on
 /// failure.
 pub fn hal_init_system(loader_block: *const u8) -> i32 {
+    #[cfg(target_arch = "mips64")]
+    {
+        let _ = loader_block;
+        crate::arch::mips64el::trap::enable_timer_interrupt();
+        return 0;
+    }
     #[cfg(target_arch = "x86_64")]
     {
         #[cfg(target_arch = "x86_64")]
@@ -197,6 +208,11 @@ pub fn hal_init_system(loader_block: *const u8) -> i32 {
 
 /// `hal_initialize_processor` — per-CPU entry. Returns 0 on success.
 pub fn hal_initialize_processor(cpu_id: u32, alloc_ist: bool) -> i32 {
+    #[cfg(target_arch = "mips64")]
+    {
+        let _ = alloc_ist;
+        return if cpu_id == 0 { 0 } else { 0xc000_00bbu32 as i32 };
+    }
     #[cfg(target_arch = "x86_64")]
     {
         #[cfg(target_arch = "x86_64")]

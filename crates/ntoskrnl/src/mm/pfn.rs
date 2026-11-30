@@ -852,13 +852,17 @@ impl Default for PfnDatabase {
 
 pub static PFN_DB: Spinlock<PfnDatabase> = Spinlock::new(PfnDatabase::new());
 
+fn reserve_kernel_region(start_va: u64, len: usize) -> bool {
+    let Some(range) = super::bootstrap_kernel_physical_range(start_va, len as u64) else {
+        return false;
+    };
+    let base_pfn = range.start / 4096;
+    let end_pfn = range.end.div_ceil(4096);
+    reserve_pfn_range(base_pfn, end_pfn - base_pfn)
+}
+
 fn reserve_static_page(start_va: u64, len: usize) {
-    if start_va == 0 || len == 0 {
-        return;
-    }
-    let base_pfn = start_va.div_ceil(4096);
-    let end_pfn = start_va.saturating_add(len as u64).div_ceil(4096);
-    if end_pfn > base_pfn && !reserve_pfn_range(base_pfn, end_pfn - base_pfn) {
+    if start_va != 0 && len != 0 && !reserve_kernel_region(start_va, len) {
         crate::hal::serial::write_string_always("[mm] WARN: kernel static pfn reserve failed\r\n");
     }
 }
@@ -912,7 +916,7 @@ pub fn init(base_pfn: PfnNumber, pfn_count: PfnNumber) {
             crate::hal::serial::write_string_always(" pages=");
             crate::mm::write_decimal_u64(pages as u64);
             crate::hal::serial::write_string_always("\r\n");
-            if !crate::arch::identity_map_region(phys, (pages * 4096) as u64) {
+            let Some(storage) = crate::mm::bootstrap_ram_address(phys, (pages * 4096) as u64) else {
                 crate::hal::serial::write_string_always(
                     "[FATAL] pfn::init: storage map failed\r\n",
                 );
@@ -923,11 +927,11 @@ pub fn init(base_pfn: PfnNumber, pfn_count: PfnNumber) {
                     pfn_count,
                     core::mem::size_of::<MMPFN>() as u64,
                 );
-            }
+            };
             // Bootstrap through the identity mapping only. Before creating
             // user roots, protect_database switches to the permanent kernel
             // alias: a user image may replace this low virtual address.
-            PFN_STORAGE_PTR = phys as *mut u8;
+            PFN_STORAGE_PTR = storage as *mut u8;
             PFN_STORAGE_PHYS = phys;
             PFN_STORAGE_USED = pages * 4096;
             PFN_STORAGE_CAPACITY = pages * 4096;
@@ -982,15 +986,10 @@ pub fn init(base_pfn: PfnNumber, pfn_count: PfnNumber) {
         crate::hal::serial::write_string_always("[mm] pfn::init: db seeded\r\n");
     }
 
-    // The heap was allocated from the buddy before this PFN database
-    // was seeded. `seed_free` therefore marks those live pages free;
-    // reserve them before any caller allocates PFN-backed page tables.
+    // The bootstrap heap is already live when `seed_free` runs;
+    // reserve its pages before any caller allocates PFN-backed page tables.
     if let Some((base, size)) = crate::mm::heap::KERNEL_HEAP.configured_region() {
-        let heap_base_pfn = (base as u64).div_ceil(4096);
-        let heap_end_pfn = (base as u64 + size as u64) / 4096;
-        if heap_end_pfn > heap_base_pfn
-            && !crate::mm::pfn::reserve_pfn_range(heap_base_pfn, heap_end_pfn - heap_base_pfn)
-        {
+        if !reserve_kernel_region(base as u64, size) {
             crate::hal::serial::write_string_always("[mm] WARN: heap pfn reserve failed\r\n");
         }
     }
@@ -1382,7 +1381,7 @@ pub fn get_database_base() -> PfnNumber {
 /// Get the count of free PFNs
 pub fn get_free_pfns() -> u64 {
     let db = PFN_DB.lock();
-    db.free_count()
+    db.free_count() + db.zeroed_count()
 }
 
 pub fn get_free_list_stats() -> (u64, u64) {

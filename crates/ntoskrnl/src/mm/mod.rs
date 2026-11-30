@@ -91,7 +91,7 @@ pub mod user_copy;
 pub mod vad;
 pub mod vm;
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 // Re-export the canonical `BootInfo` so existing `mm::BootInfo`
 // imports continue to compile. The real definition lives in
@@ -115,7 +115,12 @@ pub enum MemoryType {
     MMIO = 11,
 }
 
+pub(super) const fn firmware_ram_available(memory_type: u32) -> bool {
+    matches!(memory_type, 3 | 4 | 7)
+}
+
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct MemoryDescriptor {
     pub base_address: u64,
     pub length: u64,
@@ -167,27 +172,53 @@ pub const BOOT_RAM_BASE: u64 = 0x0010_0000; // 1 MiB
 /// the init sequence.
 pub const BOOT_RAM_SIZE: u64 = 8 * 1024 * 1024 * 1024; // 8 GiB (QEMU default)
 
-/// Hard upper bound the static bookkeeping buffers are sized to
-/// support. 192 GiB is the practical limit of the current page
-/// table scheme on x86_64 with a 48-bit virtual address space
-/// (canonical addresses give 256 TiB; 192 GiB is the largest
-/// range the static PFN DB tables fit).  The buddy + PFN DB
-/// are dynamic, but we keep a hard ceiling so the kernel BSS
-/// stays bounded.
-pub const MAX_RAM_BYTES: u64 = 192 * 1024 * 1024 * 1024;
-pub const MAX_RAM_FRAMES: u64 = MAX_RAM_BYTES / 4096;
+pub use constants::{MAX_RAM_BYTES, MAX_RAM_FRAMES};
+
+#[cfg(target_arch = "mips64")]
+const MAX_RAM_SPAN: u64 = MAX_RAM_BYTES + crate::arch::mips64el::platform::QEMU_RAM_HOLE;
+#[cfg(not(target_arch = "mips64"))]
+const MAX_RAM_SPAN: u64 = MAX_RAM_BYTES;
+
+static INSTALLED_RAM_BYTES: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn bootstrap_ram_address(physical: u64, bytes: u64) -> Option<u64> {
+    #[cfg(target_arch = "mips64")]
+    {
+        physical.checked_add(bytes)?;
+        Some(crate::arch::mips64el::paging::ram_alias(physical))
+    }
+    #[cfg(not(target_arch = "mips64"))]
+    {
+        crate::arch::identity_map_region(physical, bytes).then_some(physical)
+    }
+}
+
+fn bootstrap_kernel_physical_range(start: u64, bytes: u64) -> Option<core::ops::Range<u64>> {
+    let last = start.checked_add(bytes.checked_sub(1)?)?;
+    #[cfg(target_arch = "mips64")]
+    let (start, last) = {
+        use crate::arch::mips64el::paging::direct_phys;
+        (direct_phys(start)?, direct_phys(last)?)
+    };
+    (start.checked_add(bytes - 1)? == last).then_some(start..last.checked_add(1)?)
+}
+
+fn ensure_bootstrap_heap_access(base: u64, size: u64) -> bool {
+    #[cfg(target_arch = "mips64")]
+    return bootstrap_kernel_physical_range(base, size).is_some();
+    #[cfg(not(target_arch = "mips64"))]
+    crate::arch::identity_map_region(base, size)
+}
 
 /// Initialise the entire memory manager.
 ///
 /// `boot_info` supplies the firmware-provided memory map. We use
 /// it to determine the actual RAM range, which can be anything
-/// from 2 GiB (smallest practical) up to `MAX_RAM_BYTES` (192
-/// GiB, the upper limit the static bookkeeping buffers are sized
-/// for). The QEMU command line passes `-m 8G`; production
-/// machines report anywhere in that 2–192 GiB range.
+/// from 2 GiB up to `MAX_RAM_BYTES` (192 GiB). The default QEMU
+/// memory size is 8 GiB.
 ///
 /// The order is:
-/// 1. Frame allocator (the legacy buddy in `frame.rs`) — sized
+/// 1. Buddy frame allocator — sized
 ///    from the memory map, not a hard-coded constant.
 /// 2. Virtual memory subsystem: install the recursive self-map and
 ///    the PML4 for the system address space.
@@ -241,17 +272,8 @@ pub fn init(boot_info: &BootInfo) {
     // ------------------------------------------------------------------
     // 1. Pick a sane physical region from the boot map.
     //
-    //    We deliberately cap at 1 GiB for the bootstrap. The legacy
-    //    static BSS tables (`FRAME_TABLE`, `PFN_STORAGE_BOOTSTRAP`)
-    //    are sized for a 1 GiB region, so picking anything bigger
-    //    either crashes on a bounds check or silently truncates the
-    //    bookkeeping. The dynamic two-phase path in
-    //    `frame::init_with_range` then re-initialises the buddy
-    //    with the *full* chosen range using dynamic tables
-    //    allocated out of the 1 GiB bootstrap window.
-    //
-    //    If the boot map pointer is NULL or the count is 0 we fall
-    //    back to a 16 MiB region at 1 MiB.
+    //    The largest usable descriptor is the fallback before selecting
+    //    a bank spanning multiple firmware RAM descriptors.
     // ------------------------------------------------------------------
     let mut chosen_base: u64 = BOOT_RAM_BASE;
     let mut chosen_size: u64 = BOOT_RAM_SIZE; // 8 GiB default
@@ -279,10 +301,8 @@ pub fn init(boot_info: &BootInfo) {
                 let p = base_ptr.add(i * desc_size) as *const MemoryDescriptor;
                 let entry = core::ptr::read_unaligned(p);
                 let ty = entry.memory_type;
-                // After ExitBootServices, boot-services code/data and
-                // ACPI-reclaimable memory are safe to reuse alongside
-                // conventional memory.
-                let usable = matches!(ty, 3 | 4 | 7 | 9);
+                // The HAL reads ACPI tables on demand, so their RAM is not reusable.
+                let usable = firmware_ram_available(ty);
                 if !usable {
                     continue;
                 }
@@ -438,48 +458,45 @@ pub fn init(boot_info: &BootInfo) {
         chosen_size = 16 * 1024 * 1024;
     }
 
-    // PFN DB storage: we constrain the PFN DB to the static
-    // bootstrap buffer (~327 KiB, ~17000 PFNs, ~64 MiB of RAM) so
-    // we don't have to allocate a dynamic table out of the buddy
-    // for it. The buddy's static 64 MiB region is also what the
-    // heap and pool are sized against, so keeping chosen_size
-    // small keeps the bookkeeping in the BSS FRAME_TABLE.
-    const FRAME_COVERAGE_BYTES: u64 = 131072 * 4096;
-    const MAX_RAM_BYTES: u64 = 192 * 1024 * 1024 * 1024;
-    if chosen_size > FRAME_COVERAGE_BYTES {
-        chosen_size = FRAME_COVERAGE_BYTES;
-    }
-    // Explorer and LogonUI each carry a 64-MiB user heap and coexist
-    // during logon. Track the full capacity of FRAME_TABLE so their
-    // images, stacks and page tables fit alongside kernel allocations.
-    const BOOTSTRAP_LIMIT_BYTES: u64 = FRAME_COVERAGE_BYTES;
-    if chosen_size > BOOTSTRAP_LIMIT_BYTES {
-        chosen_size = BOOTSTRAP_LIMIT_BYTES;
-    }
-    if chosen_size > MAX_RAM_BYTES {
-        chosen_size = MAX_RAM_BYTES;
-    }
+    chosen_size = chosen_size.min(MAX_RAM_BYTES);
+
+    let stride = if boot_info.memory_descriptor_size != 0 {
+        boot_info.memory_descriptor_size as usize
+    } else {
+        core::mem::size_of::<MemoryDescriptor>()
+    };
+    let count = if boot_info.memory_map == 0 { 0 } else { boot_info.memory_map_entries as usize };
+    let descriptor = |index| unsafe {
+        core::ptr::read_unaligned((boot_info.memory_map as *const u8).add(index * stride).cast::<MemoryDescriptor>())
+    };
+    let installed = if boot_info.installed_ram_bytes != 0 {
+        boot_info.installed_ram_bytes
+    } else {
+        (0..count).map(descriptor)
+            .filter(|entry| matches!(entry.memory_type, 1..=10 | 14))
+            .fold(0u64, |sum, entry| sum.saturating_add(entry.length))
+    };
+    INSTALLED_RAM_BYTES.store(installed, Ordering::Relaxed);
+
+    #[cfg(target_arch = "mips64")]
+    let span_limit = if (1..=MAX_RAM_BYTES).contains(&boot_info.installed_ram_bytes) {
+        MAX_RAM_SPAN
+    } else {
+        MAX_RAM_BYTES
+    };
+    #[cfg(not(target_arch = "mips64"))]
+    let span_limit = MAX_RAM_SPAN;
 
     // A single firmware descriptor can be much smaller than available RAM
     // after the loader has allocated images and volume snapshots. Select a
     // bounded bank covering multiple usable islands. The reservation passes
     // below exclude every non-usable descriptor and unlisted hole again.
-    #[cfg(target_arch = "x86_64")]
-    if boot_info.memory_map != 0 && boot_info.memory_map_entries != 0 {
-        let stride = if boot_info.memory_descriptor_size != 0 {
-            boot_info.memory_descriptor_size as usize
-        } else {
-            core::mem::size_of::<MemoryDescriptor>()
-        };
-        let descriptors = boot_info.memory_map as *const u8;
-        let count = boot_info.memory_map_entries as usize;
+    if count != 0 {
         if let Some(region) = bootstrap_region::select(count, |index| {
-            let entry = unsafe {
-                core::ptr::read_unaligned(descriptors.add(index * stride) as *const MemoryDescriptor)
-            };
+            let entry = descriptor(index);
             (entry.base_address, entry.length, entry.memory_type)
-        }, FRAME_COVERAGE_BYTES) {
-            if region.usable > chosen_size {
+        }, span_limit) {
+            if region.usable >= chosen_size || region.size > frame::STATIC_COVERAGE {
                 chosen_base = region.base;
                 chosen_size = region.size;
                 crate::hal::serial::write_string_always("[mm] multi-descriptor usable bytes=");
@@ -489,9 +506,14 @@ pub fn init(boot_info: &BootInfo) {
         }
     }
 
-    // Firmware page tables outside the managed bank remain reserved firmware
-    // allocations. They do not need PFN entries; extending the bank to their
-    // address would seed free pages beyond the buddy allocator's capacity.
+    let live_ranges = [
+        (boot_info.ntoskrnl_image_base, boot_info.ntoskrnl_image_size),
+        (boot_info.kernel_physical_base, boot_info.kernel_size),
+        (boot_info.hal_image_base, boot_info.hal_image_size),
+        (boot_info.bootvid_image_base, boot_info.bootvid_image_size),
+        (boot_info.kernel_stack_base, boot_info.kernel_stack_size),
+        (boot_info.framebuffer_base, boot_info.framebuffer_size),
+    ];
 
     {
         // Print the chosen region. The hex formatting and decimal
@@ -517,45 +539,52 @@ pub fn init(boot_info: &BootInfo) {
     //    up: every later subsystem (PFN DB, heap, pool) needs to be
     //    able to allocate physical frames.
     //
-    //    The buddy uses a static BSS bookkeeping buffer (5 MiB
-    //    FRAME_TABLE, ~80 KiB usable → 4096 frame entries → 16 MiB
-    //    of managed RAM) and the static FRAME_TABLE free list. The
-    //    legacy path with a 16 MiB region is well-tested: it is
-    //    large enough to host a dynamic PFN DB (12 MiB) and a
-    //    kernel heap (16-96 MiB in tiny pages allocated from the
-    //    pool), and small enough to fit in winload.efi's image
-    //    layout. We use it for the bootstrap window.
-    //
-    //    `frame::init()` (the legacy entry-point) is hard-coded for
-    //    an x86_64 1 MiB base; that address is unmapped on aarch64
-    //    / riscv64 QEMU `virt`, where all RAM lives above 4 GiB.
-    //    Going through `init_with_range(chosen_base, chosen_size)`
-    //    keeps a single code path and lets the buddy track the
-    //    region we just picked instead of trusting a constant that
-    //    only makes sense on the legacy architecture.
+    //    Small banks fit the bootstrap table. For larger banks, reserve
+    //    bookkeeping storage directly from firmware-confirmed RAM.
     // ------------------------------------------------------------------
-    frame::init_with_range(chosen_base, chosen_size);
+    if chosen_size <= frame::STATIC_COVERAGE {
+        frame::init_with_range(chosen_base, chosen_size);
+    } else {
+        let bytes = frame::table_bytes(chosen_size);
+        let ceiling = if cfg!(target_arch = "x86_64") { 1 << 32 } else { u64::MAX };
+        let storage = (0..count).map(descriptor).filter(|entry| entry.memory_type == 7)
+            .filter_map(|entry| {
+                let start = entry.base_address.max(chosen_base).checked_next_multiple_of(4096)?;
+                let mut end = entry.base_address.checked_add(entry.length)?
+                    .min(chosen_base + chosen_size).min(ceiling) & !4095;
+                loop {
+                    let physical = end.checked_sub(bytes)?;
+                    if physical < start {
+                        return None;
+                    }
+                    let overlap = live_ranges.iter().copied().find(|&(base, size)| {
+                        size != 0 && base < end && base.saturating_add(size) > physical
+                    });
+                    if let Some((base, _)) = overlap {
+                        end = base & !4095;
+                    } else {
+                        return Some((end - start, physical));
+                    }
+                }
+            })
+            .max()
+            .map(|(_, physical)| physical);
+        assert!(storage.is_some_and(|physical| frame::init_dynamic(chosen_base, chosen_size, physical)),
+            "cannot map physical frame metadata for {chosen_size:#x} bytes of RAM");
+    }
 
     // The loader places ntoskrnl/HAL/BOOTVID inside the same physical
     // bank the buddy allocator manages. Those images are live before
     // the PFN database exists, so reserve them before any buddy
     // allocation can hand out one of their frames.
-    for (image_base, image_size) in [
-        (boot_info.ntoskrnl_image_base, boot_info.ntoskrnl_image_size),
-        (boot_info.hal_image_base, boot_info.hal_image_size),
-        (boot_info.bootvid_image_base, boot_info.bootvid_image_size),
-        (boot_info.kernel_stack_base, boot_info.kernel_stack_size),
-        // A BLT-only firmware GPU uses a RAM framebuffer until the kernel
-        // display driver takes over. It is live memory, never a free page.
-        (boot_info.framebuffer_base, boot_info.framebuffer_size),
-    ] {
+    for (image_base, image_size) in live_ranges {
         if image_base != 0 && image_size != 0 {
             crate::hal::serial::write_string_always("[mm] loader image reserve base=0x");
             crate::hal::serial::write_hex_u64_always(image_base);
             crate::hal::serial::write_string_always(" size=0x");
             crate::hal::serial::write_hex_u64_always(image_size);
             crate::hal::serial::write_string_always("\r\n");
-            crate::mm::frame::reserve_range(image_base, image_size);
+            frame::reserve_range_deferred(image_base, image_size);
         }
     }
     if cfg!(target_arch = "aarch64")
@@ -591,7 +620,7 @@ pub fn init(boot_info: &BootInfo) {
             let entry = unsafe {
                 core::ptr::read_unaligned(base_ptr.add(index * desc_size) as *const MemoryDescriptor)
             };
-            if matches!(entry.memory_type, 3 | 4 | 7 | 9) {
+            if firmware_ram_available(entry.memory_type) {
                 continue;
             }
             let start = entry.base_address.max(chosen_base);
@@ -600,7 +629,7 @@ pub fn init(boot_info: &BootInfo) {
                 .saturating_add(entry.length)
                 .min(chosen_base.saturating_add(chosen_size));
             if end > start {
-                crate::mm::frame::reserve_range(start, end - start);
+                frame::reserve_range_deferred(start, end - start);
             }
         }
 
@@ -615,7 +644,7 @@ pub fn init(boot_info: &BootInfo) {
             let entry = unsafe {
                 core::ptr::read_unaligned(base_ptr.add(index * desc_size) as *const MemoryDescriptor)
             };
-            if !matches!(entry.memory_type, 3 | 4 | 7 | 9) {
+            if !firmware_ram_available(entry.memory_type) {
                 continue;
             }
             let start = entry.base_address.max(chosen_base);
@@ -628,7 +657,7 @@ pub fn init(boot_info: &BootInfo) {
                 usable_count += 1;
             }
         }
-        for index in 1..usable_count {
+        for index in 0..usable_count {
             let mut best = index;
             for candidate in index + 1..usable_count {
                 if usable_ranges[candidate].0 < usable_ranges[best].0 {
@@ -641,15 +670,16 @@ pub fn init(boot_info: &BootInfo) {
         for index in 0..usable_count {
             let (start, end) = usable_ranges[index];
             if start > cursor {
-                crate::mm::frame::reserve_range(cursor, start - cursor);
+                frame::reserve_range_deferred(cursor, start - cursor);
             }
             cursor = cursor.max(end);
         }
         if chosen_end > cursor {
-            crate::mm::frame::reserve_range(cursor, chosen_end - cursor);
+            frame::reserve_range_deferred(cursor, chosen_end - cursor);
         }
     }
 
+    frame::finish_boot_reservations(true);
     crate::hal::serial::write_string("MM3 frame_init_done\r\n");
 
     // The kernel heap owns a contiguous run of physical pages before the
@@ -666,17 +696,14 @@ pub fn init(boot_info: &BootInfo) {
     // allocator can be touched; deferring the map until after `pfn::init`
     // makes the PFN database initialization fault on its first allocation.
     if let Some((base, size)) = heap::KERNEL_HEAP.configured_region() {
-        let mapped = crate::arch::identity_map_region(base as u64, size as u64);
-        crate::hal::serial::write_string_always("[mm] heap identity-map result=");
+        let mapped = ensure_bootstrap_heap_access(base as u64, size as u64);
+        crate::hal::serial::write_string_always("[mm] bootstrap heap mapping result=");
         crate::hal::serial::write_string_always(if mapped { "ok" } else { "fail" });
         crate::hal::serial::write_string_always("\r\n");
         if !mapped {
             crate::hal::serial::write_string(
-                "[mm] WARN: identity_map_region returned false; \
-                 heap pool operations may fault on non-x86_64 targets\r\n",
+                "[mm] WARN: bootstrap heap is not mapped; pool operations may fault\r\n",
             );
-        } else {
-            crate::hal::serial::write_string("[mm] identity-map ok\r\n");
         }
     }
 
@@ -743,7 +770,7 @@ pub fn init(boot_info: &BootInfo) {
             let entry = unsafe {
                 core::ptr::read_unaligned(base_ptr.add(index * desc_size) as *const MemoryDescriptor)
             };
-            if matches!(entry.memory_type, 3 | 4 | 7 | 9) {
+            if firmware_ram_available(entry.memory_type) {
                 continue;
             }
             let start = entry.base_address.max(chosen_base);
@@ -758,16 +785,6 @@ pub fn init(boot_info: &BootInfo) {
                     crate::mm::pfn::reserve_pfn_range(start_pfn, end_pfn - start_pfn);
                 }
             }
-        }
-    }
-
-    crate::hal::serial::write_string_always("[MM] heap reserve about\r\n");
-
-    if let Some((base, size)) = heap::KERNEL_HEAP.configured_region() {
-        let heap_base_pfn = (base as u64).div_ceil(4096);
-        let heap_end_pfn = (base as u64 + size as u64) / 4096;
-        if !crate::mm::pfn::reserve_pfn_range(heap_base_pfn, heap_end_pfn - heap_base_pfn) {
-            crate::hal::serial::write_string_always("[mm] WARN: heap pfn range reserve failed\r\n");
         }
     }
 
@@ -913,7 +930,11 @@ pub fn init(boot_info: &BootInfo) {
     // Every future process inherits these immutable supervisor aliases.
     // Allocate backing frames on demand, without adding root-local mappings
     // from inside the global allocator after process creation.
-    if kernel_heap_map::init(chosen_base, chosen_size) {
+    let ram = (0..count).map(descriptor)
+        .filter(|entry| matches!(entry.memory_type, 1..=10 | 14))
+        .map(|entry| (entry.base_address, entry.base_address.saturating_add(entry.length)));
+    let fallback = (count == 0).then_some((chosen_base, chosen_base + chosen_size));
+    if kernel_heap_map::init(chosen_base, chosen_size, ram.chain(fallback)) {
         crate::hal::serial::write_string_always("[mm] shared kernel heap aliases ready\r\n");
     } else {
         crate::hal::serial::write_string_always("[mm] shared kernel heap aliases unavailable\r\n");
@@ -921,7 +942,7 @@ pub fn init(boot_info: &BootInfo) {
 
     // No PFN entry pointers escape this boot phase. User image mappings may
     // replace the low identity addresses, including the database's storage.
-    if !unsafe { pfn::protect_database() } {
+    if !frame::protect_table() || !unsafe { pfn::protect_database() } {
         crate::hal::serial::write_string_always("[FATAL] PFN kernel alias unavailable\r\n");
         crate::ke::bugcheck::bugcheck_with(
             crate::ke::bugcheck::BugCheckCode::PfnListCorrupt,
@@ -932,6 +953,7 @@ pub fn init(boot_info: &BootInfo) {
         );
     }
     crate::hal::serial::write_string_always("[mm] PFN storage protected by kernel mapping\r\n");
+    report_boot_ram();
     if jit_code::init(chosen_base) {
         crate::hal::serial::write_string_always("[mm] guest JIT code window ready\r\n");
     }
@@ -983,8 +1005,34 @@ pub fn fatal_alloc<T>(tag: &'static str) -> *mut T {
 pub fn get_total_physical() -> u64 {
     frame::get_total_physical()
 }
+pub fn get_installed_physical() -> u64 {
+    INSTALLED_RAM_BYTES.load(Ordering::Relaxed)
+}
 pub fn get_free_physical() -> u64 {
-    frame::get_free_physical()
+    if pfn::is_initialized() { pfn::get_free_pfns() * 4096 } else { frame::get_free_physical() }
+}
+
+fn report_boot_ram() {
+    crate::hal::serial::write_string_always("[mm] installed bytes=");
+    write_decimal_u64(get_installed_physical());
+    crate::hal::serial::write_string_always(" managed bytes=");
+    write_decimal_u64(get_total_physical());
+    crate::hal::serial::write_string_always(" free bytes=");
+    write_decimal_u64(get_free_physical());
+    crate::hal::serial::write_string_always("\r\n");
+
+    if let Some(physical) = frame::allocate_pages_in(1, 1 << 32, u64::MAX) {
+        let high_page = kernel_physical_alias(physical, 4096).expect("missing high RAM alias") as *mut u64;
+        unsafe {
+            high_page.write_volatile(physical);
+            assert_eq!(high_page.read_volatile(), physical);
+            high_page.write_volatile(0);
+        }
+        frame::free_frame(physical);
+        crate::hal::serial::write_string_always("[mm] high RAM read/write verified at 0x");
+        crate::hal::serial::write_hex_u64_always(physical);
+        crate::hal::serial::write_string_always("\r\n");
+    }
 }
 pub fn virt_to_phys(virt: u64) -> Option<u64> {
     vm::virt_to_phys(virt)
@@ -1029,8 +1077,7 @@ pub use perf::{
 /// range. We use the largest range because that is what QEMU
 /// reports (one contiguous block above 1 MiB) and what real
 /// firmware reports on most servers. The selected range is
-/// clamped to `MAX_RAM_BYTES` (192 GiB) so the kernel BSS
-/// bookkeeping never blows past its design limit.
+/// clamped to `MAX_RAM_BYTES` (192 GiB).
 ///
 /// Falls back to `BOOT_RAM_BASE`/`BOOT_RAM_SIZE` (8 GiB at
 /// 1 MiB) if the memory map is missing or has no usable range.
@@ -1045,7 +1092,7 @@ pub fn discover_ram(boot_info: &BootInfo) -> (u64, u64) {
         let mut best_size = BOOT_RAM_SIZE;
         for i in 0..n {
             let e = core::ptr::read_unaligned(entries.add(i));
-            if !matches!(e.memory_type, 3 | 4 | 7 | 9) {
+            if !firmware_ram_available(e.memory_type) {
                 continue;
             }
             // Skip the low 1 MiB (real-mode IVT, BDA, VGA).

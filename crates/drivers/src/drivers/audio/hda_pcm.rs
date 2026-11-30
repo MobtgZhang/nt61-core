@@ -25,6 +25,7 @@ struct Output {
     media_muted: bool,
     last: usize,
     running: bool,
+    dma_reported: bool,
     volume: u8,
     muted: bool,
 }
@@ -211,6 +212,9 @@ pub fn init() -> bool {
                 0x14,
             )) << 32;
         }
+        if physical == 0 || physical & 0x3fff != 0 {
+            continue;
+        }
         let Some(mmio) = crate::mm::syspte::map_io_space(physical, 4) else {
             continue;
         };
@@ -306,6 +310,7 @@ pub fn init() -> bool {
                 media_muted: false,
                 last: 0,
                 running: false,
+                dma_reported: false,
                 volume: 75,
                 muted: false,
             });
@@ -378,6 +383,10 @@ impl Output {
             return;
         }
         let current = self.position() / BLOCK;
+        if !self.dma_reported && self.last != current {
+            self.dma_reported = true;
+            crate::hal::serial::write_string_always("[AUDIO] HDA DMA position advanced\r\n");
+        }
         while self.last != current {
             let i = self.last;
             self.fill(i);

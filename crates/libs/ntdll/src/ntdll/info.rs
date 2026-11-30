@@ -26,6 +26,8 @@ const PROCESSOR_ARCHITECTURE_RISCV64: u16 = 3130;
 const PROCESSOR_ARCHITECTURE_LOONG64: u16 = 3210;
 
 fn processor_architecture() -> u16 {
+    #[cfg(target_arch = "mips64")]
+    return 1;
     #[cfg(target_arch = "x86_64")]
     {
         PROCESSOR_ARCHITECTURE_AMD64

@@ -97,6 +97,8 @@ fn pick_time_source() -> TimeSource {
 pub fn init() {
     crate::hal::serial::write_string("[ke.time] enter\r\n");
     let wall_clock = wall_clock_100ns();
+    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
+    crate::hal::serial::write_string_always(&alloc::format!("[RTC] NT epoch 100ns={wall_clock}\r\n"));
     let _guard = CLOCK_UPDATE.lock();
     WALL_CLOCK_BASE.store(wall_clock, Ordering::SeqCst);
     SYSTEM_TIME.store(wall_clock, Ordering::SeqCst);
@@ -104,6 +106,8 @@ pub fn init() {
     ADVANCE_COUNT.store(0, Ordering::SeqCst);
     let source = pick_time_source();
     unsafe { TIME_SOURCE = source };
+    #[cfg(target_arch = "mips64")]
+    crate::arch::mips64el::timer::start_kernel_clock();
     // // kprintln!(
     // //         "    Time: source={:?} freq={}Hz ({}ms/tick)",
     // //         source, TICKS_PER_SECOND, 1000 / TICKS_PER_SECOND
@@ -141,6 +145,15 @@ fn wall_clock_100ns() -> u64 {
     days += time.day as u64 - 1;
     let seconds_of_day = time.hour as u64 * 3_600 + time.minute as u64 * 60 + time.second() as u64;
     (days * 86_400 + seconds_of_day) * 10_000_000
+}
+
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+pub fn report_boot_clock() {
+    let rtc = wall_clock_100ns();
+    let clock = get_time_snapshot();
+    crate::hal::serial::write_string_always(&alloc::format!(
+        "[RTC] Ready rtc={rtc} system={} uptime={}\r\n", clock.system_time, clock.interrupt_time,
+    ));
 }
 
 /// Advance the time counters by one tick. Called from the clock
