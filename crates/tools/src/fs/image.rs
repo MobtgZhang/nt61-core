@@ -1254,6 +1254,23 @@ pub fn create_dual_partition_image_with_fs(
     system_source: &Path,
     fs_choice: DualPartitionFs,
 ) -> Result<()> {
+    create_dual_partition_image_with_system_guid(
+        output, esp_size_mb, system_size_mb, esp_source, system_source, fs_choice,
+        *crate::fs::new_guid_v4().as_bytes(),
+    )
+}
+
+pub(crate) const DUAL_ESP_START_LBA: u64 = 2048;
+
+pub(crate) fn create_dual_partition_image_with_system_guid(
+    output: &Path,
+    esp_size_mb: u32,
+    system_size_mb: u32,
+    esp_source: &Path,
+    system_source: &Path,
+    fs_choice: DualPartitionFs,
+    system_guid: [u8; 16],
+) -> Result<()> {
     let sector_size = 512u64;
 
     // First, calculate partition sizes to determine LBA layout
@@ -1261,7 +1278,7 @@ pub fn create_dual_partition_image_with_fs(
     // The GPT entry array occupies 32 sectors at LBA 34. Starting the first
     // partition at LBA 2048 is the UEFI/GPT alignment convention and leaves
     // no possibility of the primary table overlapping partition data.
-    let esp_start_lba = 2048u64;
+    let esp_start_lba = DUAL_ESP_START_LBA;
     let esp_sectors = ((esp_size_mb as u64) * 1024 * 1024) / sector_size;
     let esp_last_lba = esp_start_lba + esp_sectors - 1;
 
@@ -1386,6 +1403,7 @@ pub fn create_dual_partition_image_with_fs(
         sys_start_lba,
         sys_last_lba,
         sys_type_guid,
+        system_guid,
         34u64, // GPT partition entries at LBA 34 (UEFI canonical)
     );
 
@@ -1462,6 +1480,7 @@ fn write_dual_gpt(
     sys_start: u64,
     sys_end: u64,
     sys_type_guid: &[u8; 16],
+    system_guid: [u8; 16],
     partition_entry_lba: u64,
 ) {
     // Protective MBR at LBA 0
@@ -1510,8 +1529,7 @@ fn write_dual_gpt(
     // GPT Partition Entry 2: System (second partition entry, at offset 128 from first entry)
     let pent2 = pent1 + 128; // Second partition entry (128 bytes after first entry)
     buf[pent2..pent2 + 16].copy_from_slice(sys_type_guid); // Type GUID
-    let sys_guid = crate::fs::new_guid_v4();
-    buf[pent2 + 16..pent2 + 32].copy_from_slice(sys_guid.as_bytes()); // Partition GUID
+    buf[pent2 + 16..pent2 + 32].copy_from_slice(&system_guid); // Partition GUID
     buf[pent2 + 32..pent2 + 40].copy_from_slice(&sys_start.to_le_bytes()); // First LBA
     buf[pent2 + 40..pent2 + 48].copy_from_slice(&sys_end.to_le_bytes()); // Last LBA
     buf[pent2 + 48..pent2 + 56].copy_from_slice(&0u64.to_le_bytes()); // Attributes

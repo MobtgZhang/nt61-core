@@ -17,9 +17,10 @@
 //! non-x86_64 architectures (which OVMF boots from the removable-media
 //! path on QEMU).
 
-use crate::error::Result;
+use crate::error::{BuildError, Result};
 use crate::hive_gen;
 use crate::logger as log;
+use nt61_boot_types::boot_image::Header;
 use std::path::{Path, PathBuf};
 
 // =====================================================================
@@ -54,26 +55,28 @@ pub struct EspBuilder {
     output_dir: PathBuf,
     boot_efi: Option<PathBuf>,
     font: Option<PathBuf>,
-    /// Architecture tag (e.g. "X64", "AA64", "RISCV64", "LOONGARCH64")
-    /// used to name the fallback `BOOT<arch>.EFI` file the firmware
-    /// searches for on architectures other than x86_64.
-    arch: String,
+    fallback_name: &'static str,
+    machine: u16,
     esp_files: Vec<(String, PathBuf)>,
 }
 
 impl EspBuilder {
     /// Create a new ESP builder rooted at `output_dir`.
     pub fn new(output_dir: &Path, arch: &str) -> Result<Self> {
+        let (arch, fallback_name) = match arch {
+            "x86_64" | "x64" | "X64" => ("x86_64", "BOOTX64.EFI"),
+            "aarch64" | "arm64" | "AA64" => ("aarch64", "BOOTAA64.EFI"),
+            "riscv64" | "RISCV64" => ("riscv64", "BOOTRISCV64.EFI"),
+            "loongarch64" | "LOONGARCH64" => ("loongarch64", "BOOTLOONGARCH64.EFI"),
+            "mips64el" | "MIPS" => ("mips64el", "BOOTMIPS.EFI"),
+            _ => return Err(BuildError::InvalidParam(format!("unknown ESP architecture: {arch}"))),
+        };
         Ok(Self {
             output_dir: output_dir.to_path_buf(),
             boot_efi: None,
             font: None,
-            // Per-arch fallback EFI filename. OVMF looks for `BOOT<ARCH>.EFI`
-            // in the ESP's `\EFI\Boot` directory on architectures other than
-            // x86_64. The arch tag uses the OVMF naming convention:
-            // x86_64 -> "X64", aarch64 -> "AA64", riscv64 -> "RISCV64",
-            // loongarch64 -> "LOONGARCH64".
-            arch: arch.to_string(),
+            fallback_name,
+            machine: super::elf_to_pe::machine_ids_for(arch).pe_machine,
             esp_files: Vec::new(),
         })
     }
@@ -117,27 +120,22 @@ impl EspBuilder {
     /// via the removable-media lookup.
     pub fn copy_boot_manager(&self) -> Result<()> {
         if let Some(ref src) = self.boot_efi {
-            if !src.exists() {
-                log::warn(&format!("Boot EFI not found: {}", src.display()));
-                return Ok(());
-            }
+            let bytes = read_native_efi_application(src, self.machine)?;
             let canonical = self.output_dir.join("EFI/Microsoft/Boot/bootmgfw.efi");
             log::info(&format!(
                 "Copying boot manager: {} -> {}",
                 src.display(),
                 canonical.display()
             ));
-            crate::fs::copy::copy_file(src, &canonical)?;
+            std::fs::write(canonical, &bytes)?;
 
-            let fallback = self
-                .output_dir
-                .join(format!("EFI/BOOT/BOOT{}.EFI", self.arch));
+            let fallback = self.output_dir.join("EFI/BOOT").join(self.fallback_name);
             log::info(&format!(
                 "Copying boot manager (firmware fallback): {} -> {}",
                 src.display(),
                 fallback.display()
             ));
-            crate::fs::copy::copy_file(src, &fallback)?;
+            std::fs::write(fallback, bytes)?;
         }
         Ok(())
     }
@@ -270,3 +268,16 @@ impl EspBuilder {
 // =====================================================================
 // Helpers
 // =====================================================================
+
+pub(super) fn read_native_efi_application(path: &Path, machine: u16) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path)?;
+    let header = Header::parse(&bytes, machine)
+        .map_err(|reason| BuildError::PeError(format!("{}: {reason}", path.display())))?;
+    if header.subsystem != super::pe::IMAGE_SUBSYSTEM_EFI_APPLICATION
+        || header.entry_rva == 0
+        || header.is_dll
+    {
+        return Err(BuildError::PeError(format!("{}: not an EFI application", path.display())));
+    }
+    Ok(bytes)
+}

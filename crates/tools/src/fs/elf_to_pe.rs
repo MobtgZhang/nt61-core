@@ -20,6 +20,7 @@ pub fn machine_ids_for(arch: &str) -> MachineIds {
         "x86_64" => (0x8664, 62),
         "aarch64" => (0xaa64, 183),
         "riscv64" => (0x5064, 243),
+        "mips64el" => (0x0166, 8),
         // Verified against this toolchain's ELF64 LoongArch output.
         "loongarch64" => (0x6264, 258),
         _ => (0, 0),
@@ -78,6 +79,18 @@ struct Section {
 /// Convert a matching little-endian executable ELF64. Malformed, overlapping,
 /// overflowing, non-executable-entry and unsupported images return `None`.
 pub fn elf_to_pe(elf: &[u8], arch: &str) -> Option<Vec<u8>> {
+    convert(elf, arch, 10, false)
+}
+
+pub fn elf_to_native_pe(elf: &[u8], arch: &str) -> Option<Vec<u8>> {
+    convert(elf, arch, 1, false)
+}
+
+pub fn elf_to_native_dll(elf: &[u8], arch: &str) -> Option<Vec<u8>> {
+    convert(elf, arch, 1, true)
+}
+
+fn convert(elf: &[u8], arch: &str, subsystem: u16, dll: bool) -> Option<Vec<u8>> {
     let ids = machine_ids_for(arch);
     if ids.pe_machine == 0
         || elf.len() < 64
@@ -188,7 +201,7 @@ pub fn elf_to_pe(elf: &[u8], arch: &str) -> Option<Vec<u8>> {
     put16(&mut pe, COFF + 2, sections.len().try_into().ok()?);
     put16(&mut pe, COFF + 16, 0xf0);
     // Until real base relocations are appended this image is fixed-base.
-    put16(&mut pe, COFF + 18, 0x23);
+    put16(&mut pe, COFF + 18, if dll { 0x2023 } else { 0x23 });
     put16(&mut pe, OPT, 0x20b);
     put32(&mut pe, OPT + 0x10, as32(entry.checked_sub(image_base)?)?);
     put32(
@@ -205,7 +218,7 @@ pub fn elf_to_pe(elf: &[u8], arch: &str) -> Option<Vec<u8>> {
     }
     put32(&mut pe, OPT + 0x38, size_of_image);
     put32(&mut pe, OPT + 0x3c, HEADERS as u32);
-    put16(&mut pe, OPT + 0x44, 10);
+    put16(&mut pe, OPT + 0x44, subsystem);
     for (off, value) in [
         (0x48, 0x100000),
         (0x50, 0x1000),

@@ -186,6 +186,10 @@ pub fn build_bcd() -> Vec<u8> {
 
 /// Build the same BCD store with the caller's boot-menu timeout in seconds.
 pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
+    build_bcd_for_partition(timeout, &create_device_path())
+}
+
+pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
     let mut root = node("NewStoreRoot").root();
 
     // --- NewStoreRoot\Description ----------------------------------------
@@ -246,7 +250,7 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
                 let mut ee = node("Elements");
                 // Device = System partition (partition 2)
                 ee.subkeys
-                    .push(element_subkey_binary("11000001", &create_device_path()));
+                    .push(element_subkey_binary("11000001", device));
                 // ApplicationPath points to winload.efi on the System partition
                 // Windows 7 correct layout: winload.efi is at C:\Windows\System32\winload.efi
                 ee.subkeys.push(element_subkey_string(
@@ -258,7 +262,7 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
                 // OsDevice = System partition (partition 2)
                 ee.subkeys
-                    .push(element_subkey_binary("21000001", &create_device_path()));
+                    .push(element_subkey_binary("21000001", device));
                 ee.subkeys
                     .push(element_subkey_string("22000002", r"\Windows"));
                 e.subkeys.push(ee);
@@ -278,7 +282,7 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
                 let mut ee = node("Elements");
                 // Device = System partition (partition 2)
                 ee.subkeys
-                    .push(element_subkey_binary("11000001", &create_device_path()));
+                    .push(element_subkey_binary("11000001", device));
                 // ApplicationPath points to winload.efi on the System partition
                 ee.subkeys.push(element_subkey_string(
                     "12000002",
@@ -291,7 +295,7 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
                 // OsDevice = System partition (partition 2)
                 ee.subkeys
-                    .push(element_subkey_binary("21000001", &create_device_path()));
+                    .push(element_subkey_binary("21000001", device));
                 ee.subkeys
                     .push(element_subkey_string("22000002", r"\Windows"));
                 ee.subkeys.push(element_subkey_string("22000001", ""));
@@ -312,7 +316,7 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
                 let mut ee = node("Elements");
                 // Device = System partition (partition 2)
                 ee.subkeys
-                    .push(element_subkey_binary("11000001", &create_device_path()));
+                    .push(element_subkey_binary("11000001", device));
                 // ApplicationPath points to winload.efi on the System partition
                 ee.subkeys.push(element_subkey_string(
                     "12000002",
@@ -323,7 +327,7 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
                 // OsDevice = System partition (partition 2)
                 ee.subkeys
-                    .push(element_subkey_binary("21000001", &create_device_path()));
+                    .push(element_subkey_binary("21000001", device));
                 ee.subkeys
                     .push(element_subkey_string("22000002", r"\Windows"));
                 ee.subkeys.push(element_subkey_string(
@@ -346,7 +350,7 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
             {
                 let mut ee = node("Elements");
                 ee.subkeys
-                    .push(element_subkey_binary("11000001", &create_device_path()));
+                    .push(element_subkey_binary("11000001", device));
                 ee.subkeys.push(element_subkey_string(
                     "12000002",
                     r"\Windows\System32\winload.efi",
@@ -355,7 +359,7 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
                     .push(element_subkey_string("12000004", "Windows 7 (Safe Mode)"));
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
                 ee.subkeys
-                    .push(element_subkey_binary("21000001", &create_device_path()));
+                    .push(element_subkey_binary("21000001", device));
                 ee.subkeys
                     .push(element_subkey_string("22000002", r"\Windows"));
                 ee.subkeys
@@ -380,24 +384,21 @@ pub fn build_bcd_with_timeout(timeout: u32) -> Vec<u8> {
 //   - Boot manager (bootmgfw.efi) on ESP reads BCD
 //   - BCD's OsDevice points to the System partition
 //   - BCD's ApplicationPath is \Windows\System32\winload.efi (on System partition)
-fn create_device_path() -> Vec<u8> {
-    let mut p = Vec::with_capacity(40);
-    // Type=4 (Media), SubType=1 (Hard Drive), Length=0x28 (40 bytes)
-    p.push(4);
-    p.push(1);
-    p.extend_from_slice(&0x28u16.to_le_bytes());
-    // Partition signature GUID (fixed for reproducibility)
-    p.extend_from_slice(&[
-        0x8Bu8, 0x1Cu8, 0x6Au8, 0x9Eu8, 0x4Fu8, 0x2Du8, 0x11u8, 0xEFu8, 0xBEu8, 0x7Cu8, 0x80u8,
-        0x6Eu8, 0x6Fu8, 0x6Eu8, 0x69u8, 0x63u8,
-    ]);
-    // Partition number = 2 (System partition, where winload.efi lives)
-    p.extend_from_slice(&2u32.to_le_bytes());
-    // Start LBA (System partition starts after ESP)
-    p.extend_from_slice(&0x800000u64.to_le_bytes());
-    // Size in sectors
-    p.extend_from_slice(&0x40000000u64.to_le_bytes());
-    p
+fn create_device_path() -> [u8; 40] {
+    bcd_partition_device(
+        0x8b1c6a9e_4f2d_11ef_be7c_806e6f6e6963_u128.to_be_bytes(),
+        2, 0x800000, 0x40000000,
+    )
+}
+
+pub fn bcd_partition_device(guid: [u8; 16], number: u32, first_lba: u64, sectors: u64) -> [u8; 40] {
+    let mut device = [0; 40];
+    device[..4].copy_from_slice(&[4, 1, 40, 0]);
+    device[4..20].copy_from_slice(&guid);
+    device[20..24].copy_from_slice(&number.to_le_bytes());
+    device[24..32].copy_from_slice(&first_lba.to_le_bytes());
+    device[32..40].copy_from_slice(&sectors.to_le_bytes());
+    device
 }
 
 // =====================================================================

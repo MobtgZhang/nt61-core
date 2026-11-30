@@ -34,6 +34,23 @@ use nt61_tools::hive_gen;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if let [_, flag, path, guid, number, first_lba, sectors] = args.as_slice() {
+        if flag == "--bcd-partition" {
+            let guid = uuid::Uuid::parse_str(guid).expect("invalid GPT partition GUID");
+            let device = hive_gen::bcd_partition_device(
+                *guid.as_bytes(),
+                number.parse().expect("invalid partition number"),
+                first_lba.parse().expect("invalid first LBA"),
+                sectors.parse().expect("invalid sector count"),
+            );
+            fs::write(path, hive_gen::build_bcd_for_partition(5, &device)).expect("write BCD");
+            return;
+        }
+    }
+    if args.iter().any(|arg| arg == "--bcd-partition") {
+        eprintln!("Usage: hive-gen --bcd-partition PATH GUID NUMBER FIRST_LBA SECTORS");
+        std::process::exit(2);
+    }
     let output = if let Some(idx) = args.iter().position(|a| a == "--output") {
         PathBuf::from(&args[idx + 1])
     } else {

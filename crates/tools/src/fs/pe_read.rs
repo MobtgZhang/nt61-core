@@ -7,6 +7,26 @@
 //! the build tools can also use it to inspect images they emit.
 
 use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
+
+pub(super) fn pe64_machine(mut input: impl Read + Seek) -> Option<u16> {
+    let mut dos = [0; 64];
+    input.read_exact(&mut dos).ok()?;
+    if dos[..2] != *b"MZ" {
+        return None;
+    }
+    let offset = u32::from_le_bytes(dos[60..64].try_into().ok()?);
+    input.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+    let mut header = [0; 26];
+    input.read_exact(&mut header).ok()?;
+    if header[..4] != *b"PE\0\0"
+        || u16::from_le_bytes(header[20..22].try_into().ok()?) < 2
+        || header[24..26] != 0x020bu16.to_le_bytes()
+    {
+        return None;
+    }
+    Some(u16::from_le_bytes(header[4..6].try_into().ok()?))
+}
 
 /// A parsed PE32+ image.
 #[derive(Clone, Debug)]

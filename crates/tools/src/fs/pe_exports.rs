@@ -166,7 +166,7 @@ fn append(pe: &[u8], elf: &[u8], dll: &str, exports: &[NativeExport]) -> Option<
     let machine = u16_at(pe, coff)?;
     if !matches!(
         (machine, u16_at(elf, 18)?),
-        (0x8664, 62) | (0xaa64, 183) | (0x5064, 243) | (0x6264, 258)
+        (0x8664, 62) | (0xaa64, 183) | (0x5064, 243) | (0x6264, 258) | (0x0166, 8)
     ) {
         return None;
     }
@@ -341,7 +341,12 @@ fn append(pe: &[u8], elf: &[u8], dll: &str, exports: &[NativeExport]) -> Option<
     let h = table + count * 40;
     out[h..h + 40].fill(0);
     out[h..h + 6].copy_from_slice(b".edata");
-    put32(&mut out, h + 8, size);
+    let memory_size = if machine == 0x0166 {
+        u32::try_from(align(data.len(), section_alignment)?).ok()?
+    } else {
+        size
+    };
+    put32(&mut out, h + 8, memory_size);
     put32(&mut out, h + 12, rva);
     put32(&mut out, h + 16, u32::try_from(raw_size).ok()?);
     put32(&mut out, h + 20, u32::try_from(raw).ok()?);

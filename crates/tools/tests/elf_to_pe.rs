@@ -1,4 +1,5 @@
-use nt61_tools::fs::elf_to_pe::{append_base_relocations, elf_to_pe};
+use nt61_tools::fs::elf_to_pe::{append_base_relocations, elf_to_native_dll, elf_to_native_pe, elf_to_pe};
+use nt61_tools::fs::esp::EspBuilder;
 
 fn w16(b: &mut [u8], o: usize, v: u16) {
     b[o..o + 2].copy_from_slice(&v.to_le_bytes());
@@ -48,6 +49,7 @@ fn all_architectures_preserve_linked_addresses_and_aligned_pe_sections() {
         ("aarch64", 183, 0xaa64),
         ("riscv64", 243, 0x5064),
         ("loongarch64", 258, 0x6264),
+        ("mips64el", 8, 0x0166),
     ] {
         let pe = elf_to_pe(&fixture(machine), arch).unwrap();
         let base = r64(&pe, 0x98 + 24);
@@ -64,6 +66,63 @@ fn all_architectures_preserve_linked_addresses_and_aligned_pe_sections() {
         let raw = r32(&pe, section + 20) as usize;
         assert_eq!(&pe[raw..raw + 3], &[0, 0, 0]);
         assert_eq!(&pe[raw + 3..raw + 35], &[0xcc; 32]);
+    }
+}
+
+#[test]
+fn native_system_pe_conversion_never_relabels_amd64_code() {
+    let amd64 = fixture(62);
+    for arch in ["aarch64", "riscv64", "loongarch64", "mips64el"] {
+        assert!(elf_to_native_pe(&amd64, arch).is_none(), "{arch} kernel");
+        assert!(elf_to_native_dll(&amd64, arch).is_none(), "{arch} HAL");
+    }
+}
+
+#[test]
+fn esp_installs_only_the_requested_native_efi_application() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("nt61-boot.efi");
+    let amd64 = elf_to_pe(&fixture(62), "x86_64").unwrap();
+    for (arch, elf_machine, fallback) in [
+        ("aarch64", 183, "BOOTAA64.EFI"),
+        ("riscv64", 243, "BOOTRISCV64.EFI"),
+        ("loongarch64", 258, "BOOTLOONGARCH64.EFI"),
+        ("mips64el", 8, "BOOTMIPS.EFI"),
+    ] {
+        let esp = root.path().join(arch);
+        let canonical = esp.join("EFI/Microsoft/Boot/bootmgfw.efi");
+        let fallback = esp.join("EFI/BOOT").join(fallback);
+        let builder = EspBuilder::new(&esp, arch).unwrap().with_boot_efi(Some(&source)).unwrap();
+        builder.create_structure().unwrap();
+
+        std::fs::write(&source, &amd64).unwrap();
+        let error = builder.copy_boot_manager().unwrap_err();
+        assert!(error.to_string().contains("PE machine mismatch"), "{arch}: {error}");
+        assert!(!canonical.exists() && !fallback.exists());
+
+        let native_elf = fixture(elf_machine);
+        std::fs::write(&source, elf_to_native_pe(&native_elf, arch).unwrap()).unwrap();
+        let error = builder.copy_boot_manager().unwrap_err();
+        assert!(error.to_string().contains("not an EFI application"), "{arch}: {error}");
+
+        let native_efi = elf_to_pe(&native_elf, arch).unwrap();
+        std::fs::write(&source, &native_efi).unwrap();
+        builder.copy_boot_manager().unwrap();
+        assert_eq!(std::fs::read(canonical).unwrap(), native_efi);
+        assert_eq!(std::fs::read(fallback).unwrap(), native_efi);
+    }
+}
+
+#[test]
+fn standalone_kernel_staging_rejects_foreign_winload_before_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("winload.efi");
+    let system = root.path().join("system");
+    std::fs::write(&source, elf_to_pe(&fixture(62), "x86_64").unwrap()).unwrap();
+    for arch in ["aarch64", "riscv64", "loongarch64"] {
+        let error = nt61_tools::fs::build::stage_kernel_and_loader(arch, &system, &source).unwrap_err();
+        assert!(error.to_string().contains("PE machine mismatch"), "{arch}: {error}");
+        assert!(!system.exists());
     }
 }
 

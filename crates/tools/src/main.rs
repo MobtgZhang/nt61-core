@@ -107,9 +107,9 @@ fn parse_arch(value: &str) -> std::result::Result<String, String> {
     match value {
         "x86_64" | "x64" => Ok("x86_64".into()),
         "aarch64" | "arm64" => Ok("aarch64".into()),
-        "riscv64" | "loongarch64" => Ok(value.into()),
+        "riscv64" | "loongarch64" | "mips64el" => Ok(value.into()),
         _ => Err(format!(
-            "unsupported architecture '{value}'; expected x86_64, aarch64, riscv64 or loongarch64 (use --arch riscv64 or --arch=riscv64)"
+            "unsupported architecture '{value}'; expected x86_64, aarch64, riscv64, loongarch64 or mips64el"
         )),
     }
 }
@@ -137,7 +137,7 @@ fn build_cli() -> Command {
             Arg::new("build")
                 .long("build")
                 .value_name("SUB")
-                .value_parser(["system", "runtime", "esp", "boot", "kernel", "all", "iso", "image"])
+                .value_parser(["system", "runtime", "esp", "boot", "kernel", "kernel-check", "all", "iso", "image"])
                 .help("Build a sub-target: system (root tree), runtime (guest DLLs only), esp (EFI dir), boot, kernel, all (dual-partition disk), iso (CD-ROM image), or image (repackage staged trees)"),
         )
         .arg(
@@ -157,7 +157,7 @@ fn build_cli() -> Command {
                 .value_name("ARCH")
                 .value_parser(parse_arch)
                 .default_value("x86_64")
-                .help("Build architecture: x86_64 | aarch64 | riscv64 | loongarch64 (aliases: x64, arm64)"),
+                .help("Build architecture: x86_64 | aarch64 | riscv64 | loongarch64 | mips64el (aliases: x64, arm64)"),
         )
         .arg(
             Arg::new("format-flag")
@@ -317,15 +317,24 @@ fn run_build(sub: &str, m: &ArgMatches) -> error::Result<()> {
         .parse()
         .map_err(|_| error::BuildError::InvalidParam("--size-mb must be a number".into()))?;
 
+    if arch == "mips64el" && !matches!(sub, "all" | "boot" | "kernel" | "kernel-check") {
+        return Err(error::BuildError::NotImplemented(format!("--build {sub} for MIPS64EL; use --build all --format-flag fat32 or ntfs")));
+    }
+    let size_mb = if arch == "mips64el" && m.value_source("size-mb") == Some(clap::parser::ValueSource::DefaultValue) {
+        if fmt == "ntfs" { 96 } else { 80 }
+    } else {
+        size_mb
+    };
     match sub {
         "system" => build_system(&build_dir, m).map(|_| ()),
         "runtime" => fs::build::stage_guest_runtime(&arch, &build_dir.join("system")),
-        "esp" => build_esp(&build_dir, &arch, m).map(|_| ()),
+        "esp" => build_esp(&build_dir, &arch).map(|_| ()),
         "boot" => build_boot_only(&build_dir, &arch).map(|_| ()),
         "kernel" => build_kernel_only(&build_dir, &arch).map(|_| ()),
+        "kernel-check" => fs::build::compile_kernel(fs::build::kernel_target_for(&arch), true).map(|_| ()),
         "image" => {
             let source = m.get_one::<String>("source-dir").map(PathBuf::from).unwrap_or(build_dir.clone());
-            let p = fs::build::package_staged_image(&source, &build_dir, &fmt, size_mb)?;
+            let p = fs::build::package_staged_image(&source, &build_dir, &fmt, size_mb, &arch)?;
             logger::success(&format!("Image packaged: {}", p.display()));
             Ok(())
         }
@@ -354,22 +363,14 @@ fn build_system(build_dir: &Path, _m: &ArgMatches) -> error::Result<()> {
     Ok(())
 }
 
-fn build_esp(build_dir: &Path, arch: &str, m: &ArgMatches) -> error::Result<()> {
+fn build_esp(build_dir: &Path, arch: &str) -> error::Result<()> {
     let out = build_dir.join("esp");
-    // Try to find nt61-boot.efi in the expected locations
-    let boot_efi = locate_built(m, "boot", "nt61-boot.efi").or_else(|| {
-        // Fallback: look in the UEFI target directory
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let target_dir = manifest_dir
-            .parent()
-            .unwrap()
-            .join("target/x86_64-unknown-uefi/release/nt61-boot.efi");
-        if target_dir.exists() {
-            Some(target_dir)
-        } else {
-            None
-        }
-    });
+    let staged_boot = build_dir.join("system/nt61-boot.efi");
+    let boot_efi = if staged_boot.try_exists()? {
+        staged_boot
+    } else {
+        fs::build::build_boot(fs::build::uefi_target_for(arch))?
+    };
     let font = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(|p| p.join("resources/fonts/dejavu-fonts-XXXX/DejaVuSansMono.ttf"));
@@ -378,7 +379,7 @@ fn build_esp(build_dir: &Path, arch: &str, m: &ArgMatches) -> error::Result<()> 
     // conventions the ESP is reserved for boot-time files; placing
     // user batch files there would diverge from real Win7 layout.
     fs::esp::EspBuilder::new(&out, arch)?
-        .with_boot_efi(boot_efi.as_deref())?
+        .with_boot_efi(Some(&boot_efi))?
         .with_font(font.as_ref())
         .build()?;
     // Note: BCD is now written by build_esp.rs::generate_bcd which handles padding
@@ -395,21 +396,15 @@ fn build_boot_only(build_dir: &Path, arch: &str) -> error::Result<()> {
 
 fn build_kernel_only(build_dir: &Path, arch: &str) -> error::Result<()> {
     let k_target = fs::build::kernel_target_for(arch);
+    if arch == "mips64el" {
+        fs::build::build_kernel(k_target)?;
+        return Ok(());
+    }
     let u_target = fs::build::uefi_target_for(arch);
     fs::build::build_kernel(k_target)?;
     let winload = fs::build::build_winload(u_target)?;
     fs::build::stage_kernel_and_loader(arch, &build_dir.join("system"), &winload)?;
     Ok(())
-}
-
-fn locate_built(m: &ArgMatches, _kind: &str, file_name: &str) -> Option<PathBuf> {
-    if let Some(dir) = m.get_one::<String>("build-dir") {
-        let p = PathBuf::from(dir).join("system").join(file_name);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
 }
 
 // =====================================================================
@@ -855,6 +850,7 @@ mod cli_tests {
             ("arm64", "aarch64"),
             ("riscv64", "riscv64"),
             ("loongarch64", "loongarch64"),
+            ("mips64el", "mips64el"),
         ] {
             for args in [
                 vec!["build-tool".to_owned(), "--arch".into(), input.into()],

@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+pub(crate) mod mips64el;
+
 // =====================================================================
 // Build Paths
 // =====================================================================
@@ -86,6 +88,7 @@ pub fn kernel_target_for(arch: &str) -> &'static str {
         "aarch64" | "arm64" => "aarch64-unknown-none",
         "riscv64" => "riscv64gc-unknown-none-elf",
         "loongarch64" => "loongarch64-unknown-none",
+        "mips64el" => mips64el::KERNEL_TARGET,
         _ => "x86_64-unknown-none",
     }
 }
@@ -104,26 +107,17 @@ pub fn uefi_target_for(arch: &str) -> &'static str {
         // the cargo invocation is still well-formed.
         "riscv64" => "riscv64gc-unknown-none-elf",
         "loongarch64" => "loongarch64-unknown-none",
+        "mips64el" => mips64el::FIRMWARE_TARGET,
         _ => "x86_64-unknown-uefi",
     }
 }
 
-/// Resolve the cargo `--features` list for the kernel build, given the
-/// target architecture. The list always includes `alloc` (the kernel
-/// uses a bump-heap allocator that the rest of the build relies on)
-/// and the arch-specific feature that gates the platform's
-/// `arch::<arch>` module. `x86_64` is the default, so we explicitly
-/// disable it for the other three targets via `--no-default-features`
-/// in [`build_kernel`].
+/// Resolve the cargo `--features` list for the kernel build.
 pub fn kernel_features_for(arch: &str) -> String {
-    let mut features = match arch {
-        "x86_64" | "x64" => "x86_64,binary_panic,alloc,crypto_libs",
-        "aarch64" | "arm64" => "aarch64,binary_panic,alloc,crypto_libs",
-        "riscv64" => "riscv64,binary_panic,alloc,crypto_libs",
-        "loongarch64" => "loongarch64,binary_panic,alloc,crypto_libs",
-        _ => "x86_64,binary_panic,alloc,crypto_libs",
+    if arch == "mips64el" {
+        return "binary_panic,alloc,desktop,btl,log_level_debug".into();
     }
-    .to_owned();
+    let mut features = "binary_panic,alloc,crypto_libs".to_owned();
     if is_debug_logging() {
         features.push_str(",log_level_debug");
     } else {
@@ -186,22 +180,29 @@ pub struct BuildDirs {
 
 /// Build the kernel
 pub fn build_kernel(target: &str) -> Result<PathBuf> {
-    log::section("Building Kernel");
+    compile_kernel(target, false)
+}
+
+pub(crate) fn compile_kernel(target: &str, check: bool) -> Result<PathBuf> {
+    compile_kernel_binary(target, check, "nt61-kernel")
+}
+
+fn compile_kernel_binary(target: &str, check: bool, binary: &str) -> Result<PathBuf> {
+    log::section(&format!("Building {binary}"));
     log::info(&format!("Target: {}", target));
 
     let manifest_dir = get_workspace_root();
     let arch = arch_for_kernel_target(target);
 
-    // Run cargo build. The kernel library uses architecture-gated
-    // features (`x86_64`, `aarch64`, …); we must disable the
-    // default `x86_64` feature and enable the target's feature
-    // explicitly, otherwise the build pulls in the x86_64 crate
-    // and triggers a `core::arch::x86_64` lookup that does not
-    // exist on the other targets.
     let mut cmd = Command::new("cargo");
     cmd.current_dir(&manifest_dir);
-    cmd.arg("build");
-    cmd.arg("--release");
+    if arch == "mips64el" {
+        cmd.arg("+nightly");
+    }
+    cmd.arg(if check { "check" } else if arch == "mips64el" { "rustc" } else { "build" });
+    if !check {
+        cmd.arg("--release");
+    }
     cmd.arg("--target").arg(target);
     cmd.arg("-p").arg("nt61-init");
     cmd.arg("--no-default-features");
@@ -210,27 +211,30 @@ pub fn build_kernel(target: &str) -> Result<PathBuf> {
     // The standalone kernel needs linker-provided image boundaries.  Boot
     // targets already set their own linker script in their Cargo config;
     // only the kernel invocation gets the extra `-T` argument here.
-    match arch {
+    let output = match arch {
+        "mips64el" => mips64el::configure_kernel(&mut cmd, check, binary)?,
         "riscv64" => {
             cmd.env(
                 "RUSTFLAGS",
                 format!(
-                    "-C link-arg=--defsym=NT61_IMAGE_BASE=0x88000000 -C link-arg=-T{}/crates/init/linker-native.ld -C link-arg=-no-gc-sections -C link-arg=--emit-relocs",
+                    "-C link-arg=--defsym=NT61_IMAGE_BASE=0x88000000 -C link-arg=-T{}/crates/arch/src/arch/boot/linker-native.ld -C link-arg=-no-gc-sections -C link-arg=--emit-relocs",
                     manifest_dir.display()
                 ),
             );
+            manifest_dir.join("target").join(target).join("release/nt61-kernel")
         }
         "loongarch64" => {
             cmd.env(
                 "RUSTFLAGS",
                 format!(
-                    "-C linker=loongarch64-linux-gnu-ld -C link-arg=--defsym=NT61_IMAGE_BASE=0x1000000 -C link-arg=-T{}/crates/init/linker-native.ld -C link-arg=-no-gc-sections -C link-arg=--emit-relocs -C link-arg=-nostdlib -C link-arg=-L{}/crates/tools/loongarch64/lib",
+                    "-C linker=loongarch64-linux-gnu-ld -C link-arg=--defsym=NT61_IMAGE_BASE=0x1000000 -C link-arg=-T{}/crates/arch/src/arch/boot/linker-native.ld -C link-arg=-no-gc-sections -C link-arg=--emit-relocs -C link-arg=-nostdlib -C link-arg=-L{}/crates/tools/loongarch64/lib",
                     manifest_dir.display(), manifest_dir.display()
                 ),
             );
+            manifest_dir.join("target").join(target).join("release/nt61-kernel")
         }
-        _ => {}
-    }
+        _ => manifest_dir.join("target").join(target).join("release/nt61-kernel"),
+    };
 
     log::info("Running cargo build...");
     let status = cmd.status().map_err(BuildError::Io)?;
@@ -244,7 +248,9 @@ pub fn build_kernel(target: &str) -> Result<PathBuf> {
 
     // Every architecture hands off to the separately packaged kernel.
     // Missing output must fail here instead of silently using an old image.
-    let output = manifest_dir.join("target").join(target).join("release").join("nt61-kernel");
+    if check {
+        return Ok(output);
+    }
     if !output.is_file() {
         return Err(BuildError::MissingFile(output.display().to_string()));
     }
@@ -257,7 +263,9 @@ pub fn build_kernel(target: &str) -> Result<PathBuf> {
 /// rest of the build pipeline. Returns `"x86_64"` as the safe
 /// default when the triple is unrecognised.
 fn arch_for_kernel_target(target: &str) -> &'static str {
-    if target.starts_with("x86_64") {
+    if matches!(target, mips64el::KERNEL_TARGET | mips64el::FIRMWARE_TARGET) {
+        "mips64el"
+    } else if target.starts_with("x86_64") {
         "x86_64"
     } else if target.starts_with("aarch64") {
         "aarch64"
@@ -1975,6 +1983,9 @@ fn inject_stub_reloc_section(
 
 /// Build the boot manager
 pub fn build_boot(target: &str) -> Result<PathBuf> {
+    if target == mips64el::FIRMWARE_TARGET {
+        return mips64el::build_firmware("nt61-boot");
+    }
     log::section("Building Boot Manager");
     log::info(&format!("Target: {}", target));
 
@@ -2248,7 +2259,8 @@ pub fn build_boot(target: &str) -> Result<PathBuf> {
         return Err(BuildError::MissingFile(canonical.display().to_string()));
     };
 
-    let bytes = std::fs::read(&output).map_err(BuildError::Io)?;
+    let machine = super::elf_to_pe::machine_ids_for(arch_for_kernel_target(target)).pe_machine;
+    let bytes = super::esp::read_native_efi_application(&output, machine)?;
     std::fs::write(&output, refresh_pe_checksum(bytes)).map_err(BuildError::Io)?;
     log::success(&format!("Boot manager built: {}", output.display()));
     Ok(output)
@@ -2260,6 +2272,10 @@ pub fn build_boot(target: &str) -> Result<PathBuf> {
 
 /// Build the winload (OS loader)
 pub fn build_winload(target: &str) -> Result<PathBuf> {
+    if target == mips64el::FIRMWARE_TARGET {
+        return mips64el::build_firmware("nt61-winload");
+    }
+    let machine = super::elf_to_pe::machine_ids_for(arch_for_kernel_target(target)).pe_machine;
     log::section("Building Winload");
     log::info(&format!("Target: {}", target));
 
@@ -2466,7 +2482,7 @@ pub fn build_winload(target: &str) -> Result<PathBuf> {
         return Err(BuildError::MissingFile(canonical.display().to_string()));
     };
 
-    let bytes = std::fs::read(&output).map_err(BuildError::Io)?;
+    let bytes = super::esp::read_native_efi_application(&output, machine)?;
     std::fs::write(&output, refresh_pe_checksum(bytes)).map_err(BuildError::Io)?;
     log::success(&format!("Winload built: {}", output.display()));
     Ok(output)
@@ -2488,6 +2504,9 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str) -> R
         &format!("Format: {} / Arch: {}", format, arch),
     );
 
+    if arch == "mips64el" {
+        return mips64el::full_build(build_dir, format, size_mb);
+    }
     if format.eq_ignore_ascii_case("iso") { return build_iso(build_dir, format, size_mb, arch); }
 
     let k_target = kernel_target_for(arch);
@@ -2531,15 +2550,8 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str) -> R
         .join("fonts")
         .join("dejavu-fonts-XXXX")
         .join("DejaVuSansMono.ttf");
-    let arch_label = match arch {
-        "x86_64" | "x64" => "X64",
-        "aarch64" | "arm64" => "AA64",
-        "riscv64" => "RISCV64",
-        "loongarch64" => "LOONGARCH64",
-        _ => "X64",
-    };
-    super::esp::EspBuilder::new(&dirs.esp, arch_label)?
-        .with_boot_efi(if boot.exists() { Some(&boot) } else { None })?
+    super::esp::EspBuilder::new(&dirs.esp, arch)?
+        .with_boot_efi(Some(&boot))?
         .with_font(Some(&font_path))
         // winload.efi is NOT placed on ESP. Per Windows 7 layout:
         //   - ESP contains: BOOTX64.EFI, bootmgfw.efi, BCD, Fonts
@@ -2590,7 +2602,7 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str) -> R
     // The System partition filesystem is selected by `format` / `fs_choice`.
     // See `DualPartitionFs` for the available options.
     log::section("Creating Dual-Partition Disk Image");
-    let image_path = package_staged_image(build_dir, build_dir, format, size_mb)?;
+    let image_path = package_staged_image(build_dir, build_dir, format, size_mb, arch)?;
 
     log::summary(6, 0);
     log::success(&format!("Build complete! Image: {}", image_path.display()));
@@ -2608,7 +2620,7 @@ fn validate_boot_volume_size(size_mb: u32) -> Result<()> {
 
 /// Repackage previously compiled trees, useful for testing filesystems without
 /// rebuilding the kernel for every container. source_dir must be for one arch.
-pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, size_mb: u32) -> Result<PathBuf> {
+pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, size_mb: u32, arch: &str) -> Result<PathBuf> {
     validate_boot_volume_size(size_mb)?;
     let source = get_build_dir(source_dir);
     let output = get_build_dir(output_dir);
@@ -2617,6 +2629,7 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
     }
     super::original_gate::validate_trees(&source.esp, &source.system)?;
     super::applications::clean_obsolete(&source.system.join("Windows/System32"))?;
+    validate_native_images(&source.esp, &source.system, arch)?;
     std::fs::create_dir_all(&output.images)?;
     if format.eq_ignore_ascii_case("iso") {
         let path = output.images.join("nt61.iso");
@@ -2636,6 +2649,46 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
         std::fs::remove_file(path)?;
         Ok(qcow)
     } else { Ok(path) }
+}
+
+fn validate_native_images(esp: &Path, system: &Path, arch: &str) -> Result<()> {
+    fn visit(path: &Path, windows: Option<&Path>, machine: u16) -> Result<()> {
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                let name = entry.file_name();
+                if windows.is_some_and(|windows| path.parent() == Some(windows))
+                    && ["SysWOW64", "SysX64"]
+                        .iter()
+                        .any(|guest| name.eq_ignore_ascii_case(guest))
+                {
+                    continue;
+                }
+                visit(&path, windows, machine)?;
+            } else if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                ["efi", "exe", "dll", "sys", "ocx", "cpl", "scr"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
+            }) {
+                let actual = super::pe_read::pe64_machine(std::fs::File::open(&path)?);
+                if actual != Some(machine) {
+                    let actual = actual.map_or_else(|| "not PE32+".into(), |id| format!("{id:#06x}"));
+                    return Err(BuildError::PeError(format!(
+                        "{}: expected native PE32+ machine {machine:#06x}, found {actual}", path.display()
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let arch = match arch { "x64" => "x86_64", "arm64" => "aarch64", other => other };
+    let machine = super::elf_to_pe::machine_ids_for(arch).pe_machine;
+    if machine == 0 {
+        return Err(BuildError::InvalidParam(format!("unknown image architecture: {arch}")));
+    }
+    visit(esp, None, machine)?;
+    visit(system, Some(&system.join("Windows")), machine)
 }
 
 // =====================================================================
@@ -2687,16 +2740,12 @@ pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str) -> R
         })
         .build()?;
 
-    let arch_label = match arch {
-        "aarch64" | "arm64" => "AA64",
-        "riscv64" => "RISCV64",
-        "loongarch64" => "LOONGARCH64",
-        _ => "X64",
-    };
-    super::esp::EspBuilder::new(&dirs.esp, arch_label)?
+    super::esp::EspBuilder::new(&dirs.esp, arch)?
         .with_boot_efi(Some(&boot))?
         .build()?;
     super::esp::EspBuilder::write_bcd_file(&dirs.esp, &crate::hive_gen::build_bcd())?;
+    super::original_gate::validate_trees(&dirs.esp, &dirs.system)?;
+    validate_native_images(&dirs.esp, &dirs.system, arch)?;
     let iso_bytes = package_boot_iso(&dirs.esp, &dirs.system, size_mb)?;
     let iso_path = dirs.images.join("nt61.iso");
     std::fs::write(&iso_path, &iso_bytes).map_err(BuildError::Io)?;
@@ -2856,15 +2905,19 @@ pub fn build_userland_images(arch: &str) -> Result<()> {
 
 /// Refresh the staged kernel, HAL and loader using the full image build's PE metadata.
 pub fn stage_kernel_and_loader(arch: &str, system_dir: &Path, winload: &Path) -> Result<()> {
-    set_pe_arch(arch);
-    let kernel = native_system_image(real_pe("nt61-kernel.efi"), false);
-    let hal = native_system_image(real_pe("hal_dll.efi"), true);
-    let loader = std::fs::read(winload).map_err(BuildError::Io)?;
+    if !matches!(arch, "x86_64" | "x64" | "aarch64" | "arm64" | "riscv64" | "loongarch64") {
+        return Err(BuildError::InvalidParam(format!("unsupported standalone kernel staging architecture: {arch}")));
+    }
+    let arch = TargetArch::from_name(arch);
+    let loader = super::esp::read_native_efi_application(winload, arch.machine())?;
+    let kernel = native_system_image(real_pe_for_arch("nt61-kernel.efi", arch), false);
+    let hal = native_system_image(real_pe_for_arch("hal_dll.efi", arch), true);
     let system32 = system_dir.join("Windows").join("System32");
     std::fs::create_dir_all(&system32).map_err(BuildError::Io)?;
     std::fs::write(system32.join("ntoskrnl.exe"), kernel).map_err(BuildError::Io)?;
     std::fs::write(system32.join("hal.dll"), hal).map_err(BuildError::Io)?;
     std::fs::write(system32.join("winload.efi"), loader).map_err(BuildError::Io)?;
+    stage_native_boot_drivers(arch_name(arch), &system32)?;
     log::success(&format!("Kernel, HAL and loader staged: {}", system32.display()));
     Ok(())
 }
@@ -2878,7 +2931,56 @@ fn generate_system_pe_files(arch: &str, system_dir: &Path) -> Result<()> {
     // avoids spawning a subprocess (which fails to link because
     // of pre-existing nt61 library issues with the host target)
     // and is also faster.
-    generate_pe_files_in_process(system32.as_path())
+    generate_pe_files_in_process(system32.as_path())?;
+    stage_native_boot_drivers(arch, &system32)
+}
+
+fn stage_native_boot_drivers(arch: &str, system32: &Path) -> Result<()> {
+    use nt61_boot_types::{boot_driver::native_driver_base, boot_image::Header};
+    let arch = if arch == "arm64" { "aarch64" } else { arch };
+    let machine = super::elf_to_pe::machine_ids_for(arch).pe_machine;
+    let Some(base) = native_driver_base(machine) else { return Ok(()); };
+    let root = get_workspace_root();
+    let target = kernel_target_for(arch);
+    let driver_dir = root.join("crates/boot-driver");
+    let artifact_dir = root.join("target/nt61-boot-drivers");
+    let binary = "nt61-driver-volmgr";
+    let mut command = Command::new("cargo");
+    command.current_dir(&root).env("CARGO_TARGET_DIR", &artifact_dir);
+    if arch == "mips64el" {
+        command.arg("+nightly");
+    } else {
+        command.env_remove("CARGO_ENCODED_RUSTFLAGS").env("RUSTFLAGS", "");
+    }
+    command.args(["rustc", "--release", "--target", target, "-p", "nt61-driver",
+        "--no-default-features", "--features", "native-boot-driver", "--bin", binary]);
+    if arch == "mips64el" {
+        command.env("CARGO_PROFILE_RELEASE_LTO", "false")
+            .args(["-Zjson-target-spec", "-Zbuild-std=core,alloc",
+                "-Zbuild-std-features=compiler-builtins-mem"]);
+    }
+    command.arg("--");
+    if arch == "mips64el" {
+        command.args(["-C", &format!("linker={}", mips64el::linker()), "-C", "linker-flavor=ld"]);
+    }
+    command.args(["-C", "link-arg=-e", "-C", "link-arg=DriverEntry",
+        "-C", "link-arg=-static", "-C", "link-arg=--build-id=none",
+        "-C", "link-arg=-zmax-page-size=4096",
+        "-C", &format!("link-arg=--defsym=NT61_DRIVER_BASE={base:#x}"),
+        "-C", &format!("link-arg=-T{}", driver_dir.join("native.ld").display())]);
+    let status = command.status()?;
+    if !status.success() {
+        return Err(BuildError::ImageCreateFailed(format!("native {arch} volmgr.sys: {status}")));
+    }
+    let triple = Path::new(target).file_stem().unwrap();
+    let elf = std::fs::read(artifact_dir.join(triple).join("release").join(binary))?;
+    let pe = super::elf_to_pe::elf_to_native_pe(&elf, arch)
+        .ok_or_else(|| BuildError::PeError(format!("cannot convert native {arch} volmgr.sys to PE")))?;
+    Header::parse(&pe, machine).and_then(|header| header.native_boot_driver(&pe, machine))
+        .map_err(|reason| BuildError::PeError(format!("native {arch} volmgr.sys: {reason}")))?;
+    std::fs::create_dir_all(system32.join("drivers"))?;
+    std::fs::write(system32.join("drivers/volmgr.sys"), refresh_pe_checksum(pe))?;
+    Ok(())
 }
 
 /// In-process call into the `build_esp` library function. Mirrors
@@ -2892,6 +2994,13 @@ fn generate_pe_files_in_process(system32_dir: &Path) -> Result<()> {
     // The PE layout is defined by `build_pe_image` below; see
     // docs/winload.efi.md "PE Layouts" section for details.
     super::applications::clean_obsolete(system32_dir).map_err(BuildError::Io)?;
+    if current_pe_arch() != TargetArch::X86_64 {
+        match std::fs::remove_file(system32_dir.join("drivers/intelppm.sys")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(BuildError::Io(error)),
+        }
+    }
     let images = build_system_images();
     let mut total: usize = 0;
     let mut driver_count: usize = 0;
@@ -3132,7 +3241,10 @@ pub struct SystemImage {
 /// "file missing" and the kernel's I/O manager cannot bring up
 /// storage, network, or input devices during boot.
 fn real_pe(artifact_name: &str) -> Vec<u8> {
-    let arch = current_pe_arch();
+    real_pe_for_arch(artifact_name, current_pe_arch())
+}
+
+fn real_pe_for_arch(artifact_name: &str, arch: TargetArch) -> Vec<u8> {
     let stem = artifact_name.trim_end_matches(".efi");
     let mut candidates: Vec<String> = Vec::new();
     // Kernel artifacts are bare-metal ELFs handed to winload. Userland
@@ -3194,7 +3306,7 @@ fn real_pe(artifact_name: &str) -> Vec<u8> {
         let Ok(bytes) = std::fs::read(&candidate_path) else {
             continue;
         };
-        if bytes.len() >= 2 && &bytes[0..2] == b"MZ" {
+        if super::pe_read::pe64_machine(std::io::Cursor::new(&bytes)) == Some(arch.machine()) {
             return bytes;
         }
         if bytes.len() >= 5 && bytes[0..5] == [0x7F, b'E', b'L', b'F', 2] {
@@ -3325,6 +3437,7 @@ fn native_system_image(mut bytes: Vec<u8>, is_hal: bool) -> Vec<u8> {
 }
 
 pub fn build_system_images() -> Vec<SystemImage> {
+    let arch = current_pe_arch();
     let mut images=vec![
         SystemImage {
             name: "ntoskrnl.exe",
@@ -3446,10 +3559,6 @@ pub fn build_system_images() -> Vec<SystemImage> {
             bytes: real_pe("nt61-driver-acpi.efi"),
         },
         SystemImage {
-            name: "drivers/intelppm.sys",
-            bytes: real_pe("nt61-driver-intelppm.efi"),
-        },
-        SystemImage {
             name: "drivers/mssmbios.sys",
             bytes: real_pe("nt61-driver-mssmbios.efi"),
         },
@@ -3474,6 +3583,12 @@ pub fn build_system_images() -> Vec<SystemImage> {
             bytes: real_pe("nt61-driver-videoprt.efi"),
         },
     ];
+    if arch == TargetArch::X86_64 {
+        images.push(SystemImage {
+            name: "drivers/intelppm.sys",
+            bytes: real_pe("nt61-driver-intelppm.efi"),
+        });
+    }
     // These images are mapped by our OS loader, rather than started as
     // firmware applications. Keep UEFI subsystem 10 for bootmgr/winload.
     for image in &mut images {
@@ -3484,7 +3599,6 @@ pub fn build_system_images() -> Vec<SystemImage> {
         }
     }
     let root=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let arch=current_pe_arch();
     images.extend(super::applications::package(&root,arch_name(arch),kernel_target_for(arch_name(arch))));
     images
 }
@@ -4087,6 +4201,75 @@ fn cmd_exe_write_u64(buf: &mut [u8], off: usize, v: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_staging_rejects_cross_architecture_images() {
+        let root = tempfile::tempdir().unwrap();
+        let esp = root.path().join("esp");
+        let system = root.path().join("system");
+        let native = system.join("Windows/System32/drivers");
+        let guest = system.join("Windows/SysX64");
+        for dir in [&esp, &native, &guest] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+
+        let mut image = [0u8; 90];
+        image[..2].copy_from_slice(b"MZ");
+        image[60] = 64;
+        image[64..68].copy_from_slice(b"PE\0\0");
+        image[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        image[84..86].copy_from_slice(&0xf0u16.to_le_bytes());
+        image[88..90].copy_from_slice(&0x020bu16.to_le_bytes());
+        std::fs::write(guest.join("guest.dll"), image).unwrap();
+        let boot_images = [
+            esp.join("bootmgfw.efi"),
+            system.join("Windows/System32/winload.efi"),
+            system.join("Windows/System32/ntoskrnl.exe"),
+            system.join("Windows/System32/hal.dll"),
+            native.join("Disk.SYS"),
+        ];
+        for (architecture, machine) in [
+            ("mips64el", 0x0166u16),
+            ("aarch64", 0xaa64),
+            ("riscv64", 0x5064),
+            ("loongarch64", 0x6264),
+        ] {
+            image[68..70].copy_from_slice(&machine.to_le_bytes());
+            for path in &boot_images {
+                std::fs::write(path, image).unwrap();
+            }
+            validate_native_images(&esp, &system, architecture).unwrap();
+            for path in &boot_images {
+                let mut foreign = image;
+                foreign[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+                std::fs::write(path, foreign).unwrap();
+                let error = validate_native_images(&esp, &system, architecture).unwrap_err().to_string();
+                assert!(error.contains(&format!("{machine:#06x}, found 0x8664")));
+                assert!(error.contains(path.to_str().unwrap()));
+                std::fs::write(path, image).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_staging_rejects_linked_driver_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let esp = stage.join("esp");
+        let system32 = stage.join("system/Windows/System32");
+        let external = root.path().join("external");
+        let output = root.path().join("output");
+        for directory in [&esp, &system32, &external] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        std::os::unix::fs::symlink(&external, system32.join("drivers")).unwrap();
+
+        let result = package_staged_image(&stage, &output, "ntfs", 512, "aarch64");
+        assert!(matches!(result, Err(BuildError::InvalidParam(message))
+            if message.contains("staging symlink") && message.contains("drivers")));
+        assert!(!output.exists());
+    }
 
     #[test]
     fn absolute_elf_fixups_use_the_actual_four_machine_ids() {

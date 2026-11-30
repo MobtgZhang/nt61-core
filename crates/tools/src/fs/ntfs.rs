@@ -98,6 +98,8 @@ pub const INDEX_ENTRY_FLAG_END: u16 = 0x0002;
 pub const RESIDENT_ATTRIBUTE_HEADER_SIZE: usize = 24;
 pub const FILE_NAME_MINIMUM_LENGTH: usize = 66;
 const STANDARD_INFORMATION_VALUE_LENGTH: usize = 72;
+const BITMAP_RECORD: usize = 6;
+const BITMAP_NAME: &str = "$Bitmap";
 const SECURE_RECORD: usize = 9;
 const FIRST_USER_RECORD: usize = 32;
 const SDS_MIRROR_OFFSET: usize = 256 * 1024;
@@ -479,6 +481,9 @@ impl NtfsImage {
         let mut original_sds_extent = None;
         let mut unsupported_original_security = false;
         for rec_idx in 0..max_records {
+            if rec_idx == BITMAP_RECORD {
+                continue;
+            }
             let rec_off = mft_byte_offset + rec_idx * mft_record_size as usize;
             if rec_off + mft_record_size as usize > data.len() {
                 break; // Past end of data
@@ -1481,17 +1486,20 @@ impl NtfsImage {
             Some(5), None, Some(&attributes))
     }
 
-    /// Finalize the NTFS image, treating it as a standalone volume
-    /// (`hidden_sectors = 0`). Equivalent to `finalize_with_offset(0)`.
-    pub fn finalize(&mut self) -> Result<Vec<u8>> {
-        self.finalize_with_offset(0)
-    }
-
     /// Finalize the NTFS image, recording `partition_offset_bytes` in
     /// the boot sector's `hidden_sectors` field. This is what makes
     /// the image recognisable as a partition (rather than a whole-disk
     /// NTFS install) when it is embedded inside a larger disk image
     /// such as partition 2 of a dual-partition GPT layout.
+    pub fn finalize_with_offset(&mut self, partition_offset_bytes: usize) -> Result<Vec<u8>> {
+        self.hidden_sectors = u32::try_from(partition_offset_bytes / 512)
+            .ok()
+            .filter(|_| partition_offset_bytes.is_multiple_of(512))
+            .ok_or_else(|| BuildError::NtfsError("Partition offset does not fit the NTFS boot sector".into()))?;
+        self.finalize()
+    }
+
+    /// Finalize using the existing partition offset, which is zero for a new standalone volume.
     ///
     /// Key design decisions:
     /// - MFT record 0 ($MFT) is a self-referencing entry for the MFT volume itself.
@@ -1504,17 +1512,15 @@ impl NtfsImage {
     ///   as needed to hold all records.
     /// - Files larger than `MAX_RESIDENT_DATA_SIZE` bytes use a non-resident DATA
     ///   attribute. All other data is stored resident inside the MFT record.
-    pub fn finalize_with_offset(&mut self, partition_offset_bytes: usize) -> Result<Vec<u8>> {
+    pub fn finalize(&mut self) -> Result<Vec<u8>> {
         if self.unsupported_original_security
             || (self.original_sds_extent.is_none() && !self.original_security_ids.is_empty())
         {
             return Err(BuildError::NtfsError("Cannot preserve the input volume's security layout".into()));
         }
-        // `hidden_sectors` is the starting LBA of the partition; convert
-        // the byte offset to a sector count. Only the low 32 bits are
-        // representable in the NTFS BPB.
-        self.hidden_sectors = (partition_offset_bytes / 512) as u32;
-
+        if self.entries.iter().any(|entry| entry.path.eq_ignore_ascii_case(BITMAP_NAME)) {
+            return Err(BuildError::NtfsError("The root name $Bitmap is reserved for NTFS metadata".into()));
+        }
         let cluster_size = (self.sectors_per_cluster as u32) * self.sector_size;
         let image_size = (self.size_mb as usize) * 1024 * 1024;
 
@@ -1724,7 +1730,7 @@ impl NtfsImage {
         // Include the bitmap's own allocation before marking used clusters.
         let bitmap_len = (total_clusters.div_ceil(8) as usize).next_multiple_of(8);
         let bitmap_clusters = self.allocate_data_clusters(bitmap_len)?;
-        self.data_cluster_assignments.insert("$Bitmap".to_string(), bitmap_clusters);
+        self.data_cluster_assignments.insert(BITMAP_NAME.into(), bitmap_clusters);
         let mut bitmap = vec![0u8; bitmap_len];
         for cluster in 0..self.data_cluster_cursor {
             bitmap[cluster as usize / 8] |= 1 << (cluster % 8);
@@ -1734,9 +1740,9 @@ impl NtfsImage {
         for cluster in total_clusters.saturating_sub(1)..bitmap_len as u64 * 8 {
             bitmap[cluster as usize / 8] |= 1 << (cluster % 8);
         }
-        let bitmap_entry = NtfsEntry::new_file("$Bitmap", bitmap);
-        let bitmap_record = self.build_mft_record(&bitmap_entry, 6, Some(5), None);
-        let bitmap_record_offset = mft_cluster_byte_offset + 6 * mft_record_size;
+        let bitmap_entry = NtfsEntry::new_file(BITMAP_NAME, bitmap);
+        let bitmap_record = self.build_mft_record(&bitmap_entry, BITMAP_RECORD as u64, Some(5), None);
+        let bitmap_record_offset = mft_cluster_byte_offset + BITMAP_RECORD * mft_record_size;
         image[bitmap_record_offset..bitmap_record_offset + mft_record_size].copy_from_slice(&bitmap_record);
         let bitmap_offset = bitmap_clusters.0 as usize * cluster_size as usize;
         image[bitmap_offset..bitmap_offset + bitmap_entry.data.len()].copy_from_slice(&bitmap_entry.data);
@@ -2333,10 +2339,7 @@ impl FsBackend for NtfsImage {
     }
 
     fn finalize(&mut self) -> Result<Vec<u8>> {
-        // Forward to the inherent method that performs the actual NTFS
-        // byte layout. Using a fully-qualified path to disambiguate from
-        // the trait method of the same name.
-        NtfsImage::finalize_with_offset(self, 0)
+        NtfsImage::finalize(self)
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -2418,6 +2421,19 @@ mod tests {
     }
 
     #[test]
+    fn reopening_and_editing_preserves_partition_location() {
+        let mut original = NtfsImage::new(16, 4096).unwrap();
+        let image = original.finalize_with_offset(133_120 * 512).unwrap();
+        let mut reopened = NtfsImage::from_bytes(&image).unwrap();
+        let backend: &mut dyn FsBackend = &mut reopened;
+        backend.write_file("injected.exe", b"fixture").unwrap();
+        let rebuilt = backend.finalize().unwrap();
+        assert_eq!(&rebuilt[..512], &image[..512]);
+        let verified = NtfsImage::from_bytes(&rebuilt).unwrap();
+        assert_eq!(verified.read_file_path("injected.exe").unwrap(), b"fixture");
+    }
+
+    #[test]
     fn long_names_with_small_data_spill_to_clusters_without_truncation() {
         let mut volume = NtfsImage::new(16, 4096).unwrap();
         let name = format!("{}.txt", "a".repeat(180));
@@ -2493,6 +2509,23 @@ mod tests {
         }
         let mft = volume.data_cluster_assignments["$MFT"];
         assert!(volume.data_cluster_assignments["document.bmp"].0 >= mft.0 + mft.1);
+    }
+
+    #[test]
+    fn repacked_volume_bitmap_reserves_its_new_allocation() {
+        let mut volume = NtfsImage::new(64, 4096).unwrap();
+        let original = volume.finalize().unwrap();
+        let original_bitmap = volume.data_cluster_assignments[BITMAP_NAME];
+        let mut reopened = NtfsImage::from_bytes(&original).unwrap();
+        reopened.write_file_path("probe.exe", &[0x5a; 12000]).unwrap();
+        let repacked = reopened.finalize().unwrap();
+        let (start, length) = reopened.data_cluster_assignments[BITMAP_NAME];
+        assert!(start > original_bitmap.0);
+        let bitmap = &repacked[start as usize * 4096..][..length as usize * 4096];
+        for cluster in 0..=reopened.data_cluster_cursor as usize {
+            assert_eq!(bitmap[cluster / 8] & (1 << (cluster % 8)) != 0,
+                cluster < reopened.data_cluster_cursor as usize, "cluster {cluster}");
+        }
     }
 
     #[test]
