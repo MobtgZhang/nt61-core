@@ -778,6 +778,29 @@ impl GuestImage {
         }
         Ok(None)
     }
+    fn poll_current_wait(&mut self, services: &mut dyn GuestServices, allow_apcs: bool) -> Result<(), StopReason> {
+        if let Some(wait) = self.threads.current.wait.clone() {
+            if self.threads.current.suspended == 0 {
+                let completion = if allow_apcs && wait.alertable && self.has_pending_apc() {
+                    Some((WAIT_IO_COMPLETION, None))
+                } else { self.ready(self.thread_id(),&wait,services)? };
+                if let Some((value,error)) = completion {
+                    self.threads.current.complete_wait(&wait, value);
+                    self.thread.context.set_reg(X86Reg::Rax,value);
+                    if let Some(error) = error {
+                        let off = if self.thread.context.mode == DecodeMode::X86 {0x34} else {0x68};
+                        self.memory.write_virt(self.teb+off,&error.to_le_bytes());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn schedule_shutdown(&mut self, services: &mut dyn GuestServices) -> Result<bool, StopReason> {
+        self.poll_current_wait(services, false)?;
+        if self.threads.slice == 0 { self.threads.slice = 4096; }
+        Ok(self.threads.current.runnable())
+    }
     pub(super) fn schedule(&mut self, services: &mut dyn GuestServices) -> Result<bool,StopReason> {
         // Poll parked waiters before selecting the next runnable context.
         for i in 0..self.threads.parked.len() {
@@ -799,21 +822,7 @@ impl GuestImage {
                 }
             }
         }
-        if let Some(wait) = self.threads.current.wait.clone() {
-            if self.threads.current.suspended == 0 {
-                let completion = if wait.alertable && self.has_pending_apc() {
-                    Some((WAIT_IO_COMPLETION, None))
-                } else { self.ready(self.thread_id(),&wait,services)? };
-                if let Some((value,error)) = completion {
-                    self.threads.current.complete_wait(&wait, value);
-                    self.thread.context.set_reg(X86Reg::Rax,value);
-                    if let Some(error) = error {
-                        let off = if self.thread.context.mode == DecodeMode::X86 {0x34} else {0x68};
-                        self.memory.write_virt(self.teb+off,&error.to_le_bytes());
-                    }
-                }
-            }
-        }
+        self.poll_current_wait(services, true)?;
         let runnable = Info::runnable;
         if self.pending_library.is_some() {
             if self.threads.slice == 0 { self.threads.slice = 4096; }

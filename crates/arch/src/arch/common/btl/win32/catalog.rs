@@ -4639,7 +4639,7 @@ pub struct RuntimeSupport {
     pub scope: &'static str,
 }
 
-pub const RUNTIME_LIMITATIONS: &str = "Limited implementations operate in one isolated GuestImage with bounded buffers and allocations. Win32 ANSI coverage depends on the API. API-set facades use the audited default host, and x86 schema hosts come from the same ISO's AMD64 schema. Host services depend on the selected GuestServices backend and may return NOT_IMPLEMENTED. LoadLibrary initializes static TLS and runs DLL attach notifications. Reentrant module loading and process-exit detach remain unsupported. Guest threads have bounded stacks and cooperative host scheduling. User APC delivery covers SleepEx, WaitForSingleObjectEx and thread startup. Native APC services, threadpools and cross-thread window callbacks remain unsupported.";
+pub const RUNTIME_LIMITATIONS: &str = "Limited implementations operate in one isolated GuestImage with bounded buffers and allocations. Win32 ANSI coverage depends on the API. API-set facades use the audited default host, and x86 schema hosts come from the same ISO's AMD64 schema. Host services depend on the selected GuestServices backend and may return NOT_IMPLEMENTED. LoadLibrary initializes static TLS and runs DLL attach notifications. Normal process exit runs DLL detach notifications; forced termination skips notifications. Reentrant module loading remains unsupported. Guest threads have bounded stacks and cooperative host scheduling. User APC delivery covers SleepEx, WaitForSingleObjectEx and thread startup. Native APC services, threadpools and cross-thread window callbacks remain unsupported.";
 
 /// Explicit allowlist of the shipping runtime handlers. Unknown DLLs, exports
 /// and subsequently added catalog entries default to unsupported.

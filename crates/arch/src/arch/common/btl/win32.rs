@@ -222,6 +222,7 @@ pub(super) fn cleanup_thread(image: &mut GuestImage) {
 pub enum Outcome {
     Return(u64),
     Exit(u32),
+    ExitWithDetach(u32),
     ExitThread(u32),
     Park(super::threads::Wait),
     ParkRetry(super::threads::Wait),
@@ -886,7 +887,7 @@ pub fn dispatch(
             );
         }
     }
-    if api.name == "ExitProcess" { return Ok(Outcome::Exit(a[0] as u32)); }
+    if api.name == "ExitProcess" { return Ok(Outcome::ExitWithDetach(a[0] as u32)); }
     if api.name == "ExitThread" { return Ok(Outcome::ExitThread(a[0] as u32)); }
     if api.dll == "kernel32.dll" && api.name == "FreeLibraryAndExitThread" {
         let code = a[1] as u32;
@@ -898,7 +899,7 @@ pub fn dispatch(
     }
     if api.dll == "msvcrt.dll" {
         match api.name {
-            "exit" | "_exit" => return Ok(Outcome::Exit(a[0] as u32)),
+            "exit" | "_exit" => return Ok(Outcome::ExitWithDetach(a[0] as u32)),
             "_amsg_exit" => return Ok(Outcome::Exit(255)),
             _ => {}
         }

@@ -341,6 +341,17 @@ impl InitialThread {
         Ok(routines)
     }
 
+    pub(super) fn shutdown_routines(&self, executable: u64) -> Result<Vec<Routine>, LoadError> {
+        let mut routines = Vec::new();
+        routines.try_reserve_exact(self.routines.len()).map_err(|_| LoadError::OutOfMemory)?;
+        let groups = self.routines.chunk_by(|left, right| left.base == right.base);
+        for group in groups.rev().filter(|group| group[0].base != executable) {
+            routines.extend_from_slice(group);
+        }
+        routines.extend(self.routines.iter().filter(|routine| routine.base == executable).cloned());
+        Ok(routines)
+    }
+
     pub(super) fn notifications(&self, disabled: &[u64], detach: bool, thread: &GuestThread) -> Option<Startup> {
         let mut routines: Vec<_> = self.routines.iter()
             .filter(|routine| !disabled.contains(&routine.base)).cloned().collect();
@@ -462,6 +473,10 @@ impl Startup {
         Self { routines, next: 0, saved: thread.context, return_sp: None, reason, static_load: false }
     }
 
+    pub(super) fn shutdown(routines: Vec<Routine>, thread: &GuestThread) -> Self {
+        Self { static_load: true, ..Self::dynamic(routines, 0, thread) }
+    }
+
     pub(super) fn rollback(&mut self, thread: &mut GuestThread) {
         thread.context = self.saved;
         self.routines.truncate(self.next);
@@ -504,7 +519,6 @@ impl Startup {
         let width = if x86 { 4 } else { 8 };
         let mut frame = [0; 40];
         frame[..width].copy_from_slice(&RETURN_GATE.to_le_bytes()[..width]);
-        // DllMain's reserved pointer is non-NULL for static process startup.
         let reserved = u64::from(routine.dll_entry && self.static_load);
         if x86 {
             frame[4..8].copy_from_slice(&(routine.base as u32).to_le_bytes());

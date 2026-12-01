@@ -232,6 +232,7 @@ pub struct GuestImage {
     initialization: tls::InitialThread,
     threads: threads::State,
     stack_reserve: usize,
+    shutdown_code: Option<u32>,
     terminal: Option<ImageRunResult>,
     pub win32: win32::Runtime,
     module_metadata: Vec<ModuleMetadata>,
@@ -316,11 +317,18 @@ impl GuestImage {
             if remaining == 0 {
                 return ImageRunResult::Yielded;
             }
-            self.finish_detach();
-            if let Some(code) = self.all_threads_exited() {
-                return self.complete_exit(code, services);
+            if self.shutdown_code.is_none() {
+                self.finish_detach();
+                if let Some(code) = self.all_threads_exited() {
+                    return self.complete_exit(code, services);
+                }
             }
-            match self.schedule(services) {
+            let scheduled = if self.shutdown_code.is_some() {
+                self.schedule_shutdown(services)
+            } else {
+                self.schedule(services)
+            };
+            match scheduled {
                 Ok(true) => {},
                 Ok(false) => return ImageRunResult::Yielded,
                 Err(reason) => { let result = ImageRunResult::Fault(reason); self.terminal = Some(result); return result; }
@@ -350,11 +358,17 @@ impl GuestImage {
                     }
                 }
             }
-            if self.startup.is_none() && self.detaching() { continue; }
-            if let Err(reason) = self.begin_apc() {
-                let result = ImageRunResult::Fault(reason);
-                self.terminal = Some(result);
-                return result;
+            if let Some(code) = self.shutdown_code {
+                if self.startup.is_none() {
+                    return self.complete_exit(code, services);
+                }
+            } else {
+                if self.startup.is_none() && self.detaching() { continue; }
+                if let Err(reason) = self.begin_apc() {
+                    let result = ImageRunResult::Fault(reason);
+                    self.terminal = Some(result);
+                    return result;
+                }
             }
             // A bounded interpreter slice provides preemption even when a
             // worker spins without calling an API.
@@ -365,7 +379,7 @@ impl GuestImage {
             };
             remaining -= outcome.retired;
             self.account_thread_slice(outcome.retired);
-            if self.complete_apc(outcome.reason) { continue; }
+            if self.shutdown_code.is_none() && self.complete_apc(outcome.reason) { continue; }
             let completed = if self.pending_library.is_some() {
                 win32::library::complete(self, outcome.reason)
             } else if let Some(startup) = &mut self.startup {
@@ -407,6 +421,9 @@ impl GuestImage {
                                 self.yield_thread();
                                 return ImageRunResult::Yielded;
                             },
+                            Ok(win32::Outcome::ExitThread(_)) if self.shutdown_code.is_some() => {
+                                return self.complete_exit(self.shutdown_code.unwrap(), services);
+                            }
                             Ok(win32::Outcome::ExitThread(code)) if self.pending_library.is_none() => self.exit_thread(code),
                             Ok(win32::Outcome::ExitThread(_)) => {
                                 let result = ImageRunResult::Fault(StopReason::UnsupportedApi { id: number });
@@ -415,6 +432,20 @@ impl GuestImage {
                             }
                             Ok(win32::Outcome::Exit(code)) => {
                                 return self.complete_exit(code, services);
+                            }
+                            Ok(win32::Outcome::ExitWithDetach(code)) => {
+                                if let Some(shutdown_code) = self.shutdown_code {
+                                    return self.complete_exit(shutdown_code, services);
+                                }
+                                if self.pending_library.is_some() || self.startup.is_some() {
+                                    return self.complete_exit(code, services);
+                                }
+                                let routines = match self.initialization.shutdown_routines(self.image_base) {
+                                    Ok(routines) => routines,
+                                    Err(_) => return self.complete_exit(code, services),
+                                };
+                                self.shutdown_code = Some(code);
+                                self.startup = Some(tls::Startup::shutdown(routines, &self.thread));
                             }
                             Err(reason) => {
                                 let result = ImageRunResult::Fault(reason);
@@ -731,6 +762,7 @@ impl GuestImage {
             initialization,
             threads: threads::State::new(tls_base),
             stack_reserve,
+            shutdown_code: None,
             terminal: None,
             win32: win32::Runtime::new(base),
             module_metadata,
