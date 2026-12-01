@@ -29,9 +29,9 @@ ESP_DIR    = $(BLD)/esp
 SYSTEM_DIR = $(BLD)/system
 
 # Default arch and format
-# ARCH: x86_64, aarch64, riscv64, loongarch64
+# ARCH: x86_64, aarch64, riscv64, loongarch64, mips64el
 # FORMAT: ntfs, fat32, ext4, refs, qcow2, ramfs (or img), iso
-SUPPORTED_ARCHES := x86_64 aarch64 riscv64 loongarch64
+SUPPORTED_ARCHES := x86_64 aarch64 riscv64 loongarch64 mips64el
 # Accept `make run riscv64` as well as `make run ARCH=riscv64`.
 # Select the architecture before recursive make or any build can start.
 ifneq ($(filter run run-serial run-gtk,$(MAKECMDGOALS)),)
@@ -52,7 +52,7 @@ $(RUN_ARCH_GOALS):
 endif
 endif
 ARCH ?= x86_64
-FORMAT ?= ntfs
+FORMAT ?= $(if $(filter mips64el,$(ARCH)),fat32,ntfs)
 # img is the raw FAT32 RAM-backed boot image.
 ifeq ($(FORMAT),img)
 override FORMAT := ramfs
@@ -78,7 +78,6 @@ OVMF_VARS_TEMPLATE := /usr/share/OVMF/OVMF_VARS_4M.ms.fd
 # Normal `make run` is quiet. Set NT61_LOG_LEVEL=debug only when tracing.
 NT61_LOG_LEVEL ?= warn
 export NT61_LOG_LEVEL
-SYSTEM_PE_LOG_FEATURE = $(if $(filter debug,$(NT61_LOG_LEVEL)),log_level_debug,log_level_warn)
 # `=` (not `:=`) — must be re-evaluated so a per-target `ARCH=loongarch64`
 # assignment redirects EDK2/OVMF firmware VARS / pflash / disk.img into the
 # per-arch IMAGES_DIR instead of accidentally re-using the default-arch one.
@@ -151,6 +150,7 @@ endif
 QEMU_AUDIO_BACKEND ?= sdl
 QEMU_AUDIO_OPTIONS ?=
 QEMU_AUDIO_X86 = -audiodev $(QEMU_AUDIO_BACKEND),id=audio0$(QEMU_AUDIO_OPTIONS) -device intel-hda -device hda-duplex,audiodev=audio0
+QEMU_AUDIO_OUTPUT = -audiodev $(QEMU_AUDIO_BACKEND),id=audio0$(QEMU_AUDIO_OPTIONS) -device intel-hda -device hda-output,audiodev=audio0
 
 # Per-arch CPU model. Each QEMU virt machine has its own preferred CPU.
 # x86_64 / aarch64 defaults are inherited from QEMU; riscv64 / loongarch64
@@ -217,28 +217,42 @@ VERIFY_DIR ?= build/verify-strict
 # Main targets
 # ============================================================
 SYSTEM_SIZE_MB ?= 1024
+SP1_WIM ?= /data/nt61-sp1-audit-reference/install.wim
 
 all: build
 
+.PHONY: prepare-build-inputs
+prepare-build-inputs:
+	python3 scripts/prepare-build-inputs.py --wim "$(SP1_WIM)" --output "$(BUILD_DIR)/build-inputs.json"
+
+ifeq ($(ARCH),mips64el)
+build: build-mips64el
+build-fat32: FORMAT=fat32
+build-ntfs: FORMAT=ntfs
+build-fat32 build-ntfs: build-mips64el
+else
 build:
 	$(BUILD_TOOL) --build all --build-dir $(BLD) --format-flag $(FORMAT) --size-mb $(SYSTEM_SIZE_MB) --arch $(ARCH)
+endif
 
 
 # ============================================================
 # Per-filesystem build targets
 # ============================================================
+ifneq ($(ARCH),mips64el)
 build-ntfs: FORMAT = ntfs
 build-ntfs:
 	$(BUILD_TOOL) --build all --build-dir $(BLD) --format-flag ntfs --size-mb $(SYSTEM_SIZE_MB) --arch $(ARCH)
+endif
 
-system-pe:
-	cargo build --release -p nt61-init --target x86_64-unknown-uefi --features "x86_64,binary_panic,alloc,$(SYSTEM_PE_LOG_FEATURE)"
-	cargo build --release -p nt61-cmd --target x86_64-unknown-uefi
-	cargo build --release -p nt61-driver --target x86_64-unknown-uefi
+.PHONY: system-pe
+system-pe: build
 
+ifneq ($(ARCH),mips64el)
 build-fat32: FORMAT=fat32
 build-fat32:
 	$(BUILD_TOOL) --build all --build-dir $(BLD) --format-flag fat32 --size-mb $(SYSTEM_SIZE_MB) --arch $(ARCH)
+endif
 
 build-ext4: FORMAT=ext4
 build-ext4:
@@ -539,7 +553,7 @@ define _run_aarch64
 	@$(SCRIPT_DIR)/scripts/ensure-qemu-bridge.sh
 	@rm -f /tmp/nt61-qmp-$(ARCH).sock
 	@echo "Starting QEMU (aarch64/$(FORMAT)) with EDK2 Nightly UEFI..."
-	$(QEMU_AARCH64) -machine virt -m 8G -smp 4 $(QEMU_CPU_aarch64) \
+	$(QEMU_AARCH64) -machine virt -m 8G -smp 4 $(QEMU_CPU_aarch64) $(QEMU_AUDIO_OUTPUT) \
 		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(EDK2_AARCH64_EFI_PADDED) \
 		-drive if=pflash,format=raw,unit=1,file=$(EDK2_AARCH64_VARS) \
 		$(DISK_FLAGS) \
@@ -564,7 +578,7 @@ define _run_riscv64
 	# `virtio-blk-device` instead of `virtio-blk-pci` is rejected
 	# by the RISC-V BDS because the EDK2 RiscVVirt build does
 	# not ship a virtio-mmio driver — only the PCI transport.
-	$(QEMU_RISCV64) -machine virt -m 8G -smp 4 $(QEMU_CPU_riscv64) \
+	$(QEMU_RISCV64) -machine virt -m 8G -smp 4 $(QEMU_CPU_riscv64) $(QEMU_AUDIO_OUTPUT) \
 		-bios /usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin \
 		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(EDK2_RISCV64_VIRT_PADDED) \
 		-drive if=pflash,format=raw,unit=1,file=$(EDK2_OVMF_VARS) \
@@ -581,7 +595,7 @@ define _run_loongarch64
 	@$(SCRIPT_DIR)/scripts/ensure-qemu-bridge.sh
 	@rm -f /tmp/nt61-qmp-$(ARCH).sock
 	@echo "Starting QEMU (loongarch64/$(FORMAT)) with EDK2 Nightly UEFI..."
-	$(QEMU_LOONGARCH64) -machine virt -m 8G -smp 4 $(QEMU_CPU_loongarch64) \
+	$(QEMU_LOONGARCH64) -machine virt -m 8G -smp 4 $(QEMU_CPU_loongarch64) $(QEMU_AUDIO_OUTPUT) \
 		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(EDK2_LOONGARCH64_EFI) \
 		-drive if=pflash,format=raw,unit=1,file=$(EDK2_LOONGARCH64_VARS) \
 		$(DISK_FLAGS) $(QEMU_GPU_DEVICE) -device qemu-xhci -device usb-kbd -device virtio-keyboard-pci \
@@ -602,6 +616,9 @@ endef
 #   make run-serial ARCH=loongarch64 FORMAT=ext4
 #   make run-serial ARCH=x86_64 FORMAT=iso
 
+ifeq ($(ARCH),mips64el)
+run run-serial run-gtk: run-mips64el
+else
 run:
 	$(MAKE) run-$(ARCH)-$(FORMAT)
 
@@ -610,6 +627,60 @@ run-serial:
 
 run-gtk:
 	$(MAKE) run-$(ARCH)-$(FORMAT)
+endif
+
+# Loongson-3A4000: boot via the pinned firmware and a two-partition GPT disk.
+# Keep the probe artifacts separate from the system image.
+MIPS64EL_KERNEL_ELF ?=
+MIPS64EL_SYSTEM_FAT ?=
+MIPS64EL_SYSTEM_SIZE_MIB ?=
+MIPS64EL_BOOT_SCRIPT := scripts/boot-mips64el-probe.sh
+MIPS64EL_BOOT_CMD = MIPS64EL_LD="$(MIPS64EL_LD)" MIPS64EL_CARGO_DIR="$(MIPS64EL_CARGO_DIR)" \
+	QEMU_AUDIO_BACKEND="$(QEMU_AUDIO_BACKEND)" QEMU_AUDIO_OPTIONS="$(QEMU_AUDIO_OPTIONS)" $(MIPS64EL_BOOT_SCRIPT)
+MIPS64EL_PROBE_CMD = MIPS64EL_BUILD_DIR="$(BUILD_DIR)/mips64el/uefi" $(MIPS64EL_BOOT_CMD)
+MIPS64EL_SYSTEM_CMD = MIPS64EL_BUILD_DIR="$(BLD)" MIPS64EL_FORMAT="$(FORMAT)" $(MIPS64EL_BOOT_CMD)
+MIPS64EL_KERNEL_CMD = MIPS64EL_BUILD_DIR="$(BUILD_DIR)/mips64el/kernel-test" $(MIPS64EL_BOOT_CMD)
+MIPS64EL_LD ?= mips64el-linux-gnuabi64-ld
+MIPS64EL_CARGO_DIR ?= $(abspath $(or $(CARGO_TARGET_DIR),target))/nt61-mips64el
+MIPS64EL_KERNEL_DIR := $(MIPS64EL_CARGO_DIR)/kernel
+MIPS64EL_KERNEL_BUILD := $(MIPS64EL_KERNEL_DIR)/mips64el-unknown-none/release/nt61-kernel
+MIPS64EL_BUILD_TOOL = MIPS64EL_LD="$(MIPS64EL_LD)" MIPS64EL_CARGO_DIR="$(MIPS64EL_CARGO_DIR)" \
+	MIPS64EL_KERNEL_ELF="$(MIPS64EL_KERNEL_ELF)" MIPS64EL_SYSTEM_FAT="$(MIPS64EL_SYSTEM_FAT)" $(BUILD_TOOL)
+
+.PHONY: build-mips64el run-mips64el build-mips64el-system check-mips64el-kernel build-mips64el-kernel \
+        run-mips64el-kernel build-mips64el-probe run-mips64el-probe test-mips64el-probe test-mips64el-menu test-mips64el-desktop
+build-mips64el run-mips64el: ARCH=mips64el
+build-mips64el-system: build-mips64el
+
+build-mips64el:
+	$(MIPS64EL_BUILD_TOOL) --build all --build-dir "$(BLD)" --format-flag "$(FORMAT)" $(if $(strip $(MIPS64EL_SYSTEM_SIZE_MIB)),--size-mb "$(MIPS64EL_SYSTEM_SIZE_MIB)") --arch mips64el
+
+run-mips64el: build-mips64el
+	$(MIPS64EL_SYSTEM_CMD) run-system
+
+check-mips64el-kernel:
+	$(MIPS64EL_BUILD_TOOL) --build kernel-check --arch mips64el
+
+build-mips64el-kernel:
+	$(MIPS64EL_BUILD_TOOL) --build kernel --arch mips64el
+
+run-mips64el-kernel: build-mips64el-kernel
+	$(MIPS64EL_KERNEL_CMD) run "$(MIPS64EL_KERNEL_BUILD)"
+
+build-mips64el-probe:
+	$(MIPS64EL_PROBE_CMD) build
+
+run-mips64el-probe:
+	$(MIPS64EL_PROBE_CMD) run
+
+test-mips64el-probe:
+	$(MIPS64EL_PROBE_CMD) test
+
+test-mips64el-menu:
+	$(MIPS64EL_PROBE_CMD) menu-test
+
+test-mips64el-desktop:
+	python3 scripts/test-mips64el-desktop.py --format "$(if $(filter mips64el,$(ARCH)),$(FORMAT),fat32)"
 
 # ============================================================
 # Per-arch quick-run targets (NTFS default)
@@ -1430,16 +1501,16 @@ verify-strict:
 		--features nt61-desktop/resource-gen,nt61-tools/with-nt61,nt61-tools/testing
 	@echo "=== x86_64 kernel ==="
 	RUSTFLAGS="-D warnings" cargo check -p nt61-init --target x86_64-unknown-none \
-		--features "x86_64,binary_panic,alloc"
+		--features "binary_panic,alloc"
 	@echo "=== aarch64 kernel ==="
 	RUSTFLAGS="-D warnings" cargo check -p nt61-init --target aarch64-unknown-none \
-		--no-default-features --features "aarch64,binary_panic,alloc"
+		--no-default-features --features "binary_panic,alloc"
 	@echo "=== riscv64 kernel ==="
 	RUSTFLAGS="-D warnings" cargo check -p nt61-init --target riscv64gc-unknown-none-elf \
-		--no-default-features --features "riscv64,binary_panic,alloc"
+		--no-default-features --features "binary_panic,alloc"
 	@echo "=== loongarch64 kernel ==="
 	RUSTFLAGS="-D warnings" cargo check -p nt61-init --target loongarch64-unknown-none \
-		--no-default-features --features "loongarch64,binary_panic,alloc"
+		--no-default-features --features "binary_panic,alloc"
 	@echo "=== nt61-boot (UEFI, x86_64) ==="
 	RUSTFLAGS="-D warnings" cargo check -p nt61-boot --target x86_64-unknown-uefi \
 		--features x86_64
@@ -1484,8 +1555,16 @@ help:
 	@echo "so e.g. running the loongarch64 build never overwrites the x86_64 one."
 	@echo ""
 	@echo "Parameters:"
-	@echo "  ARCH   - Architecture: x86_64, aarch64, riscv64, loongarch64 [default: x86_64]"
-	@echo "  FORMAT - ntfs, fat32, ext4, refs, qcow2, ramfs (img), iso [default: ntfs]"
+	@echo "  ARCH   - Architecture: $(SUPPORTED_ARCHES) [default: x86_64]"
+	@echo "  FORMAT - ntfs, fat32, ext4, refs, qcow2, ramfs (img), iso [default: ntfs; mips64el: fat32 or ntfs]"
+	@echo ""
+	@echo "MIPS64EL (Loongson-3A4000 firmware boot):"
+	@echo "  make run ARCH=mips64el     - Builds and firmware-boots the native kernel and desktop volume"
+	@echo "  make build-mips64el-kernel - Cross-compile and link the native NT kernel ELF"
+	@echo "  make run-mips64el-kernel   - Boot the native NT kernel without a staged system"
+	@echo "  make run-mips64el-probe    - EFI/BCD menu and handoff probe; does not boot NT"
+	@echo "  make test-mips64el-menu    - Compare the x86-64 and MIPS64EL boot menus"
+	@echo "  make test-mips64el-desktop - Test firmware boot, logon, Explorer, and pointer input"
 	@echo ""
 	@echo "Host prerequisites (one-time):"
 	@echo "  - OVMF firmware (Debian/Ubuntu): apt install ovmf"

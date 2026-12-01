@@ -30,3 +30,6 @@ rustflags = [
     "-C", "link-arg=-e",
     "-C", "link-arg=kernel_entry",
 ]
+
+[target.mips64el-unknown-none]
+rustflags = ["-C", "llvm-args=-enable-global-analyses=false"]

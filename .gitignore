@@ -24,6 +24,7 @@ __pycache__/
 /scripts/local/
 /scripts/results/
 /.openssh-staging/
+/.venv-nt61/
 
 # Build artifacts
 target/
@@ -47,5 +48,10 @@ isodir/
 reference/
 
 # Generated system roots and images
+/crates/tools/src/fs/sp1_reference.rs
+/docs/desktop/baselines/win7-sp1-window-placement/original-fingerprints.json
+/crates/desktop/src/applications/*/resources/icon-[0-9]*.rgba
+/crates/desktop/src/applications/*/resources/icon.rgba
+/crates/desktop/src/applications/explorer/resources/shell/system-logo.rgba
 sysroot/
 dist/
