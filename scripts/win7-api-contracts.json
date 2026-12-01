@@ -1,0 +1,7 @@
+{
+  "advapi32.dll": ["OpenProcessToken", "RegOpenKeyExW", "RegCloseKey"],
+  "gdi32.dll": ["CreateCompatibleDC", "DeleteDC", "GetDeviceCaps"],
+  "kernel32.dll": ["CloseHandle", "CreateFileW", "GetModuleHandleW", "GetProcAddress", "LoadLibraryW", "VirtualAlloc", "VirtualFree"],
+  "ntdll.dll": ["LdrGetProcedureAddress", "LdrLoadDll", "NtAllocateVirtualMemory", "NtClose", "NtCreateFile", "NtFreeVirtualMemory", "NtReadFile", "NtWriteFile", "RtlInitUnicodeString"],
+  "user32.dll": ["CreateWindowExW", "DispatchMessageW", "GetMessageW"]
+}
