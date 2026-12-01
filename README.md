@@ -70,6 +70,23 @@ rustup target add \
   riscv64gc-unknown-none-elf loongarch64-unknown-none
 ```
 
+### Prepare build inputs
+
+From a fresh checkout, provide the Windows 7 SP1 Ultimate zh-CN AMD64 `sources/install.wim` from a Windows ISO you are licensed to use. Keep the ISO and WIM outside the repository. The generator selects index `4` (build `6.1.7601.17514`) and verifies the WIM SHA-256 `1066ac545963f0f931a6ffd8fc1502ed3086e9dd1c60290e445035e443874d9b`. The reference ISO SHA-256 is `70cdfb0cdcbeb2659163e9417d5c242b37ae564da810e7da21dac5c8492ab72f`.
+
+Use Python 3.11 or later and 7-Zip (`7z` or `7zz`). The baseline uses Python `3.14.6`, p7zip `16.02`, and Rust nightly `1.102.0` (`2026-11-10`).
+
+```sh
+python3 -m venv .venv-nt61
+. .venv-nt61/bin/activate
+python -m pip install pefile==2024.8.26 pycdlib==1.22.0 Pillow==12.3.0
+make prepare-build-inputs SP1_WIM=/absolute/path/to/install.wim
+```
+
+- `scripts/sp1-runtime-members.txt` selects WIM members. Preparation extracts them into a temporary directory and writes data-only metadata to `crates/tools/src/fs/sp1_reference.rs` and file fingerprints to `docs/desktop/baselines/win7-sp1-window-placement/original-fingerprints.json`. The generator prints both output hashes. Keep these outputs local.
+- The same target restores missing `icon-*.rgba` and `icon.rgba` files beside their retained `icon.ico` sources under `crates/desktop/src/applications/`. See [desktop artwork provenance](docs/desktop/theme-license.md). The System panel logo is optional. When supplied locally, it must be a 157 × 151 RGBA image at `crates/desktop/src/applications/explorer/resources/shell/system-logo.rgba`.
+- `build/build-inputs.json` records the reference identity, tool versions, generator commands, and SHA-256 digests of consumed and generated files. Archive the manifest with build and boot evidence. `BUILD_DIR` changes its output directory.
+
 Prepare firmware:
 
 ```sh
@@ -93,6 +110,8 @@ make run ARCH=loongarch64
 
 The default interactive user is **Administrator**, with **no password**. Submit the empty password field on the login screen to enter the desktop. Right-click **Computer** and choose **Properties** to inspect the guest architecture.
 
+`make run` configures 8 GiB of QEMU RAM on every supported architecture, including MIPS64EL. The System page reports installed RAM; Task Manager reports the memory managed by the kernel, which excludes firmware reservations and memory-manager bookkeeping.
+
 The normal display mode is `QEMU_GPU_MODE=safe` (VirtIO basic display). Use `QEMU_GPU_MODE=ramfb` for the firmware framebuffer path. The optional `gl` mode requires a suitable host graphics setup and does not establish Direct3D compatibility.
 
 ### Build without starting QEMU
@@ -102,10 +121,33 @@ make build ARCH=x86_64 FORMAT=ntfs
 make build ARCH=aarch64 FORMAT=ntfs
 make build ARCH=riscv64 FORMAT=ntfs
 make build ARCH=loongarch64 FORMAT=ntfs
+make build ARCH=mips64el FORMAT=ntfs
 
 # Example: increase the system partition size in MiB.
 make build ARCH=x86_64 FORMAT=ntfs SYSTEM_SIZE_MB=1024
 ```
+
+`make system-pe` is an alias for the same architecture-aware build, not a separate x86-64 build.
+
+### Native PE CI and Windows 7 API comparison
+
+The **Native PE matrix** workflow builds x86-64, AArch64, RISC-V 64 and LoongArch64 on Linux x64 runners labeled `nt61-sp1`. Install the build prerequisites above, Python 3.11 or newer with `venv`, and the Rust nightly targets for the matrix. Set the repository variable `NT61_SP1_WIM` to the path of the audited, locally licensed Windows 7 SP1 WIM on each runner.
+
+Run the same job locally with an unused output directory whose parent already exists.
+
+```sh
+SP1_WIM=/absolute/path/to/install.wim bash scripts/run-native-ci.sh aarch64 build/ci-aarch64
+```
+
+The job checks PE headers under `esp/` and `system/`, then reads back the GPT disk and compares PE paths, machine types and SHA-256 hashes with staging. It puts the target architecture's `.dll`, `.sys`, `.exe`, `.drv` and `.efi` files in `reports/nt61-native-<arch>.zip`. Each job boots its disk in QEMU with four CPUs and verifies secondary CPU scheduling and desktop input. The non-x86 jobs also compile native Ring 3 fixtures for named and ordinal imports, test the private virtual memory lifecycle, and verify that staging rejects both I386 and AMD64 DLLs and process startup rejects unresolved symbols. Install the matching QEMU emulator, firmware, cross GCC and binutils on the runner.
+
+Arm64, RISC-V 64 and LoongArch64 disk and ISO builds include only native PE files by default. Use a fresh staging directory when changing an existing BTL build to native-only. To build a disk for explicit binary translation, pass `--with-btl-runtime` to `build-tool --build all`. The I386 and AMD64 guest libraries are staged under `Windows/SysWOW64` and `Windows/SysX64` respectively on those hosts. The native ZIP excludes both guest directories. The x86-64 disk retains its WoW64 compatibility files.
+
+The x86-64 job records export names, ordinals and forwarders from five Windows 7 SP1 DLLs and compares `RtlComputeCrc32` and `RtlCompareMemory` behavior against the corresponding reference kernel. The contracts in `scripts/win7-api-contracts.json` define the API subset enforced by CI.
+
+The native bootstrap loader maps same-architecture System32 DLL dependencies into each process. It prepares the static import graph, resolves named, ordinal and forwarded exports, and can apply PE32+ DIR64 fixups when preferred ranges collide. Native dynamic DLL loading, DLL entry callbacks, delay imports and native TLS lifecycle support are incomplete. The BTL loader manages guest DLL and TLS lifecycle separately.
+
+Native `NtAllocateVirtualMemory`, `NtFreeVirtualMemory`, `NtProtectVirtualMemory`, and private `NtQueryVirtualMemory` use the current process's anonymous allocation table and hardware page tables. This implementation uses a dedicated private address range and supports reserve, commit, decommit, release, and ordinary page permissions. Cross-process handles, guard pages, copy-on-write, top-down allocation, and full image or section query semantics remain unsupported.
 
 ### Image formats
 
@@ -122,17 +164,56 @@ QCOW2 is a container format. RAMFS/IMG and ISO use RAM-backed boot paths. The cu
 
 Build outputs include the image under `build/<ARCH>/<FORMAT>/images/`, the staged system files under `build/<ARCH>/<FORMAT>/system/`, and the EFI system partition tree under `build/<ARCH>/<FORMAT>/esp/`. Normal run logs are written to `build/<ARCH>/<FORMAT>/images/serial_<ARCH>_<FORMAT>.log`.
 
+### Experimental MIPS64EL UEFI boot
+
+For QEMU `loongson3-virt` with `Loongson-3A4000`, MIPS64EL uses the existing `nt61-boot` and `nt61-winload` binaries and the shared `nt61-init` kernel entry. Target selection uses the existing `arch::current` modules. The firmware ABI, entry assembly, and linker scripts live in `crates/arch/src/arch/mips64el/boot/`.
+
+With Rust nightly and `rust-src`, MIPS64EL GNU binutils, `qemu-system-mips64el`, Python 3, `curl`, `dosfstools`, `mtools`, and `sgdisk` installed, run:
+
+```sh
+make build-mips64el-probe  # Write EFI applications, BCD, and the probe disk
+make run-mips64el-probe    # Open the QEMU boot menu
+make test-mips64el-probe   # Check default BCD selection and handoff
+```
+
+The probe writes to `build/mips64el/uefi/`. Its `images/disk.img` is a two-partition GPT/FAT32 disk. The staged `esp/` contains `EFI/BOOT/BOOTMIPS.EFI`, `EFI/Microsoft/Boot/bootmgfw.efi`, and `EFI/Microsoft/Boot/BCD`; the staged `system/` contains `Windows/System32/winload.efi` and a separate `ntoskrnl.exe` containing the probe. The BCD contains four entries, has a five-second timeout, and points to the system partition in this image.
+
+QEMU uses the pinned `loongson-community/firmware-nonfree` BIOS to load the EFI application from disk without `-kernel`. The boot manager shares the BCD search order, hive parser, and graphical menu renderer across MIPS64EL and the other UEFI targets. Winload uses the same system paths for `ntoskrnl.exe` and the registry hives on each architecture. To compare 1024×768 screenshots with the current x86-64 build, run `make test-mips64el-menu` with `qemu-system-x86_64`, OVMF, and Rust nightly's `x86_64-unknown-uefi` target installed. Screenshots and input logs are saved in `build/mips64el/uefi/images/menu-test/`.
+
+Only the probe targets package the handoff probe; they pass `BootInfo` to the probe, not to the NT kernel. Windows Memory Diagnostic and most F8 actions are shown but do not run on MIPS64EL. The menu and probe tests do not validate the desktop, user-mode binary translation in NT, or physical Loongson machines.
+
+`make run ARCH=mips64el FORMAT=fat32` and `FORMAT=ntfs` both use a FAT32 ESP and put Windows on a separate system partition of the selected format. The firmware starts the boot manager, which reads the BCD and checks that the selected `winload.efi` is a native MIPS64EL EFI application before starting it through firmware. Winload maps the native `ntoskrnl.exe` and `hal.dll` from that system partition before handing off to the kernel. The desktop images (Explorer, LogonUI, and application host) are also built for MIPS64EL, not copied from x86-64. `build/mips64el/<format>/` uses the same `esp/`, `system/`, and `images/` layout as x86-64. Cargo intermediates and the pinned firmware cache live in `target/nt61-mips64el/` by default. For kernel-port development, you can package separately supplied inputs:
+
+```sh
+make run ARCH=mips64el MIPS64EL_KERNEL_ELF=/path/to/kernel.elf \
+  MIPS64EL_SYSTEM_FAT=/path/to/system.fat
+```
+
+The ELF must use the loader's MIPS64EL KSEG0 load layout and `BootInfo` entry ABI. The system input is a 64–128 MiB FAT32 partition image (not a GPT disk) with a staged NT system and room for the loader, kernel and HAL. Without a supplied system volume, the default sizes are 80 MiB for FAT32 and 96 MiB for NTFS. `make build ARCH=mips64el` packages the same inputs through `nt61-tools`' `build-tool` without launching QEMU. Keep the source volume outside the generated trees.
+
+Boot parity means equivalent stages and hardware-appropriate components, not identical driver inventories. Each system partition uses native images for its own ISA; `intelppm.sys` is built, packaged, and selected by winload only on x86-64. x86/x64 guest libraries, when staged for translation on a non-x86-64 target, live separately under `Windows/SysWOW64` and `Windows/SysX64`. On `loongson3-virt`, the Goldfish RTC and PCI Intel HDA PCM playback run through code linked into the kernel. Mapping the native `hal.dll` does not mean its exports are called.
+
+MIPS64EL, AArch64, RISC-V64, and LoongArch64 each build an independent native `volmgr.sys`. Winload rejects the wrong PE machine type and maps the file without running it. The kernel checks its `BOOT_START` service configuration, registers the driver, calls `DriverEntry` inside the image, and submits system-volume reads through its `IRP_MJ_READ` dispatch. This first native driver reads the boot volume snapshot captured by Winload; it does not replace a physical storage controller or migrate the rest of the driver inventory. Its versioned kernel service table is a project ABI, not the Windows WDM ABI.
+
+The normal MIPS64EL VM starts four cores and defaults to 8 GiB of RAM. To change the guest RAM, pass an integer `MIPS64EL_MEMORY_GIB` from 2 to 192, for example `make run ARCH=mips64el MIPS64EL_MEMORY_GIB=8`. The QEMU MMIO hole does not count toward installed RAM. The four-core firmware path uses multi-threaded TCG; QEMU may warn that this MIPS accelerator is not fully supported. This is a QEMU configuration, not a hardware certification for a physical Loongson board.
+
+On the default image, press Enter at LogonUI to sign in as `Administrator` (empty password). `make test-mips64el-desktop` boots a fresh image through the firmware with four cores and 4 GiB of RAM, verifies native PE images, checks the RTC and advancing system time, and captures non-silent HDA playback. It checks four-core dispatch, spinlock contention, remote TLB invalidation, bootstrap heap mapping and PFN reservation, and at least 2 GiB of free RAM with a read/write above the 4 GiB physical address. It also signs in with the emulated keyboard and opens Start and System Properties with the emulated tablet. Logs, screenshots, and the captured WAV are saved in `build/desktop-validation/mips64el-*/`. To rebuild and verify the image and serial log in the normal output tree instead of a temporary directory, run `python3 scripts/test-mips64el-desktop.py --build-dir build`.
+
 ## Validation
 
 After building the relevant images and preparing their firmware, run the desktop smoke test against isolated QEMU snapshots:
 
 ```sh
+for arch in x86_64 aarch64 riscv64 loongarch64; do
+  make prepare-firmware ARCH="$arch" FORMAT=ntfs || exit
+done
+
 python3 scripts/test-desktop-boot.py \
   x86_64 aarch64 riscv64 loongarch64 \
   --gpu virtio --cpus 4 --jobs 1 --timeout 600
 ```
 
-The test records serial output and real framebuffer captures under `build/desktop-validation/`. It checks boot animation, login, desktop presentation, and Start menu input. Use `--shell-ui`, `--window-resize`, `--explorer-vfs`, `--document-applications`, or `--display-integrity` for additional focused checks; see `--help` for available options. Resource requirements increase with `--jobs`.
+The test records serial output and real framebuffer captures under `build/desktop-validation/`. It checks boot animation, login, desktop presentation, and Start menu input. For non-x86-64 FAT32 and NTFS images it also requires native `volmgr.sys` mapping, successful kernel registration, and a completed boot-sector read, in that order before the desktop. Use `--memory-gib 4` with the isolated QEMU launcher to verify the 4 GiB configuration; the firmware's reserved pages are not counted as usable RAM by the kernel. MIPS64EL uses `make test-mips64el-desktop ARCH=mips64el FORMAT=fat32` or `FORMAT=ntfs`. Use `--shell-ui`, `--window-resize`, `--explorer-vfs`, `--document-applications`, or `--display-integrity` for additional focused checks; see `--help` for available options. Resource requirements increase with `--jobs`.
 
 A focused registry packaging regression uses the kernel hive parser to validate generated system hives:
 

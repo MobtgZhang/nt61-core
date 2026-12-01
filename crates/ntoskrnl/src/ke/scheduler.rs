@@ -30,6 +30,8 @@ static SCHED_SWITCH_DIAG: AtomicU8 = AtomicU8::new(0);
 /// bring-up, and one above it would index per-CPU arrays out of range.
 const MAX_CPUS: usize = 256;
 const MAX_IDLE_THREADS: usize = MAX_CPUS;
+static AP_IDLE_ENTERED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+static AP_IDLE_REPORTED: AtomicBool = AtomicBool::new(false);
 
 /// Scheduler priority levels (Windows-compatible).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1929,13 +1931,9 @@ fn ms_to_ticks(ms: u32) -> u64 {
 /// Uses the unified `arch::wait_for_interrupt()` so the per-arch
 /// `sti;hlt` / `wfi` / `idle 0` sequence stays inside `arch::*`.
 pub fn idle_loop() -> ! {
-    {
-        let cpu = get_current_cpu();
-        crate::hal::serial::write_string_always("[SCHED] AP idle enter cpu=");
-        crate::hal::serial::write_hex_u64_always(cpu as u64);
-        crate::hal::serial::write_string_always(" pending=");
-        crate::hal::serial::write_hex_u64_always(has_pending_reschedule(cpu) as u64);
-        crate::hal::serial::write_string_always("\r\n");
+    let cpu = get_current_cpu();
+    if cpu != 0 {
+        AP_IDLE_ENTERED[cpu].store(true, Ordering::Release);
     }
     loop {
         // ke_sched P0-1: the idle loop used to just halt forever, so a
@@ -1943,6 +1941,15 @@ pub fn idle_loop() -> ! {
         // interrupt was never dispatched. Service pending work before
         // idling.
         let cpu = get_current_cpu();
+        if cpu == 0 && !AP_IDLE_REPORTED.load(Ordering::Relaxed) {
+            let count = (get_cpu_count() as usize).min(MAX_CPUS);
+            if count != 0 && AP_IDLE_ENTERED[1..count].iter().all(|entered| entered.load(Ordering::Acquire)) {
+                AP_IDLE_REPORTED.store(true, Ordering::Relaxed);
+                crate::hal::serial::write_string_always(&alloc::format!(
+                    "\r\n[SMP] scheduler_ap_count={}\r\n", count - 1,
+                ));
+            }
+        }
         // Desktop-mode logon handoff: when LogonUI exits, SMSS parks a
         // ready explorer.exe image. Dispatch it here from the idle
         // thread's clean context - the same setup_bsp + direct Ring-3

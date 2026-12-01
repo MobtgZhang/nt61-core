@@ -1,0 +1,34 @@
+name: Native PE matrix
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: [self-hosted, linux, x64, nt61-sp1]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64, riscv64, loongarch64]
+    env:
+      SP1_WIM: ${{ vars.NT61_SP1_WIM }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build, test, and verify native PE files
+        run: bash scripts/run-native-ci.sh '${{ matrix.arch }}' "$RUNNER_TEMP/nt61-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.arch }}"
+      - name: Upload native PE and verification reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nt61-native-${{ matrix.arch }}
+          path: ${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/*
+          if-no-files-found: error
+
