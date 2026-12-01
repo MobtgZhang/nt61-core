@@ -71,7 +71,10 @@ pub const USER_BASE: u64 = 0x0000_0000_0001_0000;
 #[cfg(target_arch = "riscv64")]
 pub const USER_LIMIT: u64 = 0x0000_0000_7F_E0_0000;
 
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(target_arch = "mips64")]
+pub const USER_LIMIT: u64 = (1 << 40) - 1;
+
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
 pub const USER_LIMIT: u64 = 0x0000_7FFF_FFFF_FFFF;
 
 /// Default user-mode image base. Standard Windows 7 x64 uses

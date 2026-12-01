@@ -51,6 +51,13 @@ pub(super) fn prepare_imports(
     image: &[u8],
     database: &ImageDatabase,
 ) -> Result<ImportBindings, &'static str> {
+    prepare_imports_with(image, |dll, query| database.resolve(dll, query))
+}
+
+pub(super) fn prepare_imports_with(
+    image: &[u8],
+    resolve: impl FnMut(&str, ExportQuery<'_>) -> Option<u64>,
+) -> Result<ImportBindings, &'static str> {
     let (_, _, magic, optional) = parse_headers(image).ok_or("invalid mapped PE headers")?;
     let pe32_plus = magic == 0x20b;
     let width = if pe32_plus { 8 } else { 4 };
@@ -58,24 +65,39 @@ pub(super) fn prepare_imports(
     let writes = if start == 0 && size == 0 {
         Vec::new()
     } else {
-        import_writes(image, database, start, size, pe32_plus)
+        import_writes(image, resolve, start, size, pe32_plus)
             .ok_or("invalid or unresolved PE imports")?
     };
     Ok(ImportBindings { width, writes })
 }
 
-#[cfg(not(target_arch = "x86_64"))]
-pub(super) fn import_modules(image: &[u8]) -> Option<impl Iterator<Item = Option<&str>>> {
+pub(super) fn import_modules(image: &[u8]) -> Option<Vec<&str>> {
     let (_, _, magic, optional) = parse_headers(image)?;
     let (start, size) = directory(image, optional, magic == 0x20b, 1);
+    let mut modules = Vec::new();
+    if (start, size) == (0, 0) {
+        return Some(modules);
+    }
+    if start == 0 {
+        return None;
+    }
     let descriptors = image.get(start..start.checked_add(size)?)?;
-    Some(descriptors.chunks_exact(20).take_while(|descriptor| *descriptor != [0; 20])
-        .map(|descriptor| string(image, dword(descriptor, 12)?)))
+    for descriptor in descriptors.chunks_exact(20) {
+        if descriptor == [0; 20] {
+            return Some(modules);
+        }
+        let name_rva = dword(descriptor, 12)?;
+        if name_rva == 0 {
+            return None;
+        }
+        modules.push(string(image, name_rva)?);
+    }
+    None
 }
 
 fn import_writes(
     image: &[u8],
-    database: &ImageDatabase,
+    mut resolve: impl FnMut(&str, ExportQuery<'_>) -> Option<u64>,
     start: usize,
     size: usize,
     pe32_plus: bool,
@@ -117,12 +139,13 @@ fn import_writes(
             if end > image.len() || writes.len() >= image.len() / width {
                 return None;
             }
-            let address = if entry & ordinal_flag != 0 {
-                database.lookup_ordinal(dll, u16::try_from(entry ^ ordinal_flag).ok()?)?
+            let query = if entry & ordinal_flag != 0 {
+                ExportQuery::Ordinal(u16::try_from(entry ^ ordinal_flag).ok()?)
             } else {
                 let hint = u32::try_from(entry).ok()? as usize;
-                database.lookup(dll, string(image, hint.checked_add(2)?)?)?
+                ExportQuery::Name(string(image, hint.checked_add(2)?)?)
             };
+            let address = resolve(dll, query)?;
             if !pe32_plus && address > u64::from(u32::MAX) {
                 return None;
             }

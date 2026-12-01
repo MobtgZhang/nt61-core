@@ -794,8 +794,8 @@ pub struct Eprocess {
     pub wow64_reserved: [u64; 4],
     /// Clock ticks charged to this process across CPUs; separate from the NT ABI fields.
     pub activity_ticks: AtomicU64,
-    #[cfg(not(target_arch = "x86_64"))]
-    pub bootstrap_system_dlls: [(u64, u64); 2],
+    pub bootstrap_system_dlls: crate::loader::NativeModuleTable,
+    pub private_vm: crate::mm::private_vm::PrivateVm,
     // === 0x500: END ===
     // Structure ends here - total size should be approximately 0x540 for Windows 7 x64
 }
@@ -1006,8 +1006,8 @@ impl Eprocess {
             // Reserved for future WoW64 extension data
             wow64_reserved: [0; 4],
             activity_ticks: AtomicU64::new(0),
-            #[cfg(not(target_arch = "x86_64"))]
-            bootstrap_system_dlls: [(0, 0); 2],
+            bootstrap_system_dlls: crate::loader::NativeModuleTable::default(),
+            private_vm: crate::mm::private_vm::PrivateVm::new(),
         }
     }
 
@@ -1660,6 +1660,10 @@ pub fn create_system_process(pid: u64) -> Option<&'static mut Eprocess> {
     if !process.is_null() {
         unsafe {
             core::ptr::write_bytes(process as *mut u8, 0, process_size);
+            core::ptr::addr_of_mut!((*process).bootstrap_system_dlls)
+                .write(crate::loader::NativeModuleTable::default());
+            core::ptr::addr_of_mut!((*process).private_vm)
+                .write(crate::mm::private_vm::PrivateVm::new());
             (*process).unique_process_id = pid;
             (*process).kprocess_thread_list_head.init();
             crate::hal::serial::write_string("PS:head\r\n");
@@ -1818,6 +1822,10 @@ pub fn create_user_process(
 
         {
             core::ptr::write_bytes(process as *mut u8, 0, 4096);
+            core::ptr::addr_of_mut!((*process).bootstrap_system_dlls)
+                .write(crate::loader::NativeModuleTable::default());
+            core::ptr::addr_of_mut!((*process).private_vm)
+                .write(crate::mm::private_vm::PrivateVm::new());
             core::ptr::write_bytes(thread_ptr as *mut u8, 0, 4096);
             core::ptr::addr_of_mut!((*thread_ptr).execution_request)
                 .write(super::execution_request::ThreadExecutionRequest::new());
@@ -2220,6 +2228,15 @@ pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
 /// must have stopped the process before removing its VAD and page ownership.
 /// Other image paths, without this exact VadImage, retain their own lifecycle.
 fn release_bootstrap_image(process: &mut Eprocess) {
+    if process.pml4_phys == 0 {
+        return;
+    }
+    process.private_vm.release_all(process.pml4_phys);
+    let dependencies = core::mem::take(&mut process.bootstrap_system_dlls);
+    for module in dependencies.modules.iter().rev() {
+        let _ = crate::mm::vas::unmap_user_pages(
+            process.pml4_phys, module.mapping.image_base, module.mapping.image_size);
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let base = process.user_image_base;
@@ -2241,14 +2258,8 @@ fn release_bootstrap_image(process: &mut Eprocess) {
         process.user_image_size = 0;
     }
     #[cfg(not(target_arch = "x86_64"))]
-    if process.pml4_phys != 0 && (cfg!(target_arch = "mips64")
-        || process.bootstrap_system_dlls.iter().any(|(_, size)| *size != 0))
+    if cfg!(target_arch = "mips64") || !dependencies.modules.is_empty()
     {
-        for (base, size) in core::mem::take(&mut process.bootstrap_system_dlls) {
-            if size != 0 {
-                let _ = crate::mm::vas::unmap_user_pages(process.pml4_phys, base, size);
-            }
-        }
         let _ = crate::mm::vas::unmap_user_pages(
             process.pml4_phys, process.user_image_base, process.user_image_size);
         process.user_image_base = 0;

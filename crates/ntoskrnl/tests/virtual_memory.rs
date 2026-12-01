@@ -1,6 +1,5 @@
 //! Exercise production virtual-memory entry points with guarded host copies.
-//! No host mapping backend is provided: these tests cover capture and outputs,
-//! not physical allocation or Windows virtual-memory parity.
+//! The host mapping backend records page ownership and injected failures.
 #![allow(dead_code, non_camel_case_types)]
 extern crate alloc;
 
@@ -15,9 +14,56 @@ pub mod ke {
     }
 }
 pub mod mm {
+    pub use crate::private_vm;
     pub mod vas {
-        pub fn allocate_user_va(_: u64, _: u64, _: u32) -> Option<u64> { None }
-        pub fn free_user_va(_: u64) -> bool { false }
+        use std::cell::{Cell, RefCell};
+        use std::collections::BTreeMap;
+
+        pub const PTE_NX: u64 = 1 << 63;
+        pub const PTE_RW: u64 = 2;
+        pub const PTE_US: u64 = 4;
+
+        thread_local! {
+            static MAPPINGS: RefCell<BTreeMap<(u64, u64), u64>> = RefCell::new(BTreeMap::new());
+            pub static FAIL_VA: Cell<u64> = const { Cell::new(0) };
+        }
+
+        #[derive(PartialEq, Eq)]
+        pub enum MmStatus { Ok, AlreadyMapped, InvalidAddress, OutOfMemory }
+
+        pub fn active_user_root() -> u64 { 0x2000 }
+        pub fn system_root_phys() -> u64 { 0x1000 }
+
+        pub fn private_range_empty(root: u64, base: u64, size: u64) -> bool {
+            MAPPINGS.with_borrow(|pages| pages.range((root, base)..(root, base + size)).next().is_none())
+        }
+
+        pub fn map_user_pages(root: u64, base: u64, size: u64, bits: u64) -> MmStatus {
+            assert_eq!(size, 4096);
+            if FAIL_VA.get() == base {
+                return MmStatus::OutOfMemory;
+            }
+            assert!(MAPPINGS.with_borrow_mut(|pages| pages.insert((root, base), bits)).is_none());
+            MmStatus::Ok
+        }
+
+        pub fn unmap_user_pages(root: u64, base: u64, size: u64) -> MmStatus {
+            MAPPINGS.with_borrow_mut(|pages| pages.retain(|&(page_root, address), _| {
+                page_root != root || !(base..base + size).contains(&address)
+            }));
+            MmStatus::Ok
+        }
+
+        pub fn protect_user_range(root: u64, base: u64, size: u64, protect: u32) -> MmStatus {
+            assert_eq!(size, 4096);
+            MAPPINGS.with_borrow_mut(|pages| match pages.get_mut(&(root, base)) {
+                Some(bits) => {
+                    *bits = u64::from(protect);
+                    MmStatus::Ok
+                }
+                None => MmStatus::InvalidAddress,
+            })
+        }
     }
     pub mod dynamic_paging {
         pub fn get_cr3() -> u64 { panic!("unexpected address-space switch") }
@@ -27,6 +73,9 @@ pub mod mm {
         const ACCESS_VIOLATION: i32 = 0xc0000005u32 as i32;
         pub fn probe_user_write(address: u64, size: usize) -> Result<(), i32> {
             if size != 0 && address < 0x10000 { Err(ACCESS_VIOLATION) } else { Ok(()) }
+        }
+        pub fn probe_user_read(address: u64, size: usize) -> Result<(), i32> {
+            probe_user_write(address, size)
         }
         pub fn copy_from_user(output: &mut [u8], address: u64) -> Result<(), i32> {
             probe_user_write(address, output.len())?;
@@ -55,10 +104,29 @@ pub mod mm {
         }
     }
 }
+#[path = "../src/mm/private_vm.rs"]
+pub mod private_vm;
+pub mod arch {
+    pub mod common {
+        pub mod percpu {
+            pub fn get_current_process() -> *mut crate::ps::process::Process {
+                crate::TEST_PROCESS.with(|process| process.get())
+            }
+        }
+    }
+}
 pub mod ps {
     pub mod process {
-        pub struct Process { pub pml4_phys: u64 }
+        pub struct Process {
+            pub pml4_phys: u64,
+            pub private_vm: crate::mm::private_vm::PrivateVm,
+        }
         pub fn get_by_pid(_: u64) -> Option<Process> { None }
+    }
+}
+pub mod libs {
+    pub mod ntdll {
+        pub use crate::{status, types};
     }
 }
 #[path = "../../libs/ntdll/src/ntdll/status.rs"]
@@ -80,6 +148,63 @@ pub mod virtual_mem;
 
 use status::*;
 use types::{PVOID, HANDLE};
+
+thread_local! {
+    static TEST_PROCESS: std::cell::Cell<*mut ps::process::Process> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+#[test]
+fn virtual_memory_rejects_foreign_process_handles_before_capturing_pointers() {
+    let foreign = 4usize as HANDLE;
+    let mut size = 0x1000;
+    let mut base = 0x100000usize as PVOID;
+    let mut protection = 0xabcdef01;
+    let invalid = 1usize as PVOID;
+    unsafe {
+        assert_eq!(virtual_mem::nt_allocate_virtual_memory(foreign, &mut base, 0,
+            &mut size, 0x3000, 4), STATUS_ACCESS_DENIED);
+        assert_eq!(virtual_mem::nt_free_virtual_memory(foreign, &mut base, &mut size, 0x8000),
+            STATUS_ACCESS_DENIED);
+        assert_eq!(virtual_mem::nt_protect_virtual_memory(foreign, &mut base, &mut size, 2,
+            &mut protection), STATUS_ACCESS_DENIED);
+        assert_eq!(virtual_mem::nt_query_virtual_memory(foreign, base, 0, invalid,
+            0x1000, &mut size), STATUS_ACCESS_DENIED);
+    }
+    assert_eq!(base as usize, 0x100000);
+    assert_eq!(size, 0x1000);
+    assert_eq!(protection, 0xabcdef01);
+}
+
+#[test]
+fn allocation_rejects_an_overflowing_rounded_size() {
+    let mut base: PVOID = core::ptr::null_mut();
+    let mut size = usize::MAX;
+    assert_eq!(unsafe { virtual_mem::nt_allocate_virtual_memory(-1isize as HANDLE,
+        &mut base, 0, &mut size, 0x3000, 4) }, STATUS_INVALID_PARAMETER);
+    assert!(base.is_null());
+    assert_eq!(size, usize::MAX);
+}
+
+#[test]
+fn memory_transfer_denies_foreign_handles_and_preserves_outputs() {
+    let mut source = [1u8, 2, 3];
+    let mut output = [0u8; 3];
+    let mut transferred = usize::MAX;
+    let source_ptr = source.as_mut_ptr() as PVOID;
+    let output_ptr = output.as_mut_ptr() as PVOID;
+    unsafe {
+        assert_eq!(virtual_mem::nt_read_virtual_memory(4usize as HANDLE, source_ptr, output_ptr,
+            source.len(), &mut transferred), STATUS_ACCESS_DENIED);
+        assert_eq!(virtual_mem::nt_write_virtual_memory(4usize as HANDLE, output_ptr, source_ptr,
+            source.len(), &mut transferred), STATUS_ACCESS_DENIED);
+        assert_eq!(output, [0; 3]);
+        assert_eq!(transferred, usize::MAX);
+        assert_eq!(virtual_mem::nt_read_virtual_memory(-1isize as HANDLE, source_ptr, output_ptr,
+            source.len(), &mut transferred), STATUS_SUCCESS);
+    }
+    assert_eq!(output, source);
+    assert_eq!(transferred, source.len());
+}
 
 #[test]
 fn free_captures_base_before_dereferencing() {
@@ -108,6 +233,8 @@ fn invalid_capture_leaves_other_outputs_unchanged() {
 
 #[test]
 fn trusted_query_retains_production_output() {
+    let mut process = ps::process::Process { pml4_phys: 0x2000, private_vm: mm::private_vm::PrivateVm::new() };
+    TEST_PROCESS.with(|slot| slot.set(&mut process));
     let mut information = virtual_mem::MemoryBasicInformation::default();
     let mut length = 0;
     let status = unsafe { virtual_mem::nt_query_virtual_memory_kernel(
@@ -116,5 +243,46 @@ fn trusted_query_retains_production_output() {
     assert_eq!(status, STATUS_SUCCESS);
     assert_eq!(information.base_address as usize, 0x123000);
     assert_eq!(information.region_size, 0x1000);
+    assert_eq!(information.state, types::mem::MEM_FREE);
     assert_eq!(length, std::mem::size_of_val(&information));
+    TEST_PROCESS.with(|slot| slot.set(std::ptr::null_mut()));
+}
+
+#[test]
+fn reserve_commit_protect_and_release_are_process_local() {
+    use mm::vas;
+    use private_vm::PrivateVm;
+    use types::{mem, page};
+
+    let mut vm = PrivateVm::new();
+    let mut other = PrivateVm::new();
+    let root = 0x2000;
+    let other_root = 0x3000;
+    let (base, size) = vm.allocate(root, 0, 2 * 4096, mem::MEM_RESERVE, page::PAGE_READWRITE, 0).unwrap();
+    assert_eq!(vm.query(root, base).unwrap().state, mem::MEM_RESERVE);
+    assert!(vas::private_range_empty(root, base, size));
+    assert_eq!(other.query(other_root, base).unwrap().state, mem::MEM_FREE);
+    assert_eq!(other.allocate(other_root, base, size, mem::MEM_RESERVE | mem::MEM_COMMIT,
+        page::PAGE_READWRITE, 0).unwrap().0, base);
+
+    vas::FAIL_VA.set(base + 4096);
+    assert_eq!(vm.allocate(root, base, size, mem::MEM_COMMIT, page::PAGE_READWRITE, 0), Err(STATUS_NO_MEMORY));
+    assert!(vas::private_range_empty(root, base, size));
+    assert_eq!(vm.query(root, base).unwrap().state, mem::MEM_RESERVE);
+    vas::FAIL_VA.set(0);
+    vm.allocate(root, base, size, mem::MEM_COMMIT, page::PAGE_READWRITE, 0).unwrap();
+    assert_eq!(vm.protect(root, base + 4097, 1, page::PAGE_NOACCESS).unwrap(), (base + 4096, 4096, page::PAGE_READWRITE));
+    assert_eq!(vm.query(root, base).unwrap().size, 4096);
+    assert_eq!(vm.query(root, base + 4096).unwrap().protect, page::PAGE_NOACCESS);
+    assert_eq!(other.query(other_root, base + 4096).unwrap().protect, page::PAGE_READWRITE);
+
+    vm.free(root, base, 4096, mem::MEM_DECOMMIT).unwrap();
+    assert_eq!(vm.query(root, base).unwrap().state, mem::MEM_RESERVE);
+    assert!(vas::private_range_empty(root, base, 4096));
+    vm.free(root, base, 0, mem::MEM_RELEASE).unwrap();
+    assert!(vas::private_range_empty(root, base, size));
+    assert!(!vas::private_range_empty(other_root, base, size));
+    vm.release_all(root);
+    other.release_all(other_root);
+    assert!(vas::private_range_empty(other_root, base, size));
 }

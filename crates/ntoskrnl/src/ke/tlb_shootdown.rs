@@ -118,7 +118,6 @@ pub fn invalidate_va_all_cpus_complete(va: u64) {
     }
 }
 
-#[cfg(target_arch = "mips64")]
 pub fn invalidate_all_cpus_complete() {
     local_flush_and_publish();
     request_all_cpus(true);

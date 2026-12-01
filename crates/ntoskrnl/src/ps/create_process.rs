@@ -94,6 +94,10 @@ pub fn nt_create_process(
         // 3. Initialize process structure
 
         core::ptr::write_bytes(process_ptr as *mut u8, 0, process_size);
+        core::ptr::addr_of_mut!((*process_ptr).bootstrap_system_dlls)
+            .write(crate::loader::NativeModuleTable::default());
+        core::ptr::addr_of_mut!((*process_ptr).private_vm)
+            .write(crate::mm::private_vm::PrivateVm::new());
 
         // Allocate PID
         let pid = crate::ps::process::allocate_pid().unwrap_or(0);
@@ -231,8 +235,7 @@ pub fn nt_create_process(
                     return STATUS_INVALID_PARAMETER;
                 }
                 let image = core::slice::from_raw_parts(base as *const u8, size);
-                let mapping =
-                    crate::loader::load_into_user_address_space((*process_ptr).pml4_phys, image);
+                let mapping = crate::loader::load_into_process_address_space(&mut *process_ptr, image);
                 ob::dereference_object(header);
                 let Some(mapping) = mapping else {
                     pool::free(ht_ptr as *mut u8);

@@ -800,20 +800,15 @@ pub mod kernel_layout {
 
 /// Load the NT 6.1 system images.
 ///
-/// This function uses the PE loader infrastructure (`loader::load_pe()`,
-/// `loader::load_image_full()`) to build and load the NT 6.1 system images
+/// This function uses the native PE loader to load the NT 6.1 system images
 /// into the kernel address space. The images are registered in the system
 /// image database for import resolution.
 fn load_system_files() {
     boot_milestone!("KERNEL", "Initializing system image database");
-    crate::loader::init_global_image_db();
     boot_ok!("Image database initialized");
     boot_milestone!("KERNEL", "image DB init done");
 
-    let Some(db) = crate::loader::global_image_db() else {
-        boot_println!("    ERROR: global image database unavailable");
-        return;
-    };
+    let db = &crate::loader::SYSTEM_IMAGE_DB;
 
     // NOTE: hal.dll and ntoskrnl.exe are deliberately absent here.
     // winload already loaded both images before ExitBootServices and
@@ -851,24 +846,19 @@ fn load_system_files() {
             }
         };
         boot_milestone!("KERNEL", "system image read complete");
-        match crate::loader::load_image_full(name, &raw_pe, db, preferred_base) {
+        match crate::loader::load_native_system_image(
+            name, &raw_pe, db, preferred_base, name.ends_with(".dll"),
+        ) {
             Some(image) => {
+                if !crate::loader::map_loaded_image_into_kernel_space(&image) {
+                    boot_println!("    Failed to map system image: {}", name);
+                    continue;
+                }
+                db.register(&image, &raw_pe);
                 boot_ok!(alloc::format!(
                     "Loaded {}: base=0x{:x} entry=0x{:x} size=0x{:x}",
                     name, image.image_base, image.entry_point, image.image_size
                 ));
-                db.register(&image, &raw_pe);
-                // Map the relocated image at its base so export
-                // addresses resolve to executable pages instead of an
-                // unmapped region.
-                if crate::loader::map_loaded_image_into_kernel_space(&image) {
-                    boot_println!("    Mapped {} into kernel address space", name);
-                } else {
-                    boot_println!(
-                        "    WARN: {} not mapped into kernel space; exports dangle",
-                        name
-                    );
-                }
                 loaded_count += 1;
                 boot_milestone!("KERNEL", "system image load complete");
             }

@@ -3,9 +3,6 @@
 //! Windows PE32/PE32+ executable loading
 //! Implements the NT OS Loader
 
-use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, Ordering};
-
 mod fixed_base;
 
 /// DOS header
@@ -124,6 +121,40 @@ impl FileHeader {
             _ => None,
         }
     }
+}
+
+fn native_machine() -> MachineType {
+    #[cfg(target_arch = "x86_64")]
+    return MachineType::AMD64;
+    #[cfg(target_arch = "aarch64")]
+    return MachineType::ARM64;
+    #[cfg(target_arch = "riscv64")]
+    return MachineType::RISCV64;
+    #[cfg(target_arch = "loongarch64")]
+    return MachineType::LOONGARCH64;
+    #[cfg(target_arch = "mips64")]
+    return MachineType::MIPS64EL;
+}
+
+fn native_pe_header(image: &[u8], dll: bool) -> Option<(FileHeader, usize)> {
+    let (header, _, magic, optional) = parse_headers(image)?;
+    let characteristics = if dll { 0x2002 } else { 0x0002 };
+    (magic == 0x20b
+        && header.machine_type() == Some(native_machine())
+        && header.characteristics & 0x2002 == characteristics)
+        .then_some((header, optional))
+}
+
+fn native_executable_optional(image: &[u8]) -> Option<usize> {
+    let (_, optional) = native_pe_header(image, false)?;
+    if [9, 13].into_iter().any(|index| {
+            read_data_directory_pe32plus(image, optional, index) != (0, 0)
+        })
+        || read_opt64(image, optional)?.2 == 0
+    {
+        return None;
+    }
+    Some(optional)
 }
 
 /// Section header
@@ -732,12 +763,23 @@ mod image_link;
 pub fn load_image_full(
     name: &str,
     bytes: &[u8],
-    image_db: &mut ImageDatabase,
+    image_db: &ImageDatabase,
     preferred_base: u64,
 ) -> Option<LoadedImage> {
     let mut loaded = layout_image(name, bytes, preferred_base)?;
     image_link::bind_imports(&mut loaded.bytes, image_db).ok()?;
     Some(loaded)
+}
+
+pub fn load_native_system_image(
+    name: &str,
+    bytes: &[u8],
+    image_db: &ImageDatabase,
+    preferred_base: u64,
+    dll: bool,
+) -> Option<LoadedImage> {
+    native_pe_header(bytes, dll)?;
+    load_image_full(name, bytes, image_db, preferred_base)
 }
 
 fn layout_image(name: &str, bytes: &[u8], preferred_base: u64) -> Option<LoadedImage> {
@@ -1138,8 +1180,10 @@ pub struct ImageDatabase {
     images: Spinlock<Vec<RegisteredImage>>,
 }
 
+pub static SYSTEM_IMAGE_DB: ImageDatabase = ImageDatabase::new();
+
 impl ImageDatabase {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self { images: Spinlock::new(Vec::new()) }
     }
 
@@ -1161,6 +1205,15 @@ impl ImageDatabase {
     }
 
     fn resolve(&self, dll: &str, query: image_link::ExportQuery<'_>) -> Option<u64> {
+        self.resolve_with(dll, query, |_| {})
+    }
+
+    fn resolve_with(
+        &self,
+        dll: &str,
+        query: image_link::ExportQuery<'_>,
+        mut missing_forwarder: impl FnMut(&str),
+    ) -> Option<u64> {
         use image_link::{ExportQuery, ExportTarget};
 
         let images = self.images.lock();
@@ -1168,15 +1221,20 @@ impl ImageDatabase {
         let mut query = query;
         let mut forwarded = false;
         for _ in 0..32 {
-            let target = images
-                .iter()
-                .filter(|image| {
+            let mut candidates = images.iter().filter(|image| {
                     image.name.eq_ignore_ascii_case(dll)
                         || (forwarded && image.name.rsplit_once('.').is_some_and(|(stem, extension)| {
                             extension.eq_ignore_ascii_case("dll") && stem.eq_ignore_ascii_case(dll)
                         }))
-                })
-                .find_map(|image| image.exports.get(query))?;
+                });
+            let Some(first) = candidates.next() else {
+                if forwarded {
+                    missing_forwarder(dll);
+                }
+                return None;
+            };
+            let target = first.exports.get(query)
+                .or_else(|| candidates.find_map(|image| image.exports.get(query)))?;
             match target {
                 ExportTarget::Address(address) => return Some(*address),
                 ExportTarget::Forwarder(target) => {
@@ -1220,443 +1278,6 @@ pub fn get_self_image_base() -> u64 {
 }
 
 // =====================================================================
-// TLS (Thread Local Storage) Callback Support
-// =====================================================================
-//
-// Windows PE images can declare TLS data and callbacks in the
-// IMAGE_TLS_DIRECTORY. TLS provides thread-local storage, and the
-// TLS callbacks are called when:
-//   - A thread starts (DLL_THREAD_ATTACH)
-//   - A thread exits (DLL_THREAD_DETACH)
-//   - A process loads a DLL (DLL_PROCESS_ATTACH)
-//
-// The TLS directory contains:
-//   - Raw data start/end (template for TLS initialization)
-//   - Index location (where to store the TLS index)
-//   - Callbacks location (array of function pointers)
-//   - Size of zero fill (for uninitialized data)
-//   - Characteristics (alignment, etc.)
-
-/// IMAGE_TLS_DIRECTORY64 structure
-/// Located at RVA specified by the TLS data directory (index 9)
-#[repr(C)]
-pub struct ImageTlsDirectory64 {
-    /// Raw data start VA
-    pub start_va: u64,
-    /// Raw data end VA
-    pub end_va: u64,
-    /// TLS index location (image-relative)
-    pub index_va: u64,
-    /// TLS callbacks location (image-relative)
-    pub callbacks_va: u64,
-    /// Size of zero fill
-    pub size_of_zero_fill: u32,
-    /// Characteristics
-    pub characteristics: u32,
-}
-
-static mut GLOBAL_IMAGE_DB: MaybeUninit<ImageDatabase> = MaybeUninit::uninit();
-static GLOBAL_IMAGE_DB_READY: AtomicBool = AtomicBool::new(false);
-
-/// Initialize the process-wide image database used by user-mode loads.
-pub fn init_global_image_db() {
-    if !GLOBAL_IMAGE_DB_READY.swap(true, Ordering::AcqRel) {
-        unsafe {
-            core::ptr::addr_of_mut!(GLOBAL_IMAGE_DB).write(MaybeUninit::new(ImageDatabase::new()));
-        }
-    }
-}
-
-pub fn global_image_db() -> Option<&'static mut ImageDatabase> {
-    if !GLOBAL_IMAGE_DB_READY.load(Ordering::Acquire) {
-        return None;
-    }
-    Some(unsafe {
-        (*core::ptr::addr_of_mut!(GLOBAL_IMAGE_DB))
-            .as_mut_ptr()
-            .as_mut()
-            .unwrap()
-    })
-}
-
-impl ImageTlsDirectory64 {
-    /// Get the TLS callback array pointer
-    pub fn get_callbacks_ptr(&self) -> *const u64 {
-        if self.callbacks_va == 0 {
-            core::ptr::null()
-        } else {
-            self.callbacks_va as *const u64
-        }
-    }
-
-    /// Get the number of callbacks (iterate until null terminator)
-    pub fn callback_count(&self) -> usize {
-        if self.callbacks_va == 0 {
-            return 0;
-        }
-
-        let mut count = 0;
-        let callbacks = self.get_callbacks_ptr();
-
-        unsafe {
-            while core::ptr::read(callbacks.add(count)) != 0 {
-                count += 1;
-            }
-        }
-
-        count
-    }
-}
-
-/// TLS data for a thread
-#[repr(C)]
-pub struct TlsData {
-    /// Pointer to the TLS directory in the image
-    pub tls_dir: *const ImageTlsDirectory64,
-    /// TLS index for this thread (assigned by loader)
-    pub tls_index: u32,
-    /// Pointer to the allocated TLS template data
-    pub tls_data_ptr: *mut u8,
-    /// Size of the TLS data
-    pub tls_data_size: usize,
-}
-
-impl TlsData {
-    /// # Safety
-    ///
-    /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-    /// create new TLS data for a thread
-    pub unsafe fn new(tls_dir: *const ImageTlsDirectory64) -> Option<&'static mut Self> {
-        if tls_dir.is_null() {
-            return None;
-        }
-
-        let dir = unsafe { &*tls_dir };
-
-        // Calculate the size of TLS data
-        let start = dir.start_va as usize;
-        let end = dir.end_va as usize;
-        let size = end.saturating_sub(start);
-
-        // Allocate from non-paged pool
-        let data_ptr = ntoskrnl::mm::pool::allocate(ntoskrnl::mm::pool::PoolType::NonPaged, size);
-
-        if data_ptr.is_null() {
-            return None;
-        }
-
-        // Initialize with zeros (TLS data is zero-initialized by default)
-        unsafe {
-            core::ptr::write_bytes(data_ptr, 0, size);
-        }
-
-        let tls_data = ntoskrnl::mm::pool::allocate(
-            ntoskrnl::mm::pool::PoolType::NonPaged,
-            core::mem::size_of::<Self>(),
-        ) as *mut Self;
-
-        if tls_data.is_null() {
-            let _ = ntoskrnl::mm::pool::free(data_ptr);
-            return None;
-        }
-
-        unsafe {
-            core::ptr::write(
-                tls_data,
-                Self {
-                    tls_dir,
-                    tls_index: 0, // Will be set by allocate_tls_slot
-                    tls_data_ptr: data_ptr,
-                    tls_data_size: size,
-                },
-            );
-        }
-
-        unsafe { tls_data.as_mut() }
-    }
-
-    /// Free TLS data
-    pub fn free(&mut self) {
-        unsafe {
-            if !self.tls_data_ptr.is_null() {
-                {
-                    let _ = ntoskrnl::mm::pool::free(self.tls_data_ptr);
-                }
-                self.tls_data_ptr = core::ptr::null_mut();
-            }
-        }
-    }
-}
-
-/// Parse the TLS directory from a PE image
-pub fn parse_tls_directory(image: &[u8]) -> Option<ImageTlsDirectory64> {
-    // Get PE headers
-    let (file_hdr, _opt_size, magic, opt_off) = parse_headers(image)?;
-
-    if magic != 0x20B {
-        // Only PE32+ is supported
-        return None;
-    }
-
-    // read TLS directory (data directory index 9)
-    let (tls_rva, tls_size) = read_data_directory_pe32plus(image, opt_off, 9);
-
-    if tls_rva == 0 || tls_size == 0 {
-        return None;
-    }
-
-    // Build section table for RVA -> file offset conversion
-    let sect_off = opt_off + file_hdr.size_of_optional_header as usize;
-    let mut sects: alloc::vec::Vec<(u32, u32, u32)> = alloc::vec::Vec::new();
-
-    for i in 0..file_hdr.number_of_sections as usize {
-        let off = sect_off + i * 40;
-        if off + 40 > image.len() {
-            break;
-        }
-        let sh: SectionHeader =
-            unsafe { core::ptr::read_unaligned(image.as_ptr().add(off) as *const SectionHeader) };
-        sects.push((
-            sh.virtual_address,
-            sh.pointer_to_raw_data,
-            sh.size_of_raw_data,
-        ));
-    }
-
-    let rva_to_file = |rva: u32| -> Option<usize> {
-        for &(vaddr, raw_ptr, raw_sz) in &sects {
-            if rva >= vaddr && rva < vaddr.saturating_add(raw_sz) {
-                return Some(raw_ptr as usize + (rva - vaddr) as usize);
-            }
-        }
-        None
-    };
-
-    // Convert TLS directory RVA to file offset
-    let tls_file = rva_to_file(tls_rva)?;
-
-    if tls_file + 32 > image.len() {
-        return None;
-    }
-
-    // read the TLS directory
-    let tls_dir = ImageTlsDirectory64 {
-        start_va: u64::from_le_bytes([
-            image[tls_file],
-            image[tls_file + 1],
-            image[tls_file + 2],
-            image[tls_file + 3],
-            image[tls_file + 4],
-            image[tls_file + 5],
-            image[tls_file + 6],
-            image[tls_file + 7],
-        ]),
-        end_va: u64::from_le_bytes([
-            image[tls_file + 8],
-            image[tls_file + 9],
-            image[tls_file + 10],
-            image[tls_file + 11],
-            image[tls_file + 12],
-            image[tls_file + 13],
-            image[tls_file + 14],
-            image[tls_file + 15],
-        ]),
-        index_va: u64::from_le_bytes([
-            image[tls_file + 16],
-            image[tls_file + 17],
-            image[tls_file + 18],
-            image[tls_file + 19],
-            image[tls_file + 20],
-            image[tls_file + 21],
-            image[tls_file + 22],
-            image[tls_file + 23],
-        ]),
-        callbacks_va: u64::from_le_bytes([
-            image[tls_file + 24],
-            image[tls_file + 25],
-            image[tls_file + 26],
-            image[tls_file + 27],
-            image[tls_file + 28],
-            image[tls_file + 29],
-            image[tls_file + 30],
-            image[tls_file + 31],
-        ]),
-        size_of_zero_fill: u32::from_le_bytes([
-            image[tls_file + 32],
-            image[tls_file + 33],
-            image[tls_file + 34],
-            image[tls_file + 35],
-        ]),
-        characteristics: u32::from_le_bytes([
-            image[tls_file + 36],
-            image[tls_file + 37],
-            image[tls_file + 38],
-            image[tls_file + 39],
-        ]),
-    };
-
-    Some(tls_dir)
-}
-
-/// Execute TLS callbacks for an image
-///
-/// This is called during DLL_PROCESS_ATTACH to invoke any
-/// registered TLS callbacks. The callbacks are called with:
-///   - hinst = image base
-///   - reason = DLL_PROCESS_ATTACH (1)
-///   - reserved = 0
-///
-/// Returns the number of callbacks executed, or 0 on error.
-pub fn execute_tls_callbacks(loaded: &LoadedImage, _reason: u32) -> usize {
-    let tls_dir = match parse_tls_directory(&loaded.bytes) {
-        Some(d) => d,
-        None => {
-            // crate::kprintln!("  [TLS] {}: no TLS directory found", loaded.name);
-            return 0;
-        }
-    };
-
-    if tls_dir.callbacks_va == 0 {
-        // crate::kprintln!("  [TLS] {}: no TLS callbacks", loaded.name);
-        return 0;
-    }
-
-    // Get callbacks pointer (relative to image base)
-    let callbacks_base = loaded.image_base;
-    let callbacks_ptr = (callbacks_base + tls_dir.callbacks_va) as *const u64;
-
-    let mut count = 0;
-
-    // Iterate through callbacks until we hit a null terminator
-    unsafe {
-        let mut i = 0;
-        loop {
-            let callback = core::ptr::read(callbacks_ptr.add(i));
-            if callback == 0 {
-                break;
-            }
-
-            // crate::kprintln!(
-            //                 "  [TLS] {}: calling callback {} at 0x{:016x}",
-            //                 loaded.name, i, callback
-            //             );
-
-            // In a real implementation, we'd call the callback:
-            // callback(image_base, reason, 0)
-            // For our stub, we just log the call
-
-            i += 1;
-            count += 1;
-        }
-    }
-
-    // crate::kprintln!(
-    //         "  [TLS] {}: executed {} TLS callbacks",
-    //         loaded.name, count
-    //     );
-
-    count
-}
-
-/// Initialize TLS for a new thread
-///
-/// Called when a thread attaches to a DLL. This invokes
-/// TLS callbacks registered with DLL_THREAD_ATTACH.
-pub fn tls_thread_attach(loaded: &LoadedImage, reason: u32) {
-    execute_tls_callbacks(loaded, reason);
-}
-
-/// DllMain reason codes (Windows SDK: winnt.h).
-pub const DLL_PROCESS_ATTACH: u32 = 1;
-pub const DLL_THREAD_ATTACH: u32 = 2;
-pub const DLL_PROCESS_DETACH: u32 = 0;
-pub const DLL_THREAD_DETACH: u32 = 3;
-
-/// Call a DLL's entry point. On x86_64 the standard calling
-/// convention passes arguments in RCX, RDX, R8, R9 (with
-/// stack cleanup by the caller). For DllMain the signature is:
-///
-/// ```c
-/// BOOL DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved);
-/// ```
-///
-/// This function looks up `DllMainCRTStartup`, `DllMainCRTStartup`,
-/// or `DllMain` in the loaded image's export table and calls the
-/// entry point with the DllMain convention:
-///   arg0 = image_base  (HINSTANCE)
-///   arg1 = reason      (DLL_PROCESS_ATTACH = 1)
-///   arg2 = reserved    (NULL)
-///   Returns the value in eax (as i32).
-///
-/// When no DllMain export exists the loader reports success (1 = TRUE),
-/// matching the PE/COFF specification for DLLs without entry points.
-pub fn call_dll_main(image: &LoadedImage, reason: u32, reserved: u64) -> i32 {
-    let entry_names = ["DllMainCRTStartup", "DllMainCRTStartup", "DllMain"];
-    for name in &entry_names {
-        if let Some(addr) = image.find_export(name) {
-            let rva = (addr - image.image_base) as usize;
-            // Call through the mapped image (map_loaded_image_into_kernel_space),
-            // never through the heap copy in `image.bytes`: the heap
-            // copy is not at `image_base`, so its absolute references
-            // (relocated data, resolved imports) would dereference the
-            // wrong addresses.
-            let system_pml4 = ntoskrnl::mm::vas::MM_SYSTEM_VAS.lock().pml4_phys;
-            let target = image.image_base + rva as u64;
-            if system_pml4 != 0
-                && rva < image.bytes.len()
-                && ntoskrnl::mm::vas::is_user_range_mapped(system_pml4, target, 0x1000)
-            {
-                let fn_ptr = target as *const u8;
-                let entry: extern "C" fn(u64, u32, u64) -> i32 =
-                    unsafe { core::mem::transmute(fn_ptr) };
-                return entry(image.image_base, reason, reserved);
-            }
-            // Image not mapped (or no system root): skipping DllMain is
-            // the only safe choice — executing the heap copy would run
-            // relocated code at the wrong addresses.
-            return 0;
-        }
-    }
-    1
-}
-
-/// Load a user-mode DLL into the kernel's in-memory image database,
-/// call its DllMain entry point (DLL_PROCESS_ATTACH), and report
-/// success or failure.
-///
-/// This function is called from `kernel_main` Phase 9a after the
-/// kernel's own subsystems are initialised. The DllMain entry point
-/// is invoked with the real image base and return value.
-///
-/// `IMAGE_DB` must be initialised before calling this function.
-pub fn load_user_dll(name: &str, image: &[u8], db: &mut ImageDatabase) -> bool {
-    let loaded = match load_image_full(name, image, db, 0) {
-        Some(li) => li,
-        None => {
-            // crate::kprintln!("  [USER DLL FAIL] {}: load_image_full returned None", name);
-            return false;
-        }
-    };
-    db.register(&loaded, image);
-    // Make the image's export addresses real: map the relocated bytes
-    // at image_base in the system address space before calling DllMain.
-    if !map_loaded_image_into_kernel_space(&loaded) {
-        // Mapping failed (e.g. pool exhaustion). DllMain is skipped by
-        // call_dll_main rather than executed from the heap copy.
-    }
-
-    let result = call_dll_main(&loaded, DLL_PROCESS_ATTACH, 0);
-    let _ = &result;
-    // crate::kprintln!(
-    //         "  [USER DLL] {} DllMain called and returned {}",
-    //         name, result
-    //     );
-    // Drop the in-memory image: the database only retains parsed
-    // exports and the mapped pages live independently.
-    true
-}
-
-// ---------------------------------------------------------------------------
 // Phase 0: load a PE image into a per-process user address space
 // ---------------------------------------------------------------------------
 //
@@ -1693,6 +1314,68 @@ pub struct UserImageMapping {
     pub entry_point: u64,
 }
 
+pub struct NativeModule {
+    pub name: String,
+    pub mapping: UserImageMapping,
+    references: core::sync::atomic::AtomicUsize,
+}
+
+impl NativeModule {
+    pub fn acquire(&self) -> bool {
+        use core::sync::atomic::Ordering;
+        self.references.try_update(Ordering::Relaxed, Ordering::Relaxed,
+            |count| count.checked_add(1)).is_ok()
+    }
+
+    pub fn release(&self) -> bool {
+        use core::sync::atomic::Ordering;
+        self.references.try_update(Ordering::Relaxed, Ordering::Relaxed,
+            |count| count.checked_sub(1)).is_ok()
+    }
+}
+
+#[derive(Default)]
+pub struct NativeModuleTable {
+    pub modules: Vec<NativeModule>,
+    exports: ImageDatabase,
+}
+
+impl NativeModuleTable {
+    pub fn from_mapped<'image>(
+        images: impl IntoIterator<Item = (&'image str, &'image [u8], u64, u64, u64)>,
+    ) -> Self {
+        let exports = ImageDatabase::new();
+        let modules = images.into_iter().map(|(name, bytes, image_base, image_size, entry_point)| {
+            exports.register_mapped(name, bytes, image_base);
+            NativeModule {
+                name: String::from(name),
+                mapping: UserImageMapping { image_base, image_size, entry_point },
+                references: core::sync::atomic::AtomicUsize::new(0),
+            }
+        }).collect();
+        Self { modules, exports }
+    }
+
+    pub fn by_name(&self, name: &str) -> Option<&NativeModule> {
+        self.modules.iter().find(|module| {
+            module.name.eq_ignore_ascii_case(name)
+                || module.name.strip_suffix(".dll").is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+        })
+    }
+
+    pub fn by_base(&self, base: u64) -> Option<&NativeModule> {
+        self.modules.iter().find(|module| module.mapping.image_base == base)
+    }
+
+    pub fn procedure(&self, base: u64, name: Option<&str>, ordinal: u16) -> Option<u64> {
+        let module = self.by_base(base)?;
+        match name {
+            Some(name) => self.exports.lookup(&module.name, name),
+            None => self.exports.lookup_ordinal(&module.name, ordinal),
+        }
+    }
+}
+
 /// Map `image` into the per-process PML4 at the PE's
 /// `ImageBase`. Returns the resulting user-mode entry point.
 ///
@@ -1718,17 +1401,9 @@ pub fn load_into_process_address_space(
     use ntoskrnl::mm::{pool, vad::{VadEntry, VadFlags, VadProtection, VadType}, vas};
     if process.user_image_size != 0 { return None; }
     let root = process.pml4_phys;
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let (header, _, magic, optional) = parse_headers(image)?;
-        if magic != 0x20b || read_data_directory_pe32plus(image, optional, 13) != (0, 0) {
-            return None;
-        }
-        if cfg!(target_arch = "mips64") && header.machine_type() != Some(MachineType::MIPS64EL) {
-            return None;
-        }
-        if read_data_directory_pe32plus(image, optional, 1) != (0, 0) {
-            let (mapping, dependencies) = match load_native_image_with_system_dlls(root, image) {
+    let optional = native_executable_optional(image)?;
+    let (mapping, dependencies) = if read_data_directory_pe32plus(image, optional, 1) != (0, 0) {
+            match load_native_image_with_system_dlls(root, image) {
                 Ok(images) => images,
                 Err(reason) => {
                     ntoskrnl::hal::serial::write_string_always("K:native-import: ");
@@ -1736,14 +1411,10 @@ pub fn load_into_process_address_space(
                     ntoskrnl::hal::serial::write_string_always("\r\n");
                     return None;
                 }
-            };
-            process.user_image_base = mapping.image_base;
-            process.user_image_size = mapping.image_size;
-            process.bootstrap_system_dlls = dependencies;
-            return Some(mapping);
-        }
-    }
-    let mapping = load_named_user_image(root, image, "user.exe", true)?;
+            }
+    } else {
+        (load_named_user_image(root, image, "user.exe", true)?, ntoskrnl::loader::NativeModuleTable::default())
+    };
     #[cfg(target_arch = "x86_64")]
     {
         let node = pool::allocate(pool::PoolType::NonPaged, core::mem::size_of::<VadEntry>()) as *mut VadEntry;
@@ -1762,12 +1433,16 @@ pub fn load_into_process_address_space(
         };
         if !installed {
             let _ = vas::unmap_user_pages(root, mapping.image_base, mapping.image_size);
+            for module in dependencies.modules.iter().rev() {
+                let _ = vas::unmap_user_pages(root, module.mapping.image_base, module.mapping.image_size);
+            }
             if !node.is_null() { unsafe { pool::free(node as *mut u8); } }
             return None;
         }
     }
     process.user_image_base = mapping.image_base;
     process.user_image_size = mapping.image_size;
+    process.bootstrap_system_dlls = dependencies;
     Some(mapping)
 }
 
@@ -1784,21 +1459,13 @@ pub fn load_named_image_into_user_address_space(
 fn load_named_user_image(
     pml4_phys: u64, image: &[u8], image_name: &str, allow_demand_zero: bool,
 ) -> Option<UserImageMapping> {
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let (header, _, magic, optional) = parse_headers(image)?;
-        if magic != 0x20b || [1, 13].into_iter()
-            .any(|directory| read_data_directory_pe32plus(image, optional, directory) != (0, 0)) {
-            return None;
-        }
-        if cfg!(target_arch = "mips64") && header.machine_type() != Some(MachineType::MIPS64EL) {
-            return None;
-        }
+    let optional = native_executable_optional(image)?;
+    if read_data_directory_pe32plus(image, optional, 1) != (0, 0) {
+        return None;
     }
     #[cfg(target_arch = "mips64")]
     {
         let _ = image_name;
-        let (_, _, _, optional) = parse_headers(image)?;
         let (base, size, _, _) = read_opt64(image, optional)?;
         map_user_image_pages(pml4_phys, image, base, size as usize, allow_demand_zero, true)
     }
@@ -1809,20 +1476,7 @@ fn load_named_user_image(
     }
     #[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
     {
-        // Run the full PE pipeline (section layout, base relocations
-        // and import resolution) against the global image database
-        // before mapping. Without relocations the image cannot load
-        // when its preferred base conflicts; without import resolution
-        // every IAT slot stays zero and the process faults on its
-        // first imported call.
-        let Some(db) = global_image_db() else {
-            // Image database not initialised yet: fall back to the raw
-            // mapper so the caller still gets a mapped image (with
-            // unresolved imports rather than no image at all).
-            ntoskrnl::hal::serial::write_string_always("K:load-db-missing\r\n");
-            return load_raw_image_into_user_address_space(pml4_phys, image);
-        };
-        let loaded = match load_image_full(image_name, image, db, 0) {
+        let loaded = match layout_image(image_name, image, 0) {
             Some(l) => l,
             None => {
                 ntoskrnl::hal::serial::write_string_always("K:load-full-failed\r\n");
@@ -1839,103 +1493,258 @@ fn load_named_user_image(
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+const MAX_NATIVE_DEPENDENCIES: usize = 64;
+const MAX_NATIVE_DEPENDENCY_SIZE: usize = 16 * 1024 * 1024;
+const MAX_NATIVE_DEPENDENCY_BYTES: usize = 64 * 1024 * 1024;
+
+fn enqueue_native_imports(image: &[u8], names: &mut Vec<String>) -> Result<(), &'static str> {
+    for module in image_link::import_modules(image).ok_or("invalid import directory")? {
+        enqueue_native_module(module, names)?;
+    }
+    Ok(())
+}
+
+fn enqueue_native_module(module: &str, names: &mut Vec<String>) -> Result<(), &'static str> {
+    if module.len() > 128
+            || !module.rsplit_once('.').is_some_and(|(stem, extension)| {
+                !stem.is_empty()
+                    && extension.eq_ignore_ascii_case("dll")
+                    && stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+                    && !stem.starts_with('.')
+                    && !stem.ends_with('.')
+            })
+    {
+        return Err("invalid System32 dependency name");
+    }
+    if !names.iter().any(|name| name.eq_ignore_ascii_case(module)) {
+        if names.len() == MAX_NATIVE_DEPENDENCIES {
+            return Err("too many System32 dependencies");
+        }
+        names.push(module.to_ascii_lowercase());
+    }
+    Ok(())
+}
+
 fn load_native_image_with_system_dlls(
     root: u64,
     program: &[u8],
-) -> Result<(UserImageMapping, [(u64, u64); 2]), &'static str> {
+) -> Result<(UserImageMapping, ntoskrnl::loader::NativeModuleTable), &'static str> {
     use ntoskrnl::mm::vas;
 
-    let machine = if cfg!(target_arch = "aarch64") { MachineType::ARM64 }
-        else if cfg!(target_arch = "riscv64") { MachineType::RISCV64 }
-        else if cfg!(target_arch = "mips64") { MachineType::MIPS64EL }
-        else { MachineType::LOONGARCH64 };
-    let (program_header, _, _, program_optional) = parse_headers(program).ok_or("invalid executable PE header")?;
-    if program_header.machine_type() != Some(machine) || program_header.characteristics & 0x2000 != 0
-        || read_data_directory_pe32plus(program, program_optional, 9) != (0, 0) {
-        return Err("executable machine, type or TLS is unsupported");
-    }
-    let (program_base, program_size, entry, _) = read_opt64(program, program_optional).ok_or("invalid executable optional header")?;
-    if entry == 0 || entry >= program_size || program_size > 128 * 1024 * 1024 {
-        return Err("invalid executable entry point or size");
-    }
+    let (executable, libraries) = prepare_native_image_with_system_dlls(
+        program,
+        |name| {
+            let path = alloc::format!("C:\\Windows\\System32\\{name}");
+            ntoskrnl::fs::system_volume::read(&path).map_err(|_| "cannot read System32 dependency")
+        },
+        |base, size| {
+            vas::user_mapping_available(base, size)
+                && base.checked_add(size).is_some_and(|end|
+                    (base..end).step_by(4096).all(|page| !vas::is_user_range_mapped(root, page, 1)))
+        },
+    )?;
+    let (mapping, dependencies) = map_native_image_set(
+        &executable,
+        &libraries,
+        |image| map_prebuilt_image_into_user_address_space(root, image, false),
+        |base, size| { let _ = vas::unmap_user_pages(root, base, size); },
+    )?;
+    ntoskrnl::ke::instruction_shootdown::flush_all();
+    let modules = ntoskrnl::loader::NativeModuleTable::from_mapped(
+        libraries.iter().zip(dependencies).map(|(library, (base, size))| {
+            (library.name.as_str(), library.bytes.as_slice(), base, size, library.entry_point)
+        }),
+    );
+    Ok((mapping, modules))
+}
 
-    let range_available = |base: u64, size: u64| {
-        base >= 0x1000 && base & 0xfff == 0 && vas::user_mapping_available(base, size)
-            && base.checked_add(size).is_some_and(|end|
-                (base..end).step_by(4096).all(|page| !vas::is_user_range_mapped(root, page, 1)))
+fn relocate_native_image(image: &mut LoadedImage, base: u64) -> Option<()> {
+    if image.image_base == base {
+        return Some(());
+    }
+    let (header, _, 0x20b, optional) = parse_headers(&image.bytes)? else {
+        return None;
     };
-    let program_size = u64::from(program_size).next_multiple_of(4096);
-    if !range_available(program_base, program_size) {
-        return Err("executable address range unavailable");
+    if header.characteristics & 1 != 0 {
+        return None;
+    }
+    let (rva, size) = read_data_directory_pe32plus(&image.bytes, optional, 5);
+    if rva == 0 || size < 8 {
+        return None;
+    }
+    let end = (rva as usize).checked_add(size as usize)?;
+    let mut directory = image.bytes.get(rva as usize..end)?;
+    let mut targets = Vec::new();
+    while !directory.is_empty() {
+        let page = u32::from_le_bytes(directory.get(..4)?.try_into().ok()?);
+        let len = u32::from_le_bytes(directory.get(4..8)?.try_into().ok()?) as usize;
+        if page & 4095 != 0 || len & 3 != 0 {
+            return None;
+        }
+        let records = directory.get(8..len)?;
+        for bytes in records.chunks_exact(2) {
+            let record = u16::from_le_bytes(bytes.try_into().ok()?);
+            match record >> 12 {
+                0 => continue,
+                10 => {}
+                _ => return None,
+            }
+            let target = page.checked_add(u32::from(record & 0xfff))?;
+            let target_end = (target as usize).checked_add(8)?;
+            if (target as usize) < 4096 || target_end > image.bytes.len()
+                || ((target as usize) < end && target_end > rva as usize)
+                || targets.len() == 512 * 1024
+            {
+                return None;
+            }
+            targets.push(target);
+        }
+        directory = directory.get(len..)?;
+    }
+    targets.sort_unstable();
+    if targets.windows(2).any(|pair| pair[1] - pair[0] < 8) {
+        return None;
+    }
+    let entry_point = base.checked_add(image.entry_point.checked_sub(image.image_base)?)?;
+    let delta = base.wrapping_sub(image.image_base);
+    for target in targets {
+        let offset = target as usize;
+        let field = &mut image.bytes[offset..offset + 8];
+        let value = u64::from_le_bytes(field.try_into().ok()?);
+        field.copy_from_slice(&value.wrapping_add(delta).to_le_bytes());
+    }
+    image.image_base = base;
+    image.entry_point = entry_point;
+    Some(())
+}
+
+fn native_image_base(preferred: u64, size: u64, available: impl Fn(u64, u64) -> bool) -> Option<u64> {
+    if available(preferred, size) {
+        return Some(preferred);
+    }
+    let limit = 0x7400_0000;
+    (0x6400_0000..limit).step_by(0x1_0000).find(|&base| {
+        size <= limit - base && available(base, size)
+    })
+}
+
+fn prepare_native_image_with_system_dlls(
+    program: &[u8],
+    mut read_library: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+    range_available: impl Fn(u64, u64) -> bool,
+) -> Result<(LoadedImage, Vec<LoadedImage>), &'static str> {
+    use nt61_boot_types::boot_image::Header;
+
+    let machine = native_machine();
+    native_executable_optional(program).ok_or("unsupported native executable")?;
+    let header = Header::parse(program, machine as u16)?;
+    let program_size = (header.image_size as u64).next_multiple_of(4096);
+    let range_available = |base: u64, size: u64| {
+        base >= 0x1000 && base & 0xfff == 0 && base.checked_add(size).is_some()
+            && range_available(base, size)
+    };
+    if program_size > 128 * 1024 * 1024 {
+        return Err("executable address space budget exceeded");
     }
 
     let mut executable = layout_image("user.exe", program, 0).ok_or("invalid executable sections or unresolved imports")?;
-    let names = ["ntdll.dll", "kernel32.dll"];
-    let mut needed = [false; 2];
-    for module in image_link::import_modules(&executable.bytes).ok_or("invalid import directory")? {
-        let module = module.ok_or("invalid import module name")?;
-        let slot = names.iter().position(|name| name.eq_ignore_ascii_case(module))
-            .ok_or("unsupported native import module")?;
-        needed[slot] = true;
+    let program_base = native_image_base(header.image_base, program_size, range_available)
+        .ok_or("executable address range unavailable")?;
+    relocate_native_image(&mut executable, program_base).ok_or("invalid or missing executable relocations")?;
+    let mut names = Vec::new();
+    enqueue_native_imports(&executable.bytes, &mut names)?;
+    if names.is_empty() {
+        return Err("empty native import directory");
     }
-    if !needed.contains(&true) { return Err("empty native import directory"); }
 
     let local = ImageDatabase::new();
-    let mut libraries: [Option<LoadedImage>; 2] = [None, None];
-    for (slot, (name, path)) in names.into_iter().zip([
-        "C:\\Windows\\System32\\ntdll.dll", "C:\\Windows\\System32\\kernel32.dll",
-    ]).enumerate() {
-        if !needed[slot] { continue; }
-        let library = ntoskrnl::fs::system_volume::read(path).map_err(|_| "cannot read System32 dependency")?;
-        let (header, _, magic, optional) = parse_headers(&library).ok_or("invalid dependency PE header")?;
-        if magic != 0x20b || header.machine_type() != Some(machine) || header.characteristics & 0x2000 == 0
-            || [1, 9, 13].into_iter().any(|directory| read_data_directory_pe32plus(&library, optional, directory) != (0, 0)) {
-            return Err(if slot == 0 { "ntdll format, machine or directories are unsupported" }
-                else { "kernel32 format, machine or directories are unsupported" });
+    let mut libraries: Vec<LoadedImage> = Vec::new();
+    let mut dependency_bytes = 0usize;
+    let bindings = loop {
+      while libraries.len() < names.len() {
+        let name = &names[libraries.len()];
+        let library = read_library(name)?;
+        let header = Header::parse(&library, machine as u16)?;
+        let (coff, _, _, _) = parse_headers(&library).ok_or("invalid dependency PE header")?;
+        if !header.is_dll || coff.characteristics & 2 == 0 || header.entry_rva != 0
+            || [9, 13].into_iter().any(|directory| {
+                read_data_directory_pe32plus(&library, header.optional_offset, directory) != (0, 0)
+            })
+        {
+            return Err("unsupported native DLL entry point or directories");
         }
-        let (base, size, entry, _) = read_opt64(&library, optional).ok_or("invalid dependency optional header")?;
-        if entry != 0 || size == 0 || size > 1024 * 1024 {
-            return Err("invalid dependency entry point or size");
+        dependency_bytes += header.image_size;
+        if header.image_size > MAX_NATIVE_DEPENDENCY_SIZE || dependency_bytes > MAX_NATIVE_DEPENDENCY_BYTES {
+            return Err("native DLL address space budget exceeded");
         }
-        let size = u64::from(size).next_multiple_of(4096);
-        if !range_available(base, size) { return Err("dependency address range unavailable"); }
-        if program_base < base + size && base < program_base + program_size {
-            return Err(if slot == 0 { "executable and ntdll address ranges overlap" }
-                else { "executable and kernel32 address ranges overlap" });
-        }
-        if libraries.iter().flatten().any(|other| base < other.image_base + other.image_size.next_multiple_of(4096)
-            && other.image_base < base + size) {
-            return Err("native dependency address ranges overlap");
-        }
-        let dll = layout_image(name, &library, 0).ok_or("invalid dependency sections")?;
-        local.register(&dll, &library);
-        libraries[slot] = Some(dll);
+        let size = (header.image_size as u64).next_multiple_of(4096);
+        let base = native_image_base(header.image_base, size, |base, size| {
+            let Some(end) = base.checked_add(size) else { return false; };
+            !(program_base < end && base < program_base + program_size)
+                && !libraries.iter().any(|other| {
+                    base < other.image_base + other.image_size.next_multiple_of(4096)
+                        && other.image_base < end
+                })
+                && range_available(base, size)
+        }).ok_or("dependency address range unavailable")?;
+        let mut dll = layout_image(name, &library, 0).ok_or("invalid dependency sections")?;
+        relocate_native_image(&mut dll, base).ok_or("invalid or missing dependency relocations")?;
+        local.register_mapped(&dll.name, &dll.bytes, dll.image_base);
+        enqueue_native_imports(&dll.bytes, &mut names)?;
+        libraries.push(dll);
+      }
+      let mut missing = None;
+      let bindings = libraries.iter().chain(core::iter::once(&executable)).map(|image| {
+          image_link::prepare_imports_with(&image.bytes, |dll, query| {
+              local.resolve_with(dll, query, |module| {
+                  let normalized = if module.rsplit_once('.')
+                      .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("dll"))
+                  {
+                      String::from(module)
+                  } else {
+                      alloc::format!("{module}.dll")
+                  };
+                  missing = Some(normalized);
+              })
+          })
+      }).collect::<Result<Vec<_>, _>>();
+      if let Some(module) = missing {
+          let previous = names.len();
+          enqueue_native_module(&module, &mut names)?;
+          if names.len() == previous {
+              return Err("unresolved native export forwarder");
+          }
+      } else {
+          break bindings?;
+      }
+    };
+    for (image, imports) in libraries.iter_mut().chain(core::iter::once(&mut executable)).zip(bindings) {
+        imports.apply(&mut image.bytes);
     }
-    image_link::bind_imports(&mut executable.bytes, &local).map_err(|_| "invalid executable sections or unresolved imports")?;
-    let mut dependencies = [(0, 0); 2];
-    for (slot, library) in libraries.iter().enumerate() {
-        let Some(library) = library else { continue; };
-        let Some(mapping) = map_prebuilt_image_into_user_address_space(root, library, false) else {
-            for (base, size) in dependencies.into_iter().filter(|(_, size)| *size != 0) {
-                let _ = vas::unmap_user_pages(root, base, size);
-            }
-            return Err("cannot map native dependency");
-        };
-        dependencies[slot] = (mapping.image_base, mapping.image_size);
-    }
-    match map_prebuilt_image_into_user_address_space(root, &executable, false) {
-        Some(mapping) => {
-            ntoskrnl::ke::instruction_shootdown::flush_all();
-            Ok((mapping, dependencies))
+    Ok((executable, libraries))
+}
+
+fn map_native_image_set(
+    executable: &LoadedImage,
+    libraries: &[LoadedImage],
+    mut map: impl FnMut(&LoadedImage) -> Option<UserImageMapping>,
+    mut unmap: impl FnMut(u64, u64),
+) -> Result<(UserImageMapping, Vec<(u64, u64)>), &'static str> {
+    let mut dependencies = Vec::with_capacity(libraries.len());
+    let mapped = (|| {
+        for library in libraries {
+            let mapping = map(library)?;
+            dependencies.push((mapping.image_base, mapping.image_size));
         }
-        None => {
-            for (base, size) in dependencies.into_iter().filter(|(_, size)| *size != 0) {
-                let _ = vas::unmap_user_pages(root, base, size);
-            }
-            Err("cannot map executable")
-        }
+        map(executable)
+    })();
+    if let Some(mapping) = mapped {
+        return Ok((mapping, dependencies));
     }
+    for (base, size) in dependencies.into_iter().rev() {
+        unmap(base, size);
+    }
+    Err("cannot map native image set")
 }
 
 fn load_raw_image_into_user_address_space(
@@ -1976,23 +1785,6 @@ fn load_raw_image_into_user_address_space(
     // per-process address space), but a non-zero delta is not an
     // error: the OS loader relocates rather than refusing to load.
     let delta = (image_base as i64).wrapping_sub(preferred_base as i64);
-
-    // 2. Reserve a contiguous physical range big enough for the
-    //    image and map it into the per-process PML4.
-    let page_count = (size_of_image as u64).div_ceil(0x1000) as usize;
-    // Dynamically track every allocated page so images larger than
-    // a fixed-size stack array are supported (a 16-slot array caps
-    // at 64 KiB; real PE images can be megabytes).
-    let mut phys_pages: alloc::vec::Vec<u64> = alloc::vec::Vec::with_capacity(page_count);
-    for _ in 0..page_count {
-        let Some(p) = ntoskrnl::mm::vas::alloc_zeroed_page_for_vas() else {
-            for &pa in &phys_pages {
-                ntoskrnl::mm::pfn::free_pfn(pa >> 12);
-            }
-            return None;
-        };
-        phys_pages.push(p);
-    }
 
     // 2b. Build section permission table as a fixed-size stack
     // array. Real PEs never have more than ~32 sections; we
@@ -2098,6 +1890,19 @@ fn load_raw_image_into_user_address_space(
         ntoskrnl::userspace::loader::apply_base_relocations_to_image(&mut rva_image, image, delta);
     }
 
+    let page_count = (size_of_image as u64).div_ceil(0x1000) as usize;
+    let mut phys_pages = Vec::new();
+    phys_pages.try_reserve_exact(page_count).ok()?;
+    for _ in 0..page_count {
+        let Some(physical) = ntoskrnl::mm::vas::alloc_zeroed_page_for_vas() else {
+            for physical in phys_pages {
+                ntoskrnl::mm::pfn::free_pfn(physical >> 12);
+            }
+            return None;
+        };
+        phys_pages.push(physical);
+    }
+
     // 3. Map each 4 KiB page at `image_base + i*0x1000` with
     //    appropriate permissions based on which section the page
     //    belongs to.
@@ -2113,7 +1918,7 @@ fn load_raw_image_into_user_address_space(
         let page_va = image_base + (page_index as u64) * 0x1000;
 
         // Determine the correct FINAL protection for this page
-        let mut final_flags = ntoskrnl::mm::vas::PTE_RW | ntoskrnl::mm::vas::PTE_US; // Default: R+W+U
+        let mut final_flags = ntoskrnl::mm::vas::PTE_NX | ntoskrnl::mm::vas::PTE_US;
         for &s in &section_info {
             if page_va >= s.va_start && page_va < s.va_end {
                 final_flags = determine_section_protection(s.chars);
@@ -2126,7 +1931,8 @@ fn load_raw_image_into_user_address_space(
 
         let r = ntoskrnl::mm::vas::map_page_in_pml4(pml4_phys, page_va, p, initial_flags);
         if r != ntoskrnl::mm::vas::MmStatus::Ok {
-            for &pa in &phys_pages {
+            let _ = ntoskrnl::mm::vas::unmap_user_pages(pml4_phys, image_base, (page_index as u64) * 0x1000);
+            for &pa in &phys_pages[page_index..] {
                 ntoskrnl::mm::pfn::free_pfn(pa >> 12);
             }
             return None;
@@ -2190,7 +1996,7 @@ fn load_raw_image_into_user_address_space(
     // cmd.exe entry RIP.
     for (i, &p) in phys_pages.iter().enumerate() {
         let page_va = image_base + (i as u64) * 0x1000;
-        let mut final_flags = ntoskrnl::mm::vas::PTE_RW | ntoskrnl::mm::vas::PTE_US;
+        let mut final_flags = ntoskrnl::mm::vas::PTE_NX | ntoskrnl::mm::vas::PTE_US;
         for &s in &section_info {
             if page_va >= s.va_start && page_va < s.va_end {
                 final_flags = determine_section_protection(s.chars);
@@ -2200,9 +2006,7 @@ fn load_raw_image_into_user_address_space(
         let r = ntoskrnl::mm::vas::map_page_in_pml4(pml4_phys, page_va, p, final_flags);
         if r != ntoskrnl::mm::vas::MmStatus::Ok {
             ntoskrnl::arch::restore_system_address_space(saved_cr3);
-            for &pa in &phys_pages {
-                ntoskrnl::mm::pfn::free_pfn(pa >> 12);
-            }
+            let _ = ntoskrnl::mm::vas::unmap_user_pages(pml4_phys, image_base, size_of_image as u64);
             return None;
         }
         // Force TLB flush so the NX→X transition is visible to
@@ -2554,6 +2358,189 @@ pub mod pe32;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PROGRAM_BASE: u64 = 0x400000;
+    const FIRST_DLL_BASE: u64 = 0x600000;
+    const SECOND_DLL_BASE: u64 = 0x800000;
+
+    fn native_fixture(
+        base: u64,
+        is_dll: bool,
+        imports: Option<(&str, bool)>,
+        forwarder: Option<&str>,
+    ) -> Vec<u8> {
+        fn put(image: &mut [u8], offset: usize, bytes: &[u8]) {
+            image[offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
+        let mut image = alloc::vec![0; 0x2000];
+        put(&mut image, 0, b"MZ");
+        put(&mut image, 0x3c, &0x40u32.to_le_bytes());
+        put(&mut image, 0x40, b"PE\0\0");
+        put(&mut image, 0x44, &(native_machine() as u16).to_le_bytes());
+        put(&mut image, 0x46, &1u16.to_le_bytes());
+        put(&mut image, 0x54, &0xf0u16.to_le_bytes());
+        put(&mut image, 0x56, &(if is_dll { 0x2002u16 } else { 2 }).to_le_bytes());
+        let optional = 0x58;
+        put(&mut image, optional, &0x20bu16.to_le_bytes());
+        put(&mut image, optional + 0x10, &(if is_dll { 0u32 } else { 0x1000 }).to_le_bytes());
+        put(&mut image, optional + 0x18, &base.to_le_bytes());
+        put(&mut image, optional + 0x38, &0x2000u32.to_le_bytes());
+        put(&mut image, optional + 0x3c, &0x1000u32.to_le_bytes());
+        put(&mut image, optional + 0x44, &3u16.to_le_bytes());
+        put(&mut image, optional + 0x6c, &16u32.to_le_bytes());
+        let section = optional + 0xf0;
+        put(&mut image, section, b".text");
+        for field in [8, 12, 16, 20] {
+            put(&mut image, section + field, &0x1000u32.to_le_bytes());
+        }
+        put(&mut image, section + 36, &0x60000020u32.to_le_bytes());
+        if let Some((module, by_ordinal)) = imports {
+            put(&mut image, optional + 0x78, &0x1100u32.to_le_bytes());
+            put(&mut image, optional + 0x7c, &40u32.to_le_bytes());
+            put(&mut image, 0x1100, &0x1160u32.to_le_bytes());
+            put(&mut image, 0x110c, &0x1140u32.to_le_bytes());
+            put(&mut image, 0x1110, &0x1180u32.to_le_bytes());
+            put(&mut image, 0x1140, module.as_bytes());
+            let lookup = if by_ordinal { IMAGE_ORDINAL_FLAG64 | 7 } else { 0x11a0 };
+            put(&mut image, 0x1160, &lookup.to_le_bytes());
+            put(&mut image, 0x11a2, b"Run\0");
+        }
+        if is_dll {
+            put(&mut image, optional + 0x70, &0x1200u32.to_le_bytes());
+            put(&mut image, optional + 0x74, &0xa0u32.to_le_bytes());
+            for (field, value) in [(16, 7u32), (20, 1), (24, 1), (28, 0x1230), (32, 0x1240), (36, 0x1250)] {
+                put(&mut image, 0x1200 + field, &value.to_le_bytes());
+            }
+            let target = if let Some(forwarder) = forwarder {
+                put(&mut image, 0x1260, forwarder.as_bytes());
+                0x1260u32
+            } else {
+                0x1000u32
+            };
+            put(&mut image, 0x1230, &target.to_le_bytes());
+            put(&mut image, 0x1240, &0x1280u32.to_le_bytes());
+            put(&mut image, 0x1280, b"Run\0");
+        }
+        image
+    }
+
+    #[test]
+    fn native_system_image_requires_the_target_machine_and_file_role() {
+        let database = ImageDatabase::new();
+        let mut fixture = native_fixture(FIRST_DLL_BASE, true, None, None);
+        assert!(load_native_system_image("native.dll", &fixture, &database, 0, true).is_some());
+        assert!(load_native_system_image("native.exe", &fixture, &database, 0, false).is_none());
+        for machine in [MachineType::I386, MachineType::AMD64, MachineType::ARM64,
+            MachineType::RISCV64, MachineType::LOONGARCH64].into_iter() {
+            if machine != native_machine() {
+                fixture[0x44..0x46].copy_from_slice(&(machine as u16).to_le_bytes());
+                assert!(load_native_system_image("foreign.dll", &fixture, &database, 0, true).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn native_static_imports_bind_two_dlls_and_a_dependency_cycle() {
+        let program = native_fixture(PROGRAM_BASE, false, Some(("FIRST.DLL", false)), None);
+        let mut opened = Vec::new();
+        let (executable, libraries) = prepare_native_image_with_system_dlls(&program, |name| {
+            opened.push(String::from(name));
+            match name {
+                "first.dll" => Ok(native_fixture(FIRST_DLL_BASE, true, Some(("second.dll", true)), None)),
+                "second.dll" => Ok(native_fixture(SECOND_DLL_BASE, true, Some(("first.dll", false)), None)),
+                _ => Err("unexpected module"),
+            }
+        }, |_, _| true).unwrap();
+        assert_eq!(opened, ["first.dll", "second.dll"]);
+        assert_eq!(executable.read_u64(0x1180), Some(FIRST_DLL_BASE + 0x1000));
+        assert_eq!(libraries[0].read_u64(0x1180), Some(SECOND_DLL_BASE + 0x1000));
+        assert_eq!(libraries[1].read_u64(0x1180), Some(FIRST_DLL_BASE + 0x1000));
+
+        let mut released = Vec::new();
+        assert!(map_native_image_set(&executable, &libraries, |image| {
+            (image.image_base != PROGRAM_BASE).then_some(UserImageMapping {
+                image_base: image.image_base,
+                image_size: image.image_size,
+                entry_point: image.entry_point,
+            })
+        }, |base, size| released.push((base, size))).is_err());
+        assert_eq!(released, [(SECOND_DLL_BASE, 0x2000), (FIRST_DLL_BASE, 0x2000)]);
+    }
+
+    #[test]
+    fn native_static_forwarder_loads_a_missing_module_and_rejects_wrong_machine() {
+        let program = native_fixture(PROGRAM_BASE, false, Some(("first.dll", false)), None);
+        let first = native_fixture(FIRST_DLL_BASE, true, None, Some("SECOND.#7"));
+        let second = native_fixture(SECOND_DLL_BASE, true, None, None);
+        let (executable, libraries) = prepare_native_image_with_system_dlls(&program, |name| match name {
+            "first.dll" => Ok(first.clone()),
+            "second.dll" => Ok(second.clone()),
+            _ => Err("unexpected module"),
+        }, |_, _| true).unwrap();
+        assert_eq!(libraries.len(), 2);
+        assert_eq!(executable.read_u64(0x1180), Some(SECOND_DLL_BASE + 0x1000));
+
+        let mut foreign = second;
+        foreign[0x44..0x46].copy_from_slice(&0x014cu16.to_le_bytes());
+        let result = prepare_native_image_with_system_dlls(&program, |name| match name {
+            "first.dll" => Ok(first.clone()),
+            "second.dll" => Ok(foreign.clone()),
+            _ => Err("unexpected module"),
+        }, |_, _| true);
+        assert_eq!(result.err(), Some("PE machine mismatch"));
+    }
+
+    #[test]
+    fn native_static_imports_use_relocated_exports_and_reject_invalid_fixups() {
+        let program = native_fixture(PROGRAM_BASE, false, Some(("first.dll", false)), None);
+        let mut dll = native_fixture(PROGRAM_BASE, true, None, None);
+        dll[0xf0..0xf4].copy_from_slice(&0x1300u32.to_le_bytes());
+        dll[0xf4..0xf8].copy_from_slice(&12u32.to_le_bytes());
+        dll[0x1300..0x1304].copy_from_slice(&0x1000u32.to_le_bytes());
+        dll[0x1304..0x1308].copy_from_slice(&12u32.to_le_bytes());
+        dll[0x1308..0x130a].copy_from_slice(&0xa400u16.to_le_bytes());
+        dll[0x1400..0x1408].copy_from_slice(&(PROGRAM_BASE + 0x1000).to_le_bytes());
+        let (program_image, dependencies) = prepare_native_image_with_system_dlls(
+            &program,
+            |_| Ok(dll.clone()),
+            |_, _| true,
+        ).unwrap();
+        let actual = dependencies[0].image_base;
+        assert_ne!(actual, PROGRAM_BASE);
+        assert_eq!(dependencies[0].read_u64(0x1400), Some(actual + 0x1000));
+        assert_eq!(program_image.read_u64(0x1180), Some(actual + 0x1000));
+
+        dll[0x130a..0x130c].copy_from_slice(&0xa404u16.to_le_bytes());
+        let mut laid_out = layout_image("first.dll", &dll, 0).unwrap();
+        assert!(relocate_native_image(&mut laid_out, actual).is_none());
+        assert_eq!(laid_out.image_base, PROGRAM_BASE);
+        assert_eq!(laid_out.read_u64(0x1400), Some(PROGRAM_BASE + 0x1000));
+    }
+
+    #[test]
+    fn process_module_tables_resolve_only_their_own_exports_and_references() {
+        let first = native_fixture(FIRST_DLL_BASE, true, None, Some("SECOND.#7"));
+        let second = native_fixture(SECOND_DLL_BASE, true, None, None);
+        let modules = NativeModuleTable::from_mapped([
+            ("first.dll", first.as_slice(), FIRST_DLL_BASE, 0x2000, 0),
+            ("second.dll", second.as_slice(), SECOND_DLL_BASE, 0x2000, 0),
+        ]);
+        let isolated = NativeModuleTable::from_mapped([
+            ("first.dll", first.as_slice(), FIRST_DLL_BASE, 0x2000, 0),
+        ]);
+        let module = modules.by_name("FIRST").unwrap();
+        assert_eq!(module.mapping.image_base, FIRST_DLL_BASE);
+        assert_eq!(modules.procedure(FIRST_DLL_BASE, Some("Run"), 0), Some(SECOND_DLL_BASE + 0x1000));
+        assert_eq!(modules.procedure(SECOND_DLL_BASE, None, 7), Some(SECOND_DLL_BASE + 0x1000));
+        assert_eq!(modules.procedure(SECOND_DLL_BASE, Some("Missing"), 0), None);
+        assert_eq!(isolated.procedure(FIRST_DLL_BASE, Some("Run"), 0), None);
+        assert_eq!(isolated.procedure(SECOND_DLL_BASE, None, 7), None);
+        assert!(module.acquire());
+        assert!(!isolated.by_base(FIRST_DLL_BASE).unwrap().release());
+        assert!(module.release());
+        assert!(!module.release());
+        assert!(modules.by_base(FIRST_DLL_BASE).is_some());
+    }
 
     #[test]
     fn section_memory_attributes_control_permissions() {

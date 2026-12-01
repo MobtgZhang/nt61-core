@@ -5,19 +5,19 @@ mod protection;
 use protection::{protect_range, Architecture as Arch, Protection};
 use std::{cell::RefCell, collections::BTreeMap};
 
-const ARCHES: [Arch; 4] = [Arch::X64, Arch::Arm64, Arch::Riscv64, Arch::Loong64];
+const ARCHES: [Arch; 5] = [Arch::X64, Arch::Arm64, Arch::Riscv64, Arch::Loong64, Arch::Mips64];
 type Tables = BTreeMap<(u64, usize), u64>;
 
 fn shifts(arch: Arch) -> &'static [u32] {
     match arch {
-        Arch::X64 | Arch::Arm64 => &[39, 30, 21, 12],
+        Arch::X64 | Arch::Arm64 | Arch::Mips64 => &[39, 30, 21, 12],
         Arch::Riscv64 => &[30, 21, 12],
         Arch::Loong64 => &[48, 39, 30, 21, 12],
     }
 }
 fn user_leaf(arch: Arch) -> u64 {
     match arch {
-        Arch::X64 => 0x12345000 | 7 | 32 | 64 | (1 << 63),
+        Arch::X64 | Arch::Mips64 => 0x12345000 | 7 | 32 | 64 | (1 << 63),
         Arch::Arm64 => {
             0x12345000
                 | 3
@@ -43,6 +43,7 @@ fn tables(arch: Arch, pages: usize) -> (Tables, u64) {
             Arch::Arm64 => next | 3,
             Arch::Riscv64 => (next >> 12 << 10) | 1,
             Arch::Loong64 => next,
+            Arch::Mips64 => next | 1,
         };
         tables.insert(((level as u64 + 1) * 4096, 0), entry);
     }
@@ -72,9 +73,21 @@ fn change(arch: Arch, map: &RefCell<Tables>, base: u64, size: u64, flags: u32) -
     );
     (ok, invalidated)
 }
+
+#[test]
+fn an_empty_slot_must_not_cover_software_owned_descriptors() {
+    for arch in ARCHES {
+        let (mut map, leaf) = tables(arch, 0);
+        assert!(arch.empty_slot(4096, 4096, |table, index| map.get(&(table, index)).copied().or(Some(0))));
+        map.insert((leaf, 1), 0x80);
+        assert!(!arch.empty_slot(4096, 4096, |table, index| map.get(&(table, index)).copied().or(Some(0))));
+        map.insert((4096, 0), 0x80);
+        assert!(!arch.empty_slot(4096, 4096, |table, index| map.get(&(table, index)).copied().or(Some(0))));
+    }
+}
 fn accessible(arch: Arch, value: u64) -> bool {
     match arch {
-        Arch::X64 => value & 4 != 0,
+        Arch::X64 | Arch::Mips64 => value & 4 != 0,
         Arch::Arm64 => value & 64 != 0,
         Arch::Riscv64 => value & 16 != 0,
         Arch::Loong64 => value & 12 == 12,
@@ -82,7 +95,7 @@ fn accessible(arch: Arch, value: u64) -> bool {
 }
 fn writable(arch: Arch, value: u64) -> bool {
     match arch {
-        Arch::X64 => value & 2 != 0,
+        Arch::X64 | Arch::Mips64 => value & 2 != 0,
         Arch::Arm64 => value & 128 == 0,
         Arch::Riscv64 => value & 4 != 0,
         Arch::Loong64 => value & (2 | 256) == (2 | 256),
@@ -90,7 +103,7 @@ fn writable(arch: Arch, value: u64) -> bool {
 }
 fn executable(arch: Arch, value: u64) -> bool {
     match arch {
-        Arch::X64 => value & (1 << 63) == 0,
+        Arch::X64 | Arch::Mips64 => value & (1 << 63) == 0,
         Arch::Arm64 => value & (1 << 54) == 0,
         Arch::Riscv64 => value & 8 != 0,
         Arch::Loong64 => value & (1 << 62) == 0,
@@ -105,6 +118,7 @@ fn noaccess_revokes_reads_then_restores_same_frame_on_all_isas() {
         assert_eq!(change(arch, &map, 4096, 4096, 1), (true, vec![4096]));
         let denied = map.borrow()[&(leaf, 1)];
         assert!(!accessible(arch, denied), "{arch:?}");
+        assert!(arch.owns_leaf(denied), "{arch:?}");
         assert!(!writable(arch, denied));
         assert!(!executable(arch, denied));
         assert!(change(arch, &map, 4096, 4096, 4).0);
@@ -130,7 +144,7 @@ fn permission_matrix_preserves_frame_and_cache_state() {
             assert_eq!(writable(arch, new), write, "{arch:?}/{flags}");
             assert_eq!(executable(arch, new), execute, "{arch:?}/{flags}");
             let mask = match arch {
-                Arch::X64 => 0x000f_ffff_ffff_f000 | 8 | 16 | 128 | 32 | 64,
+                Arch::X64 | Arch::Mips64 => 0x000f_ffff_ffff_f000 | 8 | 16 | 128 | 32 | 64,
                 Arch::Arm64 => 0x0000_ffff_ffff_f000 | (7 << 2) | (3 << 8) | (1 << 10),
                 Arch::Riscv64 => ((1u64 << 44) - 1) << 10 | 64 | 128,
                 Arch::Loong64 => 0x0000_ffff_ffff_f000 | 16 | 32 | 128,
@@ -145,11 +159,12 @@ fn kernel_leaves_cannot_be_promoted_to_user() {
     for arch in ARCHES {
         let old = user_leaf(arch)
             & !match arch {
-                Arch::X64 => 4,
+                Arch::X64 | Arch::Mips64 => 4,
                 Arch::Arm64 => 64,
                 Arch::Riscv64 => 16,
                 Arch::Loong64 => 12,
             };
+        assert!(!arch.owns_leaf(old), "{arch:?}");
         assert!(arch
             .protect(old, Protection::from_page(4).unwrap())
             .is_none());

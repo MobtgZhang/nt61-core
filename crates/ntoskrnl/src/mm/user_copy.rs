@@ -10,7 +10,7 @@
 //! corrupting user memory. The software probe below is still required:
 //! SMAP makes the access fault, it does not validate the range.
 //!
-//! These helpers wrap `translate_virt` with a stricter policy: they
+//! These helpers check page-table entries directly: they
 //! reject pointers outside the canonical user range, reject overflow,
 //! reject non-canonical VAs, and require the resolved physical page to
 //! be present. They also check the writable bit for output paths and
@@ -24,22 +24,32 @@ use crate::libs::ntdll::status::STATUS_ACCESS_VIOLATION;
 use crate::libs::ntdll::types::UnicodeString;
 use crate::mm::constants::{KERNEL_BASE, USER_BASE, USER_LIMIT};
 
-#[cfg(not(target_arch = "x86_64"))]
+const MAX_UTF16_PATH_CHARS: usize = 32_767;
+
 fn copy_user_by_page(
     user_va: u64,
     kernel_data: *mut u8,
     len: usize,
     to_user: bool,
 ) -> Result<(), i32> {
+    use crate::mm::pfn::{MMPFNSTATE, PFN_DB};
+
+    if !is_user_range(user_va, len) {
+        return Err(STATUS_ACCESS_VIOLATION);
+    }
     let mut offset = 0usize;
     while offset < len {
         let va = user_va + offset as u64;
         let page_offset = va & 0xFFF;
         let chunk = (len - offset).min((0x1000 - page_offset) as usize);
-        let physical = crate::arch::translate_virt(va).ok_or(STATUS_ACCESS_VIOLATION)?;
-        let guard = crate::mm::vm::direct_map_guard(physical & !0xFFF, 0x1000)
-            .map_err(|_| STATUS_ACCESS_VIOLATION)?;
-        let alias = (guard.va() + page_offset) as *const u8;
+        let frames = PFN_DB.lock();
+        let physical = crate::arch::user_copy_physical(va, to_user).ok_or(STATUS_ACCESS_VIOLATION)?;
+        let frame = frames.entry(physical >> 12).ok_or(STATUS_ACCESS_VIOLATION)?;
+        if unsafe { (*frame).state() } != MMPFNSTATE::Active {
+            return Err(STATUS_ACCESS_VIOLATION);
+        }
+        let alias = crate::mm::kernel_physical_alias(physical, chunk as u64)
+            .ok_or(STATUS_ACCESS_VIOLATION)? as *const u8;
         let target = if to_user {
             alias as *mut u8
         } else {
@@ -53,7 +63,7 @@ fn copy_user_by_page(
         unsafe {
             core::ptr::copy_nonoverlapping(source as *const u8, target as *mut u8, chunk);
         }
-        drop(guard);
+        drop(frames);
         offset += chunk;
     }
     Ok(())
@@ -65,22 +75,7 @@ pub fn is_user_range(va: u64, len: usize) -> bool {
     if !(USER_BASE..=USER_LIMIT).contains(&va) {
         return false;
     }
-    let end = match va.checked_add(len as u64) {
-        Some(v) => v,
-        None => return false,
-    };
-    // end is exclusive. If it equals USER_LIMIT+1 it is fine because
-    // USER_LIMIT is the largest canonical user VA. If it is in the
-    // kernel half it is out of bounds.
-    if end > USER_LIMIT.saturating_add(1) {
-        return false;
-    }
-    if end > USER_LIMIT && va <= USER_LIMIT {
-        // len crosses the boundary — only allowed if va == USER_LIMIT+1
-        // but that can never satisfy va >= USER_BASE, so this is dead.
-        return false;
-    }
-    true
+    len as u64 <= USER_LIMIT - va + 1
 }
 
 /// Check that `[ptr, ptr+len)` is readable user memory.
@@ -134,19 +129,7 @@ pub fn copy_from_user(dst: &mut [u8], src: u64) -> Result<(), i32> {
     if len == 0 {
         return Ok(());
     }
-    probe_user_read(src, len)?;
-    #[cfg(target_arch = "x86_64")]
-    {
-        let _guard = crate::arch::common::user_memory::SmapGuard::open();
-        unsafe {
-            core::ptr::copy_nonoverlapping(src as *const u8, dst.as_mut_ptr(), len);
-        }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        copy_user_by_page(src, dst.as_mut_ptr(), len, false)?;
-    }
-    Ok(())
+    copy_user_by_page(src, dst.as_mut_ptr(), len, false)
 }
 
 /// Copy `len` bytes from kernel-owned `src` into user-space `dst`.
@@ -156,19 +139,7 @@ pub fn copy_to_user(dst: u64, src: &[u8]) -> Result<(), i32> {
     if len == 0 {
         return Ok(());
     }
-    probe_user_write(dst, len)?;
-    #[cfg(target_arch = "x86_64")]
-    {
-        let _guard = crate::arch::common::user_memory::SmapGuard::open();
-        unsafe {
-            core::ptr::copy_nonoverlapping(src.as_ptr(), dst as *mut u8, len);
-        }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        copy_user_by_page(dst, src.as_ptr() as *mut u8, len, true)?;
-    }
-    Ok(())
+    copy_user_by_page(dst, src.as_ptr() as *mut u8, len, true)
 }
 
 /// Copy a single `T` from user space into `dst`.
@@ -210,7 +181,7 @@ pub fn write_user_object<T: Copy>(dst: u64, value: &T) -> Result<(), i32> {
 /// `max_bytes` limits the trusted `length` field before any buffer read.
 pub fn read_user_unicode_string(src: u64, max_bytes: usize) -> Result<alloc::vec::Vec<u16>, i32> {
     let header: UnicodeString = read_user_object(src)?;
-    if header.length == 0 || !header.length.is_multiple_of(2) {
+    if header.length == 0 || !header.length.is_multiple_of(2) || header.length > header.maximum_length {
         return Err(STATUS_ACCESS_VIOLATION);
     }
     if header.length as usize > max_bytes || header.buffer.is_null() {
@@ -231,10 +202,13 @@ pub fn read_user_utf16(src: u64, char_count: u64) -> Result<alloc::vec::Vec<u16>
     if char_count == 0 {
         return Ok(alloc::vec![]);
     }
-    let byte_count = (char_count as usize)
-        .checked_mul(2)
-        .ok_or(STATUS_ACCESS_VIOLATION)?;
-    let mut value = alloc::vec![0u16; char_count as usize];
+    let count = usize::try_from(char_count).map_err(|_| STATUS_ACCESS_VIOLATION)?;
+    if count > MAX_UTF16_PATH_CHARS {
+        return Err(STATUS_ACCESS_VIOLATION);
+    }
+    let byte_count = count * core::mem::size_of::<u16>();
+    probe_user_read(src, byte_count)?;
+    let mut value = alloc::vec![0u16; count];
     let bytes =
         unsafe { core::slice::from_raw_parts_mut(value.as_mut_ptr() as *mut u8, byte_count) };
     copy_from_user(bytes, src)?;
@@ -257,12 +231,29 @@ fn page_is_user_accessible(va: u64, require_write: bool) -> bool {
     {
         return false;
     }
-    crate::arch::leaf_entry(va)
-        .map(|entry| crate::arch::page_user_accessible(entry, require_write))
-        .unwrap_or(false)
+    let _frames = crate::mm::pfn::PFN_DB.lock();
+    crate::arch::user_copy_physical(va, require_write).is_some()
 }
 
 /// Returns true iff `va` is in the kernel virtual address range.
 pub fn is_kernel_pointer(va: u64) -> bool {
     va >= KERNEL_BASE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_range_includes_the_last_byte_only() {
+        assert!(is_user_range(USER_LIMIT, 1));
+        assert!(!is_user_range(USER_LIMIT, 2));
+        assert!(!is_user_range(USER_BASE - 1, 1));
+        assert!(!is_user_range(USER_BASE, usize::MAX));
+    }
+
+    #[test]
+    fn counted_path_rejects_unbounded_allocation() {
+        assert_eq!(read_user_utf16(USER_BASE, u64::MAX), Err(STATUS_ACCESS_VIOLATION));
+    }
 }

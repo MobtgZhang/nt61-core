@@ -55,15 +55,18 @@ pub fn reserve_boot_stack(base: u64, size: u64) {
     BOOT_STACK_SIZE.store(size, Ordering::Release);
 }
 
-pub fn user_mapping_available(base: u64, size: u64) -> bool {
-    let limit = if cfg!(target_arch = "riscv64") {
+fn user_address_limit() -> u64 {
+    if cfg!(target_arch = "riscv64") {
         1u64 << 38
     } else if cfg!(target_arch = "mips64") {
         1u64 << 40
     } else {
         1u64 << 47
-    };
-    if !user_mapping_range::user_extent(base, size, limit) {
+    }
+}
+
+pub fn user_mapping_available(base: u64, size: u64) -> bool {
+    if !user_mapping_range::user_extent(base, size, user_address_limit()) {
         return false;
     }
     #[cfg(target_arch = "aarch64")]
@@ -793,6 +796,7 @@ fn alloc_zeroed_page() -> Option<u64> {
     }
     let mapped = crate::arch::identity_map_region(pa, PAGE_SIZE as u64);
     if !mapped {
+        crate::mm::pfn::free_pfn(pfn);
         return None;
     }
     unsafe {
@@ -1351,7 +1355,10 @@ fn map_leaf_in_pml4(pml4_phys: u64, va: u64, pa: u64, flags: u64, software: Opti
         if let Some(raw) = software {
             // Never discard an existing user mapping or another software owner.
             let previous = pte_read(pt_phys, pt_idx);
-            if previous != 0 && (previous & PTE_P == 0 || previous & PTE_US != 0) {
+            if previous != 0
+                && (previous & PTE_P == 0
+                    || user_page_protection::Architecture::X64.owns_leaf(previous))
+            {
                 return MmStatus::InvalidAddress;
             }
             pte_write(pt_phys, pt_idx, raw);
@@ -1390,10 +1397,15 @@ pub fn is_user_range_mapped(pml4_phys: u64, va: u64, size: u64) -> bool {
 
 pub use native_user_protection::protect_user_range;
 
+pub(super) fn private_range_empty(root: u64, va: u64, size: u64) -> bool {
+    user_mapping_available(va, size)
+        && user_mapping_range::all_pages(va, size, |page| native_user_protection::empty_slot(root, page))
+}
+
 /// Map a contiguous range `[va, va+size)` of 4-KiB user pages,
 /// allocating one physical frame per 4-KiB page and mapping it with
-/// `flags`. Returns the first error encountered; partial progress is
-/// not undone.
+/// `flags`, rolling back newly installed pages on failure. Callers must
+/// retain and serialize the destination address space.
 pub fn map_user_pages(pml4_phys: u64, va: u64, size: u64, flags: u64) -> MmStatus {
     if size == 0 {
         return MmStatus::Ok;
@@ -1405,13 +1417,19 @@ pub fn map_user_pages(pml4_phys: u64, va: u64, size: u64, flags: u64) -> MmStatu
         Some(range) => range,
         None => return MmStatus::InvalidAddress,
     };
+    let start = cur;
     while cur < end {
         let pa = match alloc_zeroed_page() {
             Some(p) => p,
-            None => return MmStatus::OutOfMemory,
+            None => {
+                let _ = unmap_user_pages(pml4_phys, start, cur - start);
+                return MmStatus::OutOfMemory;
+            }
         };
         let r = map_page_in_pml4(pml4_phys, cur, pa, flags);
         if r != MmStatus::Ok {
+            pfn::free_pfn(pa >> 12);
+            let _ = unmap_user_pages(pml4_phys, start, cur - start);
             return r;
         }
         cur += 0x1000;
@@ -1461,7 +1479,7 @@ pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
     if size == 0 {
         return MmStatus::Ok;
     }
-    let Some(end) = va.checked_add(size).and_then(|end| end.checked_add(0xFFF)) else {
+    let Some((mut cur, end)) = user_unmap_extent(root_phys, va, size) else {
         return MmStatus::InvalidAddress;
     };
     // Native descriptors are not x86 PTEs: Sv39 has three levels and
@@ -1469,43 +1487,50 @@ pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
     // Walk the specified root without switching away from the system root.
     #[cfg(target_arch = "riscv64")]
     const SHIFTS: &[u32] = &[30, 21, 12];
+    #[cfg(target_arch = "riscv64")]
+    const ARCH: user_page_protection::Architecture = user_page_protection::Architecture::Riscv64;
     #[cfg(target_arch = "aarch64")]
     const SHIFTS: &[u32] = &[39, 30, 21, 12];
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: user_page_protection::Architecture = user_page_protection::Architecture::Arm64;
     #[cfg(target_arch = "loongarch64")]
     const SHIFTS: &[u32] = &[48, 39, 30, 21, 12];
-    let mut cur = va & !0xFFF;
-    while cur < (end & !0xFFF) {
+    #[cfg(target_arch = "loongarch64")]
+    const ARCH: user_page_protection::Architecture = user_page_protection::Architecture::Loong64;
+    let mut released = UnmappedUserFrames::new();
+    while cur < end {
         let mut table = root_phys;
         for (level, &shift) in SHIFTS.iter().enumerate() {
-            // SAFETY: Address-space tables reside in identity-mapped RAM.
-            // The caller owns this process's private user mapping chain.
-            let slot = unsafe { (table as *mut u64).add(((cur >> shift) & 0x1FF) as usize) };
+            #[cfg(target_arch = "aarch64")]
+            let address = super::kernel_physical_alias(table, 4096).unwrap_or(table);
+            #[cfg(not(target_arch = "aarch64"))]
+            let address = table;
+            let slot = unsafe { (address as *mut u64).add(((cur >> shift) & 0x1FF) as usize) };
             let entry = unsafe { core::ptr::read_volatile(slot) };
             #[cfg(target_arch = "riscv64")]
-            let (present, pa, leaf, user) = (
+            let (present, pa, leaf) = (
                 entry & 1 != 0,
                 ((entry & 0x003F_FFFF_FFFF_FC00) >> 10) << 12,
                 entry & 0xE != 0,
-                entry & 0x10 != 0,
             );
             #[cfg(target_arch = "aarch64")]
-            let (present, pa, leaf, user) = (
-                entry & 3 == 3, entry & 0x0000_FFFF_FFFF_F000,
-                level + 1 == SHIFTS.len(), entry & (1 << 6) != 0,
+            let (present, pa, leaf) = (
+                entry & 3 == 3,
+                entry & 0x0000_FFFF_FFFF_F000,
+                level + 1 == SHIFTS.len(),
             );
             #[cfg(target_arch = "loongarch64")]
-            let (present, pa, leaf, user) = (
+            let (present, pa, leaf) = (
                 entry != 0, entry & 0x000F_FFFF_FFFF_F000,
-                level + 1 == SHIFTS.len(), entry & 0xC == 0xC,
+                level + 1 == SHIFTS.len(),
             );
             if !present {
                 break;
             }
             if level + 1 == SHIFTS.len() {
-                if leaf && user {
+                if leaf && ARCH.owns_leaf(entry) {
                     unsafe { core::ptr::write_volatile(slot, 0) };
-                    invalidate_tlb(cur);
-                    pfn::free_pfn(pa >> 12);
+                    released.push(pa);
                 }
                 break;
             }
@@ -1516,6 +1541,7 @@ pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
         }
         cur += 0x1000;
     }
+    released.finish();
     MmStatus::Ok
 }
 
@@ -1524,31 +1550,53 @@ pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
     if size == 0 {
         return MmStatus::Ok;
     }
-    let Some(end) = va.checked_add(size).and_then(|end| end.checked_next_multiple_of(4096)) else {
+    let Some((start, end)) = user_unmap_extent(root_phys, va, size) else {
         return MmStatus::InvalidAddress;
     };
-    let mut released = [0; 64];
-    let mut count = 0;
-    for page in (va & !4095..end).step_by(4096) {
+    let mut released = UnmappedUserFrames::new();
+    for page in (start..end).step_by(4096) {
         if let Some(physical) = crate::arch::mips64el::paging::unmap_page_in_root(root_phys >> 12, page, true) {
-            released[count] = physical >> 12;
-            count += 1;
-            if count == released.len() {
-                release_unmapped_user_pfns(&released);
-                count = 0;
-            }
+            released.push(physical);
         }
     }
-    release_unmapped_user_pfns(&released[..count]);
+    released.finish();
     MmStatus::Ok
 }
 
-#[cfg(target_arch = "mips64")]
-fn release_unmapped_user_pfns(frames: &[u64]) {
-    if !frames.is_empty() {
-        crate::ke::tlb_shootdown::invalidate_all_cpus_complete();
-        for &frame in frames {
-            pfn::free_pfn(frame);
+fn user_unmap_extent(root: u64, base: u64, size: u64) -> Option<(u64, u64)> {
+    if root == 0 || root & 0xfff != 0 || !user_mapping_range::user_extent(base, size, user_address_limit()) {
+        return None;
+    }
+    user_mapping_range::page_extent(base, size)
+}
+
+struct UnmappedUserFrames {
+    frames: [u64; 64],
+    count: usize,
+}
+
+impl UnmappedUserFrames {
+    fn new() -> Self {
+        Self { frames: [0; 64], count: 0 }
+    }
+
+    fn push(&mut self, physical: u64) {
+        self.frames[self.count] = physical >> 12;
+        self.count += 1;
+        if self.count == self.frames.len() {
+            self.finish();
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.count != 0 {
+            crate::ke::tlb_shootdown::invalidate_all_cpus_complete();
+            for &frame in &self.frames[..self.count] {
+                if frame != 0 {
+                    pfn::free_pfn(frame);
+                }
+            }
+            self.count = 0;
         }
     }
 }
@@ -1559,8 +1607,11 @@ pub fn unmap_user_pages(pml4_phys: u64, va: u64, size: u64) -> MmStatus {
     if size == 0 {
         return MmStatus::Ok;
     }
-    let mut cur = va & !0xFFFu64;
-    let end = (va + size + 0xFFF) & !0xFFFu64;
+    let Some((mut cur, end)) = user_unmap_extent(pml4_phys, va, size) else {
+        return MmStatus::InvalidAddress;
+    };
+    const USER_TABLE_BITS: u64 = PTE_P | PTE_US;
+    let mut released = UnmappedUserFrames::new();
     while cur < end {
         let pml4_idx = ((cur >> 39) & 0x1FF) as usize;
         let pdpt_idx = ((cur >> 30) & 0x1FF) as usize;
@@ -1568,19 +1619,19 @@ pub fn unmap_user_pages(pml4_phys: u64, va: u64, size: u64) -> MmStatus {
         let pt_idx = ((cur >> 12) & 0x1FF) as usize;
         unsafe {
             let pml4e_val = pml4e(pml4_phys, pml4_idx);
-            if (pml4e_val & PTE_P) == 0 {
+            if pml4e_val & (USER_TABLE_BITS | 0x80) != USER_TABLE_BITS {
                 cur += 0x1000;
                 continue;
             }
             let pdpt_phys = pml4e_val & 0x000F_FFFF_FFFF_F000;
             let pdpte_val = pte_read(pdpt_phys, pdpt_idx);
-            if (pdpte_val & PTE_P) == 0 {
+            if pdpte_val & (USER_TABLE_BITS | 0x80) != USER_TABLE_BITS {
                 cur += 0x1000;
                 continue;
             }
             let pd_phys = pdpte_val & 0x000F_FFFF_FFFF_F000;
             let pde_val = pte_read(pd_phys, pd_idx);
-            if (pde_val & PTE_P) == 0 {
+            if pde_val & (USER_TABLE_BITS | 0x80) != USER_TABLE_BITS {
                 cur += 0x1000;
                 continue;
             }
@@ -1589,20 +1640,15 @@ pub fn unmap_user_pages(pml4_phys: u64, va: u64, size: u64) -> MmStatus {
             if pte == 0x80 {
                 pte_write(pt_phys, pt_idx, 0);
                 invalidate_tlb(cur);
-            } else if (pte & PTE_P) != 0 {
+            } else if pte & PTE_P != 0 && user_page_protection::Architecture::X64.owns_leaf(pte) {
                 let pa = pte & 0x000F_FFFF_FFFF_F000;
                 pte_write(pt_phys, pt_idx, 0);
-                // NT 6.1: after clearing a PTE, the TLB must be
-                // invalidated for that virtual address.  Without this,
-                // a stale TLB entry keeps the freed page readable and
-                // writable until an unrelated CR3 reload evicts it —
-                // a use-after-free observable by the previous owner.
-                invalidate_tlb(cur);
-                if pa != 0 { pfn::free_pfn(pa >> 12); }
+                released.push(pa);
             }
         }
         cur += 0x1000;
     }
+    released.finish();
     MmStatus::Ok
 }
 
@@ -1918,12 +1964,32 @@ const _: () = {
 ///
 /// Reference: geoffchappell.com studies/windows/km/ntoskrnl/inc/ntos/
 /// TEB_BASE and TEB_SIZE are imported from `crate::mm::constants`.
+#[cfg(not(target_arch = "x86_64"))]
 static CURRENT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 pub fn current_root() -> u64 {
-    CURRENT_ROOT.load(Ordering::SeqCst)
+    #[cfg(target_arch = "x86_64")]
+    return crate::arch::read_current_page_root();
+    #[cfg(not(target_arch = "x86_64"))]
+    return CURRENT_ROOT.load(Ordering::SeqCst);
+}
+
+pub fn active_user_root() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    return crate::arch::read_current_page_root();
+    #[cfg(target_arch = "aarch64")]
+    return crate::arch::aarch64::paging::fault_root();
+    #[cfg(target_arch = "riscv64")]
+    return crate::arch::riscv64::paging::fault_root();
+    #[cfg(target_arch = "loongarch64")]
+    return crate::arch::loongarch64::paging::read_page_root_pfn() << 12;
+    #[cfg(target_arch = "mips64")]
+    return crate::arch::mips64el::paging::fault_root();
 }
 pub fn set_current_root(root: u64) {
+    #[cfg(target_arch = "x86_64")]
+    let _ = root;
+    #[cfg(not(target_arch = "x86_64"))]
     CURRENT_ROOT.store(root, Ordering::SeqCst);
 }
 

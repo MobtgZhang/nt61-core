@@ -68,6 +68,7 @@ pub mod pte;
 pub mod smoke;
 pub mod syspte;
 pub mod vas;
+pub mod private_vm;
 pub mod working_set;
 pub mod writer;
 pub mod zeropage; // Memory test engine for Windows Memory Diagnostic
@@ -678,6 +679,11 @@ pub fn init(boot_info: &BootInfo) {
             frame::reserve_range_deferred(cursor, chosen_end - cursor);
         }
     }
+
+    #[cfg(target_arch = "aarch64")]
+    crate::arch::aarch64::paging::visit_bootstrap_table_frames(|physical| {
+        frame::reserve_range_deferred(physical, 4096);
+    });
 
     frame::finish_boot_reservations(true);
     crate::hal::serial::write_string("MM3 frame_init_done\r\n");

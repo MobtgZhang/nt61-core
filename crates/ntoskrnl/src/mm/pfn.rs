@@ -996,6 +996,10 @@ pub fn init(base_pfn: PfnNumber, pfn_count: PfnNumber) {
 
     #[cfg(target_arch = "aarch64")]
     {
+        crate::arch::aarch64::paging::visit_bootstrap_table_frames(|physical| {
+            reserve_pfn(physical >> 12);
+        });
+
         if let Some((base, size)) = crate::arch::aarch64::paging::static_page_table_range() {
             crate::hal::serial::write_string_always("[mm] aarch64 static page-tables: base=0x");
             crate::hal::serial::write_hex_u64_always(base);
@@ -1013,18 +1017,6 @@ pub fn init(base_pfn: PfnNumber, pfn_count: PfnNumber) {
             );
         }
 
-        if let Some((base, size)) = crate::arch::aarch64::paging::cross_root_scratch_range() {
-            crate::hal::serial::write_string_always("[mm] aarch64 cross-root scratch: base=0x");
-            crate::hal::serial::write_hex_u64_always(base);
-            crate::hal::serial::write_string_always(" size=0x");
-            crate::hal::serial::write_hex_u64_always(size);
-            crate::hal::serial::write_string_always("\r\n");
-            reserve_static_page(base, size as usize);
-        } else {
-            crate::hal::serial::write_string_always(
-                "[mm] WARN: AArch64 cross-root scratch range unavailable\r\n",
-            );
-        }
     }
 
     reserve_static_page(

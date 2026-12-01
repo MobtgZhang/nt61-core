@@ -478,6 +478,32 @@ pub fn leaf_entry(va: u64) -> Option<u64> {
     return loongarch64::paging::leaf_entry(va);
 }
 
+pub(crate) fn user_copy_physical(va: u64, write: bool) -> Option<u64> {
+    #[cfg(target_arch = "x86_64")]
+    let (entry, physical) = x86_64::paging::leaf_mapping(va)?;
+    #[cfg(target_arch = "riscv64")]
+    let (entry, physical) = riscv64::paging::leaf_mapping(va)?;
+    #[cfg(target_arch = "aarch64")]
+    let (entry, physical) = {
+        let entry = leaf_entry(va)?;
+        (entry, (entry & 0x0000_ffff_ffff_f000) | (va & 0xfff))
+    };
+    #[cfg(any(target_arch = "loongarch64", target_arch = "mips64"))]
+    let (entry, physical) = {
+        let entry = leaf_entry(va)?;
+        (entry, (entry & 0x000f_ffff_ffff_f000) | (va & 0xfff))
+    };
+    #[cfg(target_arch = "riscv64")]
+    if entry & (1 << 1) == 0 {
+        return None;
+    }
+    #[cfg(target_arch = "loongarch64")]
+    if !write && entry & (1 << 61) != 0 {
+        return None;
+    }
+    page_user_accessible(entry, write).then_some(physical)
+}
+
 /// Interpret a leaf PTE for user-space access checks.
 pub fn page_user_accessible(entry: u64, require_write: bool) -> bool {
     #[cfg(target_arch = "mips64")]

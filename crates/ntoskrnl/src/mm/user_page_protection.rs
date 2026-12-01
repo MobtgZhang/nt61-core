@@ -47,6 +47,42 @@ pub struct Leaf {
 }
 
 impl Architecture {
+    pub fn empty_slot(self, root: u64, va: u64, mut read: impl FnMut(u64, usize) -> Option<u64>) -> bool {
+        const ADDRESS: u64 = 0x0000_ffff_ffff_f000;
+        if root == 0 || root & 0xfff != 0 {
+            return false;
+        }
+        let shifts: &[u32] = match self {
+            Self::X64 | Self::Arm64 | Self::Mips64 => &[39, 30, 21, 12],
+            Self::Riscv64 => &[30, 21, 12],
+            Self::Loong64 => &[48, 39, 30, 21, 12],
+        };
+        let mut table = root;
+        for &shift in shifts {
+            let Some(value) = read(table, ((va >> shift) & 511) as usize) else {
+                return false;
+            };
+            if value == 0 {
+                return true;
+            }
+            if shift == 12 {
+                return false;
+            }
+            table = match self {
+                Self::X64 if value & 0x81 == 1 => value & 0x000f_ffff_ffff_f000,
+                Self::Arm64 if value & 3 == 3 => value & ADDRESS,
+                Self::Riscv64 if value & 0xffc0_0000_0000_00df == 1 => (value >> 10) << 12,
+                Self::Loong64 if value & !ADDRESS == 0 => value,
+                Self::Mips64 if value & !ADDRESS == 1 => value & ADDRESS,
+                _ => return false,
+            };
+            if table == 0 {
+                return false;
+            }
+        }
+        false
+    }
+
     fn noaccess_marker(self) -> u64 {
         match self {
             // Hardware PTE bit 9 already belongs to copy-on-write.
@@ -57,23 +93,27 @@ impl Architecture {
         }
     }
 
+    pub fn owns_leaf(self, value: u64) -> bool {
+        let user = match self {
+            Self::X64 | Self::Mips64 => value & 4 != 0,
+            Self::Arm64 => value & (1 << 6) != 0,
+            Self::Riscv64 => value & (1 << 4) != 0,
+            Self::Loong64 => value & 12 == 12,
+        };
+        user || value & self.noaccess_marker() != 0
+    }
+
     /// Preserve physical, cache, accessed and dirty state. NOACCESS uses an
     /// owned software marker plus a supervisor-only leaf, so later protection
     /// restoration does not mistake a pre-existing kernel leaf for user memory.
     pub fn protect(self, old: u64, protection: Protection) -> Option<u64> {
-        let user = match self {
-            Self::X64 | Self::Mips64 => old & 4 != 0,
-            Self::Arm64 => old & (1 << 6) != 0,
-            Self::Riscv64 => old & (1 << 4) != 0,
-            Self::Loong64 => old & 12 == 12,
-        };
         // This path cannot make a shared COW frame writable. Global user
         // translations require a global-aware shootdown and are rejected.
         if self == Self::X64 && old & ((1 << 9) | (1 << 8)) != 0 {
             return None;
         }
         let marker = self.noaccess_marker();
-        if !user && old & marker == 0 {
+        if !self.owns_leaf(old) {
             return None;
         }
         let mut value = old & !marker;

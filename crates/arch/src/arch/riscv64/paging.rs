@@ -600,14 +600,22 @@ pub fn translate_virt(va: u64) -> Option<u64> {
 
 /// Return the Sv39 leaf PTE covering `va`.
 pub fn leaf_entry(va: u64) -> Option<u64> {
+    leaf_mapping(va).map(|(entry, _)| entry)
+}
+
+pub(crate) fn leaf_mapping(va: u64) -> Option<(u64, u64)> {
     unsafe {
-        let root = root_phys() as *const u64;
+        let root = current_satp_root_phys();
+        if root == 0 {
+            return None;
+        }
+        let root = root as *const u64;
         let l0e = core::ptr::read_volatile(root.add(((va >> 30) & 0x1FF) as usize));
         if !is_valid(l0e) {
             return None;
         }
         if is_leaf(l0e) {
-            return Some(l0e);
+            return Some((l0e, pte_pa(l0e) | (va & ((1 << 30) - 1))));
         }
         let l1 = pte_pa(l0e) as *const u64;
         let l1e = core::ptr::read_volatile(l1.add(((va >> 21) & 0x1FF) as usize));
@@ -615,12 +623,12 @@ pub fn leaf_entry(va: u64) -> Option<u64> {
             return None;
         }
         if is_leaf(l1e) {
-            return Some(l1e);
+            return Some((l1e, pte_pa(l1e) | (va & ((1 << 21) - 1))));
         }
         let l2 = pte_pa(l1e) as *const u64;
         let l2e = core::ptr::read_volatile(l2.add(((va >> 12) & 0x1FF) as usize));
         if is_valid(l2e) && is_leaf(l2e) {
-            return Some(l2e);
+            return Some((l2e, pte_pa(l2e) | (va & 0xfff)));
         }
         None
     }

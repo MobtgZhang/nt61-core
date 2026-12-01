@@ -402,17 +402,20 @@ pub fn translate_virt(va: u64) -> Option<u64> {
 /// Return the leaf PTE covering `va` so user-copy helpers can enforce
 /// U/S and R/W permissions without relying on SMAP as a probe.
 pub fn leaf_entry(va: u64) -> Option<u64> {
+    leaf_mapping(va).map(|(entry, _)| entry)
+}
+
+pub(crate) fn leaf_mapping(va: u64) -> Option<(u64, u64)> {
+    const ACCESS: u64 = 0x6;
+    const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
     let pml4_pa = crate::arch::read_current_page_root();
     if pml4_pa == 0 {
         return None;
     }
 
     let pml4e = unsafe { read_table_entry(pml4_pa, ((va >> 39) & 0x1FF) as usize) }?;
-    if (pml4e & 1) == 0 {
+    if pml4e & 0x81 != 1 {
         return None;
-    }
-    if pml4e & 0x80 != 0 {
-        return Some(pml4e);
     }
 
     let pdpte =
@@ -421,7 +424,8 @@ pub fn leaf_entry(va: u64) -> Option<u64> {
         return None;
     }
     if pdpte & 0x80 != 0 {
-        return Some(pdpte);
+        let offset_mask = (1 << 30) - 1;
+        return Some((pdpte & (pml4e | !ACCESS), (pdpte & ADDRESS & !offset_mask) | (va & offset_mask)));
     }
 
     let pde =
@@ -430,11 +434,13 @@ pub fn leaf_entry(va: u64) -> Option<u64> {
         return None;
     }
     if pde & 0x80 != 0 {
-        return Some(pde);
+        let offset_mask = (1 << 21) - 1;
+        return Some((pde & ((pml4e & pdpte) | !ACCESS), (pde & ADDRESS & !offset_mask) | (va & offset_mask)));
     }
 
     unsafe { read_table_entry(pde & 0x000F_FFFF_FFFF_F000, ((va >> 12) & 0x1FF) as usize) }
         .filter(|entry| (entry & 1) != 0)
+        .map(|entry| (entry & ((pml4e & pdpte & pde) | !ACCESS), (entry & ADDRESS) | (va & 0xfff)))
 }
 
 /// # Safety

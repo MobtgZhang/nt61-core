@@ -109,19 +109,6 @@ static mut SPARE_PAGE_TABLES: SparePageTables =
     SparePageTables([0; SPARE_PAGE_TABLE_COUNT * SPARE_PAGE_TABLE_ENTRIES]);
 static SPARE_PAGE_TABLE_INDEX: AtomicUsize = AtomicUsize::new(0);
 
-#[repr(C, align(4096))]
-struct CrossRootScratchPage([u64; 512]);
-
-static mut CROSS_ROOT_SCRATCH: CrossRootScratchPage = CrossRootScratchPage([0; 512]);
-
-/// Virtual address of the leaf PTE that maps `CROSS_ROOT_SCRATCH`.
-///
-/// Cross-root table edits remap this scratch page repeatedly.  Walking the
-/// active root for every remap can fault when one of the *current* root's
-/// dynamically allocated page-table pages is not identity-mapped.  Caching
-/// the leaf PTE once keeps the hot path independent of that identity map.
-static CROSS_ROOT_SCRATCH_PTE: AtomicUsize = AtomicUsize::new(0);
-
 /// Report the physical extent occupied by the preallocated page tables.
 /// The PFN database reserves this extent immediately after it is seeded so
 /// `alloc_zeroed_page` can never zero a live page-table frame.
@@ -131,11 +118,6 @@ pub fn static_page_table_range() -> Option<(u64, u64)> {
     let start_pa = translate_virt(start_va)? & !0xFFF;
     let last_pa = translate_virt(end_va - 1)? & !0xFFF;
     Some((start_pa, last_pa + PAGE_SIZE - start_pa))
-}
-
-pub fn cross_root_scratch_range() -> Option<(u64, u64)> {
-    let start_va = ptr::addr_of!(CROSS_ROOT_SCRATCH) as u64;
-    Some((start_va, 4096))
 }
 
 /// Map the live kernel image into an arbitrary root before a context switch.
@@ -192,39 +174,10 @@ fn map_kernel_image_into_root(root_pfn: u64) {
     crate::hal::serial::write_string_always("[TTBR] kernel image map done\r\n");
 }
 
-/// Map the cross-root scratch page to `pa` in the active root.
-///
-/// The scratch page is used as an alias for page-table pages belonging to a
-/// different root.  Its PTE is cached after the first successful walk so the
-/// cross-root writer never needs to walk the active root again.
-fn map_cross_root_scratch(pa: u64) -> bool {
-    let va = ptr::addr_of!(CROSS_ROOT_SCRATCH) as u64;
-    let desc = make_page_desc(pa, 0x40C);
-    let cached_pte = CROSS_ROOT_SCRATCH_PTE.load(Ordering::Acquire) as *mut u64;
-    if !cached_pte.is_null() {
-        unsafe {
-            core::ptr::write_volatile(cached_pte, desc);
-            asm!("dsb ishst", options(nostack));
-            asm!("tlbi vae1is, {}", in(reg) (va >> 12) & 0x0000_0FFF_FFFF_FFFF, options(nostack));
-            asm!("dsb ish", options(nostack));
-            asm!("isb", options(nostack));
-        }
-        return true;
-    }
-
-    let pte = unsafe { leaf_pte_ptr_for(va) };
-    if pte.is_null() {
-        return false;
-    }
-    CROSS_ROOT_SCRATCH_PTE.store(pte as usize, Ordering::Release);
-    unsafe {
-        core::ptr::write_volatile(pte, desc);
-        asm!("dsb ishst", options(nostack));
-        asm!("tlbi vae1is, {}", in(reg) (va >> 12) & 0x0000_0FFF_FFFF_FFFF, options(nostack));
-        asm!("dsb ish", options(nostack));
-        asm!("isb", options(nostack));
-    }
-    true
+fn table_pointer(physical: u64, bootstrap_identity_allowed: bool) -> Option<*mut u64> {
+    crate::mm::kernel_physical_alias(physical, PAGE_SIZE)
+        .or_else(|| bootstrap_identity_allowed.then_some(physical))
+        .map(|address| address as *mut u64)
 }
 
 fn alloc_page_table_frame() -> Option<(u64, u64)> {
@@ -292,6 +245,27 @@ pub fn current_l0_phys() -> u64 {
     }
 }
 
+pub(crate) fn visit_bootstrap_table_frames(mut visit: impl FnMut(u64)) {
+    unsafe fn walk(physical: u64, level: u8, visit: &mut impl FnMut(u64)) {
+        if physical == 0 {
+            return;
+        }
+        visit(physical);
+        if level == 3 {
+            return;
+        }
+        let table = physical as *const u64;
+        for index in 0..512 {
+            let descriptor = core::ptr::read_volatile(table.add(index));
+            if descriptor & 3 == 3 {
+                walk(descriptor & 0x0000_FFFF_FFFF_F000, level + 1, visit);
+            }
+        }
+    }
+
+    unsafe { walk(current_l0_phys(), 0, &mut visit) };
+}
+
 /// Compute the AArch64 descriptor bits that point an intermediate
 /// table at `pa`. Returns the raw 8-byte descriptor value.
 #[inline]
@@ -328,20 +302,13 @@ fn arch_flags_for(flags: u64) -> u64 {
     )
 }
 
-unsafe fn level2_entry(root_phys: u64, va: u64, use_alias: bool, sync: bool) -> *mut u64 {
+unsafe fn level2_entry(root_phys: u64, va: u64, sync: bool) -> *mut u64 {
     let l0_phys = root_phys & 0x0000_FFFF_FFFF_F000;
     let l0_idx = ((va >> 39) & 0x1FF) as usize;
     let l1_idx = ((va >> 30) & 0x1FF) as usize;
     let l2_idx = ((va >> 21) & 0x1FF) as usize;
-    let scratch = ptr::addr_of!(CROSS_ROOT_SCRATCH) as u64;
-    let root_visible = !use_alias || map_cross_root_scratch(l0_phys);
-    if !root_visible {
-        return core::ptr::null_mut();
-    }
-    let l0_ptr = if use_alias {
-        scratch as *mut u64
-    } else {
-        l0_phys as *mut u64
+    let Some(l0_ptr) = table_pointer(l0_phys, sync) else {
+        return ptr::null_mut();
     };
 
     let l0e = core::ptr::read_volatile(l0_ptr.add(l0_idx));
@@ -360,13 +327,8 @@ unsafe fn level2_entry(root_phys: u64, va: u64, use_alias: bool, sync: bool) -> 
         new_phys
     };
 
-    let l1 = if use_alias {
-        if !map_cross_root_scratch(l1_phys) {
-            return core::ptr::null_mut();
-        }
-        scratch as *mut u64
-    } else {
-        l1_phys as *mut u64
+    let Some(l1) = table_pointer(l1_phys, sync) else {
+        return ptr::null_mut();
     };
     let l1e = core::ptr::read_volatile(l1.add(l1_idx));
     let l2_phys = if (l1e & 0x3) == 0x3 {
@@ -401,13 +363,8 @@ unsafe fn level2_entry(root_phys: u64, va: u64, use_alias: bool, sync: bool) -> 
         new_phys
     };
 
-    let l2 = if use_alias {
-        if !map_cross_root_scratch(l2_phys) {
-            return core::ptr::null_mut();
-        }
-        scratch as *mut u64
-    } else {
-        l2_phys as *mut u64
+    let Some(l2) = table_pointer(l2_phys, sync) else {
+        return ptr::null_mut();
     };
     l2.add(l2_idx)
 }
@@ -415,8 +372,7 @@ unsafe fn level2_entry(root_phys: u64, va: u64, use_alias: bool, sync: bool) -> 
 /// Walk an arbitrary page-table root and return a writable pointer to
 /// the leaf PTE that maps `va`. Allocates any missing intermediates.
 unsafe fn leaf_pte_ptr_for_root(root_phys: u64, va: u64, sync: bool) -> *mut u64 {
-    let use_alias = !sync && (root_phys & 0x0000_FFFF_FFFF_F000) != current_l0_phys();
-    let l2_entry = level2_entry(root_phys, va, use_alias, sync);
+    let l2_entry = level2_entry(root_phys, va, sync);
     if l2_entry.is_null() {
         return ptr::null_mut();
     }
@@ -459,20 +415,11 @@ unsafe fn leaf_pte_ptr_for_root(root_phys: u64, va: u64, sync: bool) -> *mut u64
         new_phys
     };
 
-    let l3 = if use_alias {
-        if !map_cross_root_scratch(l3_phys) {
-            return core::ptr::null_mut();
-        }
-        ptr::addr_of!(CROSS_ROOT_SCRATCH) as *mut u64
-    } else {
-        l3_phys as *mut u64
+    let Some(l3) = table_pointer(l3_phys, sync) else {
+        return ptr::null_mut();
     };
     l3.add(((va >> 12) & 0x1FF) as usize)
 }
-
-/// Map a page-table page used by a foreign root into the active root.
-/// Physical pointers are only valid here when the page is also an
-/// identity-mapped virtual address.
 
 /// # Safety
 ///
@@ -523,7 +470,7 @@ pub(crate) fn map_kernel_ram_alias(mut va: u64, mut pa: u64, mut len: u64, flags
     while len != 0 {
         let mapped = if (va | pa) & (BLOCK - 1) == 0 && len >= BLOCK {
             unsafe {
-                let entry = level2_entry(root, va, false, true);
+                let entry = level2_entry(root, va, true);
                 if entry.is_null() || is_valid_page(ptr::read_volatile(entry)) {
                     return false;
                 }
@@ -633,13 +580,13 @@ pub fn translate_virt(va: u64) -> Option<u64> {
         let l1_idx = ((va >> 30) & 0x1FF) as usize;
         let l2_idx = ((va >> 21) & 0x1FF) as usize;
         let l3_idx = ((va >> 12) & 0x1FF) as usize;
-        let l0 = l0_phys as *const u64;
+        let l0 = table_pointer(l0_phys, true)?;
         let l0e = core::ptr::read_volatile(l0.add(l0_idx));
         if (l0e & 0x3) != 0x3 {
             return None;
         }
         let l1_phys = l0e & 0x0000_FFFF_FFFF_F000;
-        let l1 = l1_phys as *const u64;
+        let l1 = table_pointer(l1_phys, true)?;
         let l1e = core::ptr::read_volatile(l1.add(l1_idx));
         if (l1e & 0x3) == 0x1 {
             return Some((l1e & 0x0000_FFFF_C000_0000) | (va & 0x3FFF_FFFF));
@@ -648,7 +595,7 @@ pub fn translate_virt(va: u64) -> Option<u64> {
             return None;
         }
         let l2_phys = l1e & 0x0000_FFFF_FFFF_F000;
-        let l2 = l2_phys as *const u64;
+        let l2 = table_pointer(l2_phys, true)?;
         let l2e = core::ptr::read_volatile(l2.add(l2_idx));
         if (l2e & 0x3) == 0x1 {
             return Some((l2e & 0x0000_FFFF_FFE0_0000) | (va & 0x1F_FFFF));
@@ -657,7 +604,7 @@ pub fn translate_virt(va: u64) -> Option<u64> {
             return None;
         }
         let l3_phys = l2e & 0x0000_FFFF_FFFF_F000;
-        let l3 = l3_phys as *const u64;
+        let l3 = table_pointer(l3_phys, true)?;
         let l3e = core::ptr::read_volatile(l3.add(l3_idx));
         if !is_valid_page(l3e) {
             return None;
@@ -669,33 +616,30 @@ pub fn translate_virt(va: u64) -> Option<u64> {
 /// Report whether a page is mapped in an arbitrary AArch64 translation root.
 pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
     let l0_phys = pfn_to_phys(root_pfn);
-    let l0 = l0_phys as *const u64;
+    let Some(l0) = table_pointer(l0_phys, true) else { return false };
     unsafe {
         let l0e = core::ptr::read_volatile(l0.add(((va >> 39) & 0x1FF) as usize));
         if (l0e & 0x3) != 0x3 {
             return false;
         }
-        let l1e = core::ptr::read_volatile(
-            ((l0e & 0x0000_FFFF_FFFF_F000) as *const u64).add(((va >> 30) & 0x1FF) as usize),
-        );
+        let Some(l1) = table_pointer(l0e & 0x0000_FFFF_FFFF_F000, true) else { return false };
+        let l1e = core::ptr::read_volatile(l1.add(((va >> 30) & 0x1FF) as usize));
         if (l1e & 0x3) == 0x1 {
             return true;
         }
         if (l1e & 0x3) != 0x3 {
             return false;
         }
-        let l2e = core::ptr::read_volatile(
-            ((l1e & 0x0000_FFFF_FFFF_F000) as *const u64).add(((va >> 21) & 0x1FF) as usize),
-        );
+        let Some(l2) = table_pointer(l1e & 0x0000_FFFF_FFFF_F000, true) else { return false };
+        let l2e = core::ptr::read_volatile(l2.add(((va >> 21) & 0x1FF) as usize));
         if (l2e & 0x3) == 0x1 {
             return true;
         }
         if (l2e & 0x3) != 0x3 {
             return false;
         }
-        let l3e = core::ptr::read_volatile(
-            ((l2e & 0x0000_FFFF_FFFF_F000) as *const u64).add(((va >> 12) & 0x1FF) as usize),
-        );
+        let Some(l3) = table_pointer(l2e & 0x0000_FFFF_FFFF_F000, true) else { return false };
+        let l3e = core::ptr::read_volatile(l3.add(((va >> 12) & 0x1FF) as usize));
         is_valid_page(l3e)
     }
 }
@@ -703,22 +647,22 @@ pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
 /// Return the L3 page descriptor covering `va`.
 pub fn leaf_entry(va: u64) -> Option<u64> {
     unsafe {
-        let l0 = current_l0_phys() as *const u64;
+        let l0 = table_pointer(current_l0_phys(), true)?;
         let l0e = core::ptr::read_volatile(l0.add(((va >> 39) & 0x1FF) as usize));
         if (l0e & 0x3) != 0x3 {
             return None;
         }
-        let l1 = (l0e & 0x0000_FFFF_FFFF_F000) as *const u64;
+        let l1 = table_pointer(l0e & 0x0000_FFFF_FFFF_F000, true)?;
         let l1e = core::ptr::read_volatile(l1.add(((va >> 30) & 0x1FF) as usize));
         if (l1e & 0x3) != 0x3 {
             return None;
         }
-        let l2 = (l1e & 0x0000_FFFF_FFFF_F000) as *const u64;
+        let l2 = table_pointer(l1e & 0x0000_FFFF_FFFF_F000, true)?;
         let l2e = core::ptr::read_volatile(l2.add(((va >> 21) & 0x1FF) as usize));
         if (l2e & 0x3) != 0x3 {
             return None;
         }
-        let l3 = (l2e & 0x0000_FFFF_FFFF_F000) as *const u64;
+        let l3 = table_pointer(l2e & 0x0000_FFFF_FFFF_F000, true)?;
         let l3e = core::ptr::read_volatile(l3.add(((va >> 12) & 0x1FF) as usize));
         if is_valid_page(l3e) {
             Some(l3e)
@@ -1037,5 +981,7 @@ pub fn fault_install_page(va: u64, pa: u64, flags: u64) -> Option<bool> {
 
 /// Native root currently serving lower-half user addresses.
 pub fn fault_root() -> u64 {
-    current_l0_phys()
+    let ttbr0: u64;
+    unsafe { asm!("mrs {}, TTBR0_EL1", out(reg) ttbr0, options(nostack, nomem)); }
+    ttbr0 & 0x0000_FFFF_FFFF_F000
 }
