@@ -9,23 +9,44 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 
-pub(super) fn pe64_machine(mut input: impl Read + Seek) -> Option<u16> {
+pub(super) fn pe64_machine(input: impl Read + Seek) -> Option<u16> {
+    let (machine, magic, _) = pe_file_header(input)?;
+    (magic == 0x020b).then_some(machine)
+}
+
+pub(super) fn pe_file_header(mut input: impl Read + Seek) -> Option<(u16, u16, u16)> {
     let mut dos = [0; 64];
     input.read_exact(&mut dos).ok()?;
     if dos[..2] != *b"MZ" {
         return None;
     }
     let offset = u32::from_le_bytes(dos[60..64].try_into().ok()?);
+    if offset < 64 {
+        return None;
+    }
     input.seek(SeekFrom::Start(u64::from(offset))).ok()?;
     let mut header = [0; 26];
     input.read_exact(&mut header).ok()?;
-    if header[..4] != *b"PE\0\0"
-        || u16::from_le_bytes(header[20..22].try_into().ok()?) < 2
-        || header[24..26] != 0x020bu16.to_le_bytes()
+    if header[..4] != *b"PE\0\0" {
+        return None;
+    }
+    let machine = u16::from_le_bytes(header[4..6].try_into().ok()?);
+    let sections = u64::from(u16::from_le_bytes(header[6..8].try_into().ok()?));
+    let optional_size = u64::from(u16::from_le_bytes(header[20..22].try_into().ok()?));
+    let flags = u16::from_le_bytes(header[22..24].try_into().ok()?);
+    let magic = u16::from_le_bytes(header[24..26].try_into().ok()?);
+    let minimum = match magic {
+        0x010b => 96,
+        0x020b => 112,
+        _ => return None,
+    };
+    let section_end = u64::from(offset) + 24 + optional_size + sections * 40;
+    if optional_size < minimum || sections == 0 || flags & 2 == 0
+        || section_end > input.seek(SeekFrom::End(0)).ok()?
     {
         return None;
     }
-    Some(u16::from_le_bytes(header[4..6].try_into().ok()?))
+    Some((machine, magic, flags))
 }
 
 /// A parsed PE32+ image.

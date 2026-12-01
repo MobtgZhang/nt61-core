@@ -152,6 +152,13 @@ fn build_cli() -> Command {
                 .help("Staged esp/ and system/ source for --build image; defaults to --build-dir"),
         )
         .arg(
+            Arg::new("with-btl-runtime")
+                .long("with-btl-runtime")
+                .requires("build")
+                .action(ArgAction::SetTrue)
+                .help("Include explicitly translated I386/AMD64 guest DLLs in all, image, or iso"),
+        )
+        .arg(
             Arg::new("arch")
                 .long("arch")
                 .value_name("ARCH")
@@ -310,6 +317,12 @@ fn print_version() {
 fn run_build(sub: &str, m: &ArgMatches) -> error::Result<()> {
     let build_dir = PathBuf::from(m.get_one::<String>("build-dir").unwrap());
     let arch = m.get_one::<String>("arch").unwrap().clone();
+    let with_btl = m.get_flag("with-btl-runtime");
+    if with_btl && (arch == "mips64el" || !matches!(sub, "all" | "image" | "iso")) {
+        return Err(error::BuildError::InvalidParam(
+            "--with-btl-runtime requires all, image, or iso on a supported BTL host".into(),
+        ));
+    }
     let fmt = m.get_one::<String>("format-flag").unwrap().clone();
     let size_mb: u32 = m
         .get_one::<String>("size-mb")
@@ -334,17 +347,17 @@ fn run_build(sub: &str, m: &ArgMatches) -> error::Result<()> {
         "kernel-check" => fs::build::compile_kernel(fs::build::kernel_target_for(&arch), true).map(|_| ()),
         "image" => {
             let source = m.get_one::<String>("source-dir").map(PathBuf::from).unwrap_or(build_dir.clone());
-            let p = fs::build::package_staged_image(&source, &build_dir, &fmt, size_mb, &arch)?;
+            let p = fs::build::package_staged_image(&source, &build_dir, &fmt, size_mb, &arch, with_btl)?;
             logger::success(&format!("Image packaged: {}", p.display()));
             Ok(())
         }
         "all" => {
-            let p = fs::build::full_build(&build_dir, &fmt, size_mb, &arch)?;
+            let p = fs::build::full_build(&build_dir, &fmt, size_mb, &arch, with_btl)?;
             logger::success(&format!("Image built: {}", p.display()));
             Ok(())
         }
         "iso" => {
-            let p = fs::build::build_iso(&build_dir, &fmt, size_mb, &arch)?;
+            let p = fs::build::build_iso(&build_dir, &fmt, size_mb, &arch, with_btl)?;
             logger::success(&format!("ISO built: {}", p.display()));
             Ok(())
         }

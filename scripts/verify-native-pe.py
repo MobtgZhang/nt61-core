@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Audit the actual staged PE files and package only their native architecture."""
+
+import argparse
+import collections
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+import zipfile
+
+
+MACHINES = {"x86_64": 0x8664, "aarch64": 0xAA64, "riscv64": 0x5064, "loongarch64": 0x6264}
+EXTENSIONS = {".dll", ".drv", ".exe", ".sys", ".efi", ".cpl", ".scr", ".ocx", ".mui"}
+REQUIRED = {"ntoskrnl.exe", "hal.dll", "ntdll.dll", "kernel32.dll", "winspool.drv", "winload.efi"}
+
+
+def read_header(stream):
+    dos = stream.read(64)
+    if len(dos) != 64 or dos[:2] != b"MZ":
+        raise ValueError("missing DOS header")
+    offset = struct.unpack_from("<I", dos, 60)[0]
+    stream.seek(offset)
+    header = stream.read(26)
+    if offset < 64 or len(header) != 26 or header[:4] != b"PE\0\0":
+        raise ValueError("invalid PE signature")
+    machine, sections, _, _, _, optional_size, flags, magic = struct.unpack_from("<HHIIIHHH", header, 4)
+    minimum = {0x10B: 96, 0x20B: 112}.get(magic)
+    if minimum is None or optional_size < minimum or not sections or not flags & 2:
+        raise ValueError("invalid COFF or optional header")
+    stream.seek(0, 2)
+    if offset + 24 + optional_size + sections * 40 > stream.tell():
+        raise ValueError("truncated optional header or section table")
+    return machine, magic, flags
+
+
+def audit(root, architecture, with_btl=False):
+    native = (MACHINES[architecture], 0x20B)
+    records = []
+    for tree in ("esp", "system"):
+        base = root / tree
+        if not base.is_dir() or base.is_symlink():
+            raise ValueError(f"missing stage tree {base}")
+        for path in sorted(base.rglob("*")):
+            relative = path.relative_to(root)
+            if path.is_symlink():
+                raise ValueError(f"unexpected symlink {relative}")
+            kind = path.suffix.lower()
+            if kind not in EXTENSIONS or not path.is_file():
+                continue
+            parts = tuple(part.lower() for part in relative.parts)
+            namespace, expected = "native", native
+            if parts[:3] == ("system", "windows", "syswow64"):
+                namespace, expected = "wow64", (0x014C, 0x10B)
+            elif parts[:3] == ("system", "windows", "sysx64"):
+                namespace, expected = "btl-x64", (0x8664, 0x20B)
+            allowed_namespaces = {"native", "wow64"} if architecture == "x86_64" else (
+                {"native", "wow64", "btl-x64"} if with_btl else {"native"})
+            if namespace not in allowed_namespaces:
+                raise ValueError(f"{relative}: guest executable is excluded from this image")
+            with path.open("rb") as stream:
+                try:
+                    machine, magic, flags = read_header(stream)
+                except ValueError as failure:
+                    raise ValueError(f"{relative}: {failure}") from failure
+                if (machine, magic) != expected:
+                    raise ValueError(f"{relative}: machine/magic {machine:#06x}/{magic:#05x}, "
+                                     f"expected {expected[0]:#06x}/{expected[1]:#05x} ({namespace})")
+                if namespace != "native" and kind in {".sys", ".efi"}:
+                    raise ValueError(f"{relative}: guest directory contains a driver or boot image")
+                if kind in {".dll", ".drv", ".exe"} and bool(flags & 0x2000) != (kind != ".exe"):
+                    raise ValueError(f"{relative}: IMAGE_FILE_DLL conflicts with file extension")
+                stream.seek(0)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            records.append({"path": relative.as_posix(), "namespace": namespace, "kind": kind[1:],
+                            "machine": f"{machine:#06x}", "sha256": digest})
+    native_files = [record for record in records if record["namespace"] == "native"]
+    paths = [record["path"].lower() for record in native_files]
+    system32 = "system/windows/system32/"
+    if missing := sorted(name for name in REQUIRED if system32 + name not in paths):
+        raise ValueError(f"missing native System32 deliverables: {', '.join(missing)}")
+    if not any(path.startswith(system32 + "drivers/") and path.endswith(".sys") for path in paths):
+        raise ValueError("missing native System32 driver")
+    if not any(path.startswith("esp/") and path.endswith(".efi") for path in paths):
+        raise ValueError("missing native EFI boot manager")
+    counts = dict(sorted(collections.Counter(record["kind"] for record in native_files).items()))
+    return {"architecture": architecture, "native_counts": counts, "files": records}
+
+
+def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor):
+    seven_zip = shutil.which("7z") or shutil.which("7zz")
+    if seven_zip is None:
+        raise ValueError("7-Zip is required to extract the GPT partitions")
+
+    with tempfile.TemporaryDirectory(prefix="nt61-native-disk-") as temporary:
+        destination = Path(temporary)
+        esp_image = destination / "EFI System Partition.img"
+        system_image = destination / "System.img"
+
+        def extract(*arguments):
+            result = subprocess.run(arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if result.returncode:
+                raise ValueError(f"disk inspection failed: {result.stdout.strip()}")
+
+        extract(seven_zip, "x", "-y", f"-o{destination}", str(disk), esp_image.name, system_image.name)
+        esp = destination / "esp"
+        esp.mkdir()
+        extract("mcopy", "-s", "-i", str(esp_image), "::/*", str(esp))
+        extract(str(ntfs_extractor.resolve()), str(system_image), str(destination / "system"), *sorted(EXTENSIONS))
+        actual = audit(destination, architecture, with_btl)["files"]
+
+    def by_path(records):
+        indexed = {record["path"].casefold(): {key: value for key, value in record.items() if key != "path"}
+                   for record in records}
+        if len(indexed) != len(records):
+            raise ValueError("case-insensitive PE path collision")
+        return indexed
+
+    staged = by_path(expected)
+    packed = by_path(actual)
+    differences = sorted(path for path in staged.keys() | packed.keys() if staged.get(path) != packed.get(path))
+    if differences:
+        raise ValueError(f"packed PE files differ from staging: {', '.join(differences)}")
+    with disk.open("rb") as stream:
+        return {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(), "pe_count": len(actual)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=MACHINES, required=True)
+    parser.add_argument("--stage", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--disk", type=Path, help="Audit packed GPT FAT/NTFS PE contents against staging")
+    parser.add_argument("--ntfs-extractor", type=Path, default=Path("target/debug/extract-native-pe"))
+    parser.add_argument("--with-btl-runtime", action="store_true")
+    args = parser.parse_args()
+    try:
+        report = audit(args.stage, args.arch, args.with_btl_runtime)
+        if args.disk:
+            report["disk"] = audit_disk(args.disk, args.arch, report["files"], args.with_btl_runtime, args.ntfs_extractor)
+        manifest = json.dumps(report, indent=2) + "\n"
+        args.manifest.parent.mkdir(parents=True, exist_ok=True)
+        args.manifest.write_text(manifest, encoding="utf-8")
+        if args.archive:
+            args.archive.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(args.archive, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("pe-manifest.json", manifest)
+                for record in report["files"]:
+                    if record["namespace"] == "native":
+                        archive.write(args.stage / record["path"], record["path"])
+    except (OSError, ValueError) as failure:
+        parser.exit(1, f"{failure}\n")
+    print(f"{args.arch}: {report['native_counts']}")
+
+
+if __name__ == "__main__":
+    main()

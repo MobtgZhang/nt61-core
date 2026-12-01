@@ -10,6 +10,10 @@ name = "build-tool"
 path = "src/main.rs"
 
 [[bin]]
+name = "extract-native-pe"
+path = "src/bin/extract_native_pe.rs"
+
+[[bin]]
 name = "driver-package-plan"
 path = "src/bin/driver_package_plan.rs"
 

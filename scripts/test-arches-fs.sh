@@ -78,7 +78,7 @@ prepare_padded_file() {
     local padded_mib="$3"
 
     mkdir -p "$(dirname "${output}")"
-    if [[ -f "${output}" ]]; then
+    if [[ -f "${output}" && "$(stat -c %s "${output}")" == "$((padded_mib * 1024 * 1024))" ]]; then
         return 0
     fi
     if [[ ! -f "${source_file}" ]]; then
@@ -149,12 +149,11 @@ run_cell() {
                 printf '%-18s : FAIL (firmware-missing)\n' "${label}" | tee -a "${SUMMARY_FILE}"
                 return 1
             }
-            local source_x86_vars="/usr/share/OVMF/OVMF_VARS_4M.ms.fd"
-            prepare_padded_file "${images_dir}/edk2_ovmf_vars_riscv64.fd" "${source_x86_vars}" 64 || {
+            prepare_padded_file "${images_dir}/edk2_ovmf_vars_riscv64.fd" "${source_code}" 32 || {
                 printf '%-18s : FAIL (firmware-missing)\n' "${label}" | tee -a "${SUMMARY_FILE}"
                 return 1
             }
-            qemu_cmd=(qemu-system-riscv64 -machine virt -m 4G -smp 2 -cpu rv64)
+            qemu_cmd=(qemu-system-riscv64 -machine virt -m 4G -smp 2 -cpu rv64,sv48=off,sv57=off)
             qemu_cmd+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=${images_dir}/edk2_riscv64_virt_padded.fd")
             qemu_cmd+=(-drive "if=pflash,format=raw,unit=1,file=${images_dir}/edk2_ovmf_vars_riscv64.fd")
             qemu_cmd+=(-drive "if=none,file=${images_dir}/disk.img,format=raw,id=hd0")

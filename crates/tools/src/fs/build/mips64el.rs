@@ -320,7 +320,7 @@ pub(super) fn full_build(build_dir: &Path, format: &str, mut size_mb: u32) -> Re
     )?;
 
     super::super::original_gate::validate_trees(&staged.esp, &staged.system)?;
-    super::validate_native_images(&staged.esp, &staged.system, "mips64el")?;
+    super::validate_native_images(&staged.esp, &staged.system, "mips64el", false)?;
     let staged_disk = staging.path().join("disk.img");
     image::create_dual_partition_image_with_system_guid(
         &staged_disk,

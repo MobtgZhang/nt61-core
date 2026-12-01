@@ -343,7 +343,6 @@ fn ensure_loongarch_libgcc_stub() -> Result<()> {
     ));
     Ok(())
 }
-
 fn ensure_loongarch_libgcc_stub_for_target(target: &str) -> Result<()> {
     if target.starts_with("loongarch64") {
         ensure_loongarch_libgcc_stub()
@@ -2498,7 +2497,7 @@ pub fn build_winload(target: &str) -> Result<PathBuf> {
 ///   * `fat32` — both ESP and System are FAT32 (legacy layout)
 ///   * `ntfs`  — ESP is FAT32, System is NTFS (default Windows 7 layout)
 ///   * `ext4`  — ESP is FAT32, System is EXT4 (Linux-native)
-pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str) -> Result<PathBuf> {
+pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str, with_btl: bool) -> Result<PathBuf> {
     log::banner(
         "NT6.1.7601 Full Build",
         &format!("Format: {} / Arch: {}", format, arch),
@@ -2507,7 +2506,7 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str) -> R
     if arch == "mips64el" {
         return mips64el::full_build(build_dir, format, size_mb);
     }
-    if format.eq_ignore_ascii_case("iso") { return build_iso(build_dir, format, size_mb, arch); }
+    if format.eq_ignore_ascii_case("iso") { return build_iso(build_dir, format, size_mb, arch, with_btl); }
 
     let k_target = kernel_target_for(arch);
     let u_target = uefi_target_for(arch);
@@ -2575,7 +2574,7 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str) -> R
     let _kernel = kernel;
 
     // Generate PE files first.
-    generate_system_pe_files(arch, &dirs.system)?;
+    generate_system_pe_files(arch, &dirs.system, with_btl)?;
 
     super::system::SystemBuilder::new(&dirs.system)?
         // Skip kernel/HAL — already generated above.
@@ -2602,7 +2601,7 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str) -> R
     // The System partition filesystem is selected by `format` / `fs_choice`.
     // See `DualPartitionFs` for the available options.
     log::section("Creating Dual-Partition Disk Image");
-    let image_path = package_staged_image(build_dir, build_dir, format, size_mb, arch)?;
+    let image_path = package_staged_image(build_dir, build_dir, format, size_mb, arch, with_btl)?;
 
     log::summary(6, 0);
     log::success(&format!("Build complete! Image: {}", image_path.display()));
@@ -2620,7 +2619,7 @@ fn validate_boot_volume_size(size_mb: u32) -> Result<()> {
 
 /// Repackage previously compiled trees, useful for testing filesystems without
 /// rebuilding the kernel for every container. source_dir must be for one arch.
-pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, size_mb: u32, arch: &str) -> Result<PathBuf> {
+pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, size_mb: u32, arch: &str, with_btl: bool) -> Result<PathBuf> {
     validate_boot_volume_size(size_mb)?;
     let source = get_build_dir(source_dir);
     let output = get_build_dir(output_dir);
@@ -2629,7 +2628,7 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
     }
     super::original_gate::validate_trees(&source.esp, &source.system)?;
     super::applications::clean_obsolete(&source.system.join("Windows/System32"))?;
-    validate_native_images(&source.esp, &source.system, arch)?;
+    validate_native_images(&source.esp, &source.system, arch, with_btl)?;
     std::fs::create_dir_all(&output.images)?;
     if format.eq_ignore_ascii_case("iso") {
         let path = output.images.join("nt61.iso");
@@ -2651,30 +2650,52 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
     } else { Ok(path) }
 }
 
-fn validate_native_images(esp: &Path, system: &Path, arch: &str) -> Result<()> {
-    fn visit(path: &Path, windows: Option<&Path>, machine: u16) -> Result<()> {
+fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool) -> Result<()> {
+    fn visit(path: &Path, windows: Option<&Path>, expected: (u16, u16), allow_guest: bool, guest: bool) -> Result<()> {
         for entry in std::fs::read_dir(path)? {
             let entry = entry?;
             let path = entry.path();
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 let name = entry.file_name();
-                if windows.is_some_and(|windows| path.parent() == Some(windows))
-                    && ["SysWOW64", "SysX64"]
-                        .iter()
-                        .any(|guest| name.eq_ignore_ascii_case(guest))
-                {
-                    continue;
+                if windows.is_some_and(|windows| path.parent() == Some(windows)) {
+                    let guest_abi = if name.eq_ignore_ascii_case("SysWOW64") {
+                        Some((0x014c, 0x010b))
+                    } else if name.eq_ignore_ascii_case("SysX64") {
+                        Some((0x8664, 0x020b))
+                    } else {
+                        None
+                    };
+                    if let Some(abi) = guest_abi {
+                        let guest_enabled = allow_guest
+                            && (expected.0 != 0x8664 || abi.0 == 0x014c);
+                        visit(&path, None, abi, guest_enabled, true)?;
+                        continue;
+                    }
                 }
-                visit(&path, windows, machine)?;
+                visit(&path, windows, expected, allow_guest, guest)?;
             } else if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                ["efi", "exe", "dll", "sys", "ocx", "cpl", "scr"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
+                ["efi", "exe", "dll", "sys", "drv", "ocx", "cpl", "scr", "mui"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
             }) {
-                let actual = super::pe_read::pe64_machine(std::fs::File::open(&path)?);
-                if actual != Some(machine) {
-                    let actual = actual.map_or_else(|| "not PE32+".into(), |id| format!("{id:#06x}"));
+                if guest && (!allow_guest || path.extension().is_some_and(|ext|
+                    ext.eq_ignore_ascii_case("sys") || ext.eq_ignore_ascii_case("efi"))) {
+                    return Err(BuildError::PeError(format!("{}: guest executable is excluded from this image", path.display())));
+                }
+                let header = super::pe_read::pe_file_header(std::fs::File::open(&path)?);
+                let actual = header.map(|(machine, magic, _)| (machine, magic));
+                if actual != Some(expected) {
+                    let actual = actual.map_or_else(|| "invalid PE header".into(), |(machine, magic)| format!("{machine:#06x}/{magic:#05x}"));
                     return Err(BuildError::PeError(format!(
-                        "{}: expected native PE32+ machine {machine:#06x}, found {actual}", path.display()
+                        "{}: expected PE machine/magic {:#06x}/{:#05x}, found {actual}", path.display(), expected.0, expected.1
+                    )));
+                }
+                let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+                let dll = extension.eq_ignore_ascii_case("dll") || extension.eq_ignore_ascii_case("drv");
+                if (dll || extension.eq_ignore_ascii_case("exe"))
+                    && header.is_some_and(|(_, _, flags)| (flags & 0x2000 != 0) != dll)
+                {
+                    return Err(BuildError::PeError(format!(
+                        "{}: IMAGE_FILE_DLL conflicts with file extension", path.display()
                     )));
                 }
             }
@@ -2687,8 +2708,8 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str) -> Result<()> {
     if machine == 0 {
         return Err(BuildError::InvalidParam(format!("unknown image architecture: {arch}")));
     }
-    visit(esp, None, machine)?;
-    visit(system, Some(&system.join("Windows")), machine)
+    visit(esp, None, (machine, 0x020b), false, false)?;
+    visit(system, Some(&system.join("Windows")), (machine, 0x020b), with_btl || arch == "x86_64", false)
 }
 
 // =====================================================================
@@ -2697,7 +2718,7 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str) -> Result<()> {
 //
 /// Build an optical RAM-backed system with a FAT El Torito boot volume.
 /// EFI and Windows use the same paths as the disk build inside that volume.
-pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str) -> Result<PathBuf> {
+pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str, with_btl: bool) -> Result<PathBuf> {
     log::banner(
         "NT6.1.7601 ISO Build",
         &format!("ISO-9660 / El Torito / Arch: {}", arch),
@@ -2729,7 +2750,7 @@ pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str) -> R
     // Step 5: Build the system partition tree under `<build>/system`
     log::section("Building System Partition");
     let _kernel = kernel;
-    generate_system_pe_files(arch, &dirs.system)?;
+    generate_system_pe_files(arch, &dirs.system, with_btl)?;
     super::system::SystemBuilder::new(&dirs.system)?
         .with_kernel(None)
         .with_hal(None)
@@ -2745,7 +2766,7 @@ pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str) -> R
         .build()?;
     super::esp::EspBuilder::write_bcd_file(&dirs.esp, &crate::hive_gen::build_bcd())?;
     super::original_gate::validate_trees(&dirs.esp, &dirs.system)?;
-    validate_native_images(&dirs.esp, &dirs.system, arch)?;
+    validate_native_images(&dirs.esp, &dirs.system, arch, with_btl)?;
     let iso_bytes = package_boot_iso(&dirs.esp, &dirs.system, size_mb)?;
     let iso_path = dirs.images.join("nt61.iso");
     std::fs::write(&iso_path, &iso_bytes).map_err(BuildError::Io)?;
@@ -2922,7 +2943,7 @@ pub fn stage_kernel_and_loader(arch: &str, system_dir: &Path, winload: &Path) ->
     Ok(())
 }
 
-fn generate_system_pe_files(arch: &str, system_dir: &Path) -> Result<()> {
+fn generate_system_pe_files(arch: &str, system_dir: &Path, with_btl: bool) -> Result<()> {
     let system32 = system_dir.join("Windows").join("System32");
     std::fs::create_dir_all(&system32)?;
     set_pe_arch(arch);
@@ -2931,7 +2952,7 @@ fn generate_system_pe_files(arch: &str, system_dir: &Path) -> Result<()> {
     // avoids spawning a subprocess (which fails to link because
     // of pre-existing nt61 library issues with the host target)
     // and is also faster.
-    generate_pe_files_in_process(system32.as_path())?;
+    generate_pe_files_in_process(system32.as_path(), with_btl || current_pe_arch() == TargetArch::X86_64)?;
     stage_native_boot_drivers(arch, &system32)
 }
 
@@ -2987,7 +3008,7 @@ fn stage_native_boot_drivers(arch: &str, system32: &Path) -> Result<()> {
 /// what the `build-esp --pe-only` CLI does, but skips the
 /// subprocess entirely so we don't have to deal with the host
 /// link issues of `fs::build::build_system_images`.
-fn generate_pe_files_in_process(system32_dir: &Path) -> Result<()> {
+fn generate_pe_files_in_process(system32_dir: &Path, with_btl: bool) -> Result<()> {
     std::fs::create_dir_all(system32_dir).map_err(BuildError::Io)?;
 
     // Re-implement the generator here using stdlib-only PE writing.
@@ -3037,14 +3058,14 @@ fn generate_pe_files_in_process(system32_dir: &Path) -> Result<()> {
         driver_count,
         total
     ));
-    generate_win32_dlls(system32_dir)?;
-    generate_desktop_resources(system32_dir)?;
+    generate_win32_dlls(system32_dir, with_btl)?;
+    generate_desktop_resources(system32_dir, with_btl)?;
     Ok(())
 }
 
 /// Package native system libraries and the separately identified x86/x64
 /// guest runtime. All runtime code is generated from NT61 source.
-fn generate_win32_dlls(system32_dir: &Path) -> Result<()> {
+fn generate_win32_dlls(system32_dir: &Path, with_btl: bool) -> Result<()> {
     use super::win32_dlls;
 
     let mut total = 0usize;
@@ -3058,8 +3079,11 @@ fn generate_win32_dlls(system32_dir: &Path) -> Result<()> {
         std::fs::write(&dest, &bytes).map_err(BuildError::Io)?;
         total += bytes.len();
     }
-    total += generate_guest_runtime(system32_dir, current_pe_arch() == TargetArch::X86_64)?;
-    log::info(&format!("Generated native and guest Win32 libraries ({total} bytes)"));
+    log::info(&format!("Generated native Win32 libraries ({total} bytes)"));
+    if with_btl {
+        let guest_bytes = generate_guest_runtime(system32_dir, current_pe_arch() == TargetArch::X86_64)?;
+        log::info(&format!("Generated BTL guest Win32 libraries ({guest_bytes} bytes)"));
+    }
     Ok(())
 }
 
@@ -3160,7 +3184,7 @@ fn refresh_pe_checksum(mut bytes: Vec<u8>) -> Vec<u8> {
 ///
 /// The generator lives in `crates/desktop`. Resource libraries must be present
 /// in each guest ABI's library directory as well as native System32.
-fn generate_desktop_resources(system32_dir: &Path) -> Result<()> {
+fn generate_desktop_resources(system32_dir: &Path, with_btl: bool) -> Result<()> {
     use std::process::Command;
 
     let legacy_directory = system32_dir.join("resources/desktop");
@@ -3178,9 +3202,12 @@ fn generate_desktop_resources(system32_dir: &Path) -> Result<()> {
 
     let arch = arch_name(current_pe_arch());
     let windows_dir = system32_dir.parent().ok_or_else(|| BuildError::InvalidParam("System32 has no parent".into()))?;
-    let mut views = vec![(system32_dir.to_path_buf(), arch), (windows_dir.join("SysWOW64"), "i686")];
-    if arch != "x86_64" {
-        views.push((windows_dir.join("SysX64"), "x86_64"));
+    let mut views = vec![(system32_dir.to_path_buf(), arch)];
+    if with_btl {
+        views.push((windows_dir.join("SysWOW64"), "i686"));
+        if arch != "x86_64" {
+            views.push((windows_dir.join("SysX64"), "x86_64"));
+        }
     }
     for (destination, resource_arch) in views {
         let status = Command::new("cargo")
@@ -3635,7 +3662,7 @@ const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 /// support the four architectures this kernel builds for so the
 /// resulting disk image is consistent with whichever target the
 /// Makefile is producing. Two distinct machine sets are emitted:
-///   * `Machine = 0x8664 / 0xAA64 / 0xE42C / 0x6264` for ELF-class
+///   * `Machine = 0x8664 / 0xAA64 / 0x5064 / 0x6264` for ELF-class
 ///     PE32+ binaries.
 ///   * `Machine = 0x014C` etc. would be PE32, but we don't emit
 ///     those.
@@ -4213,19 +4240,27 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
 
-        let mut image = [0u8; 90];
+        let mut image = [0u8; 368];
         image[..2].copy_from_slice(b"MZ");
         image[60] = 64;
         image[64..68].copy_from_slice(b"PE\0\0");
         image[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        image[70..72].copy_from_slice(&1u16.to_le_bytes());
         image[84..86].copy_from_slice(&0xf0u16.to_le_bytes());
+        image[86..88].copy_from_slice(&2u16.to_le_bytes());
         image[88..90].copy_from_slice(&0x020bu16.to_le_bytes());
-        std::fs::write(guest.join("guest.dll"), image).unwrap();
+        let write_image = |path: &Path, mut image: [u8; 368]| {
+            if path.extension().is_some_and(|ext| ext == "dll" || ext == "drv") {
+                image[86..88].copy_from_slice(&0x2002u16.to_le_bytes());
+            }
+            std::fs::write(path, image).unwrap();
+        };
         let boot_images = [
             esp.join("bootmgfw.efi"),
             system.join("Windows/System32/winload.efi"),
             system.join("Windows/System32/ntoskrnl.exe"),
             system.join("Windows/System32/hal.dll"),
+            system.join("Windows/System32/winspool.drv"),
             native.join("Disk.SYS"),
         ];
         for (architecture, machine) in [
@@ -4236,19 +4271,52 @@ mod tests {
         ] {
             image[68..70].copy_from_slice(&machine.to_le_bytes());
             for path in &boot_images {
-                std::fs::write(path, image).unwrap();
+                write_image(path, image);
             }
-            validate_native_images(&esp, &system, architecture).unwrap();
+            validate_native_images(&esp, &system, architecture, false).unwrap();
             for path in &boot_images {
-                let mut foreign = image;
-                foreign[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
-                std::fs::write(path, foreign).unwrap();
-                let error = validate_native_images(&esp, &system, architecture).unwrap_err().to_string();
-                assert!(error.contains(&format!("{machine:#06x}, found 0x8664")));
-                assert!(error.contains(path.to_str().unwrap()));
-                std::fs::write(path, image).unwrap();
+                for (foreign_machine, magic) in [(0x8664u16, 0x020bu16), (0x014c, 0x010b)] {
+                    let mut foreign = image;
+                    foreign[68..70].copy_from_slice(&foreign_machine.to_le_bytes());
+                    foreign[88..90].copy_from_slice(&magic.to_le_bytes());
+                    write_image(path, foreign);
+                    let error = validate_native_images(&esp, &system, architecture, true).unwrap_err().to_string();
+                    assert!(error.contains(&format!("{machine:#06x}/0x20b, found {foreign_machine:#06x}/{magic:#05x}")));
+                    assert!(error.contains(path.to_str().unwrap()));
+                }
+                write_image(path, image);
             }
         }
+        let guest32 = system.join("Windows/SysWOW64/guest.dll");
+        std::fs::create_dir_all(guest32.parent().unwrap()).unwrap();
+        let mut i386 = image;
+        i386[68..70].copy_from_slice(&0x014cu16.to_le_bytes());
+        i386[88..90].copy_from_slice(&0x010bu16.to_le_bytes());
+        write_image(&guest32, i386);
+        assert!(validate_native_images(&esp, &system, "loongarch64", false).is_err());
+        validate_native_images(&esp, &system, "loongarch64", true).unwrap();
+        let mut foreign = image;
+        foreign[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        write_image(&guest.join("guest.dll"), foreign);
+        assert!(validate_native_images(&esp, &system, "loongarch64", false).is_err());
+        validate_native_images(&esp, &system, "loongarch64", true).unwrap();
+        for path in &boot_images {
+            write_image(path, foreign);
+        }
+        assert!(validate_native_images(&esp, &system, "x86_64", true).is_err());
+        for path in &boot_images {
+            write_image(path, image);
+        }
+        write_image(&guest.join("guest.dll"), image);
+        assert!(validate_native_images(&esp, &system, "loongarch64", true).is_err());
+        std::fs::remove_file(guest.join("guest.dll")).unwrap();
+        let native_dll = system.join("Windows/System32/hal.dll");
+        std::fs::write(&native_dll, image).unwrap();
+        assert!(validate_native_images(&esp, &system, "loongarch64", true).unwrap_err()
+            .to_string().contains("IMAGE_FILE_DLL conflicts with file extension"));
+        std::fs::write(&native_dll, &image[..90]).unwrap();
+        assert!(validate_native_images(&esp, &system, "loongarch64", true).unwrap_err()
+            .to_string().contains("invalid PE header"));
     }
 
     #[cfg(unix)]
@@ -4265,7 +4333,7 @@ mod tests {
         }
         std::os::unix::fs::symlink(&external, system32.join("drivers")).unwrap();
 
-        let result = package_staged_image(&stage, &output, "ntfs", 512, "aarch64");
+        let result = package_staged_image(&stage, &output, "ntfs", 512, "aarch64", false);
         assert!(matches!(result, Err(BuildError::InvalidParam(message))
             if message.contains("staging symlink") && message.contains("drivers")));
         assert!(!output.exists());
@@ -4554,12 +4622,3 @@ pub fn run_cargo(args: &[&str]) -> Result<()> {
 
     Ok(())
 }
-
-// =====================================================================
-// Cross-architecture PE emission helpers
-// =====================================================================
-
-// The PE Machine field is currently emitted as a constant 0x8664
-// for every image; per-arch machine IDs are tracked in the
-// arch-specific `make_cmd_emit` paths and will replace this
-// helper once the host emitter is multi-target.

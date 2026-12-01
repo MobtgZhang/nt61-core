@@ -477,6 +477,12 @@ pub const ALL_DLLS: &[DllSpec] = &[
         exports: COMCTL32_EXPORTS,
         imports: COMCTL32_IMPORTS,
     },
+    DllSpec {
+        file_name: "winspool.drv",
+        image_base: 0x0000_0700_d000_0000,
+        exports: &[("ClosePrinter", 146), ("GetPrinterDriverW", 283), ("OpenPrinterW", 293)],
+        imports: &[],
+    },
 ];
 
 /// Build the PE image for a system DLL.
