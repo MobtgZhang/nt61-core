@@ -130,6 +130,17 @@ def verify(reports, arch):
     manifest = read_json(reports / "native-pe.json")
     require(manifest["architecture"] == arch, "PE audit has the wrong architecture")
     disk = manifest["disk"]["sha256"]
+    if arch == "mips64el":
+        desktop = read_json(reports / "mips64el-desktop" / "result.json")
+        imports = read_json(reports / "mips64el-imports" / "result.json")
+        require(desktop["architecture"] == arch and desktop["cpus"] == 4 and desktop["format"] == "ntfs"
+                and desktop["passed"] and desktop["disk_image_sha256"] == disk,
+                "MIPS64EL four-CPU desktop did not pass against the PE-audited disk")
+        require(imports["passed"] and imports["audited_disk_sha256"] == disk
+                and imports["boot_disk_sha256"] != disk,
+                "MIPS64EL native imports did not pass on a disposable copy of the PE-audited disk")
+        return {"architecture": arch, "disk_sha256": disk, "native_counts": manifest["native_counts"],
+                "boot_cpus": desktop["cpus"], "native_imports": imports["imports"]}
     boot = read_json(reports / "smp" / arch / "result.json")
     smp = read_json(reports / "smp" / arch / "smp-result.json")
     require(boot["disk_image_sha256"] == disk, "QEMU boot did not use the PE-audited disk")

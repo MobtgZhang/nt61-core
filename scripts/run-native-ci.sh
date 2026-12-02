@@ -7,7 +7,7 @@ if [[ $# != 2 ]]; then
 fi
 
 case "$1" in
-    x86_64|aarch64|riscv64|loongarch64) arch=$1 ;;
+    x86_64|aarch64|riscv64|loongarch64|mips64el) arch=$1 ;;
     *) echo "Unsupported CI architecture: $1" >&2; exit 2 ;;
 esac
 output=$(realpath -m -- "$2")
@@ -27,12 +27,24 @@ python -m pip install pefile==2024.8.26 pycdlib==1.22.0 Pillow==12.3.0 unicorn==
 python scripts/prepare-build-inputs.py --wim "$wim" --output "$output/reports/build-inputs.json"
 
 cargo build -p nt61-tools --bin build-tool --bin extract-native-pe
+size_mb=1024
+if [[ $arch == mips64el ]]; then
+    size_mb=96
+fi
 cargo run -p nt61-tools --bin build-tool -- \
-    --build all --arch "$arch" --format-flag ntfs --size-mb 1024 --build-dir "$output/stage"
+    --build all --arch "$arch" --format-flag ntfs --size-mb "$size_mb" --build-dir "$output/stage"
 python scripts/verify-native-pe.py --arch "$arch" --stage "$output/stage" \
     --disk "$output/stage/images/disk.img" --ntfs-extractor "${CARGO_TARGET_DIR:-target}/debug/extract-native-pe" \
     --manifest "$output/reports/native-pe.json" \
     --archive "$output/reports/nt61-native-$arch.zip"
+if [[ $arch == mips64el ]]; then
+    python scripts/test-mips64el-desktop.py --staging-root "$output/stage" --format ntfs \
+        --manifest "$output/reports/native-pe.json" --output "$output/reports/mips64el-desktop"
+    python scripts/test-mips64el-imports.py --disk "$output/stage/images/disk.img" \
+        --manifest "$output/reports/native-pe.json" --output "$output/reports/mips64el-imports"
+    python scripts/check-native-ci-reports.py "$output/reports" "$arch"
+    exit
+fi
 if [[ $arch == x86_64 ]]; then
     seven_zip=$(command -v 7z || command -v 7zz)
     reference=$(mktemp -d "$output/sp1-reference.XXXXXXXX")
@@ -49,7 +61,11 @@ if [[ $arch == x86_64 ]]; then
     cargo test -p nt61-boot-types boot_image::tests::static_tls
     cargo test -p ntoskrnl --test virtual_memory --test user_mapping_range \
         --test user_page_protection --test native_user_protection \
-        --test native_access_fault --test native_tlb_revocation --test native_process --test native_sync
+        --test native_access_fault --test native_tlb_revocation --test native_process --test native_sync \
+        --test private_driver_lifecycle
+    cargo test -p nt61-driver-package
+    rustc --edition=2021 --test scripts/tests/system_volume_flush.rs -o "$output/system-volume-flush"
+    "$output/system-volume-flush"
     cargo test -p nt61-tools --test native_pe_exports --test win32_dll_tests
     cargo test -p nt61-tools --bin build-tool native_staging
     cargo test -p nt61-tools --bin build-tool subsystem_images_have_

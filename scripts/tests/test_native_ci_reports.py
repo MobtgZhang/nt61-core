@@ -80,6 +80,22 @@ class NativeCiReports(unittest.TestCase):
         self.assertEqual(result["desktop_backend"], "ramfb")
         self.assertEqual(result["native_import_fixtures"], list(CI_REPORTS.FIXTURES))
 
+    def test_mips64el_requires_both_checks_against_the_audited_disk(self):
+        arch = "mips64el"
+        self.write("native-pe.json", {"architecture": arch, "disk": {"sha256": "disk"}, "native_counts": {}})
+        desktop = {"architecture": arch, "cpus": 4, "format": "ntfs", "passed": True, "disk_image_sha256": "disk"}
+        imports = {"passed": True, "audited_disk_sha256": "disk", "boot_disk_sha256": "fixture",
+                   "imports": ["ntdll.dll!#223"]}
+        self.write("mips64el-desktop/result.json", desktop)
+        self.write("mips64el-imports/result.json", imports)
+        self.assertEqual(CI_REPORTS.verify(self.reports, arch)["native_imports"], imports["imports"])
+        self.write("mips64el-imports/result.json", {**imports, "boot_disk_sha256": "disk"})
+        with self.assertRaisesRegex(ValueError, "native imports did not pass"):
+            CI_REPORTS.verify(self.reports, arch)
+        self.write("mips64el-desktop/result.json", {**desktop, "disk_image_sha256": "old"})
+        with self.assertRaisesRegex(ValueError, "desktop did not pass"):
+            CI_REPORTS.verify(self.reports, arch)
+
     def test_final_archive_matches_the_published_manifest(self):
         member = "system/Windows/System32/kernel32.dll"
         image = pe_header(NATIVE_PE.MACHINES[self.arch])

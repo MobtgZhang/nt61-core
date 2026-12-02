@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64, riscv64, loongarch64]
+        arch: [x86_64, aarch64, riscv64, loongarch64, mips64el]
     env:
       SP1_WIM: ${{ vars.NT61_SP1_WIM }}
     steps:
