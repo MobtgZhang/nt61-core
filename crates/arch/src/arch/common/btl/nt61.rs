@@ -269,6 +269,7 @@ pub trait GuestServices {
     fn device_caps(&mut self, _handle: u64, _index: i32) -> Option<u32> { None }
     fn draw_text_layout(&mut self, _handle: u64, _clip: Option<[i32; 4]>, _lines: &[(i32, i32, &[u16])]) -> bool { false }
     fn create_font_w(&mut self, _description: &[u8; 92]) -> Option<u64> { None }
+    fn font_description_w(&self, _font: u64) -> Option<[u8; 92]> { None }
     fn select_font(&mut self, _dc: u64, _font: u64) -> Option<u64> { None }
     fn delete_font(&mut self, _font: u64) -> bool { false }
     fn enumerate_fonts_w(&mut self, _dc: u64, _family: Option<&str>) -> Option<alloc::vec::Vec<FontEnumeration>> { None }

@@ -65,6 +65,54 @@ fn win32_call(image: &mut GuestImage, dll: &str, name: &str, args: &[u64]) -> Im
 }
 
 #[test]
+fn format_message_w_formats_guest_pointer_arrays_and_matches_sp1_buffer_results() {
+    let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let kernel = "kernel32.dll";
+        let api = "FormatMessageW";
+        let source = image.thread.context.reg(X86Reg::Rsp) - 0x800;
+        let name = source + 0x100;
+        let second = source + 0x180;
+        let array = source + 0x200;
+        let output = source + 0x300;
+        let width = if x64 { 8 } else { 4 };
+        for (index, pointer) in [name, second].into_iter().enumerate() {
+            assert!(image.memory.write_virt(array + (index * width) as u64, &pointer.to_le_bytes()[..width]));
+        }
+        assert!(image.memory.write_virt(name, &wide("😀雪\0")));
+        assert!(image.memory.write_virt(second, &wide("next\0")));
+        let cases = [
+            ("%1 - 记事本\0", 0x2400, array, 64, "😀雪 - 记事本\0", 9, 1234),
+            ("%2!s! %1 %% %n%r%t%b%.%!%x%0tail\0", 0x2400, array, 64,
+                "next 😀雪 % \r\n\r\t .!x\0", 19, 1234),
+            ("a\nb\rc\r\nd\0", 0x400, 0, 64, "a\r\nb\r\nc\r\nd\0", 10, 1234),
+            ("a\nb\rc\r\nd\0", 0x4ff, 0, 64, "a b c d\0", 7, 1234),
+            ("hello\0", 0x400, 0, 5, "hell\0", 0, 122),
+            ("hello\0", 0x400, 0, 0, "", 0, 122),
+            ("hello\0", 0x400, 0, 6, "hello\0", 5, 1234),
+            ("%\0", 0x400, 0, 20, "", 0, 87),
+            ("%1\0", 0x2400, 0, 20, "", 0, 87),
+            ("%1!bad\0", 0x2400, array, 20, "", 0, 87),
+            ("\0", 0x400, 0, 20, "\0", 0, 1234),
+        ];
+        for (template, flags, arguments, capacity, text, count, last_error) in cases {
+            assert!(image.memory.write_virt(source, &wide(template)));
+            assert!(image.memory.write_virt(output, &[0xa5; 128]));
+            win32_value(&mut image, kernel, "SetLastError", &[1234]);
+            assert_eq!(win32_value(&mut image, kernel, api,
+                &[flags, source, 0, 0, output, capacity, arguments]), count, "{template:?}");
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), last_error, "{template:?}");
+            let mut expected = wide(text);
+            expected.push(0xa5);
+            let mut observed = vec![0; expected.len()];
+            assert_eq!(image.memory.read_virt(output, &mut observed), expected.len());
+            assert_eq!(observed, expected, "{template:?}");
+        }
+    }
+}
+
+#[test]
 fn legacy_wide_format_checks_va_list_and_truncation_for_both_guest_abis() {
     let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
     for x64 in [false, true] {
@@ -225,6 +273,125 @@ fn win32_u32(image: &mut GuestImage, p: u64) -> u32 {
     let mut b = [0; 4];
     assert_eq!(image.memory.read_virt(p, &mut b), 4);
     u32::from_le_bytes(b)
+}
+
+#[test]
+fn logical_drive_strings_use_the_mounted_root_and_win32_character_counts() {
+    struct Volume(bool);
+    impl GuestServices for Volume {
+        fn file_attributes(&mut self, _: GuestAbi, path: &str) -> Result<u32, u32> {
+            assert_eq!(path, "C:\\");
+            if self.0 { Ok(0x10) } else { Err(0xc000_0034) }
+        }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+    }
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let mut volume = Volume(true);
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x200;
+        let kernel = "kernel32.dll";
+        let call = |image: &mut GuestImage, volume: &mut Volume, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, kernel, name, args, volume), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        assert_eq!(win32_value(&mut image, kernel, "SetLastError", &[1234]), 0);
+        assert_eq!(call(&mut image, &mut volume, "GetLogicalDrives", &[]), 4);
+        for (name, bytes) in [
+            ("GetLogicalDriveStringsA", &b"C:\\\0\0"[..]),
+            ("GetLogicalDriveStringsW", &b"C\0:\0\\\0\0\0\0\0"[..]),
+        ] {
+            assert_eq!(call(&mut image, &mut volume, name, &[0, 0]), 5);
+            let mut observed = [0; 12];
+            let sentinel = [0xa5; 12];
+            assert!(image.memory.write_virt(output, &sentinel));
+            assert_eq!(call(&mut image, &mut volume, name, &[4, output]), 5);
+            assert_eq!(image.memory.read_virt(output, &mut observed), observed.len());
+            assert_eq!(observed, sentinel);
+            assert_eq!(call(&mut image, &mut volume, name, &[5, output]), 4);
+            assert_eq!(image.memory.read_virt(output, &mut observed), observed.len());
+            assert_eq!(&observed[..bytes.len()], bytes);
+            assert_eq!(&observed[bytes.len()..], &sentinel[bytes.len()..]);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 1234);
+        }
+        volume.0 = false;
+        assert_eq!(call(&mut image, &mut volume, "GetLogicalDrives", &[]), 0);
+        assert_eq!(call(&mut image, &mut volume, "GetLogicalDriveStringsW", &[5, output]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 2);
+    }
+}
+
+#[test]
+fn edit_font_uses_a_copied_logfont_and_retains_only_guest_handles() {
+    use arch::common::btl::{dialog_wire as wire, io::{IoHost, IoServices}};
+
+    #[derive(Default)]
+    struct Host {
+        font_requests: Vec<wire::Packet>,
+        reject_font: bool,
+    }
+    impl IoHost for Host {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+        fn create_font_w(&mut self, _: &[u8; 92]) -> Option<u64> { Some(0x1234_5678_8765_4321) }
+        fn desktop_dialog(&mut self, request: &[u8]) -> Result<Vec<u8>, u32> {
+            let mut packet = wire::Packet::decode(request).unwrap();
+            assert_eq!(packet.values[0], wire::WINDOW);
+            if packet.values[8] == wire::WM_SETFONT {
+                self.font_requests.push(packet);
+                if self.reject_font { packet.values[19] = 6; }
+            }
+            packet.values[1] = wire::ACCEPTED;
+            let mut response = vec![0; wire::PACKET_SIZE];
+            packet.encode(&mut response);
+            Ok(response)
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let mut services = IoServices::new(Host::default());
+        let stack = image.thread.context.reg(X86Reg::Rsp) - 0x100;
+        image.thread.context.set_reg(X86Reg::Rsp, stack);
+        let call = |image: &mut GuestImage, services: &mut IoServices<Host>, dll, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, dll, name, args, services), ImageRunResult::Yielded, "{dll}!{name}");
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let class = stack - 0x200;
+        let logical = class + 0x40;
+        let mut description = [0; 92];
+        description[..4].copy_from_slice(&(-22i32).to_le_bytes());
+        assert!(image.memory.write_virt(class, b"E\0d\0i\0t\0\0\0"));
+        assert!(image.memory.write_virt(logical, &description));
+        let font = call(&mut image, &mut services, "gdi32.dll", "CreateFontIndirectW", &[logical]);
+        assert!((1..=u64::from(u32::MAX)).contains(&font));
+        assert!(image.memory.write_virt(logical, &[0; 92]));
+        let hwnd = call(&mut image, &mut services, "user32.dll", "CreateWindowExW",
+            &[0, class, 0, 0, 0, 0, 200, 120, 0, 0, 0, 0]);
+        assert_ne!(hwnd, 0);
+        let send = |image: &mut GuestImage, services: &mut IoServices<Host>, name, message, font, redraw| {
+            call(image, services, "user32.dll", name, &[hwnd, u64::from(message), font, redraw])
+        };
+        assert_eq!(send(&mut image, &mut services, "SendMessageW", wire::WM_GETFONT, 0, 0), 0);
+        assert_eq!(send(&mut image, &mut services, "SendMessageW", wire::WM_SETFONT, font, 1), 0);
+        assert_eq!(send(&mut image, &mut services, "SendMessageA", wire::WM_GETFONT, 0, 0), font);
+        assert_eq!(send(&mut image, &mut services, "SendMessageA", wire::WM_SETFONT, font + 1, 0), 0);
+        assert_eq!(services.host.font_requests.len(), 1);
+        let packet = &services.host.font_requests[0];
+        assert_eq!(packet.values[9..13], [0; 4]);
+        assert_eq!(packet.values[24], 1);
+        assert_eq!(packet.text[1][..92], description);
+
+        services.host.reject_font = true;
+        assert_eq!(send(&mut image, &mut services, "SendMessageW", wire::WM_SETFONT, 0, 0), 0);
+        assert_eq!(send(&mut image, &mut services, "SendMessageW", wire::WM_GETFONT, 0, 0), font);
+        services.host.reject_font = false;
+        assert_eq!(send(&mut image, &mut services, "SendMessageW", wire::WM_SETFONT, 0, 0), 0);
+        assert_eq!(send(&mut image, &mut services, "SendMessageW", wire::WM_GETFONT, 0, 0), 0);
+        assert_eq!(services.host.font_requests.last().unwrap().values[24], 0);
+    }
 }
 
 #[test]
@@ -995,6 +1162,40 @@ fn win32_gateway_preserves_last_error_in_each_guest_teb_and_exits() {
 }
 
 #[test]
+fn mul_div_matches_sp1_guest_abi_and_preserves_last_error() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let kernel = "kernel32.dll";
+        let last_error = 0x12345678;
+        win32_value(&mut image, kernel, "SetLastError", &[last_error]);
+        for (left, right, denominator, expected_x86, expected_x64) in [
+            (96, 12, 72, 16, 16),
+            (1, 3, 2, 2, 2),
+            (-1, 3, 2, -2, -2),
+            (1, -3, -2, 2, 2),
+            (4, 1, -3, -1, -1),
+            (1, 1, 0, -1, -1),
+            (i32::MAX, 2, 1, -1, -1),
+            (i32::MAX, -2, 1, -1, -1),
+            (i32::MAX, 2, 2, i32::MAX, i32::MAX),
+            (i32::MIN, 1, 1, -1, -1),
+            (i32::MIN, 2, 3, -1431655765, -1),
+            (0, i32::MIN, 2, 0, 0),
+            (0, 1, i32::MIN, -1, 0),
+            (1, i32::MAX, i32::MIN, -2, -1),
+        ] {
+            let args = [left, right, denominator].map(|value| {
+                0xa5a5_a5a5_0000_0000 | u64::from(value as u32)
+            });
+            let actual = win32_value(&mut image, kernel, "MulDiv", &args);
+            let expected = if x64 { expected_x64 } else { expected_x86 };
+            assert_eq!(actual, u64::from(expected as u32), "x64={x64}, args={args:x?}");
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), last_error);
+        }
+    }
+}
+
+#[test]
 fn win32_virtual_memory_changes_actual_page_permissions_and_releases_mapping() {
     for x64 in [false, true] {
         let mut image = win32_image(x64);
@@ -1195,6 +1396,131 @@ fn win32_local_realloc_preserves_fixed_blocks_and_rolls_back_on_failure() {
         assert_eq!(win32_value(&mut image, KERNEL, "LocalLock", &[moved + if x64 { 8 } else { 4 }]), 0);
         assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 6);
         assert_eq!(win32_value(&mut image, KERNEL, "LocalFree", &[moved]), 0);
+    }
+}
+
+#[test]
+fn win32_local_movable_handles_keep_identity_through_resize_and_discard() {
+    const KERNEL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let call = |image: &mut GuestImage, name, arguments: &[u64]| win32_value(image, KERNEL, name, arguments);
+        let handle = call(&mut image, "LocalAlloc", &[0x42, 16]);
+        let address = call(&mut image, "LocalLock", &[handle]);
+        assert_ne!(handle, address);
+        assert!(image.memory.write_virt(address, b"first"));
+        assert_eq!(call(&mut image, "LocalLock", &[handle]), address);
+        assert_eq!(call(&mut image, "LocalReAlloc", &[handle, 8192, 0x42]), 0);
+        assert_eq!(call(&mut image, "LocalSize", &[handle]), 16);
+        assert_eq!(call(&mut image, "LocalUnlock", &[handle]), 1);
+        assert_eq!(call(&mut image, "LocalUnlock", &[handle]), 0);
+        assert_eq!(call(&mut image, "GetLastError", &[]), 0);
+        assert_eq!(call(&mut image, "LocalReAlloc", &[handle, 8192, 0x42]), handle);
+        let resized = call(&mut image, "LocalLock", &[handle]);
+        assert_ne!(resized, address);
+        let mut bytes = [0xff; 6];
+        assert_eq!(image.memory.read_virt(resized, &mut bytes), 6);
+        assert_eq!(&bytes, b"first\0");
+        assert_eq!(call(&mut image, "LocalUnlock", &[handle]), 0);
+        assert_eq!(call(&mut image, "LocalReAlloc", &[handle, 0, 2]), handle);
+        assert_eq!(call(&mut image, "LocalSize", &[handle]), 0);
+        assert_eq!(call(&mut image, "LocalLock", &[handle]), 0);
+        assert_eq!(call(&mut image, "GetLastError", &[]), 157);
+        assert_eq!(call(&mut image, "LocalFree", &[handle]), 0);
+        assert_eq!(call(&mut image, "LocalLock", &[handle]), 0);
+        assert_eq!(call(&mut image, "GetLastError", &[]), 6);
+    }
+}
+
+#[test]
+fn edit_messages_use_copied_text_and_never_send_guest_addresses_to_desktop() {
+    use arch::common::btl::{dialog_wire as wire, io::{IoHost, IoServices}};
+
+    #[derive(Default)]
+    struct Host { text: String }
+    impl IoHost for Host {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+        fn desktop_dialog(&mut self, request: &[u8]) -> Result<Vec<u8>, u32> {
+            let mut packet = wire::Packet::decode(request).unwrap();
+            match (packet.values[4], packet.values[8]) {
+                (3, 0x000c) => {
+                    assert_eq!(packet.values[9..13], [0; 4]);
+                    self.text = packet.string(0).unwrap().into();
+                    packet.values[20] = 1;
+                }
+                (3, 0x000d) => {
+                    assert_eq!(packet.values[9..13], [0; 4]);
+                    assert!(packet.set_string(0, &self.text));
+                    packet.values[20] = self.text.encode_utf16().count() as u32;
+                }
+                (3, wire::EM_SCROLLCARET) => {
+                    assert_eq!(packet.values[9..13], [0; 4]);
+                    packet.values[20] = 0;
+                }
+                (1 | 2, _) => {}
+                _ => panic!("unexpected request {}", packet.values[8]),
+            }
+            packet.values[1] = wire::ACCEPTED;
+            let mut response = vec![0; wire::PACKET_SIZE];
+            packet.encode(&mut response);
+            Ok(response)
+        }
+    }
+
+    for x64 in [false, true] {
+        const KERNEL: &str = "kernel32.dll";
+        const USER: &str = "user32.dll";
+        let mut image = win32_image(x64);
+        let mut services = IoServices::new(Host { text: "a😀".into() });
+        let stack = image.thread.context.reg(X86Reg::Rsp) - 0x100;
+        image.thread.context.set_reg(X86Reg::Rsp, stack);
+        let class = stack - 0x200;
+        assert!(image.memory.write_virt(class, b"E\0d\0i\0t\0\0\0"));
+        let call = |image: &mut GuestImage, services: &mut IoServices<Host>, dll, name, arguments: &[u64]| {
+            assert_eq!(win32_call_with_services(image, dll, name, arguments, services), ImageRunResult::Yielded, "{name}");
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let hwnd = call(&mut image, &mut services, USER, "CreateWindowExW", &[0, class, 0, 4, 0, 0, 100, 50, 0, 0, 0, 0]);
+        for name in ["SendMessageA", "SendMessageW"] {
+            assert_eq!(call(&mut image, &mut services, USER, name,
+                &[hwnd, wire::EM_SCROLLCARET.into(), 0x1234, 0x5678]), 0);
+        }
+        let get = |image: &mut GuestImage, services: &mut IoServices<Host>| {
+            call(image, services, USER, "SendMessageA", &[hwnd, wire::EM_GETHANDLE.into(), 0, 0])
+        };
+        let first = get(&mut image, &mut services);
+        assert_ne!(first, 0);
+        assert_eq!(get(&mut image, &mut services), first);
+        let address = call(&mut image, &mut services, KERNEL, "LocalLock", &[first]);
+        let mut bytes = [0; 8];
+        assert_eq!(image.memory.read_virt(address, &mut bytes), 8);
+        assert_eq!(bytes, [b'a', 0, 0x3d, 0xd8, 0, 0xde, 0, 0]);
+        call(&mut image, &mut services, KERNEL, "LocalUnlock", &[first]);
+        services.host.text = "changed".into();
+        assert_eq!(call(&mut image, &mut services, KERNEL, "LocalLock", &[first]), address);
+        assert_eq!(image.memory.read_virt(address, &mut bytes), 8);
+        assert_eq!(&bytes, b"c\0h\0a\0n\0");
+        call(&mut image, &mut services, KERNEL, "LocalUnlock", &[first]);
+
+        let second = call(&mut image, &mut services, KERNEL, "LocalAlloc", &[0x42, 32]);
+        let replacement = call(&mut image, &mut services, KERNEL, "LocalLock", &[second]);
+        assert!(image.memory.write_virt(replacement, b"n\0e\0w\0\0\0"));
+        call(&mut image, &mut services, KERNEL, "LocalUnlock", &[second]);
+        call(&mut image, &mut services, USER, "SendMessageW", &[hwnd, wire::EM_SETHANDLE.into(), second, 0]);
+        assert_eq!(services.host.text, "new");
+        let third = call(&mut image, &mut services, KERNEL, "LocalAlloc", &[0x42, 32]);
+        let third_address = call(&mut image, &mut services, KERNEL, "LocalLock", &[third]);
+        call(&mut image, &mut services, KERNEL, "LocalUnlock", &[third]);
+        call(&mut image, &mut services, USER, "SendMessageW", &[hwnd, wire::EM_SETHANDLE.into(), third, 0]);
+        assert_eq!(services.host.text, "");
+        assert_eq!(call(&mut image, &mut services, KERNEL, "LocalLock", &[second]), 0);
+        assert_eq!(get(&mut image, &mut services), third);
+        assert_eq!(call(&mut image, &mut services, USER, "DestroyWindow", &[hwnd]), 1);
+        assert_eq!(call(&mut image, &mut services, KERNEL, "LocalLock", &[third]), third_address);
+        assert_eq!(call(&mut image, &mut services, KERNEL, "LocalFree", &[third]), 0);
+        assert_eq!(call(&mut image, &mut services, KERNEL, "LocalFree", &[first]), 0);
     }
 }
 

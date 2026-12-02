@@ -1,5 +1,6 @@
 //! Bounded HWND ownership, copied control messages and guest window procedures.
 use super::*;
+use alloc::boxed::Box;
 use crate::arch::common::btl::{dialog_wire as w, ir::X86Reg};
 
 #[path = "user/dialog.rs"]
@@ -36,6 +37,7 @@ struct Window {
     menu: u64,
     id: u32,
     kind: u32,
+    control_font: u64,
     procedure: u64,
     class: String,
     title: String,
@@ -248,15 +250,14 @@ fn begin_paint(image: &mut GuestImage, hwnd: u64, output: u64, services: &mut dy
     Ok(dc.handle)
 }
 
-fn send(services: &mut dyn GuestServices, mut packet: w::Packet) -> Result<w::Packet, ApiError> {
-    packet.values[0] = w::WINDOW;
+fn send(services: &mut dyn GuestServices, packet: &w::Packet) -> Result<Box<w::Packet>, ApiError> {
     let mut bytes = vec![0; w::PACKET_SIZE];
     packet.encode(&mut bytes);
     let response = services
         .desktop_dialog(&bytes)
         .map_err(|_| ApiError::Windows(120))?;
-    let reply = w::Packet::decode(&response).ok_or(ApiError::Windows(13))?;
-    if reply.values[0] != w::WINDOW || reply.values[1] != w::ACCEPTED {
+    let mut reply = packet_box();
+    if !reply.decode_into(&response) || reply.values[0] != w::WINDOW || reply.values[1] != w::ACCEPTED {
         return Err(13u32.into());
     }
     if reply.values[19] != 0 {
@@ -264,14 +265,35 @@ fn send(services: &mut dyn GuestServices, mut packet: w::Packet) -> Result<w::Pa
     }
     Ok(reply)
 }
-fn packet(action: u32, hwnd: u32) -> w::Packet {
-    let mut p = w::EMPTY;
+#[inline(never)]
+fn packet_box() -> Box<w::Packet> {
+    Box::new(w::EMPTY)
+}
+fn packet(action: u32, hwnd: u32) -> Box<w::Packet> {
+    let mut p = packet_box();
+    p.values[0] = w::WINDOW;
     p.values[4] = action;
     p.values[5] = hwnd;
     p
 }
 fn scalar(p: &w::Packet) -> u64 {
     p.values[20] as u64 | ((p.values[21] as u64) << 32)
+}
+pub(super) fn edit_text(services: &mut dyn GuestServices, hwnd: u32) -> Result<String, ApiError> {
+    let mut request = packet(3, hwnd);
+    request.values[8] = 0x000d;
+    let reply = send(services, &request)?;
+    Ok(String::from(reply.string(0).ok_or(ApiError::Windows(13))?))
+}
+
+fn remove_windows(image: &mut GuestImage, hwnd: u32, services: &mut dyn GuestServices) {
+    while let Some(edit) = image.win32.user.windows.iter().find_map(|window| {
+        ((window.hwnd == hwnd || window.parent == hwnd)
+            && image.win32.local_memory.edit_handle(window.hwnd).is_some()).then_some(window.hwnd)
+    }) {
+        local_memory::remove_edit(image, edit);
+    }
+    image.win32.user.remove_windows(hwnd, services);
 }
 fn words(p: &mut w::Packet, index: usize, value: u64) {
     p.values[index] = value as u32;
@@ -410,8 +432,8 @@ pub(super) fn callback_return(image:&mut GuestImage,services:&mut dyn GuestServi
             }
             heap_free(image,data).map_err(|_|failure())?;
             if (phase==0&&result==0)||(phase==1&&result as u32==u32::MAX){
-                let _=send(services,packet(2,hwnd));
-                image.win32.user.remove_windows(hwnd, services);
+                let _=send(services,&packet(2,hwnd));
+                remove_windows(image, hwnd, services);
                 0
             }else{hwnd as u64}
         }
@@ -488,7 +510,7 @@ fn receive_message(
         for root in roots {
             let mut p = packet(4, root);
             p.values[9] = 1;
-            let r = send(services, p)?;
+            let r = send(services, &p)?;
             if r.values[20] == 0 {
                 continue;
             }
@@ -562,7 +584,7 @@ pub(super) fn invoke(
                 _ => packet(w::CLIPBOARD_FORMAT_AVAILABLE, 0),
             };
             request.values[6] = if name == "IsClipboardFormatAvailable" { a[0] as u32 } else { image.thread_id() };
-            Ok(scalar(&send(services, request)?))
+            Ok(scalar(send(services, &request)?.as_ref()))
         }
         "CharUpperW" => nls::uppercase_in_place(image, a[0]),
         "CharNextW" => {
@@ -622,7 +644,7 @@ pub(super) fn invoke(
             if convert {
                 words(&mut request, 9, word(&mut image.memory, output, 8)?);
             }
-            put(&mut image.memory, output, scalar(&send(services, request)?), 8)?;
+            put(&mut image.memory, output, scalar(send(services, &request)?.as_ref()), 8)?;
             Ok(1)
         }
         "ChildWindowFromPoint" => {
@@ -632,7 +654,7 @@ pub(super) fn invoke(
             if x86 {
                 request.values[10] = a[2] as u32;
             }
-            Ok(scalar(&send(services, request)?))
+            Ok(scalar(send(services, &request)?.as_ref()))
         }
         "GetMenu" => {
             let window = image.win32.user.windows.iter().find(|window| u64::from(window.hwnd) == a[0]);
@@ -706,13 +728,13 @@ pub(super) fn invoke(
             Ok(u64::from(image.win32.user.release_client_dc(dc, services)))
         }
         "DrawTextW" | "DrawTextExW" => text_layout::invoke(image, a, name == "DrawTextExW", services),
-        "GetForegroundWindow" => Ok(scalar(&send(services, packet(w::FOREGROUND_WINDOW, 0))?)),
+        "GetForegroundWindow" => Ok(scalar(send(services, &packet(w::FOREGROUND_WINDOW, 0))?.as_ref())),
         "SetForegroundWindow" => {
             let target = image.win32.user.windows.iter().find(|window| {
                 u64::from(window.hwnd) == a[0] && window.parent == 0
             });
             let Some(target) = target else { return Ok(0); };
-            Ok(scalar(&send(services, packet(w::ACTIVATE_WINDOW, target.hwnd))?))
+            Ok(scalar(send(services, &packet(w::ACTIVATE_WINDOW, target.hwnd))?.as_ref()))
         }
         "FindWindowW" => {
             let state = &image.win32.user;
@@ -746,7 +768,7 @@ pub(super) fn invoke(
             })).map_or(0, |window| window.hwnd);
             if name == "GetFocus" {
                 return if previous_root == 0 { Ok(0) }
-                else { Ok(scalar(&send(services, packet(w::FOCUS, previous_root))?)) };
+                else { Ok(scalar(send(services, &packet(w::FOCUS, previous_root))?.as_ref())) };
             }
             let target = a[0];
             let root = if target == 0 {
@@ -762,13 +784,13 @@ pub(super) fn invoke(
             request.values[6] = target as u32;
             request.values[9] = 1;
             let previous = if previous_root != 0 && previous_root != root {
-                Some(scalar(&send(services, packet(w::FOCUS, previous_root))?))
+                Some(scalar(send(services, &packet(w::FOCUS, previous_root))?.as_ref()))
             } else { None };
-            let replaced = scalar(&send(services, request)?);
+            let replaced = scalar(send(services, &request)?.as_ref());
             if previous.is_some() {
                 let mut clear = packet(w::FOCUS, previous_root);
                 clear.values[9] = 1;
-                send(services, clear)?;
+                send(services, &clear)?;
             }
             image.win32.local.user.focus_root = root;
             Ok(previous.unwrap_or(replaced))
@@ -786,7 +808,7 @@ pub(super) fn invoke(
                 let target = image.win32.user.windows.iter().find(|window| {
                     u64::from(window.hwnd) == a[0] && window.thread_id == thread && window.parent == 0
                 }).ok_or(ApiError::Windows(1400))?;
-                send(services, packet(w::ACTIVATE_WINDOW, target.hwnd))?;
+                send(services, &packet(w::ACTIVATE_WINDOW, target.hwnd))?;
             }
             image.win32.local.user.active_window = a[0] as u32;
             Ok(previous)
@@ -862,7 +884,7 @@ pub(super) fn invoke(
             let action = if name == "GetSysColor" { w::SYSTEM_COLOR } else { w::SYSTEM_METRICS };
             let mut request = packet(action, 0);
             request.values[6] = a[0] as u32;
-            let reply = send(services, request)?;
+            let reply = send(services, &request)?;
             Ok(reply.values[20] as u64)
         }
         "RegisterClassExW" | "RegisterClassExA" => {
@@ -1018,7 +1040,7 @@ pub(super) fn invoke(
             } else {
                 a[7] as u32
             };
-            if let Err(error) = copied_text(&mut p, &title).and_then(|()| send(services, p)) {
+            if let Err(error) = copied_text(&mut p, &title).and_then(|()| send(services, &p)) {
                 image.win32.user.menus.release_window(hwnd);
                 return Err(error);
             }
@@ -1033,6 +1055,7 @@ pub(super) fn invoke(
                 menu: menu_handle,
                 id: p.values[17],
                 kind,
+                control_font: 0,
                 procedure,
                 class,
                 title,
@@ -1124,7 +1147,7 @@ pub(super) fn invoke(
             let Some(window) = image.win32.user.windows.iter().find(|window| u64::from(window.hwnd) == a[0]) else {
                 return Ok(0);
             };
-            let response = send(services, packet(w::IS_WINDOW_ENABLED, window.hwnd))?;
+            let response = send(services, &packet(w::IS_WINDOW_ENABLED, window.hwnd))?;
             Ok(u64::from(scalar(&response) != 0))
         }
         "IsIconic" => {
@@ -1134,7 +1157,7 @@ pub(super) fn invoke(
             if window.parent != 0 {
                 return Ok(0);
             }
-            Ok(u64::from(scalar(&send(services, packet(w::IS_ICONIC, window.hwnd))?) != 0))
+            Ok(u64::from(scalar(send(services, &packet(w::IS_ICONIC, window.hwnd))?.as_ref()) != 0))
         }
         _ => {
             let window = image
@@ -1162,8 +1185,8 @@ pub(super) fn invoke(
                     if image.win32.local.user.modals.iter().any(|modal| modal.owns(window.hwnd)) {
                         return dialog::end(image, a[0], 0);
                     }
-                    send(services, packet(2, window.hwnd))?;
-                    image.win32.user.remove_windows(window.hwnd, services);
+                    send(services, &packet(2, window.hwnd))?;
+                    remove_windows(image, window.hwnd, services);
                     if window.procedure != 0 {
                         image.win32.local.user.completion=Some(Completion::Fixed(1));
                         image.win32.local.user.callback = Some((window.procedure, [a[0], 2, 0, 0]));
@@ -1204,7 +1227,7 @@ pub(super) fn invoke(
                         {
                             *field = u32::from_le_bytes(bytes.try_into().unwrap());
                         }
-                        let response = send(services, request)?;
+                        let response = send(services, &request)?;
                         let window = image.win32.user.windows.iter_mut()
                             .find(|item| item.hwnd == window.hwnd).unwrap();
                         window.width = response.values[30];
@@ -1213,7 +1236,7 @@ pub(super) fn invoke(
                         if !image.memory.probe_write(address, SIZE) {
                             return Err(NOACCESS.into());
                         }
-                        let response = send(services, packet(w::GET_WINDOW_PLACEMENT, window.hwnd))?;
+                        let response = send(services, &packet(w::GET_WINDOW_PLACEMENT, window.hwnd))?;
                         let mut bytes = [0; SIZE];
                         bytes[..4].copy_from_slice(&(SIZE as u32).to_le_bytes());
                         for (field, bytes) in response.values[w::WINDOW_PLACEMENT_FIELDS]
@@ -1240,13 +1263,13 @@ pub(super) fn invoke(
                 "ShowWindow" => {
                     let mut p = packet(5, window.hwnd);
                     p.values[9] = a[1] as u32;
-                    send(services, p)?;
+                    send(services, &p)?;
                     Ok(1)
                 }
                 "EnableWindow" => {
                     let mut request = packet(w::ENABLE_WINDOW, window.hwnd);
                     request.values[9] = u32::from(a[1] as u32 != 0);
-                    Ok(scalar(&send(services, request)?))
+                    Ok(scalar(send(services, &request)?.as_ref()))
                 }
                 "UpdateWindow" => {
                     if window.update_region.is_some() && window.procedure != 0 {
@@ -1262,7 +1285,7 @@ pub(super) fn invoke(
                     let title = string(&mut image.memory, a[1], wide)?;
                     let mut p = packet(6, window.hwnd);
                     copied_text(&mut p, &title)?;
-                    send(services, p)?;
+                    send(services, &p)?;
                     image
                         .win32
                         .user
@@ -1307,7 +1330,7 @@ pub(super) fn invoke(
                     p.values[14] = a[index + 1] as u32;
                     p.values[15] = width;
                     p.values[16] = height;
-                    send(services, p)?;
+                    send(services, &p)?;
                     if let Some(window) = image.win32.user.windows.iter_mut().find(|item| item.hwnd == window.hwnd) {
                         window.width = width;
                         window.height = height;
@@ -1379,28 +1402,63 @@ fn control_message(
                 return Ok(0);
             }
             0x000c | 0x0401 | 0x040b => {
-                if msg != 0x000c && a[2] != 0 { return Err(ApiError::Unsupported); }
-                let text = if a[3] == 0 { String::new() }
-                    else { string(m, a[3], msg == 0x040b || msg == 0x000c && wide)? };
-                let mut update = packet(6, window.hwnd);
-                copied_text(&mut update, &text)?;
-                send(services, update)?;
-                if let Some(entry) = image.win32.user.windows.iter_mut().find(|entry| entry.hwnd == window.hwnd) {
-                    entry.title = text;
+                if msg != 0x000c && a[2] & !0x3ff != 0 { return Err(ApiError::Unsupported); }
+                p.values[11..13].fill(0);
+                if a[3] != 0 {
+                    copied_text(&mut p, &string(m, a[3], msg == 0x040b || msg == 0x000c && wide)?)?;
                 }
-                return Ok(1);
+                let result = scalar(send(services, &p)?.as_ref());
+                if result != 0 && (msg == 0x000c || a[2] & 0xff == 0) {
+                    if let Some(entry) = image.win32.user.windows.iter_mut().find(|entry| entry.hwnd == window.hwnd) {
+                        entry.title = p.string(0).unwrap_or("").into();
+                    }
+                }
+                return Ok(result);
             }
-            0x000e => return Ok(window.title.encode_utf16().count() as u64),
+            0x0404 => {
+                if !(1..=p.text[1].len() as u64 / 4).contains(&a[2]) { return Ok(0); }
+                let edges = read(m, a[3], a[2] as usize * 4)?;
+                p.text[1][..edges.len()].copy_from_slice(&edges);
+                p.values[11..13].fill(0);
+            }
+            0x0406 => {
+                p.values[11..13].fill(0);
+                let reply = send(services, &p)?;
+                let actual = scalar(&reply);
+                if actual > reply.text[1].len() as u64 / 4 { return Err(13u32.into()); }
+                let length = actual.min(a[2]) as usize * 4;
+                if a[3] != 0 && length != 0 {
+                    let edges = reply.text[1].get(..length).ok_or(ApiError::Windows(13))?;
+                    if !m.probe_write(a[3], length) || !m.write_virt(a[3], edges) { return Err(NOACCESS.into()); }
+                }
+                return Ok(actual);
+            }
+            0x000e | 0x040c => {}
             _ => return Err(ApiError::Unsupported),
         },
         w::EDIT_CONTROL => match msg {
+            w::WM_SETFONT => {
+                let font = a[2];
+                if font != 0 {
+                    let Some(description) = services.font_description_w(font) else { return Ok(0); };
+                    p.values[24] = 1;
+                    p.text[1][..description.len()].copy_from_slice(&description);
+                }
+                p.values[9..13].fill(0);
+                send(services, &p)?;
+                if let Some(entry) = image.win32.user.windows.iter_mut().find(|entry| entry.hwnd == window.hwnd) {
+                    entry.control_font = font;
+                }
+                return Ok(0);
+            }
+            w::WM_GETFONT => return Ok(window.control_font),
             0x000c => {
                 if a[3] != 0 { copied_text(&mut p, &string(m, a[3], wide)?)?; }
             }
             0x000d => {
                 let capacity = a[2] as usize;
                 if capacity == 0 { return Ok(0); }
-                let reply = send(services, p)?;
+                let reply = send(services, &p)?;
                 let text = reply.string(0).ok_or(ApiError::Windows(13))?;
                 if wide {
                     let mut bytes: Vec<u8> = text.encode_utf16().take(capacity - 1)
@@ -1417,7 +1475,7 @@ fn control_message(
                 write_string(m, a[3], clipped, false)?;
                 return Ok(clipped.len() as u64);
             }
-            0x00b0 => {
+            w::EM_GETSEL => {
                 let (start_out, end_out) = (a[2], a[3]);
                 for address in [start_out, end_out] {
                     if address != 0 && !m.probe_write(address, 4) {
@@ -1425,7 +1483,7 @@ fn control_message(
                     }
                 }
                 p.values[9..13].fill(0);
-                let reply = send(services, p)?;
+                let reply = send(services, &p)?;
                 let (start, end) = (reply.values[22], reply.values[23]);
                 for (address, index) in [(start_out, start), (end_out, end)] {
                     if address != 0 && !m.write_virt(address, &index.to_le_bytes()) {
@@ -1438,8 +1496,41 @@ fn control_message(
                     (end << 16) | start
                 }));
             }
+            w::EM_SETSEL => {
+                p.values[10] = 0;
+                p.values[12] = 0;
+            }
+            w::EM_SCROLLCARET => p.values[9..13].fill(0),
+            w::EM_GETHANDLE => {
+                if window.style & 4 == 0 {
+                    return Ok(0);
+                }
+                if let Some(handle) = image.win32.local_memory.edit_handle(window.hwnd) {
+                    return local_memory::get_edit(image, handle, services);
+                }
+                let abi = if x86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
+                let text = edit_text(services, window.hwnd)?;
+                return local_memory::attach_new_edit(image, abi, window.hwnd, window.wide, text);
+            }
+            w::EM_SETHANDLE => {
+                if window.style & 4 == 0 || a[2] == 0 {
+                    return Ok(0);
+                }
+                let text = local_memory::edit_contents(image, a[2], window.hwnd, window.wide)?;
+                p.values[8] = 0x000c;
+                p.values[9..13].fill(0);
+                copied_text(&mut p, &text)?;
+                if scalar(send(services, &p)?.as_ref()) == 0 {
+                    return Err(ApiError::Windows(13));
+                }
+                local_memory::adopt_edit(image, a[2], local_memory::EditBuffer {
+                    hwnd: window.hwnd, wide: window.wide, app_owned: false, snapshot: text,
+                })?;
+                return Ok(0);
+            }
             0x00c9 if a[2] as u32 == 0 => return Ok(0),
-            0x000e | 0x00b8 | 0x00b9 | 0x00bb | 0x00cf => {}
+            0x00c8 if a[2] == 0 => return Ok(0),
+            0x000e | 0x00b8 | 0x00b9 | 0x00bb | 0x00cf | w::EM_SETLIMITTEXT | w::EM_GETLIMITTEXT => {}
             _ => return Err(ApiError::Unsupported),
         },
         1 => match msg {
@@ -1556,7 +1647,7 @@ fn control_message(
             _ => return Err(ApiError::Unsupported),
         },
     }
-    let reply = send(services, p)?;
+    let reply = send(services, &p)?;
     if let Some((pointer, count, wide)) = output {
         let text = reply.string(0).ok_or(ApiError::Windows(13))?;
         let needed = if wide {

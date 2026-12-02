@@ -273,6 +273,12 @@ struct GuestSocket {
     connected: bool,
 }
 
+struct GuestFont {
+    handle: u64,
+    native: u64,
+    description: [u8; 92],
+}
+
 pub struct IoServices<H: IoHost> {
     pub host: H,
     files: Vec<File>,
@@ -281,7 +287,7 @@ pub struct IoServices<H: IoHost> {
     children: Vec<(u64, u64, nt61::ChildProcess)>,
     sockets: Vec<GuestSocket>,
     memory_dcs: Vec<(u64, u64)>,
-    fonts: Vec<(u64, u64)>,
+    fonts: Vec<GuestFont>,
     stock_font: Option<(u64, u64)>,
     next_handle: u64,
     fs_redirection: bool,
@@ -588,7 +594,7 @@ impl<H: IoHost> Drop for IoServices<H> {
         }
         for (_, event) in self.events.drain(..) { let _ = self.host.close_event(event); }
         for (_, dc) in self.memory_dcs.drain(..) { self.host.delete_memory_dc(dc); }
-        for (_, font) in self.fonts.drain(..) { self.host.delete_font(font); }
+        for font in self.fonts.drain(..) { self.host.delete_font(font.native); }
     }
 }
 impl<H: IoHost> GuestServices for IoServices<H> {
@@ -809,21 +815,26 @@ impl<H: IoHost> GuestServices for IoServices<H> {
         let next = guest.checked_add(4).filter(|next| *next <= u32::MAX.into())?;
         self.fonts.try_reserve(1).ok()?;
         let font = self.host.create_font_w(description)?;
-        self.fonts.push((guest, font));
+        self.fonts.push(GuestFont { handle: guest, native: font, description: *description });
         self.next_handle = next;
         Some(guest)
     }
 
+    fn font_description_w(&self, font: u64) -> Option<[u8; 92]> {
+        self.fonts.iter().find(|entry| entry.handle == font).map(|entry| entry.description)
+            .or_else(|| self.stock_font.filter(|(guest, _)| *guest == font).map(|_| [0; 92]))
+    }
+
     fn select_font(&mut self, dc: u64, font: u64) -> Option<u64> {
         let dc = self.memory_dcs.iter().find(|(guest, _)| *guest == dc)?.1;
-        let font = self.fonts.iter().copied().chain(self.stock_font)
+        let fonts = || self.fonts.iter().map(|entry| (entry.handle, entry.native)).chain(self.stock_font);
+        let font = fonts()
             .find(|(guest, _)| *guest == font)?.1;
         let reserved = if self.stock_font.is_none() {
             Some(self.next_handle.checked_add(4).filter(|next| *next <= u32::MAX.into())?)
         } else { None };
         let previous = self.host.select_font(dc, font)?;
-        if let Some((guest, _)) = self.fonts.iter().copied().chain(self.stock_font)
-            .find(|(_, native)| *native == previous) {
+        if let Some((guest, _)) = fonts().find(|(_, native)| *native == previous) {
             return Some(guest);
         }
         let next = reserved?;
@@ -835,10 +846,10 @@ impl<H: IoHost> GuestServices for IoServices<H> {
 
     fn delete_font(&mut self, handle: u64) -> bool {
         if self.stock_font.is_some_and(|(guest, _)| guest == handle) { return true; }
-        let Some(index) = self.fonts.iter().position(|(guest, _)| *guest == handle) else {
+        let Some(index) = self.fonts.iter().position(|font| font.handle == handle) else {
             return false;
         };
-        if !self.host.delete_font(self.fonts[index].1) { return false; }
+        if !self.host.delete_font(self.fonts[index].native) { return false; }
         self.fonts.swap_remove(index);
         true
     }

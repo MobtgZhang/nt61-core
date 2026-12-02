@@ -4605,6 +4605,8 @@ pub const APIS: &[Api] = &[
     Api { id: 3490, dll: "kernel32.dll", name: "HeapCreate", arguments: 3, x86_arguments: 3, cdecl: false },
     Api { id: 3491, dll: "kernel32.dll", name: "LockFile", arguments: 5, x86_arguments: 5, cdecl: false },
     Api { id: 3492, dll: "kernel32.dll", name: "UnlockFile", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 3493, dll: "kernel32.dll", name: "GetLogicalDriveStringsA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3494, dll: "kernel32.dll", name: "GetLogicalDriveStringsW", arguments: 2, x86_arguments: 2, cdecl: false },
 ];
 
 pub fn resolve(id: u32) -> Option<&'static Api> {
@@ -4890,6 +4892,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "QueryUnbiasedInterruptTime" => (H, "Unbiased running time from a dedicated host service in 100-ns units; validates the 64-bit output in both ABIs"),
             "GetSystemInfo" => (H, "Guest ABI SYSTEM_INFO with portable CPU model and allocation bounds, actual host processor mask, page size and allocation granularity"),
             "GetSystemDirectoryW" | "GetWindowsDirectoryW" => (L, "Mounted guest Windows paths, UTF-16 length and bounded buffer semantics; System32 access redirection is separate"),
+            "GetLogicalDrives" | "GetLogicalDriveStringsA" | "GetLogicalDriveStringsW" =>
+                (H, "Enumerates the mounted C: system volume. Other drive letters, network mappings and a DOS device namespace are not exposed"),
             "SetDllDirectoryW" => (L, "Empty string preserves application/system-only search excluding the current directory; custom directories and resetting the full default search remain unsupported"),
             "SetUnhandledExceptionFilter" => (L, "Process-local filter registration and previous pointer result only; callback dispatch remains unsupported"),
             "GetStringTypeW" | "LCMapStringW" | "LCMapStringEx" => (L, "Bounded Western CTYPE1 classification and Latin-1/CP1252 case mapping only; unsupported Unicode and locale modes fail explicitly"),
@@ -4933,6 +4937,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "CreateThread" => (L, "Bounded preemptible same-process guest threads with independent CPU, stack, TEB, static and dynamic TLS, and initial DLL thread callbacks; security/inheritance and dynamic DLL initialization remain unsupported"),
             "ResumeThread" | "SuspendThread" | "GetThreadId" | "GetProcessIdOfThread" | "GetExitCodeThread" => (L, "Owned guest thread handles, suspend counts, identity and STILL_ACTIVE/exit status; cross-process handles unsupported"),
             "GetLastError" | "SetLastError" => (L, "Last-error DWORD stored in the current guest TEB"),
+            "MulDiv" => (L, "SP1 I386 and AMD64 signed rounding and overflow behavior; preserves last error"),
+            "FormatMessageW" => (L, "UTF-16 FROM_STRING and guest-width ARGUMENT_ARRAY string inserts in a caller buffer; no module/system message tables, allocated buffers, va_list, numeric inserts, IGNORE_INSERTS or finite-width wrapping"),
             "InterlockedExchange" | "InterlockedCompareExchange" | "InterlockedExchangeAdd"
             | "InterlockedIncrement" | "InterlockedDecrement" => (L, "SP1 I386 exports for serialized 32-bit atomic updates in process-owned guest memory"),
             "GetCurrentProcess" | "GetCurrentThread" => (L, "Guest-bitness pseudo-handle only"),
@@ -4970,7 +4976,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "VirtualAlloc" | "VirtualFree" | "VirtualProtect" => (L, "Bounded guest private mappings, reserve/commit/decommit/release and page permissions; zero allocation sizes and mapped-view copy-on-write protections rejected; restricted flags and no host virtual-memory allocation"),
             "FlushInstructionCache" => (L, "Current-process guest decoded-code cache invalidation on all guest threads; SP1 empty non-null range bypass and LastError behavior; no cross-process cache backend"),
             "GlobalAlloc" | "GlobalFree" | "GlobalLock" | "GlobalUnlock" => (L,"Process-private stable heap-backed global handles with checked ownership"),
-            "LocalAlloc" | "LocalReAlloc" | "LocalFree" | "LocalSize" | "LocalLock" | "LocalUnlock" => (L, "Fixed private-heap local memory with resizing, size queries and fixed-block locking semantics; movable handles unsupported"),
+            "LocalAlloc" | "LocalReAlloc" | "LocalFree" | "LocalSize" | "LocalLock" | "LocalUnlock" => (L, "Private-heap fixed blocks and movable handles with resizing, size queries and lock counts"),
             "HeapCreate" | "HeapDestroy" => (L, "Creates growable non-executable guest heaps and unmaps their owned blocks on destruction; fixed-size heaps unsupported"),
             "HeapSetInformation" => (L, "Enables the guest's process-wide termination policy on detected heap corruption; other information classes unsupported"),
             "HeapAlloc" | "HeapReAlloc" | "HeapFree" | "HeapSize" => (L, "Guest heap allocations with exact block ownership and restricted flags"),

@@ -17,10 +17,14 @@ mod dialogs;
 mod printing;
 #[path = "win32/font_enum.rs"]
 mod font_enum;
+#[path = "win32/format_message.rs"]
+mod format_message;
 #[path = "win32/text_layout.rs"]
 mod text_layout;
 #[path = "win32/user.rs"]
 mod user;
+#[path = "win32/local_memory.rs"]
+mod local_memory;
 #[path = "win32/sync.rs"]
 pub(super) mod sync;
 #[path = "win32/winsock.rs"]
@@ -102,6 +106,7 @@ pub struct Runtime {
     pinned_modules: Vec<u64>,
     allocations: Vec<(u64, usize)>,
     heap_allocations: Vec<(u64, usize)>,
+    local_memory: local_memory::State,
     private_heaps: Vec<PrivateHeap>,
     virtual_allocations: Vec<VirtualAllocation>,
     mappings: mapping::State,
@@ -156,6 +161,7 @@ impl Runtime {
             pinned_modules: Vec::new(),
             allocations: Vec::new(),
             heap_allocations: Vec::new(),
+            local_memory: local_memory::State::default(),
             private_heaps: Vec::new(),
             virtual_allocations: Vec::new(),
             mappings: mapping::State::default(),
@@ -1021,6 +1027,30 @@ impl From<u32> for ApiError {
         Self::Windows(e)
     }
 }
+fn mul_div(left: i32, right: i32, denominator: i32, x86: bool) -> i32 {
+    let divisor = u64::from(denominator.unsigned_abs());
+    if divisor == 0 {
+        return -1;
+    }
+    let rounded_product = if x86 {
+        let product = u64::from(left.unsigned_abs()) * u64::from(right.unsigned_abs());
+        let rounding = ((divisor as i32) >> 1) as u32;
+        product + u64::from(rounding)
+    } else {
+        let sp1_magnitude = |value: i32| i64::from(value.wrapping_abs());
+        let product = sp1_magnitude(left) * sp1_magnitude(right);
+        (product + (divisor / 2) as i64) as u64
+    };
+    let Ok(quotient) = i32::try_from(rounded_product / divisor) else {
+        return -1;
+    };
+    if left ^ right ^ denominator < 0 {
+        -quotient
+    } else {
+        quotient
+    }
+}
+
 fn invoke(
     image: &mut GuestImage,
     api: &catalog::Api,
@@ -1031,6 +1061,9 @@ fn invoke(
         ("kernel32.dll", "GetDiskFreeSpaceA" | "GetDiskFreeSpaceW"
             | "GetDiskFreeSpaceExA" | "GetDiskFreeSpaceExW") => {
             return volume_space(image, services, api.name, a);
+        }
+        ("kernel32.dll", "GetLogicalDrives" | "GetLogicalDriveStringsA" | "GetLogicalDriveStringsW") => {
+            return logical_drives(image, services, api.name, a);
         }
         ("kernel32.dll", "CreateFileMappingA" | "CreateFileMappingW" | "MapViewOfFile"
             | "MapViewOfFileEx" | "FlushViewOfFile" | "UnmapViewOfFile") => {
@@ -1485,36 +1518,9 @@ fn invoke(
             if !image.win32.heap_allocations.iter().any(|v|v.0==a[0]){return Err(6u32.into());}a[0]
         }
         "GlobalUnlock" => {if !image.win32.heap_allocations.iter().any(|v|v.0==a[0]){return Err(6u32.into());}error(image,0);0}
-        "LocalAlloc" => {
-            // Movable local-memory handles need a separate lock/handle model.
-            if a[0] & !0x40 != 0 {
-                return Err(INVALID_PARAMETER.into());
-            }
-            heap_allocate(image, a[1])?
+        "LocalAlloc" | "LocalReAlloc" | "LocalLock" | "LocalUnlock" | "LocalFree" | "LocalSize" => {
+            local_memory::invoke(image, services, abi, name, a)?
         }
-        "LocalReAlloc" => local_reallocate(image, a[0], a[1], a[2] as u32)?,
-        "LocalLock" | "LocalUnlock" => {
-            let handle = a[0];
-            let movable_bit = if abi == GuestAbi::X86_64 { 8 } else { 4 };
-            if handle & movable_bit != 0 {
-                return Err(6u32.into());
-            }
-            if name == "LocalUnlock" {
-                return Err(158u32.into());
-            }
-            if image.win32.heap_allocations.iter().any(|entry| entry.0 == handle) { handle } else { 0 }
-        }
-        "LocalFree" => {
-            heap_free(image, a[0])?;
-            0
-        }
-        "LocalSize" => image
-            .win32
-            .heap_allocations
-            .iter()
-            .find(|entry| entry.0 == a[0])
-            .map(|entry| entry.1 as u64)
-            .ok_or(INVALID_PARAMETER)?,
         "QueryPerformanceCounter" | "RtlQueryPerformanceCounter"
         | "QueryPerformanceFrequency"
         | "GetTickCount"
@@ -1627,6 +1633,8 @@ fn invoke(
             error(image, a[0] as u32);
             0
         }
+        "MulDiv" => u64::from(mul_div(a[0] as i32, a[1] as i32, a[2] as i32, x86) as u32),
+        "FormatMessageW" => return format_message::wide(image, a, width),
         "GetCurrentProcess" => {
             if x86 {
                 u32::MAX as u64
@@ -2750,6 +2758,29 @@ pub(super) fn status_error(s: u32) -> u32 {
         0xc0000002 | 0xc00000bb => 120,
         _ => 1,
     }
+}
+
+fn logical_drives(image: &mut GuestImage, services: &mut dyn GuestServices, name: &str, args: &[u64]) -> Result<u64, ApiError> {
+    let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
+    let attributes = services.file_attributes(abi, "C:\\").map_err(status_error)?;
+    if attributes & 0x10 == 0 {
+        return Err(3u32.into());
+    }
+    if name == "GetLogicalDrives" {
+        return Ok(1 << (b'C' - b'A'));
+    }
+    if (args[0] as u32) < 5 {
+        return Ok(5);
+    }
+    let bytes: &[u8] = if name == "GetLogicalDriveStringsW" {
+        b"C\0:\0\\\0\0\0\0\0"
+    } else {
+        b"C:\\\0\0"
+    };
+    if !image.memory.probe_write(args[1], bytes.len()) || !image.memory.write_virt(args[1], bytes) {
+        return Err(ApiError::MemoryFault);
+    }
+    Ok(4)
 }
 
 fn volume_space(image: &mut GuestImage, services: &mut dyn GuestServices, name: &str, args: &[u64]) -> Result<u64, ApiError> {

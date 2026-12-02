@@ -53,7 +53,7 @@ fn set_close_enabled(
 ) -> Result<(), ApiError> {
     let mut request = packet(w::SET_SYSTEM_CLOSE_ENABLED, hwnd);
     request.values[9] = u32::from(enabled);
-    send(services, request)?;
+    send(services, &request)?;
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 use crate::{
     controls::*,
     graphics::{Rect, Surface},
+    graphics::font::{FontLib, FontLibrary},
     shell::ShellModel,
     widgets::{
         combo_box::ComboBox,
@@ -11,6 +12,7 @@ use crate::{
     },
 };
 use alloc::{
+    rc::Rc,
     string::{String, ToString},
     vec::Vec,
 };
@@ -26,12 +28,81 @@ enum Model {
     },
     Text(String),
     Button(String),
+    Status(Vec<StatusPart>),
     Edit {
         contents: TextBox,
+        selection: Option<(u32, u32)>,
+        viewport: EditViewport,
         multiline: bool,
         read_only: bool,
         modified: bool,
+        text_limit: u32,
+        font: Option<EditFont>,
     },
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct EditViewport {
+    first_line: usize,
+    left: u32,
+}
+
+impl EditViewport {
+    fn scroll_to_caret(&mut self, contents: &TextBox, rect: Rect, font: Option<&EditFont>, fonts: &FontLibrary) {
+        let end = edit_byte_range(&contents.text, contents.cursor, contents.cursor).start;
+        let prefix = &contents.text[..end];
+        let row = prefix.bytes().filter(|&byte| byte == b'\n').count();
+        let line = prefix.rsplit('\n').next().unwrap_or_default().trim_end_matches('\r');
+        let (width, line_height) = font.and_then(|choice| {
+            let (face, height) = choice.resolve(fonts)?;
+            Some((face.measure(line, choice.pixels)?.width, height))
+        }).unwrap_or_else(|| ((line.chars().count() as u32).saturating_mul(8), 20));
+        let rows = (rect.height.saturating_sub(3) / line_height).max(1) as usize;
+        self.first_line = self.first_line.clamp(row.saturating_sub(rows - 1), row);
+        let visible_width = rect.width.saturating_sub(9);
+        self.left = self.left.clamp(width.saturating_sub(visible_width), width);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EditFont {
+    pixels: u32,
+    face: super::notepad::Font,
+}
+impl EditFont {
+    fn resolve(&self, fonts: &FontLibrary) -> Option<(Rc<FontLib>, u32)> {
+        let face = fonts.get(self.face.bytes()).ok()?;
+        let line_height = face.line_metrics(self.pixels)?.line_height.max(1);
+        Some((face, line_height))
+    }
+
+    fn from_logfont(bytes: &[u8; 1024]) -> Self {
+        let height = i32::from_le_bytes(bytes[..4].try_into().unwrap()).unsigned_abs();
+        let weight = i32::from_le_bytes(bytes[16..20].try_into().unwrap());
+        let name: Vec<u16> = bytes[28..92].chunks_exact(2)
+            .map(|unit| u16::from_le_bytes([unit[0], unit[1]])).take_while(|&unit| unit != 0).collect();
+        let name = String::from_utf16_lossy(&name);
+        let fixed = bytes[27] & 3 == 1 || ["Lucida Console", "Consolas", "Courier New", "DejaVu Sans Mono"]
+            .iter().any(|family| name.eq_ignore_ascii_case(family));
+        Self {
+            pixels: if height == 0 { 13 } else { height.clamp(1, 128) },
+            face: super::notepad::Font {
+                sans: !fixed,
+                style: u8::from(weight >= 700) | (u8::from(bytes[20] != 0) << 1),
+                ..Default::default()
+            },
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatusPart {
+    right: i32,
+    style: u32,
+    text: String,
+}
+impl StatusPart {
+    fn new(text: String) -> Self {
+        Self { right: -1, style: 0, text }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Control {
@@ -62,6 +133,7 @@ pub struct Scene {
     body:Rect,
     capture:Option<u32>,
     folder_click: Option<(u32, u64, i32, i32)>,
+    fonts: FontLibrary,
 }
 fn scalar(p: &mut w::Packet, value: u64) {
     p.values[20] = value as u32;
@@ -222,7 +294,27 @@ impl Scene {
                 Model::Bar(v) => v.draw(frame, r, text),
                 Model::Combo { combo, .. } => combo.draw(frame, r, text),
                 Model::Text(s) => text(frame, s, r, 0xff000000),
-                Model::Edit { contents, .. } => {
+                Model::Status(parts) => {
+                    frame.fill_rect(r.x, r.y, r.width, r.height, 0xfff0f0f0);
+                    let mut left = 0;
+                    for part in parts {
+                        let right = if part.right == -1 { r.width } else { part.right.max(0) as u32 }.min(r.width);
+                        let panel = Rect::new(r.x + left as i32, r.y, right.saturating_sub(left), r.height);
+                        if let Some(panel_clip) = clip.intersection(&panel) {
+                            frame.set_draw_clip(Some(panel_clip));
+                            if part.style & 0x100 == 0 {
+                                let color = if part.style & 0x200 != 0 { 0xff888888 } else { 0xffcccccc };
+                                frame.fill_rect(panel.x, panel.y, panel.width, 1, color);
+                                frame.fill_rect(panel.x + panel.width as i32 - 1, panel.y, 1, panel.height, color);
+                            }
+                            let inset = Rect::new(panel.x + 4, panel.y + 2, panel.width.saturating_sub(8), panel.height.saturating_sub(4));
+                            text(frame, &part.text, inset, 0xff000000);
+                            frame.set_draw_clip(Some(clip));
+                        }
+                        left = right;
+                    }
+                }
+                Model::Edit { contents, font, viewport, .. } => {
                     frame.fill_rect(r.x, r.y, r.width, r.height, 0xffffffff);
                     let folder_edit = self.folder_picker;
                     let focused = self.focus == Some(c.hwnd);
@@ -236,14 +328,24 @@ impl Scene {
                             contents.cursor.saturating_sub(r.width.saturating_sub(12) as usize / 8)
                         } else { 0 };
                         let offset = contents.text.char_indices().nth(start).map_or(contents.text.len(), |(offset, _)| offset);
-                        for line in contents.text[offset..].split('\n') {
+                        let display_font = font.and_then(|choice| choice.resolve(&self.fonts)
+                            .map(|(face, line_height)| (face, choice.pixels, line_height)));
+                        let scroll = if folder_edit { EditViewport::default() } else { *viewport };
+                        let left = scroll.left.min(i32::MAX as u32) as i32;
+                        let text_x = (r.x + 4).saturating_sub(left);
+                        for line in contents.text[offset..].split('\n').skip(scroll.first_line) {
                             if y >= r.y + r.height as i32 {
                                 break;
                             }
-                            text(frame, line.trim_end_matches('\r'),
-                                Rect::new(r.x + 4, y, r.width.saturating_sub(8), 20),
-                                0xff000000);
-                            y += 20;
+                            let line = line.trim_end_matches('\r');
+                            if let Some((face, pixels, line_height)) = &display_font {
+                                let _ = face.draw_text(frame, line, text_x, y, *pixels, 0xff000000);
+                                y += *line_height as i32;
+                            } else {
+                                let width = r.width.saturating_sub(8).saturating_add(left as u32);
+                                text(frame, line, Rect::new(text_x, y, width, 20), 0xff000000);
+                                y += 20;
+                            }
                         }
                         if folder_edit && focused {
                             let caret = r.x + 4 + contents.cursor.saturating_sub(start) as i32 * 8;
@@ -420,26 +522,46 @@ impl Scene {
                 self.event(self.hwnd, 0x111, u64::from(w::FOLDER_PICKER_OK), 0);
                 return;
             }
-            if let Model::Edit { contents, multiline, read_only, modified } = &mut c.model {
+            if let Model::Edit { contents, selection, multiline, read_only, modified, text_limit, font, viewport } = &mut c.model {
+                let previous_cursor = contents.cursor;
+                let (start, end) = selection.as_ref().map_or((contents.cursor, contents.cursor), |&(anchor, caret)| {
+                    (edit_character_index(&contents.text, anchor.min(caret)),
+                     edit_character_index(&contents.text, anchor.max(caret)))
+                });
                 let changed = match key {
-                    input::LEFT => { contents.move_cursor_left(); false }
-                    input::RIGHT => { contents.move_cursor_right(); false }
-                    input::HOME | input::CTRL_HOME => { contents.cursor = 0; false }
-                    input::END | input::CTRL_END => { contents.cursor = contents.text.chars().count(); false }
-                    8 | 127 if !*read_only => contents.backspace(),
-                    input::DELETE if !*read_only && contents.move_cursor_right() => contents.backspace(),
-                    13 if *multiline && !*read_only && contents.text.len() + 2 < w::EMPTY.text[0].len() => {
-                        contents.insert('\r');
-                        contents.insert('\n');
+                    input::LEFT => {
+                        if start < end { contents.cursor = start; } else { contents.move_cursor_left(); }
+                        *selection = None;
+                        false
+                    }
+                    input::RIGHT => {
+                        if start < end { contents.cursor = end; } else { contents.move_cursor_right(); }
+                        *selection = None;
+                        false
+                    }
+                    input::HOME | input::CTRL_HOME => { contents.cursor = 0; *selection = None; false }
+                    input::END | input::CTRL_END => { contents.cursor = contents.text.chars().count(); *selection = None; false }
+                    8 | 127 | input::DELETE if !*read_only && start < end => {
+                        let range = edit_byte_range(&contents.text, start, end);
+                        contents.text.replace_range(range, "");
+                        contents.cursor = start;
                         true
                     }
-                    b' '..=b'~' if !*read_only && contents.text.len() + 1 < w::EMPTY.text[0].len() => {
-                        contents.insert(char::from(key));
-                        true
+                    8 | 127 if !*read_only => contents.backspace(),
+                    input::DELETE if !*read_only && contents.move_cursor_right() => contents.backspace(),
+                    13 if *multiline && !*read_only => {
+                        edit_insert(contents, start, end, "\r\n", *text_limit)
+                    }
+                    b' '..=b'~' if !*read_only => {
+                        edit_insert(contents, start, end, char::from(key).encode_utf8(&mut [0; 4]), *text_limit)
                     }
                     _ => false,
                 };
+                if !self.folder_picker && (changed || previous_cursor != contents.cursor) {
+                    viewport.scroll_to_caret(contents, c.rect, font.as_ref(), &self.fonts);
+                }
                 if changed {
+                    *selection = None;
                     *modified = true;
                     if self.folder_picker {
                         let nonempty = !contents.text.is_empty();
@@ -627,6 +749,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             dialog,
             folder_picker,
             body,capture:None,folder_click:None,
+            fonts: shell.fonts.clone(),
         });
         scalar(p, hwnd as u64);
         return;
@@ -905,11 +1028,16 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
                 combo: ComboBox::new(id, Vec::new()),
             },
             6 => Model::Button(text.into()),
+            w::STATUS_CONTROL => Model::Status(alloc::vec![StatusPart::new(text.into())]),
             w::EDIT_CONTROL => Model::Edit {
                 contents: TextBox { text: text.into(), ..TextBox::new(id) },
+                selection: None,
+                viewport: EditViewport::default(),
                 multiline: p.values[18] & 4 != 0,
                 read_only: p.values[18] & 0x800 != 0,
                 modified: false,
+                text_limit: 0x7fff,
+                font: None,
             },
             _ => Model::Text(text.into()),
         };
@@ -969,10 +1097,13 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
     if action == 6 {
         match &mut control.model {
             Model::Text(s) | Model::Button(s) => *s = p.string(0).unwrap_or("").into(),
-            Model::Edit { contents, modified, .. } => {
+            Model::Status(parts) => parts[0].text = p.string(0).unwrap_or("").into(),
+            Model::Edit { contents, selection, modified, viewport, .. } => {
                 contents.text = p.string(0).unwrap_or("").into();
                 contents.cursor = if control.id == 101 { contents.text.chars().count() } else { 0 };
+                *selection = None;
                 *modified = false;
+                *viewport = EditViewport::default();
             }
             _ => {
                 p.values[19] = 120;
@@ -1164,11 +1295,18 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
                 return;
             }
         },
-        Model::Edit { contents, modified, read_only, multiline } => match p.values[8] {
+        Model::Edit { contents, selection, modified, read_only, multiline, text_limit, font, viewport } => match p.values[8] {
+            w::WM_SETFONT => {
+                *font = (p.values[24] != 0).then(|| EditFont::from_logfont(&p.text[1]));
+                *viewport = EditViewport::default();
+                0
+            }
             0x000c => {
                 contents.text = text;
                 contents.cursor = 0;
+                *selection = None;
                 *modified = false;
+                *viewport = EditViewport::default();
                 1
             }
             0x000d => {
@@ -1176,11 +1314,29 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
                 contents.text.encode_utf16().count() as u64
             }
             0x000e => contents.text.encode_utf16().count() as u64,
-            0x00b0 => {
-                let cursor = contents.text.chars().take(contents.cursor)
-                    .map(char::len_utf16).sum::<usize>() as u32;
-                p.values[22] = cursor;
-                p.values[23] = cursor;
+            w::EM_GETSEL => {
+                let (anchor, caret) = selection.unwrap_or_else(|| {
+                    let caret = edit_caret_offset(contents);
+                    (caret, caret)
+                });
+                p.values[22] = anchor.min(caret);
+                p.values[23] = anchor.max(caret);
+                0
+            }
+            w::EM_SETSEL => {
+                let limit = contents.text.encode_utf16().count() as u32;
+                let (anchor, caret) = if wp as u32 == u32::MAX {
+                    let caret = selection.map_or_else(|| edit_caret_offset(contents), |(_, caret)| caret);
+                    (caret, caret)
+                } else {
+                    ((wp as u32).min(limit), (lp as u32).min(limit))
+                };
+                contents.cursor = edit_character_index(&contents.text, caret);
+                *selection = Some((anchor, caret));
+                0
+            }
+            w::EM_SCROLLCARET => {
+                viewport.scroll_to_caret(contents, control.rect, font.as_ref(), &scene.fonts);
                 0
             }
             0x00b8 => u64::from(*modified),
@@ -1189,10 +1345,63 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
                 0
             }
             0x00bb => edit_line_index(contents, *multiline, wp as i32),
+            w::EM_SETLIMITTEXT => {
+                *text_limit = match (*multiline, wp) {
+                    (true, 0) => u32::MAX,
+                    (true, _) => wp as u32,
+                    (false, 0) => 0x7fff_fffe,
+                    (false, _) => wp.min(0x7fff_fffe) as u32,
+                };
+                1
+            }
             0x00cf => {
                 *read_only = wp != 0;
                 1
             }
+            w::EM_GETLIMITTEXT => u64::from(*text_limit),
+            _ => {
+                p.values[19] = 120;
+                return;
+            }
+        },
+        Model::Status(parts) => match p.values[8] {
+            0x0404 => {
+                let count = wp as usize;
+                if (1..=p.text[1].len() / 4).contains(&count) && wp == count as u64 {
+                    parts.resize_with(count, || StatusPart::new(String::new()));
+                    for (part, edge) in parts.iter_mut().zip(p.text[1].chunks_exact(4)) {
+                        part.right = i32::from_le_bytes(edge.try_into().unwrap());
+                    }
+                    1
+                } else {
+                    0
+                }
+            }
+            0x0406 => {
+                for (part, edge) in parts.iter().zip(p.text[1].chunks_exact_mut(4)) {
+                    edge.copy_from_slice(&part.right.to_le_bytes());
+                }
+                parts.len() as u64
+            }
+            0x000c | 0x0401 | 0x040b => {
+                let index = if p.values[8] == 0x000c { 0 } else { (wp & 0xff) as usize };
+                let style = if p.values[8] == 0x000c { 0 } else { wp & !0xff };
+                if index == 0xff || style & !0x300 != 0 {
+                    p.values[19] = 120;
+                    return;
+                }
+                if let Some(part) = parts.get_mut(index) {
+                    part.style = style as u32;
+                    part.text = text;
+                    1
+                } else {
+                    0
+                }
+            }
+            0x000e => parts[0].text.encode_utf16().count() as u64,
+            0x040c => parts.get(wp as usize).map_or(0, |part| {
+                part.text.encode_utf16().count() as u64 | u64::from(part.style) << 16
+            }),
             _ => {
                 p.values[19] = 120;
                 return;
@@ -1211,6 +1420,44 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         },
     };
     scalar(p, result);
+}
+
+fn edit_caret_offset(contents: &TextBox) -> u32 {
+    contents.text.chars().take(contents.cursor).map(char::len_utf16).sum::<usize>() as u32
+}
+
+fn edit_character_index(text: &str, utf16_offset: u32) -> usize {
+    let mut remaining = utf16_offset as usize;
+    text.chars().take_while(|character| {
+        let units = character.len_utf16();
+        if remaining < units {
+            return false;
+        }
+        remaining -= units;
+        true
+    }).count()
+}
+
+fn edit_byte_range(text: &str, start: usize, end: usize) -> core::ops::Range<usize> {
+    let mut indices = text.char_indices();
+    let first = indices.nth(start).map_or(text.len(), |(offset, _)| offset);
+    let last = if end == start { first } else {
+        indices.nth(end - start - 1).map_or(text.len(), |(offset, _)| offset)
+    };
+    first..last
+}
+
+fn edit_insert(contents: &mut TextBox, start: usize, end: usize, inserted: &str, limit: u32) -> bool {
+    let range = edit_byte_range(&contents.text, start, end);
+    if contents.text.len() - range.len() + inserted.len() >= w::EMPTY.text[0].len()
+        || contents.text.encode_utf16().count() - contents.text[range.clone()].encode_utf16().count()
+            + inserted.encode_utf16().count() > limit as usize
+    {
+        return false;
+    }
+    contents.text.replace_range(range, inserted);
+    contents.cursor = start + inserted.chars().count();
+    true
 }
 
 fn edit_line_index(contents: &TextBox, multiline: bool, line: i32) -> u64 {
@@ -1300,6 +1547,109 @@ mod tests {
     assert_eq!(foreign.values[19], 1400);
  }
  #[test]
+ fn edit_paints_with_the_copied_logfont_and_can_restore_its_default() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Guest");
+    call(&mut shell, 1, 101, 100, w::EDIT_CONTROL, 0, 0, 0, "Edit");
+    let mut request = w::EMPTY;
+    request.values[4] = 3;
+    request.values[5] = 101;
+    request.values[8] = w::WM_SETFONT;
+    request.values[24] = 1;
+    request.values[63] = 41;
+    request.text[1][..4].copy_from_slice(&(-20i32).to_le_bytes());
+    request.text[1][16..20].copy_from_slice(&700i32.to_le_bytes());
+    request.text[1][20] = 1;
+    request.text[1][27] = 1;
+    execute(&mut shell, &mut request);
+    assert_eq!(request.values[19], 0);
+    let guest_scene = |shell: &ShellModel| shell.applications.iter().position(|app| app.guest_window.is_some()).unwrap();
+    let index = guest_scene(&shell);
+    let scene = shell.applications[index].guest_window.as_ref().unwrap();
+    let Model::Edit { font: Some(font), .. } = scene.controls[0].model else { panic!("expected edit font") };
+    assert_eq!(font.pixels, 20);
+    assert_eq!(font.face.style, 3);
+    assert!(!font.face.sans);
+    let mut pixels = Surface::new(240, 80);
+    scene.draw(&mut pixels, Rect::new(0, 0, 240, 80), &|_, _, _, _| {});
+    assert!(pixels.pixels().contains(&0xff000000));
+    call(&mut shell, 3, 101, 0, 0, w::WM_SETFONT, 0, 0, "");
+    let scene = shell.applications[index].guest_window.as_ref().unwrap();
+    assert!(matches!(scene.controls[0].model, Model::Edit { font: None, .. }));
+ }
+ #[test]
+ fn edit_limit_applies_to_input_but_not_to_wm_settext() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Guest");
+    call(&mut shell, 1, 101, 100, w::EDIT_CONTROL, 0, 0, 0, "");
+    let get_limit = |shell: &mut ShellModel| value(&call(shell, 3, 101, 0, 0, w::EM_GETLIMITTEXT, 0, 0, ""), 20);
+    assert_eq!(get_limit(&mut shell), 0x7fff);
+    assert_eq!(value(&call(&mut shell, 3, 101, 0, 0, w::EM_SETLIMITTEXT, 2, 0, ""), 20), 1);
+    assert_eq!(get_limit(&mut shell), 2);
+    let scene = shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap();
+    scene.focus = Some(101);
+    for key in *b"abc" { scene.key(key); }
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, 0x000d, 0, 0, "").string(0), Some("ab"));
+    call(&mut shell, 3, 101, 0, 0, 0x000c, 0, 0, "a😀b");
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, 0x000d, 0, 0, "").string(0), Some("a😀b"));
+    assert_eq!(get_limit(&mut shell), 2);
+    call(&mut shell, 3, 101, 0, 0, w::EM_SETLIMITTEXT, 0, 0, "");
+    assert_eq!(get_limit(&mut shell), 0x7fff_fffe);
+    call(&mut shell, 3, 101, 0, 0, w::EM_SETLIMITTEXT, u64::MAX, 0, "");
+    assert_eq!(get_limit(&mut shell), 0x7fff_fffe);
+ }
+ #[test]
+ fn multiline_edit_limit_counts_utf16_and_crlf() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Guest");
+    let mut create = w::EMPTY;
+    create.values[4] = 1;
+    create.values[5] = 101;
+    create.values[6] = 100;
+    create.values[7] = w::EDIT_CONTROL;
+    create.values[15..17].copy_from_slice(&[320, 120]);
+    create.values[18] = 0x1000_0004;
+    create.values[63] = 41;
+    assert!(create.set_string(0, "😀"));
+    execute(&mut shell, &mut create);
+    assert_eq!(create.values[19], 0);
+    call(&mut shell, 3, 101, 0, 0, w::EM_SETLIMITTEXT, 3, 0, "");
+    let scene = shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap();
+    scene.focus = Some(101);
+    scene.key(super::super::explorer::input::END);
+    scene.key(13);
+    scene.key(b'a');
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, 0x000d, 0, 0, "").string(0), Some("😀a"));
+    call(&mut shell, 3, 101, 0, 0, w::EM_SETLIMITTEXT, 0, 0, "");
+    assert_eq!(value(&call(&mut shell, 3, 101, 0, 0, w::EM_GETLIMITTEXT, 0, 0, ""), 20), u64::from(u32::MAX));
+    let scene = shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap();
+    scene.key(13);
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, 0x000d, 0, 0, "").string(0), Some("😀a\r\n"));
+ }
+ #[test]
+ fn status_parts_keep_independent_labels_and_signed_edges() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Guest");
+    call(&mut shell, 1, 101, 100, w::STATUS_CONTROL, 0, 0, 0, "first");
+    assert_eq!(value(&call(&mut shell, 3, 101, 0, 0, 0x040b, 1, 0, "missing"), 20), 0);
+    let mut request = w::EMPTY;
+    request.values[4] = 3;
+    request.values[5] = 101;
+    request.values[8] = 0x0404;
+    request.values[9] = 2;
+    request.values[63] = 41;
+    request.text[1][..4].copy_from_slice(&120i32.to_le_bytes());
+    request.text[1][4..8].copy_from_slice(&(-1i32).to_le_bytes());
+    execute(&mut shell, &mut request);
+    assert_eq!(value(&request, 20), 1);
+    assert_eq!(value(&call(&mut shell, 3, 101, 0, 0, 0x040b, 0x101, 0, "😀"), 20), 1);
+    assert_eq!(value(&call(&mut shell, 3, 101, 0, 0, 0x040c, 0, 0, ""), 20), 5);
+    assert_eq!(value(&call(&mut shell, 3, 101, 0, 0, 0x040c, 1, 0, ""), 20), 0x0100_0002);
+    let bounds = call(&mut shell, 3, 101, 0, 0, 0x0406, 2, 0, "");
+    assert_eq!(value(&bounds, 20), 2);
+    assert_eq!(&bounds.text[1][..8], &[120, 0, 0, 0, 255, 255, 255, 255]);
+ }
+ #[test]
  fn edit_get_selection_reports_the_live_utf16_caret() {
     let mut shell = ShellModel::new(Theme::aero());
     call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Guest");
@@ -1312,6 +1662,68 @@ mod tests {
     contents.move_cursor_right();
     let after_move = call(&mut shell, 3, 101, 0, 0, 0x00b0, 0, 0, "");
     assert_eq!(after_move.values[22..24], [3, 3]);
+ }
+ #[test]
+ fn edit_set_selection_preserves_direction_and_replacement_uses_the_text_limit() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Guest");
+    call(&mut shell, 1, 101, 100, w::EDIT_CONTROL, 0, 0, 0, "a😀b");
+    let set = |shell: &mut ShellModel, start, end| call(shell, 3, 101, 0, 0, w::EM_SETSEL, start, end, "");
+    let get = |shell: &mut ShellModel| {
+        let reply = call(shell, 3, 101, 0, 0, w::EM_GETSEL, 0, 0, "");
+        [reply.values[22], reply.values[23]]
+    };
+    let key = |shell: &mut ShellModel, key| {
+        let scene = shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap();
+        scene.focus = Some(101);
+        scene.key(key);
+    };
+    set(&mut shell, 3, 1);
+    assert_eq!(get(&mut shell), [1, 3]);
+    set(&mut shell, u32::MAX.into(), 4);
+    assert_eq!(get(&mut shell), [1, 1]);
+    set(&mut shell, 2, 2);
+    assert_eq!(get(&mut shell), [2, 2]);
+    set(&mut shell, 1, 3);
+    call(&mut shell, 3, 101, 0, 0, w::EM_SETLIMITTEXT, 3, 0, "");
+    key(&mut shell, b'x');
+    assert_eq!(get(&mut shell), [2, 2]);
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, 0x000d, 0, 0, "").string(0), Some("axb"));
+    assert_eq!(value(&call(&mut shell, 3, 101, 0, 0, 0x00b8, 0, 0, ""), 20), 1);
+    set(&mut shell, 0, u32::MAX.into());
+    assert_eq!(get(&mut shell), [0, 3]);
+    call(&mut shell, 3, 101, 0, 0, 0x00cf, 1, 0, "");
+    key(&mut shell, 8);
+    assert_eq!(get(&mut shell), [0, 3]);
+    call(&mut shell, 3, 101, 0, 0, 0x00cf, 0, 0, "");
+    key(&mut shell, 8);
+    assert_eq!(get(&mut shell), [0, 0]);
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, 0x000d, 0, 0, "").string(0), Some(""));
+ }
+ #[test]
+ fn edit_scroll_caret_moves_the_viewport_without_changing_selection() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Guest");
+    call(&mut shell, 1, 101, 100, w::EDIT_CONTROL, 0, 0, 0, "A\r\nB\r\n123456😀");
+    let edit = |shell: &mut ShellModel, message, start, end| {
+        call(shell, 3, 101, 0, 0, message, start, end, "")
+    };
+    let control = &mut shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap().controls[0];
+    control.rect = Rect::new(0, 0, 33, 43);
+    let viewport = |shell: &ShellModel| {
+        let control = &shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap().controls[0];
+        let Model::Edit { viewport, .. } = control.model else { panic!("expected Edit") };
+        viewport
+    };
+    edit(&mut shell, w::EM_SETSEL, 6, 14);
+    assert_eq!(viewport(&shell), EditViewport::default());
+    assert_eq!(value(&edit(&mut shell, w::EM_SCROLLCARET, 0, 0), 20), 0);
+    assert_eq!(viewport(&shell), EditViewport { first_line: 1, left: 32 });
+    assert_eq!(edit(&mut shell, w::EM_GETSEL, 0, 0).values[22..24], [6, 14]);
+    edit(&mut shell, w::EM_SETSEL, 14, 0);
+    edit(&mut shell, w::EM_SCROLLCARET, 0, 0);
+    assert_eq!(viewport(&shell), EditViewport::default());
+    assert_eq!(edit(&mut shell, w::EM_GETSEL, 0, 0).values[22..24], [0, 14]);
  }
  #[test]
  fn edit_line_index_counts_utf16_units_and_trailing_empty_line() {

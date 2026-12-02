@@ -2,8 +2,9 @@
   "advapi32.dll": ["OpenProcessToken", "RegOpenKeyExW", "RegCloseKey"],
   "gdi32.dll": ["CreateCompatibleDC", "DeleteDC", "GetDeviceCaps"],
   "kernel32.dll": [
-    "CloseHandle", "CreateFileW", "CreateProcessW", "FreeLibrary", "GetLastError", "GetModuleHandleW", "GetProcAddress",
-    "LoadLibraryW", "OpenProcess", "SetLastError", "TerminateProcess", "TlsAlloc", "TlsFree", "TlsGetValue", "TlsSetValue",
+    "CloseHandle", "CreateFileW", "CreateProcessW", "FreeLibrary", "GetLastError", "GetLogicalDrives",
+    "GetLogicalDriveStringsA", "GetLogicalDriveStringsW", "GetModuleHandleW", "GetProcAddress",
+    "LoadLibraryW", "MulDiv", "OpenProcess", "SetLastError", "TerminateProcess", "TlsAlloc", "TlsFree", "TlsGetValue", "TlsSetValue",
     "VirtualAlloc", "VirtualFree", "VirtualProtect", "VirtualQuery"
   ],
   "ntdll.dll": [

@@ -201,7 +201,7 @@ impl Modal {
 pub(super) fn create_window(
     image: &mut GuestImage,
     services: &mut dyn GuestServices,
-    mut request: w::Packet,
+    mut request: Box<w::Packet>,
     title: String,
     procedure: u64,
 ) -> Result<u32, ApiError> {
@@ -209,7 +209,7 @@ pub(super) fn create_window(
     let next = hwnd.checked_add(1).ok_or(8u32)?;
     request.values[5] = hwnd;
     copied_text(&mut request, &title)?;
-    send(services, request)?;
+    send(services, &request)?;
     image.win32.user.next = next;
     let thread_id = image.thread_id();
     image.win32.user.windows.push(Window {
@@ -221,6 +221,7 @@ pub(super) fn create_window(
         menu: 0,
         id: request.values[17],
         kind: request.values[7],
+        control_font: 0,
         procedure,
         class: if request.values[6] == 0 { "#32770".into() } else { String::new() },
         title,
@@ -237,7 +238,7 @@ pub(super) fn create_window(
     Ok(hwnd)
 }
 
-pub(super) fn window_request(parent: u32, kind: u32, id: u32, style: u32, rect: [i16; 4]) -> w::Packet {
+pub(super) fn window_request(parent: u32, kind: u32, id: u32, style: u32, rect: [i16; 4]) -> Box<w::Packet> {
     let mut request = packet(1, 0);
     request.values[6] = parent;
     request.values[7] = kind;
@@ -259,14 +260,14 @@ pub(super) fn remove(
     services: &mut dyn GuestServices,
     hwnd: u32,
 ) -> Result<(), ApiError> {
-    send(services, packet(2, hwnd))?;
+    send(services, &packet(2, hwnd))?;
     let state = &mut image.win32.user;
     state.messages.retain(|(_, message)| {
         !state.windows.iter().any(|window| {
             u64::from(window.hwnd) == message.hwnd && (window.hwnd == hwnd || window.parent == hwnd)
         })
     });
-    state.remove_windows(hwnd, services);
+    remove_windows(image, hwnd, services);
     Ok(())
 }
 

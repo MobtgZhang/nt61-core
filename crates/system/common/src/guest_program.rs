@@ -880,6 +880,15 @@ pub fn try_execute(
                     attempt.log(&diagnostic);
                     output(diagnostic.as_bytes());
                     output(b"\r\n");
+                    if matches!(reason, StopReason::UnsupportedApi { .. })
+                        && matches!(api.as_str(), "user32.dll!SendMessageW" | "user32.dll!SendMessageA")
+                    {
+                        if let Some(message) = image.win32.last_arguments.get(1) {
+                            attempt.log(format_args!(
+                                "Unsupported window message in {candidate}: {message:#06x}"
+                            ));
+                        }
+                    }
                     if let Some((dll, symbol)) = crate::arch::common::btl::pe::win32::delay_load_fault(&mut image) {
                         attempt.log(format_args!(
                             "Delay-load fault in {candidate}: {dll}!{symbol}"

@@ -53,6 +53,8 @@ impl PartialEq for FontLibrary {
     }
 }
 
+impl Eq for FontLibrary {}
+
 impl FontLibrary {
     pub fn get(&self, data: &'static [u8]) -> Result<Rc<FontLib>, FontError> {
         let mut faces = self.0.borrow_mut();

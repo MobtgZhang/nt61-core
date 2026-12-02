@@ -103,7 +103,7 @@ fn control(
     )
 }
 
-fn window_request(parent: u32, kind: u32, id: u32, style: u32, pixels: [i16; 4]) -> w::Packet {
+fn window_request(parent: u32, kind: u32, id: u32, style: u32, pixels: [i16; 4]) -> Box<w::Packet> {
     let mut request = dialog::window_request(parent, kind, id, style, [0; 4]);
     for (value, pixel) in request.values[13..17].iter_mut().zip(pixels) {
         *value = u32::from(pixel as u16);
@@ -115,14 +115,14 @@ fn text(services: &mut dyn GuestServices, hwnd: u32, value: &str) -> Result<(), 
     let mut request = packet(3, hwnd);
     request.values[8] = 0x000c;
     copied_text(&mut request, value)?;
-    send(services, request)?;
+    send(services, &request)?;
     Ok(())
 }
 
 fn enable(services: &mut dyn GuestServices, hwnd: u32, enabled: bool) -> Result<(), ApiError> {
     let mut request = packet(w::ENABLE_WINDOW, hwnd);
     request.values[9] = u32::from(enabled);
-    send(services, request)?;
+    send(services, &request)?;
     Ok(())
 }
 
@@ -141,7 +141,7 @@ fn tree_message(
     request.values[11] = lp as u32;
     request.values[12] = (lp >> 32) as u32;
     copied_text(&mut request, label)?;
-    Ok(scalar(&send(services, request)?))
+    Ok(scalar(send(services, &request)?.as_ref()))
 }
 
 impl Folder {
@@ -311,7 +311,7 @@ impl Folder {
         }
         let mut request = packet(3, self.edit);
         request.values[8] = 0x000d;
-        let reply = send(services, request)?;
+        let reply = send(services, &request)?;
         let value = reply.string(0).ok_or(INVALID_PARAMETER)?;
         let current = self.nodes[self.selected].path.as_deref().unwrap_or("");
         if value.eq_ignore_ascii_case(current) {
@@ -364,7 +364,7 @@ fn resume(image: &mut GuestImage) -> Result<Outcome, ApiError> {
 
 fn cleanup(image: &mut GuestImage, services: &mut dyn GuestServices, folder: &Folder) {
     if dialog::remove(image, services, folder.hwnd).is_err() {
-        image.win32.user.remove_windows(folder.hwnd, services);
+        super::remove_windows(image, folder.hwnd, services);
     }
     if folder.restore_owner {
         let _ = enable(services, folder.owner, true);

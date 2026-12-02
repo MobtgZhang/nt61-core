@@ -31,13 +31,16 @@ const _: () = assert!(core::mem::size_of::<Packet>() == PACKET_SIZE);
 
 impl Packet {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != PACKET_SIZE { return None; }
         let mut packet = EMPTY;
-        for (value, bytes) in packet.values.iter_mut().zip(bytes[..256].chunks_exact(4)) {
-            *value = u32::from_le_bytes(bytes.try_into().ok()?);
+        packet.decode_into(bytes).then_some(packet)
+    }
+    pub fn decode_into(&mut self, bytes: &[u8]) -> bool {
+        if bytes.len() != PACKET_SIZE { return false; }
+        for (value, bytes) in self.values.iter_mut().zip(bytes[..256].chunks_exact(4)) {
+            *value = u32::from_le_bytes(bytes.try_into().unwrap());
         }
-        for (text, bytes) in packet.text.iter_mut().zip(bytes[256..].chunks_exact(1024)) { text.copy_from_slice(bytes); }
-        Some(packet)
+        for (text, bytes) in self.text.iter_mut().zip(bytes[256..].chunks_exact(1024)) { text.copy_from_slice(bytes); }
+        true
     }
     pub fn encode(&self, bytes: &mut [u8]) -> bool {
         if bytes.len() != PACKET_SIZE { return false; }
@@ -80,6 +83,15 @@ pub const IS_WINDOW_ENABLED: u32 = 26;
 pub const WINDOW_PLACEMENT_FIELDS: core::ops::Range<usize> = 20..30;
 pub const EDIT_CONTROL: u32 = 7;
 pub const STATUS_CONTROL: u32 = 8;
+pub const WM_SETFONT: u32 = 0x0030;
+pub const WM_GETFONT: u32 = 0x0031;
+pub const EM_GETSEL: u32 = 0x00b0;
+pub const EM_SETSEL: u32 = 0x00b1;
+pub const EM_SCROLLCARET: u32 = 0x00b7;
+pub const EM_SETHANDLE: u32 = 0x00bc;
+pub const EM_GETHANDLE: u32 = 0x00bd;
+pub const EM_SETLIMITTEXT: u32 = 0x00c5;
+pub const EM_GETLIMITTEXT: u32 = 0x00d5;
 pub const FOLDER_TREE_CONTROL: u32 = 9;
 pub const FOLDER_PICKER_WINDOW: u32 = 2;
 pub const FOLDER_PICKER_OK: u32 = 1;
