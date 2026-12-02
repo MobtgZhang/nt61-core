@@ -14,6 +14,17 @@ mod integer;
 #[path = "../../libs/ntdll/src/ntdll/rtl_epoch.rs"]
 mod epoch;
 
+#[repr(C)]
+struct AbsoluteSecurityDescriptor {
+    revision: u8,
+    reserved: u8,
+    control: u16,
+    owner: *mut u8,
+    group: *mut u8,
+    sacl: *mut u8,
+    dacl: *mut u8,
+}
+
 unsafe fn time_to_seconds(time: *const i64, seconds: *mut u32, epoch: i64) -> u8 {
     let Some(value) = epoch::to_seconds(unsafe { time.read_unaligned() }, epoch) else {
         return 0;
@@ -24,6 +35,145 @@ unsafe fn time_to_seconds(time: *const i64, seconds: *mut u32, epoch: i64) -> u8
 
 macro_rules! define_native_exports {
     ($abi:literal) => {
+/// # Safety
+/// On success, `acl` must point to writable caller-owned storage of `length` bytes.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlCreateAcl(acl: *mut u8, length: u32, revision: u32) -> i32 {
+    if length < 8 {
+        return 0xc000_0023_u32 as i32;
+    }
+    if length > 0xfffc || !(2..=4).contains(&revision) {
+        return 0xc000_000d_u32 as i32;
+    }
+    let [size_low, size_high] = ((length & !3) as u16).to_le_bytes();
+    unsafe { acl.cast::<[u8; 8]>().write([revision as u8, 0, size_low, size_high, 0, 0, 0, 0]); }
+    0
+}
+
+/// # Safety
+/// For revision 1, `descriptor` must point to writable storage for an absolute descriptor.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlCreateSecurityDescriptor(descriptor: *mut u8, revision: u32) -> i32 {
+    if revision != 1 {
+        return 0xc000_0058_u32 as i32;
+    }
+    unsafe {
+        descriptor.write_bytes(0, core::mem::size_of::<AbsoluteSecurityDescriptor>());
+        descriptor.write(1);
+    }
+    0
+}
+
+/// # Safety
+/// `descriptor` must be readable in its indicated layout and the outputs must
+/// be writable, disjoint storage. `dacl` and `defaulted` are only written when present.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlGetDaclSecurityDescriptor(
+    descriptor: *const u8,
+    present: *mut u8,
+    dacl: *mut *mut u8,
+    defaulted: *mut u8,
+) -> i32 {
+    unsafe {
+        if descriptor.read() != 1 {
+            return 0xc000_0058_u32 as i32;
+        }
+        let absolute = descriptor.cast::<AbsoluteSecurityDescriptor>();
+        let control = core::ptr::addr_of!((*absolute).control).read_unaligned();
+        let has_dacl = control & 0x0004 != 0;
+        present.write(u8::from(has_dacl));
+        if has_dacl {
+            let value = if control & 0x8000 == 0 {
+                core::ptr::addr_of!((*absolute).dacl).read_unaligned()
+            } else {
+                let offset = descriptor.add(16).cast::<u32>().read_unaligned();
+                if offset == 0 {
+                    core::ptr::null_mut()
+                } else {
+                    descriptor.wrapping_add(offset as usize).cast_mut()
+                }
+            };
+            dacl.write_unaligned(value);
+            defaulted.write(u8::from(control & 0x0008 != 0));
+        }
+    }
+    0
+}
+
+/// # Safety
+/// The descriptor header must be readable. A valid absolute descriptor must
+/// point to writable caller-owned storage for all of its fields.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlSetDaclSecurityDescriptor(
+    descriptor: *mut u8,
+    present: u8,
+    dacl: *mut u8,
+    defaulted: u8,
+) -> i32 {
+    const PRESENT: u16 = 0x0004;
+    const DEFAULTED: u16 = 0x0008;
+    const SELF_RELATIVE: u16 = 0x8000;
+    let descriptor = descriptor.cast::<AbsoluteSecurityDescriptor>();
+    unsafe {
+        if core::ptr::addr_of!((*descriptor).revision).read() != 1 {
+            return 0xc000_0058_u32 as i32;
+        }
+        let control_field = core::ptr::addr_of_mut!((*descriptor).control);
+        let control = control_field.read_unaligned();
+        if control & SELF_RELATIVE != 0 {
+            return 0xc000_0079_u32 as i32;
+        }
+        if present == 0 {
+            control_field.write_unaligned(control & !PRESENT);
+        } else {
+            let mut control = (control | PRESENT) & !DEFAULTED;
+            if defaulted != 0 {
+                control |= DEFAULTED;
+            }
+            control_field.write_unaligned(control);
+            core::ptr::addr_of_mut!((*descriptor).dacl).write_unaligned(dacl);
+        }
+    }
+    0
+}
+
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlInitializeSid(
+    sid: *mut u8,
+    identifier_authority: *const u8,
+    sub_authority_count: u8,
+) -> i32 {
+    if sub_authority_count > 15 {
+        return 0xc000_000d_u32 as i32;
+    }
+    unsafe {
+        sid.add(1).write(sub_authority_count);
+        sid.write(1);
+        let prefix = identifier_authority.cast::<u32>().read_unaligned();
+        sid.add(2).cast::<u32>().write_unaligned(prefix);
+        let suffix = identifier_authority.add(4).cast::<u16>().read_unaligned();
+        sid.add(6).cast::<u16>().write_unaligned(suffix);
+    }
+    0
+}
+
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlLengthSid(sid: *const u8) -> u32 {
+    8 + 4 * u32::from(unsafe { sid.add(1).read() })
+}
+
+#[no_mangle]
+#[inline(never)]
+pub extern $abi fn nt61_export_RtlSubAuthoritySid(sid: *mut u8, index: u32) -> *mut u32 {
+    sid.wrapping_add(8 + 4 * index as usize).cast()
+}
+
 /// # Safety
 /// `time` is readable and `seconds` is writable on a successful conversion.
 #[no_mangle]
@@ -523,6 +673,27 @@ pub unsafe extern $abi fn nt61_export_RtlCopyUnicodeString(
     }
 }
 
+/// # Safety
+/// Each input must be readable through its first NUL or `count` bytes, whichever comes first.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_strncmp(left: *const u8, right: *const u8, count: usize) -> i32 {
+    for offset in 0..count {
+        let left = unsafe { left.add(offset).read() };
+        let right = unsafe { right.add(offset).read() };
+        if left < right {
+            return -1;
+        }
+        if left > right {
+            return 1;
+        }
+        if left == 0 {
+            break;
+        }
+    }
+    0
+}
+
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern $abi fn nt61_export_RtlCompareMemory(
@@ -841,7 +1012,7 @@ define_native_exports!("C");
 struct ExportRoot(*const ());
 unsafe impl Sync for ExportRoot {}
 #[used]
-static EXPORT_ROOTS: [ExportRoot; 53] = [
+static EXPORT_ROOTS: [ExportRoot; 61] = [
     ExportRoot(nt61_export_RtlAppendStringToString as *const ()),
     ExportRoot(nt61_export_RtlAppendUnicodeStringToString as *const ()),
     ExportRoot(nt61_export_RtlAppendUnicodeToString as *const ()),
@@ -858,6 +1029,8 @@ static EXPORT_ROOTS: [ExportRoot; 53] = [
     ExportRoot(nt61_export_RtlCopyMemory as *const ()),
     ExportRoot(nt61_export_RtlCopyString as *const ()),
     ExportRoot(nt61_export_RtlCopyUnicodeString as *const ()),
+    ExportRoot(nt61_export_RtlCreateAcl as *const ()),
+    ExportRoot(nt61_export_RtlCreateSecurityDescriptor as *const ()),
     ExportRoot(nt61_export_RtlEqualString as *const ()),
     ExportRoot(nt61_export_RtlFillMemory as *const ()),
     ExportRoot(nt61_export_RtlFindClearBits as *const ()),
@@ -871,7 +1044,9 @@ static EXPORT_ROOTS: [ExportRoot; 53] = [
     ExportRoot(nt61_export_RtlFindNextForwardRunClear as *const ()),
     ExportRoot(nt61_export_RtlFindSetBits as *const ()),
     ExportRoot(nt61_export_RtlFindSetBitsAndClear as *const ()),
+    ExportRoot(nt61_export_RtlGetDaclSecurityDescriptor as *const ()),
     ExportRoot(nt61_export_RtlInitializeBitMap as *const ()),
+    ExportRoot(nt61_export_RtlInitializeSid as *const ()),
     ExportRoot(nt61_export_RtlInitAnsiString as *const ()),
     ExportRoot(nt61_export_RtlInitString as *const ()),
     ExportRoot(nt61_export_RtlInitUnicodeString as *const ()),
@@ -879,6 +1054,7 @@ static EXPORT_ROOTS: [ExportRoot; 53] = [
     ExportRoot(nt61_export_RtlIntegerToChar as *const ()),
     ExportRoot(nt61_export_RtlIntegerToUnicode as *const ()),
     ExportRoot(nt61_export_RtlIntegerToUnicodeString as *const ()),
+    ExportRoot(nt61_export_RtlLengthSid as *const ()),
     ExportRoot(nt61_export_RtlMoveMemory as *const ()),
     ExportRoot(nt61_export_RtlNumberOfClearBits as *const ()),
     ExportRoot(nt61_export_RtlNumberOfSetBits as *const ()),
@@ -889,12 +1065,15 @@ static EXPORT_ROOTS: [ExportRoot; 53] = [
     ExportRoot(nt61_export_RtlSetAllBits as *const ()),
     ExportRoot(nt61_export_RtlSetBit as *const ()),
     ExportRoot(nt61_export_RtlSetBits as *const ()),
+    ExportRoot(nt61_export_RtlSetDaclSecurityDescriptor as *const ()),
+    ExportRoot(nt61_export_RtlSubAuthoritySid as *const ()),
     ExportRoot(nt61_export_RtlTestBit as *const ()),
     ExportRoot(nt61_export_RtlTimeToSecondsSince1970 as *const ()),
     ExportRoot(nt61_export_RtlTimeToSecondsSince1980 as *const ()),
     ExportRoot(nt61_export_RtlUnicodeStringToInteger as *const ()),
     ExportRoot(nt61_export_RtlValidateUnicodeString as *const ()),
     ExportRoot(nt61_export_RtlZeroMemory as *const ()),
+    ExportRoot(nt61_export_strncmp as *const ()),
 ];
 
 pub fn retain() {

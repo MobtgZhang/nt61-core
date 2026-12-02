@@ -98,6 +98,16 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         target: ExportTarget::Function("nt61_export_RtlCopyUnicodeString"),
     },
     NativeExport {
+        name: "RtlCreateAcl",
+        ordinal: 1363,
+        target: ExportTarget::Function("nt61_export_RtlCreateAcl"),
+    },
+    NativeExport {
+        name: "RtlCreateSecurityDescriptor",
+        ordinal: 1368,
+        target: ExportTarget::Function("nt61_export_RtlCreateSecurityDescriptor"),
+    },
+    NativeExport {
         name: "RtlEqualString",
         ordinal: 1402,
         target: ExportTarget::Function("nt61_export_RtlEqualString"),
@@ -163,6 +173,11 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         target: ExportTarget::Function("nt61_export_RtlFindSetBitsAndClear"),
     },
     NativeExport {
+        name: "RtlGetDaclSecurityDescriptor",
+        ordinal: 1438,
+        target: ExportTarget::Function("nt61_export_RtlGetDaclSecurityDescriptor"),
+    },
+    NativeExport {
         name: "RtlInitAnsiString",
         ordinal: 1462,
         target: ExportTarget::Function("nt61_export_RtlInitAnsiString"),
@@ -188,6 +203,11 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         target: ExportTarget::Function("nt61_export_RtlInitializeBitMap"),
     },
     NativeExport {
+        name: "RtlInitializeSid",
+        ordinal: 1474,
+        target: ExportTarget::Function("nt61_export_RtlInitializeSid"),
+    },
+    NativeExport {
         name: "RtlIntegerToChar",
         ordinal: 1483,
         target: ExportTarget::Function("nt61_export_RtlIntegerToChar"),
@@ -201,6 +221,11 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         name: "RtlIntegerToUnicodeString",
         ordinal: 1485,
         target: ExportTarget::Function("nt61_export_RtlIntegerToUnicodeString"),
+    },
+    NativeExport {
+        name: "RtlLengthSid",
+        ordinal: 1516,
+        target: ExportTarget::Function("nt61_export_RtlLengthSid"),
     },
     NativeExport {
         name: "RtlMoveMemory",
@@ -253,6 +278,16 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         target: ExportTarget::Function("nt61_export_RtlSetBits"),
     },
     NativeExport {
+        name: "RtlSetDaclSecurityDescriptor",
+        ordinal: 1580,
+        target: ExportTarget::Function("nt61_export_RtlSetDaclSecurityDescriptor"),
+    },
+    NativeExport {
+        name: "RtlSubAuthoritySid",
+        ordinal: 1592,
+        target: ExportTarget::Function("nt61_export_RtlSubAuthoritySid"),
+    },
+    NativeExport {
         name: "RtlTestBit",
         ordinal: 1596,
         target: ExportTarget::Function("nt61_export_RtlTestBit"),
@@ -281,6 +316,11 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         name: "RtlZeroMemory",
         ordinal: 1646,
         target: ExportTarget::Function("nt61_export_RtlZeroMemory"),
+    },
+    NativeExport {
+        name: "strncmp",
+        ordinal: 2073,
+        target: ExportTarget::Function("nt61_export_strncmp"),
     },
 ];
 
