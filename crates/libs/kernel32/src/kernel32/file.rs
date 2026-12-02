@@ -395,7 +395,7 @@ pub unsafe extern "C" fn move_file_ex_w(_existing: LPCWSTR, _new: LPCWSTR, _flag
 /// `flush_file_buffers`.
 pub unsafe extern "C" fn flush_file_buffers(file: HANDLE) -> BOOL {
     let mut iosb: IoStatusBlock = IoStatusBlock::new();
-    let status = ntdll_file::nt_flush_buffers_file(file, &mut iosb);
+    let status = ntdll_file::nt_flush_buffers_file_kernel(file, &mut iosb);
     if status == STATUS_SUCCESS {
         TRUE
     } else {

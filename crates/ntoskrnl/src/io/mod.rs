@@ -1369,6 +1369,7 @@ pub fn init() {
             (*fs_driver).major_functions[major::IRP_MJ_CLOSE as usize] = Some(fs_close_dispatch);
             (*fs_driver).major_functions[major::IRP_MJ_READ as usize] = Some(fs_read_dispatch);
             (*fs_driver).major_functions[major::IRP_MJ_WRITE as usize] = Some(fs_write_dispatch);
+            (*fs_driver).major_functions[major::IRP_MJ_FLUSH_BUFFERS as usize] = Some(fs_flush_dispatch);
             (*fs_driver).major_functions[major::IRP_MJ_CLEANUP as usize] =
                 Some(fs_cleanup_dispatch);
             (*fs_driver).major_functions[major::IRP_MJ_DEVICE_CONTROL as usize] =
@@ -1423,6 +1424,20 @@ use crate::libs::ntdll::status::{
     STATUS_NOT_IMPLEMENTED, STATUS_NO_MEMORY, STATUS_OBJECT_NAME_COLLISION,
     STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
 };
+
+unsafe extern "C" fn fs_flush_dispatch(device: *mut DeviceObject, irp: *mut Irp) -> i32 {
+    let Some(request) = irp.as_mut() else { return STATUS_INVALID_PARAMETER; };
+    let status = match request.current_stack.as_ref().and_then(|stack| stack.file_object.as_ref()) {
+        Some(file) if file.device_object == device && !file.fcb.is_null() => {
+            crate::fs::system_volume::flush().map_or_else(|error| error as i32, |()| STATUS_SUCCESS)
+        }
+        _ => STATUS_INVALID_DEVICE_REQUEST,
+    };
+    request.io_status.status = status as u32;
+    request.io_status.information = 0;
+    io_complete_request(irp, 0);
+    status
+}
 
 /// # Safety
 ///

@@ -1218,7 +1218,7 @@ pub unsafe extern "C" fn nt_delete_file(
 /// # Safety
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_flush_buffers_file` — flush the file's buffers. Stub.
+/// `nt_flush_buffers_file` — submit a flush to the file's bound device.
 pub unsafe extern "C" fn nt_flush_buffers_file(
     file_handle: HANDLE,
     io_status_block: *mut IoStatusBlock,
@@ -1226,17 +1226,32 @@ pub unsafe extern "C" fn nt_flush_buffers_file(
     if io_status_block.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    if lookup_handle(file_handle).is_none() {
-        return STATUS_INVALID_HANDLE;
+    if crate::mm::user_copy::probe_user_write(io_status_block as u64, size_of_iosb()).is_err() {
+        return STATUS_ACCESS_VIOLATION;
     }
-    let iosb = IoStatusBlock {
-        status: STATUS_SUCCESS,
-        information: 0,
-    };
+    let mut iosb = IoStatusBlock::new();
+    let status = nt_flush_buffers_file_kernel(file_handle, &mut iosb);
     if crate::mm::user_copy::write_user_object(io_status_block as u64, &iosb).is_err() {
-        return super::status::STATUS_ACCESS_VIOLATION;
+        return STATUS_ACCESS_VIOLATION;
     }
-    STATUS_SUCCESS
+    status
+}
+
+pub fn nt_flush_buffers_file_kernel(file_handle: HANDLE, iosb: &mut IoStatusBlock) -> NTSTATUS {
+    let status = match reference_file_with_access(file_handle, 2) {
+        Ok(reference) => unsafe {
+            file_transfer_irp(
+                file_object_of(reference.entry().target),
+                crate::io::major::IRP_MJ_FLUSH_BUFFERS,
+                ptr::null_mut(),
+                0,
+                None,
+            ).0
+        },
+        Err(status) => status,
+    };
+    *iosb = IoStatusBlock { status, information: 0 };
+    status
 }
 
 /// # Safety
