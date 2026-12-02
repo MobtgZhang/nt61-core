@@ -87,6 +87,36 @@ def project_boot_verified(serial):
     return True
 
 
+def locate_editor(frame, baseline, width, height):
+    row_size = width * 3
+    white_run = re.compile(rb'(?:\xff\xff\xff){160,}')
+    widest = None
+    for top in range(40, height - 100):
+        start = top * row_size
+        for run in white_run.finditer(frame, start, start + row_size):
+            left = (run.start() - start + 2) // 3
+            right = (run.end() - start) // 3
+            if widest is not None and right - left <= widest[2] - widest[0]:
+                continue
+            white = b'\xff' * ((right - left) * 3)
+            if baseline[start + left * 3:start + right * 3] == white:
+                continue
+            if all(frame[row * row_size + left * 3:row * row_size + right * 3] == white
+                   for row in range(top + 1, top + 25)):
+                widest = (left, top, right)
+    return widest
+
+
+def editor_disappeared(frame, width, area):
+    left, top, right = area
+    white_pixels = 0
+    for row in range(top, top + 25):
+        start = (row * width + left) * 3
+        for index in range(start, start + (right - left) * 3, 3):
+            white_pixels += frame[index:index + 3] == b'\xff\xff\xff'
+    return white_pixels * 2 < (right - left) * 25
+
+
 def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_digests, project_image):
     def key(name):
         qmp.call('human-monitor-command', **{'command-line': f'sendkey {name} 40'})
@@ -99,13 +129,14 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
 
     width, height = screen['width'], screen['height']
     row_size = width * 3
-    white_run = re.compile(rb'(?:\xff\xff\xff){160,}')
-
-    def click(x, y):
+    def move(x, y):
         qmp.call('input-send-event', events=[
             {'type': 'abs', 'data': {'axis': 'x', 'value': x * 32767 // (width - 1)}},
             {'type': 'abs', 'data': {'axis': 'y', 'value': y * 32767 // (height - 1)}},
         ])
+
+    def click(x, y):
+        move(x, y)
         for pressed in (True, False):
             qmp.call('input-send-event', events=[
                 {'type': 'btn', 'data': {'button': 'left', 'down': pressed}},
@@ -116,18 +147,6 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
         path = out / f'{name}.ppm'
         qmp.call('screendump', filename=str(path))
         return path.read_bytes()[-row_size * height:]
-
-    def editor(frame, baseline):
-        for y in range(40, height - 100):
-            start = y * row_size
-            for run in white_run.finditer(frame, start, start + row_size):
-                left = (run.start() - start + 2) // 3
-                right = (run.end() - start) // 3
-                if baseline[run.start():run.end()] == run[0]:
-                    continue
-                if all(frame[row * row_size + left * 3:row * row_size + right * 3] ==
-                       b'\xff' * ((right - left) * 3) for row in range(y + 1, y + 25)):
-                    return left, y, right
 
     def edits(frame, baseline, area):
         left, top, right = area
@@ -182,6 +201,7 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
         click(*console_focus)
         key('ctrl-c')
         text('\\' + name.lower())
+        move(width - 2, height - 2)
         key('ret')
 
     def exit_probe(name):
@@ -223,14 +243,17 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
                 break
             if has_guest_record(lines, running):
                 opened = capture(f'{name}-open')
-                area = editor(opened, before)
+                area = locate_editor(opened, before, width, height)
                 if area:
                     break
             time.sleep(.25)
 
         echoed = False
+        close = None
         if area:
             click(area[0] + 8, area[1] + 8)
+            move(width - 2, height - 2)
+            time.sleep(.25)
             empty = capture(f'{name}-empty')
             typed = 'ntcompat'
             text(typed)
@@ -249,7 +272,7 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
         lines = read_records(offset, guest_path)
         linked = has_guest_record(lines, running)
         normal_exit = has_guest_record(lines, f'{exited} 0')
-        closed = area is not None and editor(after, before) != area
+        closed = close is not None and editor_disappeared(after, width, area)
         records.append({'image': name, 'sha256': digest, 'zh_cn_mui_sha256': satellite_digests.get(name),
                         'linked': linked, 'window_opened': area is not None,
                         'typing_visible_and_reversible': echoed, 'window_closed': closed,

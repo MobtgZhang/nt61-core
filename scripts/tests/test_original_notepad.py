@@ -53,3 +53,22 @@ class ProjectAcceptance(unittest.TestCase):
         self.assertTrue(probe.has_guest_record([running + ' [run=7]'], running))
         self.assertTrue(probe.has_guest_record([exited + ' [run=7]'], exited))
         self.assertFalse(probe.has_guest_record([exited + 'x1 [run=7]'], exited))
+
+    def test_editor_uses_full_width_and_close_check_tolerates_pointer_pixels(self):
+        width, height = 640, 400
+        baseline = bytes(width * height * 3)
+        frame = bytearray(baseline)
+        for row in range(80, 200):
+            start = (row * width + 40) * 3
+            frame[start:start + 500 * 3] = b'\xff' * (500 * 3)
+        for row in range(80, 90):
+            start = (row * width + 240) * 3
+            frame[start:start + 15 * 3] = bytes(15 * 3)
+        area = probe.locate_editor(frame, baseline, width, height)
+        self.assertEqual(area, (40, 90, 540))
+        self.assertIsNone(probe.locate_editor(frame, frame, width, height))
+        for row in range(95, 110):
+            start = (row * width + 300) * 3
+            frame[start:start + 15 * 3] = bytes(15 * 3)
+        self.assertFalse(probe.editor_disappeared(frame, width, area))
+        self.assertTrue(probe.editor_disappeared(baseline, width, area))

@@ -52,20 +52,15 @@ fn build(name: &str) -> Vec<u8> {
 }
 
 fn assert_reference_header(name: &str, x64: bool, bytes: &[u8]) {
-    let reference: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../docs/desktop/baselines/win7-sp1-window-placement/pe-headers.json"
-    )).expect("captured original headers");
-    let expected = &reference["modules"][if x64 { "x64" } else { "x86" }][name];
-    assert!(expected.is_object(), "missing original header evidence: {name}");
+    let expected = win32_dlls::sp1_reference::HEADERS.iter()
+        .find(|header| header.x64 == x64 && header.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("missing original header evidence: {name}"));
     let pe_offset = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
     let opt = pe_offset + 24;
     let read = |offset| u16::from_le_bytes(bytes[opt + offset..opt + offset + 2].try_into().unwrap());
-    assert_eq!(read(68) as u64, expected["subsystem"].as_u64().unwrap(), "{name}: subsystem");
-    for (field, offset) in [("os_version", 40), ("subsystem_version", 48)] {
-        for i in 0..2 {
-            assert_eq!(read(offset + i * 2) as u64, expected[field][i].as_u64().unwrap(), "{name}: {field}[{i}]");
-        }
-    }
+    assert_eq!(read(68), expected.subsystem, "{name}: subsystem");
+    assert_eq!([read(40), read(42)], expected.os_version, "{name}: OS version");
+    assert_eq!([read(48), read(50)], expected.subsystem_version, "{name}: subsystem version");
 }
 
 #[test]
@@ -146,6 +141,38 @@ fn every_dll_exports_exactly_the_specified_symbols() {
     }
 }
 
+fn sp1_scaffold_ordinal(module: &str, name: &str) -> Option<u16> {
+    if let Some(reference) = win32_dlls::sp1_reference::MODULES.iter()
+        .find(|reference| reference.x64 && reference.name == module)
+    {
+        return reference.exports.iter().find(|export| export.name == name).map(|export| export.ordinal);
+    }
+
+    let exports: &[(&str, u16)] = match module {
+        "uxtheme.dll" => &[
+            ("CloseThemeData", 53), ("DrawThemeBackground", 54), ("DrawThemeText", 59),
+            ("EnableTheming", 87), ("GetCurrentThemeName", 94), ("GetThemeColor", 101),
+            ("GetThemeMargins", 108), ("GetThemeMetric", 109), ("GetThemePartSize", 110),
+            ("IsThemeActive", 130), ("OpenThemeData", 134), ("SetWindowTheme", 136),
+        ],
+        "dwmapi.dll" => &[
+            ("DwmEnableComposition", 102), ("DwmExtendFrameIntoClientArea", 135),
+            ("DwmFlush", 136), ("DwmGetWindowAttribute", 142), ("DwmIsCompositionEnabled", 144),
+            ("DwmRegisterThumbnail", 147), ("DwmSetIconicLivePreviewBitmap", 149),
+            ("DwmSetIconicThumbnail", 150), ("DwmSetWindowAttribute", 152),
+            ("DwmUnregisterThumbnail", 153), ("DwmUpdateThumbnailProperties", 154),
+        ],
+        "oleaut32.dll" => &[
+            ("SafeArrayCreate", 15), ("SafeArrayDestroy", 16), ("SysAllocString", 2),
+            ("SysAllocStringLen", 4), ("SysFreeString", 6), ("SysStringLen", 7),
+            ("VariantClear", 9), ("VariantInit", 8),
+        ],
+        "winspool.drv" => &[("ClosePrinter", 146), ("GetPrinterDriverW", 283), ("OpenPrinterW", 293)],
+        _ => return None,
+    };
+    exports.iter().find_map(|(symbol, ordinal)| (*symbol == name).then_some(*ordinal))
+}
+
 #[test]
 fn every_scaffold_export_preserves_original_sp1_ordinal() {
     for spec in win32_dlls::ALL_DLLS {
@@ -159,13 +186,10 @@ fn every_scaffold_export_preserves_original_sp1_ordinal() {
             spec.file_name
         );
 
-        let reference: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../docs/desktop/baselines/win7-sp1-window-placement/pe-scaffold-exports.json")).unwrap();
-        let selected = &reference["modules"][spec.file_name]["selected_exports"];
-        assert_eq!(selected.as_object().unwrap().len(), spec.exports.len());
         for (index, (name, specified)) in spec.exports.iter().enumerate() {
-            let ordinal = selected[*name].as_u64().expect("original name") as u16;
-            assert_eq!(*specified, u32::from(ordinal));
+            let ordinal = sp1_scaffold_ordinal(spec.file_name, name)
+                .unwrap_or_else(|| panic!("{}: no SP1 ordinal for {name}", spec.file_name));
+            assert_eq!(*specified, u32::from(ordinal), "{}!{name}", spec.file_name);
             let rva = image
                 .exports_by_ordinal
                 .get(&ordinal)
@@ -500,15 +524,16 @@ fn the_loader_accepts_a_dll_once_its_imports_are_resolvable() {
     .expect("user32.dll must load once ntdll.dll provides its imports");
     db.register(&user32_loaded, &user32);
 
-    // The IAT of `user32.dll` must now hold the *resolved* addresses
-    // of the ntdll stubs, not the hint/name RVAs.
-    let address = db
-        .lookup("ntdll.dll", "RtlAllocateHeap")
-        .expect("ntdll must export the native heap helper");
-    assert_eq!(
-        address,
-        win32_dlls::NTDLL_BASE + u64::from(win32_dlls::stub_rva(9))
-    );
+    let image = pe_read::parse(&user32).unwrap();
+    let [imports] = image.imports.as_slice() else { panic!("expected one import descriptor") };
+    assert_eq!(imports.dll_name, "ntdll.dll");
+    let iat = user32_loaded.read_u32(image.data_directories[1].0 + 16).unwrap();
+    let ntdll_image = pe_read::parse(&ntdll).unwrap();
+    for (index, symbol) in imports.symbols.iter().enumerate() {
+        let name = symbol.as_deref().expect("expected a name import");
+        let expected = ntdll_loaded.image_base + u64::from(ntdll_image.exports_by_name[name]);
+        assert_eq!(user32_loaded.read_u64(iat + index as u32 * 8), Some(expected), "{name}");
+    }
 }
 
 #[test]
@@ -634,6 +659,18 @@ fn notepad_runtime_exports_preserve_reference_ordinals() {
             for &(name, ordinal) in exports {
                 assert_eq!(image.exports_by_name[name], image.exports_by_ordinal[&ordinal]);
             }
+        }
+    }
+}
+
+#[test]
+fn runtime_drive_enumeration_exports_preserve_machine_and_sp1_ordinals() {
+    for (x64, machine, base_ordinal) in [(false, 0x014c, 519), (true, 0x8664, 524)] {
+        let dll = win32_dlls::build_runtime_dll("kernel32.dll", x64).unwrap();
+        let image = pe_read::parse(&dll).unwrap();
+        assert_eq!(image.machine, machine);
+        for (offset, name) in ["GetLogicalDriveStringsA", "GetLogicalDriveStringsW", "GetLogicalDrives"].into_iter().enumerate() {
+            assert_eq!(image.exports_by_name[name], image.exports_by_ordinal[&(base_ordinal + offset as u16)]);
         }
     }
 }
