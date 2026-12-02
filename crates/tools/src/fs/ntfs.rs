@@ -366,6 +366,15 @@ impl NtfsImage {
     /// contains only user-visible files and directories, with forward-slash
     /// paths rooted at `""` (so the root of the image is the empty string).
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
+        Self::from_image_bytes(std::borrow::Cow::Borrowed(data))
+    }
+
+    pub fn from_owned_bytes(data: Vec<u8>) -> Result<Self> {
+        Self::from_image_bytes(std::borrow::Cow::Owned(data))
+    }
+
+    fn from_image_bytes(input: std::borrow::Cow<'_, [u8]>) -> Result<Self> {
+        let data = input.as_ref();
         crate::debug!("[DEBUG NtfsImage::from_bytes] data.len()={}", data.len());
         if data.len() < 512 {
             return Err(BuildError::NtfsError(
@@ -800,7 +809,7 @@ impl NtfsImage {
             original_sds_extent,
             unsupported_original_security,
             // Store original bytes so finalize() can preserve existing data.
-            original_bytes: Some(data.to_vec()),
+            original_bytes: Some(input.into_owned()),
         })
     }
 

@@ -1,5 +1,6 @@
 use nt61_tools::NtfsImage;
 use std::error::Error;
+use std::io::Read;
 use std::path::Path;
 
 fn extract(
@@ -40,6 +41,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let volume = arguments.next().ok_or("missing NTFS image")?;
     let destination = arguments.next().ok_or("missing output directory")?;
     let extensions = arguments.collect::<Vec<_>>();
-    let volume = NtfsImage::from_bytes(&std::fs::read(volume)?)?;
+    let bytes = if volume == "-" {
+        let mut bytes = Vec::new();
+        std::io::stdin().lock().read_to_end(&mut bytes)?;
+        bytes
+    } else {
+        std::fs::read(volume)?
+    };
+    let volume = NtfsImage::from_owned_bytes(bytes)?;
     extract(&volume, Path::new(&destination), "", &extensions)
 }

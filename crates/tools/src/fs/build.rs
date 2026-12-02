@@ -3506,37 +3506,6 @@ pub fn build_system_images() -> Vec<SystemImage> {
             name: "logonui.exe",
             bytes: logonui_pe(),
         },
-        SystemImage {
-            name: "smss.exe",
-            bytes: build_smss_pe(),
-        },
-        // NT 6.1 Session-0 user-mode subsystem processes. The boot
-        // path in `arch::boot::try_launch_cmd_exe_arch` loads each
-        // of these from `C:\Windows\System32\` directly (not via
-        // the in-memory fallback) so the on-disk image is the
-        // single source of truth for the boot chain.
-        //
-        // Each binary uses a distinct image base (0x60/0x61/0x62/
-        // 0x63, see build_csrss_pe / build_wininit_pe / etc.)
-        // because the loader maps them at their declared
-        // `ImageBase`. Putting them all at the same address would
-        // cause each new mapping to overwrite the previous one.
-        SystemImage {
-            name: "csrss.exe",
-            bytes: build_csrss_pe(),
-        },
-        SystemImage {
-            name: "wininit.exe",
-            bytes: build_wininit_pe(),
-        },
-        SystemImage {
-            name: "services.exe",
-            bytes: build_services_pe(),
-        },
-        SystemImage {
-            name: "lsass.exe",
-            bytes: build_lsass_pe(),
-        },
         // Session-1 subsystem chain: winlogon -> userinit -> cmd.
         // winlogon.exe spawns the Session-1 csrss and userinit; the
         // userinit stub then spawns cmd.exe. Each binary is a tiny
@@ -3625,364 +3594,69 @@ pub fn build_system_images() -> Vec<SystemImage> {
             image.bytes = native_system_image(core::mem::take(&mut image.bytes), image.name == "hal.dll");
         }
     }
+    images.extend(DELEGATED_SUBSYSTEMS.map(|(name, base)| SystemImage {
+        name,
+        bytes: build_delegated_subsystem_pe(arch, name, base),
+    }));
     let root=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     images.extend(super::applications::package(&root,arch_name(arch),kernel_target_for(arch_name(arch))));
     images
 }
 
-/// Generate x86_64 machine code for a Windows driver.
-///
-/// Layout:
-/// [0x00] DriverEntry: Initialize driver, set dispatch handlers, return success
-/// [0x40] DispatchStub: Common dispatch handler for IRPs, return STATUS_SUCCESS
-/// [0x50] DriverUnload: Cleanup when driver unloads
-///
-/// NTSTATUS values:
-///   STATUS_SUCCESS           = 0x00000000
-
-/// Emit a minimal but well-formed PE32+ driver image. Drivers
-/// are IMAGE_SUBSYSTEM_NATIVE (1) and export `DriverEntry` plus
-/// `DriverUnload` and `AddDevice`. They link against `ntoskrnl.exe`
-/// for the I/O manager entry points.
-
-const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D;
-const IMAGE_PE_SIGNATURE: u32 = 0x00004550;
-const IMAGE_FILE_EXECUTABLE_IMAGE: u16 = 0x0002;
-const IMAGE_FILE_LARGE_ADDRESS_AWARE: u16 = 0x0020;
 const IMAGE_FILE_DLL: u16 = 0x2000;
 const SECTION_ALIGNMENT: u32 = 0x1000;
 const FILE_ALIGNMENT: u32 = 0x200;
 const IMAGE_SUBSYSTEM_NATIVE: u16 = 1;
 const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 
-/// Build a minimal PE32+ image with one `.text` section and a
-/// list of exported symbols.
-///
-/// The `Machine` field is selected from `build_target_arch`. We
-/// support the four architectures this kernel builds for so the
-/// resulting disk image is consistent with whichever target the
-/// Makefile is producing. Two distinct machine sets are emitted:
-///   * `Machine = 0x8664 / 0xAA64 / 0x5064 / 0x6264` for ELF-class
-///     PE32+ binaries.
-///   * `Machine = 0x014C` etc. would be PE32, but we don't emit
-///     those.
-fn build_pe_image(
-    image_base: u64,
-    entry_point_rva: u32,
-    subsystem: u16,
-    is_dll: bool,
-    exports: &[(&str, u32)],
-) -> Vec<u8> {
-    let machine: u16 = current_pe_arch().machine();
-    // Metadata-only boot images have no executable implementation. Emit a
-    // read-only data section, no entry and no exports rather than advertising
-    // export-directory bytes as callable machine code.
-    if entry_point_rva == 0 && exports.is_empty() {
-        let mut spec = super::pe::PeImageSpec::new(image_base, subsystem, is_dll, machine);
-        // This block contains only IMAGE_REL_BASED_ABSOLUTE padding. The
-        // payload has no code or absolute addresses, so rebasing it requires
-        // no writes. Keep the declaration inside the same read-only section.
-        let mut metadata = SECTION_ALIGNMENT.to_le_bytes().to_vec();
-        metadata.extend_from_slice(&12u32.to_le_bytes());
-        metadata.extend_from_slice(&[0u8; 4]);
-        metadata.extend_from_slice(
-            b"NT61 metadata-only image; no executable entry or exports\0",
-        );
-        spec.sections = vec![super::pe::SectionSpec::rdata(metadata)];
-        let mut image = super::pe::emit(&spec).0;
-        let opt = 0x98;
-        let directory = opt + 0x70 + 5 * 8;
-        image[directory..directory + 4].copy_from_slice(&SECTION_ALIGNMENT.to_le_bytes());
-        image[directory + 4..directory + 8].copy_from_slice(&12u32.to_le_bytes());
-        let flags = u16::from_le_bytes(image[0x96..0x98].try_into().unwrap()) & !1;
-        image[0x96..0x98].copy_from_slice(&flags.to_le_bytes());
-        return image;
-    }
-    let headers_size: u32 = 0x400;
-    let num_sections: u16 = 1;
-    let optional_header_size: u16 = 240;
-
-    let mut pe = vec![0u8; headers_size as usize];
-    pe[0x00..0x02].copy_from_slice(&IMAGE_DOS_SIGNATURE.to_le_bytes());
-    pe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
-    pe[0x80..0x84].copy_from_slice(&IMAGE_PE_SIGNATURE.to_le_bytes());
-
-    let mut file_flags = IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_LARGE_ADDRESS_AWARE;
-    if is_dll {
-        file_flags |= IMAGE_FILE_DLL;
-    }
-    pe[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
-    pe[0x86..0x88].copy_from_slice(&num_sections.to_le_bytes());
-    pe[0x88..0x8C].copy_from_slice(&0x2024_1118u32.to_le_bytes());
-    pe[0x8C..0x90].copy_from_slice(&0u32.to_le_bytes());
-    pe[0x90..0x94].copy_from_slice(&0u32.to_le_bytes());
-    pe[0x94..0x96].copy_from_slice(&optional_header_size.to_le_bytes());
-    pe[0x96..0x98].copy_from_slice(&file_flags.to_le_bytes());
-
-    let opt_off = 0x98;
-    pe[opt_off..opt_off + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
-    pe[opt_off + 2..opt_off + 3].copy_from_slice(&14u8.to_le_bytes());
-    pe[opt_off + 3..opt_off + 4].copy_from_slice(&0u8.to_le_bytes());
-    pe[opt_off + 4..opt_off + 8].copy_from_slice(&0x1000u32.to_le_bytes());
-    pe[opt_off + 8..opt_off + 12].copy_from_slice(&0u32.to_le_bytes());
-    pe[opt_off + 12..opt_off + 16].copy_from_slice(&0u32.to_le_bytes());
-    pe[opt_off + 16..opt_off + 20].copy_from_slice(&entry_point_rva.to_le_bytes());
-    pe[opt_off + 20..opt_off + 24].copy_from_slice(&0u32.to_le_bytes());
-    pe[opt_off + 24..opt_off + 32].copy_from_slice(&image_base.to_le_bytes());
-    pe[opt_off + 32..opt_off + 36].copy_from_slice(&SECTION_ALIGNMENT.to_le_bytes());
-    pe[opt_off + 36..opt_off + 40].copy_from_slice(&FILE_ALIGNMENT.to_le_bytes());
-    pe[opt_off + 40..opt_off + 42].copy_from_slice(&10u16.to_le_bytes());
-    pe[opt_off + 42..opt_off + 44].copy_from_slice(&0u16.to_le_bytes());
-    pe[opt_off + 44..opt_off + 46].copy_from_slice(&0u16.to_le_bytes());
-    pe[opt_off + 46..opt_off + 48].copy_from_slice(&0u16.to_le_bytes());
-    pe[opt_off + 48..opt_off + 50].copy_from_slice(&10u16.to_le_bytes());
-    pe[opt_off + 50..opt_off + 52].copy_from_slice(&0u16.to_le_bytes());
-    pe[opt_off + 52..opt_off + 56].copy_from_slice(&0u32.to_le_bytes());
-    // SizeOfImage filled later
-    pe[opt_off + 56..opt_off + 60].copy_from_slice(&0u32.to_le_bytes());
-    pe[opt_off + 60..opt_off + 64].copy_from_slice(&headers_size.to_le_bytes());
-    pe[opt_off + 64..opt_off + 68].copy_from_slice(&0u32.to_le_bytes());
-    pe[opt_off + 68..opt_off + 70].copy_from_slice(&subsystem.to_le_bytes());
-    pe[opt_off + 70..opt_off + 72].copy_from_slice(&0u16.to_le_bytes());
-    pe[opt_off + 72..opt_off + 80].copy_from_slice(&0x10_0000u64.to_le_bytes());
-    pe[opt_off + 80..opt_off + 88].copy_from_slice(&0x1000u64.to_le_bytes());
-    pe[opt_off + 88..opt_off + 96].copy_from_slice(&0x10_0000u64.to_le_bytes());
-    pe[opt_off + 96..opt_off + 104].copy_from_slice(&0x1000u64.to_le_bytes());
-    pe[opt_off + 104..opt_off + 108].copy_from_slice(&0u32.to_le_bytes());
-    pe[opt_off + 108..opt_off + 112].copy_from_slice(&16u32.to_le_bytes());
-
-    // Build .text and export directory.
-    let export_rva = SECTION_ALIGNMENT;
-    let ed_off = 0usize;
-    let num = exports.len() as u32;
-    let addr_funcs_rel = 40;
-    let addr_names_rel = addr_funcs_rel + num * 4;
-    let addr_ords_rel = addr_names_rel + num * 4;
-    let string_off_rel = addr_ords_rel + num * 2;
-    let mut strings = Vec::<u8>::new();
-    for (name, _) in exports {
-        strings.extend_from_slice(name.as_bytes());
-        strings.push(0);
-    }
-    let total_text_size = (string_off_rel as usize + strings.len() + 0xFFF) & !0xFFF;
-    let size_of_image = SECTION_ALIGNMENT + total_text_size as u32;
-
-    // Data directories: only export (index 0).
-    let dd_off = opt_off + 112;
-    if !exports.is_empty() {
-        let export_rva_abs = SECTION_ALIGNMENT + ed_off as u32;
-        pe[dd_off..dd_off + 4].copy_from_slice(&export_rva_abs.to_le_bytes());
-        pe[dd_off + 4..dd_off + 8].copy_from_slice(&(total_text_size as u32).to_le_bytes());
-    }
-
-    // SizeOfImage
-    pe[opt_off + 56..opt_off + 60].copy_from_slice(&size_of_image.to_le_bytes());
-
-    // Section table at 0x98 + 240 = 0x188.
-    let sec_off = opt_off + optional_header_size as usize;
-    pe[sec_off..sec_off + 5].copy_from_slice(b".text");
-    let vsize_off = sec_off + 8;
-    pe[vsize_off..vsize_off + 4].copy_from_slice(&(total_text_size as u32).to_le_bytes());
-    pe[vsize_off + 4..vsize_off + 8].copy_from_slice(&SECTION_ALIGNMENT.to_le_bytes());
-    pe[vsize_off + 8..vsize_off + 12].copy_from_slice(&(total_text_size as u32).to_le_bytes());
-    pe[vsize_off + 12..vsize_off + 16].copy_from_slice(&SECTION_ALIGNMENT.to_le_bytes());
-    pe[vsize_off + 24..vsize_off + 28].copy_from_slice(&0x6000_0020u32.to_le_bytes());
-
-    // Build .text section content.
-    let mut text = vec![0u8; total_text_size];
-    if !exports.is_empty() {
-        // Export directory header (40 bytes).
-        text[ed_off..ed_off + 4].copy_from_slice(&0u32.to_le_bytes());
-        text[ed_off + 4..ed_off + 8].copy_from_slice(&0u32.to_le_bytes());
-        text[ed_off + 8..ed_off + 10].copy_from_slice(&0u16.to_le_bytes());
-        text[ed_off + 10..ed_off + 12].copy_from_slice(&0u16.to_le_bytes());
-        // Name RVA: point to first string (the module name = first export).
-        let name_rva = SECTION_ALIGNMENT + string_off_rel;
-        text[ed_off + 12..ed_off + 16].copy_from_slice(&name_rva.to_le_bytes());
-        text[ed_off + 16..ed_off + 20].copy_from_slice(&1u32.to_le_bytes());
-        text[ed_off + 20..ed_off + 24].copy_from_slice(&num.to_le_bytes());
-        text[ed_off + 24..ed_off + 28].copy_from_slice(&num.to_le_bytes());
-        text[ed_off + 28..ed_off + 32]
-            .copy_from_slice(&(SECTION_ALIGNMENT + addr_funcs_rel).to_le_bytes());
-        text[ed_off + 32..ed_off + 36]
-            .copy_from_slice(&(SECTION_ALIGNMENT + addr_names_rel).to_le_bytes());
-        text[ed_off + 36..ed_off + 40]
-            .copy_from_slice(&(SECTION_ALIGNMENT + addr_ords_rel).to_le_bytes());
-
-        // Functions.
-        for (i, (_, rva)) in exports.iter().enumerate() {
-            let p = ed_off + 40 + i * 4;
-            text[p..p + 4].copy_from_slice(&rva.to_le_bytes());
-        }
-        // Names pointers.
-        let mut cur = string_off_rel;
-        for (i, (name, _)) in exports.iter().enumerate() {
-            let p = ed_off + addr_names_rel as usize + i * 4;
-            text[p..p + 4].copy_from_slice(&(SECTION_ALIGNMENT + cur).to_le_bytes());
-            cur += name.len() as u32 + 1;
-        }
-        // Ords.
-        for (i, _) in exports.iter().enumerate() {
-            let p = ed_off + addr_ords_rel as usize + i * 2;
-            text[p..p + 2].copy_from_slice(&(i as u16).to_le_bytes());
-        }
-        // Strings.
-        let mut s_off = string_off_rel as usize;
-        for (name, _) in exports {
-            text[s_off..s_off + name.len()].copy_from_slice(name.as_bytes());
-            text[s_off + name.len()] = 0;
-            s_off += name.len() + 1;
-        }
-        let _ = export_rva;
-    }
-
-    // Concatenate.
-    let mut out = Vec::with_capacity(SECTION_ALIGNMENT as usize + total_text_size);
-    out.extend_from_slice(&pe);
-    out.resize(SECTION_ALIGNMENT as usize, 0u8);
-    out.extend_from_slice(&text);
-    out
-}
-
 fn build_bootvid_pe() -> Vec<u8> {
-    // Video rendering currently lives in the native kernel's bootvid module.
-    // winload maps this DLL and publishes its range without calling an entry.
-    // Until a real separately linked BOOTVID implementation exists, expose
-    // neither a runnable entry nor Windows Vid* / kernel Inbv* exports.
-    build_pe_image(
-        0xFFFF_FFFF_FF00_0000,
-        0,
-        IMAGE_SUBSYSTEM_NATIVE,
-        true,
-        &[],
-    )
+    let mut spec = super::pe::PeImageSpec::new(
+        0xFFFF_FFFF_FF00_0000, IMAGE_SUBSYSTEM_NATIVE, true, current_pe_arch().machine(),
+    );
+    let mut metadata = SECTION_ALIGNMENT.to_le_bytes().to_vec();
+    metadata.extend_from_slice(&12u32.to_le_bytes());
+    metadata.extend_from_slice(&[0u8; 4]);
+    metadata.extend_from_slice(b"NT61 metadata-only image; no executable entry or exports\0");
+    spec.sections.push(super::pe::SectionSpec::rdata(metadata));
+    let mut image = super::pe::emit(&spec).0;
+    let directory = 0x98 + 0x70 + 5 * 8;
+    image[directory..directory + 4].copy_from_slice(&SECTION_ALIGNMENT.to_le_bytes());
+    image[directory + 4..directory + 8].copy_from_slice(&12u32.to_le_bytes());
+    let flags = u16::from_le_bytes(image[0x96..0x98].try_into().unwrap()) & !1;
+    image[0x96..0x98].copy_from_slice(&flags.to_le_bytes());
+    image
 }
 
-// `ntdll.dll` and `kernel32.dll` used to be built here as
-// single-section images with an EFI-application subsystem and no
-// import table. They are now produced by `fs::win32_dlls` from the
-// shared Win32 DLL specification, so that the DLLs on the disk and
-// the DLLs the tests verify are the same bytes.
+const DELEGATED_SUBSYSTEMS: [(&str, u64); 5] = [
+    ("smss.exe", 0x0000_1000_2000_0000),
+    ("csrss.exe", 0x0000_1000_3000_0000),
+    ("wininit.exe", 0x0000_1000_4000_0000),
+    ("services.exe", 0x0000_1000_5000_0000),
+    ("lsass.exe", 0x0000_1000_6000_0000),
+];
 
-fn build_smss_pe() -> Vec<u8> {
-    let exports = [
-        ("SmSsInitialize", SECTION_ALIGNMENT),
-        ("SmSsProcessStartup", SECTION_ALIGNMENT + 0x10),
-    ];
-    build_pe_image(
-        0x0000_1000_2000_0000,
-        SECTION_ALIGNMENT,
-        IMAGE_SUBSYSTEM_WINDOWS_CUI,
-        false,
-        &exports,
-    )
-}
-
-// =====================================================================
-// NT 6.1 subsystem PE builders (csrss / wininit / services / lsass)
-//
-// These four binaries correspond to the canonical Win7 Session-0 user-
-// mode process tree (see docs/doc.md):
-//
-//   ntoskrnl
-//     └── smss.exe
-//          ├── csrss.exe (Session 0)
-//          └── wininit.exe
-//                 ├── services.exe
-//                 ├── lsass.exe
-//                 └── lsm.exe
-//
-// In our minimal-Ring-3 bring-up we do not actually transition into
-// these user-mode stubs at boot — the loader maps them into each
-// process's per-process PML4 so the process objects (with their
-// PEB/TEB and address spaces) are visible to subsequent diagnostics
-// (e.g. `!process` / `ProcessExplorer`-style listings), but their
-// main threads stay parked on the user-mode idle loop
-// (NtTestAlert; jmp $). The kernel then iretqs into cmd.exe at the
-// very end of the boot chain.
-//
-// Each PE MUST use a distinct image base — the loader maps the
-// image at its declared ImageBase, and overwriting an already-mapped
-// page silently corrupts the other process's view of the world. The
-// 0x60/0x61/0x62/0x63 spread below reserves 256 MiB per subsystem,
-// far more than these stub binaries need, so the layout is future-
-// proofed for richer system processes later.
-// =====================================================================
-
-const CSRSS_IMAGE_BASE: u64 = 0x0000_1000_3000_0000;
-const WININIT_IMAGE_BASE: u64 = 0x0000_1000_4000_0000;
-const SERVICES_IMAGE_BASE: u64 = 0x0000_1000_5000_0000;
-const LSASS_IMAGE_BASE: u64 = 0x0000_1000_6000_0000;
-
-fn build_csrss_pe() -> Vec<u8> {
-    // Client/Server Runtime Subsystem — Win32 user-mode
-    // essential subsystem.
-    let exports = [
-        ("CsrClientCallServer", SECTION_ALIGNMENT),
-        ("CsrParseServerCommandLine", SECTION_ALIGNMENT + 0x10),
-        ("CsrSbApiPortName", SECTION_ALIGNMENT + 0x20),
-        ("CsrInitialize", SECTION_ALIGNMENT + 0x30),
-    ];
-    build_pe_image(
-        CSRSS_IMAGE_BASE,
-        SECTION_ALIGNMENT,
-        IMAGE_SUBSYSTEM_WINDOWS_CUI,
-        false,
-        &exports,
-    )
-}
-
-fn build_wininit_pe() -> Vec<u8> {
-    // Windows Start-Up Application — Session 0 user-mode
-    // initializer that subsequently starts services.exe and lsass.exe.
-    let exports = [
-        ("WinInitInitialize", SECTION_ALIGNMENT),
-        ("WinInitRunOnceEx", SECTION_ALIGNMENT + 0x10),
-        ("WinInitRunLevel", SECTION_ALIGNMENT + 0x20),
-        ("WinInitServiceManagerInit", SECTION_ALIGNMENT + 0x30),
-    ];
-    build_pe_image(
-        WININIT_IMAGE_BASE,
-        SECTION_ALIGNMENT,
-        IMAGE_SUBSYSTEM_WINDOWS_CUI,
-        false,
-        &exports,
-    )
-}
-
-fn build_services_pe() -> Vec<u8> {
-    // Service Control Manager — host for SCM and svchost.exe.
-    let exports = [
-        ("ScAutoStartServices", SECTION_ALIGNMENT),
-        ("ScStartService", SECTION_ALIGNMENT + 0x10),
-        ("ScControlService", SECTION_ALIGNMENT + 0x20),
-        ("ScInitializeSCM", SECTION_ALIGNMENT + 0x30),
-    ];
-    build_pe_image(
-        SERVICES_IMAGE_BASE,
-        SECTION_ALIGNMENT,
-        IMAGE_SUBSYSTEM_WINDOWS_CUI,
-        false,
-        &exports,
-    )
-}
-
-fn build_lsass_pe() -> Vec<u8> {
-    // Local Security Authority Subsystem Service —
-    // authentication / logon-session manager.
-    let exports = [
-        ("LsapAuOpenPolicy", SECTION_ALIGNMENT),
-        ("LsapLogonSession", SECTION_ALIGNMENT + 0x10),
-        ("LsapInitLsa", SECTION_ALIGNMENT + 0x20),
-        ("LsapRegisterLogonProcess", SECTION_ALIGNMENT + 0x30),
-    ];
-    build_pe_image(
-        LSASS_IMAGE_BASE,
-        SECTION_ALIGNMENT,
-        IMAGE_SUBSYSTEM_WINDOWS_CUI,
-        false,
-        &exports,
-    )
+fn build_delegated_subsystem_pe(arch: TargetArch, name: &str, image_base: u64) -> Vec<u8> {
+    let code = match arch {
+        TargetArch::X86_64 => vec![0x41, 0xba, 1, 0, 0, 0, 0xb8, 1, 2, 0, 0, 0x0f, 0x05, 0xeb, 0xfe],
+        TargetArch::AArch64 => [0x52800020u32, 0xD2804028, 0xD4000001, 0x14000000]
+            .into_iter().flat_map(u32::to_le_bytes).collect(),
+        TargetArch::RiscV64 => [0x00100513u32, 0x20100893, 0x00000073, 0x0000006F]
+            .into_iter().flat_map(u32::to_le_bytes).collect(),
+        TargetArch::LoongArch64 => [0x02C00404u32, 0x02C8040B, 0x002B0000, 0x50000000]
+            .into_iter().flat_map(u32::to_le_bytes).collect(),
+    };
+    let image_base = if arch == TargetArch::RiscV64 {
+        image_base - 0x0000_1000_0000_0000 + 0x0000_0010_0000_0000
+    } else {
+        image_base
+    };
+    let mut spec = super::pe::PeImageSpec::new(
+        image_base, IMAGE_SUBSYSTEM_WINDOWS_CUI, false, arch.machine(),
+    );
+    spec.module_name = name.into();
+    spec.entry_point_rva = SECTION_ALIGNMENT;
+    spec.sections.push(super::pe::SectionSpec::code(code));
+    super::pe::emit(&spec).0
 }
 
 // =====================================================================
@@ -4024,23 +3698,8 @@ fn build_subsystem_pe(image_base: u64, image_name: &str, text_stub: &[u8]) -> Ve
 }
 
 fn build_subsystem_pe_for_arch(arch:TargetArch,image_base:u64,image_name:&str,text_stub:&[u8])->Vec<u8>{
-    if arch!=TargetArch::X86_64 {
-        // Session supervision on these ISAs is currently performed by SMSS in
-        // the kernel. An explicitly launched unimplemented user-mode supervisor
-        // exits with failure, using native instructions rather than x64 bytes.
-        let words:&[u32]=match arch {
-            TargetArch::AArch64=>&[0x52800020,0xD2804028,0xD4000001,0x14000000],
-            TargetArch::RiscV64=>&[0x00100513,0x20100893,0x00000073,0x0000006F],
-            TargetArch::LoongArch64=>&[0x02C00404,0x02C8040B,0x002B0000,0x50000000],
-            TargetArch::X86_64=>unreachable!(),
-        };
-        let code=words.iter().flat_map(|word|word.to_le_bytes()).collect();
-        let mut spec=super::pe::PeImageSpec::new(image_base,IMAGE_SUBSYSTEM_WINDOWS_CUI,false,arch.machine());
-        spec.module_name=image_name.into();spec.entry_point_rva=SECTION_ALIGNMENT;
-        spec.sections.push(super::pe::SectionSpec::code(code));
-        spec.sections.push(super::pe::SectionSpec::rdata(Vec::new()));
-        spec.export_named("subsystem_main",1,SECTION_ALIGNMENT);
-        return super::pe::emit(&spec).0;
+    if arch != TargetArch::X86_64 {
+        return build_delegated_subsystem_pe(arch, image_name, image_base);
     }
 
     // ------------------------------------------------------------------
@@ -4416,6 +4075,34 @@ mod tests {
         let opt = 0x98;
         assert_eq!(&bytes[opt + 0x28..opt + 0x2c], &[6, 0, 1, 0]);
         assert_eq!(&bytes[opt + 0x30..opt + 0x34], &[6, 0, 1, 0]);
+    }
+
+    #[test]
+    fn delegated_subsystem_images_have_executable_entries_and_no_exports() {
+        for arch in [TargetArch::X86_64, TargetArch::AArch64, TargetArch::RiscV64, TargetArch::LoongArch64] {
+            for (name, base) in DELEGATED_SUBSYSTEMS {
+                let image = build_delegated_subsystem_pe(arch, name, base);
+                let optional = 0x98;
+                let section = optional + 0xf0;
+                let word = |offset| u32::from_le_bytes(image[offset..offset + 4].try_into().unwrap());
+                assert_eq!(u16::from_le_bytes(image[0x84..0x86].try_into().unwrap()), arch.machine());
+                assert_eq!(word(optional + 16), word(section + 12));
+                assert_eq!(word(section + 36) & 0xe000_0000, 0x6000_0000);
+                assert_eq!(word(optional + 0x70), 0);
+                let raw = word(section + 20) as usize;
+                let expected = match arch {
+                    TargetArch::X86_64 => 0x0001ba41,
+                    TargetArch::AArch64 => 0x52800020,
+                    TargetArch::RiscV64 => 0x00100513,
+                    TargetArch::LoongArch64 => 0x02c00404,
+                };
+                assert_eq!(word(raw), expected, "{name}");
+                if arch == TargetArch::RiscV64 {
+                    let base = u64::from_le_bytes(image[optional + 24..optional + 32].try_into().unwrap());
+                    assert!(base + u64::from(word(optional + 56)) <= 1 << 38);
+                }
+            }
+        }
     }
 
     #[test]

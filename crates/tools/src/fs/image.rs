@@ -1141,6 +1141,32 @@ fn write_image(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn write_sparse_disk(path: &Path, data: &[u8]) -> Result<()> {
+    use std::fs::File;
+    use std::io::{Seek, SeekFrom, Write};
+
+    const BLOCK_SIZE: usize = 4096;
+    if let Some(parent) = path.parent() {
+        super::dir::create_dir_all(parent)?;
+    }
+
+    let mut file = File::create(path)?;
+    let mut written = 0;
+    for (index, block) in data.chunks(BLOCK_SIZE).enumerate() {
+        if block.iter().all(|&byte| byte == 0) {
+            continue;
+        }
+        let offset = index * BLOCK_SIZE;
+        if offset != written {
+            file.seek(SeekFrom::Start(offset as u64))?;
+        }
+        file.write_all(block)?;
+        written = offset + block.len();
+    }
+    file.set_len(data.len() as u64)?;
+    Ok(())
+}
+
 // =====================================================================
 // Dual-Partition Image Support (ESP + System)
 // =====================================================================
@@ -1408,7 +1434,7 @@ pub(crate) fn create_dual_partition_image_with_system_guid(
     );
 
     // Write to file
-    write_image(output, &buf)?;
+    write_sparse_disk(output, &buf)?;
 
     Ok(())
 }
@@ -1648,6 +1674,21 @@ pub fn write_single_gpt(buf: &mut [u8], total_sectors: u64, esp_start: u64, esp_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_disk_keeps_offsets_trailing_zeros_and_replaces_old_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("images/disk.img");
+        let mut data = vec![0; 4 * 4096 + 100];
+        data[4096] = 1;
+        data[3 * 4096 - 1] = 2;
+        write_sparse_disk(&path, &data).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        data.fill(0);
+        data.truncate(3 * 4096 + 3);
+        write_sparse_disk(&path, &data).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+    }
 
     #[test]
     fn test_format_parsing() {

@@ -77,6 +77,8 @@ def audit(root, architecture, with_btl=False):
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             records.append({"path": relative.as_posix(), "namespace": namespace, "kind": kind[1:],
                             "machine": f"{machine:#06x}", "sha256": digest})
+    if len({record["path"].casefold() for record in records}) != len(records):
+        raise ValueError("case-insensitive PE path collision")
     native_files = [record for record in records if record["namespace"] == "native"]
     paths = [record["path"].lower() for record in native_files]
     system32 = "system/windows/system32/"
@@ -90,6 +92,25 @@ def audit(root, architecture, with_btl=False):
     return {"architecture": architecture, "native_counts": counts, "files": records}
 
 
+def extract_ntfs_partition(seven_zip, disk, ntfs_extractor, destination):
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        [seven_zip, "x", "-so", "-y", str(disk), "System.img"],
+        stdout=subprocess.PIPE, stderr=errors,
+    ) as partition:
+        try:
+            result = subprocess.run(
+                [str(ntfs_extractor.resolve()), "-", str(destination), *sorted(EXTENSIONS)],
+                stdin=partition.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+        finally:
+            partition.stdout.close()
+        if result.returncode:
+            raise ValueError(f"NTFS inspection failed: {result.stdout.strip()}")
+        if partition.wait():
+            errors.seek(0)
+            raise ValueError(f"GPT System extraction failed: {errors.read().decode(errors='replace').strip()}")
+
+
 def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor):
     seven_zip = shutil.which("7z") or shutil.which("7zz")
     if seven_zip is None:
@@ -98,18 +119,17 @@ def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor):
     with tempfile.TemporaryDirectory(prefix="nt61-native-disk-") as temporary:
         destination = Path(temporary)
         esp_image = destination / "EFI System Partition.img"
-        system_image = destination / "System.img"
 
         def extract(*arguments):
             result = subprocess.run(arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if result.returncode:
                 raise ValueError(f"disk inspection failed: {result.stdout.strip()}")
 
-        extract(seven_zip, "x", "-y", f"-o{destination}", str(disk), esp_image.name, system_image.name)
+        extract(seven_zip, "x", "-y", f"-o{destination}", str(disk), esp_image.name)
         esp = destination / "esp"
         esp.mkdir()
         extract("mcopy", "-s", "-i", str(esp_image), "::/*", str(esp))
-        extract(str(ntfs_extractor.resolve()), str(system_image), str(destination / "system"), *sorted(EXTENSIONS))
+        extract_ntfs_partition(seven_zip, disk, ntfs_extractor, destination / "system")
         actual = audit(destination, architecture, with_btl)["files"]
 
     def by_path(records):
@@ -128,6 +148,38 @@ def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor):
         return {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(), "pe_count": len(actual)}
 
 
+def audit_archive(path, manifest):
+    report = json.loads(manifest)
+    native = {record["path"]: record for record in report["files"] if record["namespace"] == "native"}
+    machine = MACHINES[report["architecture"]]
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        if set(names) != native.keys() | {"pe-manifest.json"} or len(names) != len(native) + 1:
+            raise ValueError("native ZIP contains missing, duplicate or unexpected members")
+        if archive.read("pe-manifest.json") != manifest.encode("utf-8"):
+            raise ValueError("native ZIP manifest differs from the audited manifest")
+        for name, record in native.items():
+            with archive.open(name) as stream:
+                if read_header(stream)[:2] != (machine, 0x20B):
+                    raise ValueError(f"{name}: native ZIP PE does not match the target architecture")
+                stream.seek(0)
+                if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
+                    raise ValueError(f"{name}: native ZIP PE differs from the audited bytes")
+
+
+def write_archive(path, stage, manifest, records):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".nt61-native-", dir=path.parent) as directory:
+        pending = Path(directory) / path.name
+        with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("pe-manifest.json", manifest)
+            for record in records:
+                if record["namespace"] == "native":
+                    archive.write(stage / record["path"], record["path"])
+        audit_archive(pending, manifest)
+        pending.replace(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=MACHINES, required=True)
@@ -143,16 +195,11 @@ def main():
         if args.disk:
             report["disk"] = audit_disk(args.disk, args.arch, report["files"], args.with_btl_runtime, args.ntfs_extractor)
         manifest = json.dumps(report, indent=2) + "\n"
+        if args.archive:
+            write_archive(args.archive, args.stage, manifest, report["files"])
         args.manifest.parent.mkdir(parents=True, exist_ok=True)
         args.manifest.write_text(manifest, encoding="utf-8")
-        if args.archive:
-            args.archive.parent.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(args.archive, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                archive.writestr("pe-manifest.json", manifest)
-                for record in report["files"]:
-                    if record["namespace"] == "native":
-                        archive.write(args.stage / record["path"], record["path"])
-    except (OSError, ValueError) as failure:
+    except (OSError, ValueError, zipfile.BadZipFile) as failure:
         parser.exit(1, f"{failure}\n")
     print(f"{args.arch}: {report['native_counts']}")
 
