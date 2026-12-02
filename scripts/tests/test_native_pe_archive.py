@@ -73,13 +73,14 @@ class NativePeArchive(unittest.TestCase):
                 for name in NATIVE_PE.REQUIRED:
                     (system32 / name).write_bytes(pe_header(machine, dll=name.endswith((".dll", ".drv"))))
                 native_driver = drivers / "native.sys"
+                guest_enabled = arch != "mips64el"
                 native_driver.write_bytes(pe_header(0x8664, dll=False))
                 with self.assertRaisesRegex(ValueError, "native.sys: machine/magic"):
-                    NATIVE_PE.audit(stage, arch, with_btl=True)
+                    NATIVE_PE.audit(stage, arch, with_btl=guest_enabled)
                 native_driver.write_bytes(pe_header(machine, dll=False))
                 (system32 / "ntdll.dll").write_bytes(pe_header(0x8664))
                 with self.assertRaisesRegex(ValueError, "System32/ntdll.dll: machine/magic"):
-                    NATIVE_PE.audit(stage, arch, with_btl=True)
+                    NATIVE_PE.audit(stage, arch, with_btl=guest_enabled)
                 (system32 / "ntdll.dll").write_bytes(pe_header(machine))
 
                 guest_dll = stage / self.guest_path
@@ -87,12 +88,24 @@ class NativePeArchive(unittest.TestCase):
                 guest_dll.write_bytes(pe_header(0x8664))
                 with self.assertRaisesRegex(ValueError, "guest executable is excluded"):
                     NATIVE_PE.audit(stage, arch)
+                if arch == "mips64el":
+                    with self.assertRaisesRegex(ValueError, "does not package a BTL guest runtime"):
+                        NATIVE_PE.audit(stage, arch, with_btl=True)
+                    continue
                 report = NATIVE_PE.audit(stage, arch, with_btl=True)
                 self.assertEqual([entry["path"] for entry in report["files"]
                                   if entry["namespace"] != "native"], [self.guest_path])
                 guest_dll.with_name("guest.sys").write_bytes(pe_header(0x8664, dll=False))
                 with self.assertRaisesRegex(ValueError, "guest directory contains a driver"):
                     NATIVE_PE.audit(stage, arch, with_btl=True)
+
+    def test_case_folded_directory_collision_fails_before_packaging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            for path in ("esp", "system/Windows/System32", "system/windows/SysX64"):
+                (stage / path).mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "case-insensitive staging path collision"):
+                NATIVE_PE.audit(stage, "aarch64", with_btl=True)
 
     def assert_rejected(self, image, manifest, message, guest=False):
         with tempfile.TemporaryDirectory() as directory:

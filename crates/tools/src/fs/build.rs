@@ -2504,6 +2504,9 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str, with
     );
 
     if arch == "mips64el" {
+        if with_btl {
+            return Err(BuildError::InvalidParam("MIPS64EL does not package a BTL guest runtime".into()));
+        }
         return mips64el::full_build(build_dir, format, size_mb);
     }
     if format.eq_ignore_ascii_case("iso") { return build_iso(build_dir, format, size_mb, arch, with_btl); }
@@ -2651,14 +2654,18 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
 }
 
 fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool) -> Result<()> {
-    fn visit(path: &Path, windows: Option<&Path>, expected: (u16, u16), allow_guest: bool, guest: bool) -> Result<()> {
+    fn visit(path: &Path, system_root: bool, windows_root: bool, expected: (u16, u16), allow_guest: bool, guest: bool) -> Result<()> {
+        let mut names = std::collections::HashSet::new();
         for entry in std::fs::read_dir(path)? {
             let entry = entry?;
             let path = entry.path();
             let kind = entry.file_type()?;
+            let name = entry.file_name();
+            if !names.insert(name.to_string_lossy().to_lowercase()) {
+                return Err(BuildError::PeError(format!("{}: case-insensitive staging path collision", path.display())));
+            }
             if kind.is_dir() {
-                let name = entry.file_name();
-                if windows.is_some_and(|windows| path.parent() == Some(windows)) {
+                if windows_root {
                     let guest_abi = if name.eq_ignore_ascii_case("SysWOW64") {
                         Some((0x014c, 0x010b))
                     } else if name.eq_ignore_ascii_case("SysX64") {
@@ -2669,11 +2676,11 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool)
                     if let Some(abi) = guest_abi {
                         let guest_enabled = allow_guest
                             && (expected.0 != 0x8664 || abi.0 == 0x014c);
-                        visit(&path, None, abi, guest_enabled, true)?;
+                        visit(&path, false, false, abi, guest_enabled, true)?;
                         continue;
                     }
                 }
-                visit(&path, windows, expected, allow_guest, guest)?;
+                visit(&path, false, system_root && name.eq_ignore_ascii_case("Windows"), expected, allow_guest, guest)?;
             } else if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
                 ["efi", "exe", "dll", "sys", "drv", "ocx", "cpl", "scr", "mui"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
             }) {
@@ -2708,8 +2715,9 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool)
     if machine == 0 {
         return Err(BuildError::InvalidParam(format!("unknown image architecture: {arch}")));
     }
-    visit(esp, None, (machine, 0x020b), false, false)?;
-    visit(system, Some(&system.join("Windows")), (machine, 0x020b), with_btl || arch == "x86_64", false)
+    let allow_guest = arch == "x86_64" || (with_btl && arch != "mips64el");
+    visit(esp, false, false, (machine, 0x020b), false, false)?;
+    visit(system, true, false, (machine, 0x020b), allow_guest, false)
 }
 
 // =====================================================================
@@ -3058,19 +3066,19 @@ fn generate_pe_files_in_process(system32_dir: &Path, with_btl: bool) -> Result<(
         driver_count,
         total
     ));
-    generate_win32_dlls(system32_dir, with_btl)?;
+    generate_win32_dlls(system32_dir, arch_name(current_pe_arch()), with_btl)?;
     generate_desktop_resources(system32_dir, with_btl)?;
     Ok(())
 }
 
 /// Package native system libraries and the separately identified x86/x64
 /// guest runtime. All runtime code is generated from NT61 source.
-fn generate_win32_dlls(system32_dir: &Path, with_btl: bool) -> Result<()> {
+fn generate_win32_dlls(system32_dir: &Path, arch: &str, with_btl: bool) -> Result<()> {
     use super::win32_dlls;
 
     let mut total = 0usize;
     for spec in win32_dlls::ALL_DLLS {
-        let bytes = win32_dlls::build_dll_image_for_arch(spec, arch_name(current_pe_arch()))?;
+        let bytes = win32_dlls::build_dll_image_for_arch(spec, arch)?;
         let dest = system32_dir.join(spec.file_name);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(BuildError::Io)?;
@@ -3081,7 +3089,7 @@ fn generate_win32_dlls(system32_dir: &Path, with_btl: bool) -> Result<()> {
     }
     log::info(&format!("Generated native Win32 libraries ({total} bytes)"));
     if with_btl {
-        let guest_bytes = generate_guest_runtime(system32_dir, current_pe_arch() == TargetArch::X86_64)?;
+        let guest_bytes = generate_guest_runtime(system32_dir, arch == "x86_64")?;
         log::info(&format!("Generated BTL guest Win32 libraries ({guest_bytes} bytes)"));
     }
     Ok(())

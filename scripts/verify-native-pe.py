@@ -13,7 +13,8 @@ import tempfile
 import zipfile
 
 
-MACHINES = {"x86_64": 0x8664, "aarch64": 0xAA64, "riscv64": 0x5064, "loongarch64": 0x6264}
+MACHINES = {"x86_64": 0x8664, "aarch64": 0xAA64, "riscv64": 0x5064, "loongarch64": 0x6264,
+            "mips64el": 0x0166}
 EXTENSIONS = {".dll", ".drv", ".exe", ".sys", ".efi", ".cpl", ".scr", ".ocx", ".mui"}
 REQUIRED = {"ntoskrnl.exe", "hal.dll", "ntdll.dll", "kernel32.dll", "winspool.drv", "winload.efi"}
 
@@ -39,7 +40,12 @@ def read_header(stream):
 
 def audit(root, architecture, with_btl=False):
     native = (MACHINES[architecture], 0x20B)
+    if with_btl and architecture == "mips64el":
+        raise ValueError("MIPS64EL does not package a BTL guest runtime")
+    allowed_namespaces = {"native", "wow64"} if architecture == "x86_64" else (
+        {"native", "wow64", "btl-x64"} if with_btl else {"native"})
     records = []
+    paths_seen = set()
     for tree in ("esp", "system"):
         base = root / tree
         if not base.is_dir() or base.is_symlink():
@@ -48,6 +54,10 @@ def audit(root, architecture, with_btl=False):
             relative = path.relative_to(root)
             if path.is_symlink():
                 raise ValueError(f"unexpected symlink {relative}")
+            folded = relative.as_posix().casefold()
+            if folded in paths_seen:
+                raise ValueError(f"{relative}: case-insensitive staging path collision")
+            paths_seen.add(folded)
             kind = path.suffix.lower()
             if kind not in EXTENSIONS or not path.is_file():
                 continue
@@ -57,8 +67,6 @@ def audit(root, architecture, with_btl=False):
                 namespace, expected = "wow64", (0x014C, 0x10B)
             elif parts[:3] == ("system", "windows", "sysx64"):
                 namespace, expected = "btl-x64", (0x8664, 0x20B)
-            allowed_namespaces = {"native", "wow64"} if architecture == "x86_64" else (
-                {"native", "wow64", "btl-x64"} if with_btl else {"native"})
             if namespace not in allowed_namespaces:
                 raise ValueError(f"{relative}: guest executable is excluded from this image")
             with path.open("rb") as stream:
@@ -77,8 +85,6 @@ def audit(root, architecture, with_btl=False):
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             records.append({"path": relative.as_posix(), "namespace": namespace, "kind": kind[1:],
                             "machine": f"{machine:#06x}", "sha256": digest})
-    if len({record["path"].casefold() for record in records}) != len(records):
-        raise ValueError("case-insensitive PE path collision")
     native_files = [record for record in records if record["namespace"] == "native"]
     paths = [record["path"].lower() for record in native_files]
     system32 = "system/windows/system32/"
@@ -111,7 +117,7 @@ def extract_ntfs_partition(seven_zip, disk, ntfs_extractor, destination):
             raise ValueError(f"GPT System extraction failed: {errors.read().decode(errors='replace').strip()}")
 
 
-def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor):
+def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor, system_fs="ntfs"):
     seven_zip = shutil.which("7z") or shutil.which("7zz")
     if seven_zip is None:
         raise ValueError("7-Zip is required to extract the GPT partitions")
@@ -129,7 +135,14 @@ def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor):
         esp = destination / "esp"
         esp.mkdir()
         extract("mcopy", "-s", "-i", str(esp_image), "::/*", str(esp))
-        extract_ntfs_partition(seven_zip, disk, ntfs_extractor, destination / "system")
+        system = destination / "system"
+        if system_fs == "fat32":
+            system_image = destination / "System.img"
+            extract(seven_zip, "x", "-y", f"-o{destination}", str(disk), system_image.name)
+            system.mkdir()
+            extract("mcopy", "-s", "-i", str(system_image), "::/*", str(system))
+        else:
+            extract_ntfs_partition(seven_zip, disk, ntfs_extractor, system)
         actual = audit(destination, architecture, with_btl)["files"]
 
     def by_path(records):
@@ -152,6 +165,10 @@ def audit_archive(path, manifest):
     report = json.loads(manifest)
     native = {record["path"]: record for record in report["files"] if record["namespace"] == "native"}
     machine = MACHINES[report["architecture"]]
+    if any(tuple(part.casefold() for part in Path(name).parts[:3]) in {
+        ("system", "windows", "syswow64"), ("system", "windows", "sysx64"),
+    } for name in native):
+        raise ValueError("native ZIP manifest puts a native member in a guest namespace")
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         if set(names) != native.keys() | {"pe-manifest.json"} or len(names) != len(native) + 1:
@@ -187,13 +204,15 @@ def main():
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--disk", type=Path, help="Audit packed GPT FAT/NTFS PE contents against staging")
+    parser.add_argument("--system-fs", choices=("ntfs", "fat32"), default="ntfs")
     parser.add_argument("--ntfs-extractor", type=Path, default=Path("target/debug/extract-native-pe"))
     parser.add_argument("--with-btl-runtime", action="store_true")
     args = parser.parse_args()
     try:
         report = audit(args.stage, args.arch, args.with_btl_runtime)
         if args.disk:
-            report["disk"] = audit_disk(args.disk, args.arch, report["files"], args.with_btl_runtime, args.ntfs_extractor)
+            report["disk"] = audit_disk(args.disk, args.arch, report["files"], args.with_btl_runtime,
+                                        args.ntfs_extractor, args.system_fs)
         manifest = json.dumps(report, indent=2) + "\n"
         if args.archive:
             write_archive(args.archive, args.stage, manifest, report["files"])
