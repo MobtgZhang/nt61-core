@@ -4656,6 +4656,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "_initterm" => (L, "Calls a bounded range of non-null guest initializers, in order"),
             "__p__fmode" | "__p__commode" => (L, "Pointers to process-private data in the generated CRT image"),
             "_wtol" => (L, "Decimal conversion of a checked UTF-16 string using ASCII digits and whitespace only"),
+            "_vsnwprintf" => (L, "Bounded legacy UTF-16 formatting for wide strings and characters, integer fields, and percent escapes; other conversions are unsupported"),
             "iswctype" => (L, "Western CTYPE1 classification with the caller's mask"),
             "_ismbblead" => (L, "No lead bytes in the fixed single-byte CRT profile; no DBCS code pages"),
             "_controlfp" => (L, "Reads and updates modeled x87 control bits; no SSE control-word synchronization"),

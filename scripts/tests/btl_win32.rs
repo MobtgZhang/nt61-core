@@ -65,6 +65,39 @@ fn win32_call(image: &mut GuestImage, dll: &str, name: &str, args: &[u64]) -> Im
 }
 
 #[test]
+fn legacy_wide_format_checks_va_list_and_truncation_for_both_guest_abis() {
+    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x400;
+        let format = output + 0x80;
+        let string = output + 0x100;
+        let va_list = output + 0x180;
+        let width = if x64 { 8 } else { 4 };
+        assert!(image.memory.write_virt(format, &utf16("%s%c%04x%%\0")));
+        assert!(image.memory.write_virt(string, &utf16("雪\0")));
+        for (index, value) in [string, u64::from(b'!'), 0xe9].into_iter().enumerate() {
+            assert!(image.memory.write_virt(va_list + (index * width) as u64, &value.to_le_bytes()[..width]));
+        }
+        let crt = "msvcrt.dll";
+        let name = "_vsnwprintf";
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "SetLastError", &[123]), 0);
+        for (count, result, expected) in [(16, 7, "雪!00e9%\0"), (7, 7, "雪!00e9%"), (5, u64::from(u32::MAX), "雪!00e")] {
+            let sentinel = utf16("................");
+            assert!(image.memory.write_virt(output, &sentinel));
+            assert_eq!(win32_value(&mut image, crt, name, &[output, count, format, va_list]), result);
+            let mut actual = vec![0; sentinel.len()];
+            assert_eq!(image.memory.read_virt(output, &mut actual), sentinel.len());
+            let expected = utf16(expected);
+            assert_eq!(&actual[..expected.len()], expected);
+            assert_eq!(&actual[expected.len()..], &sentinel[expected.len()..]);
+        }
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 123);
+        assert!(matches!(win32_call(&mut image, crt, name, &[output, 16, format, 1]), ImageRunResult::Fault(_)));
+    }
+}
+
+#[test]
 fn delay_load_exception_reports_the_requested_dll_and_export_in_both_abis() {
     use arch::common::btl::pe::win32::delay_load_fault;
 

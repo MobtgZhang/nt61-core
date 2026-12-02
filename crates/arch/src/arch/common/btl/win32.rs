@@ -1167,7 +1167,10 @@ fn invoke(
         return gui::invoke(image, api.dll, api.name, a, services);
     }
     if api.dll == "user32.dll" { return user::invoke(image, api.name, a, services); }
-    if api.dll == "msvcrt.dll" { return crt_startup::invoke(image, api.name, a); }
+    if api.dll == "msvcrt.dll" {
+        if api.name == "_vsnwprintf" { return crt::vsnwprintf(image, a); }
+        return crt_startup::invoke(image, api.name, a);
+    }
     if api.dll == "gdi32.dll" {
         match api.name {
             "CreateCompatibleDC" => return Ok(services.create_memory_dc(a[0]).unwrap_or(0)),

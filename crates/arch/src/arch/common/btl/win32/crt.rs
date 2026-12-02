@@ -2,8 +2,9 @@
 //! C byte strings are not ANSI text: every nonzero byte is accepted. No guest
 //! pointer is dereferenced by the host. Invalid memory faults, rather than
 //! returning a fabricated C result or changing Win32 LastError.
-use super::{ApiError, GuestImage, GuestMemory, MAX_BUFFER};
-use alloc::{vec, vec::Vec};
+use super::{word, ApiError, GuestImage, GuestMemory, MAX_BUFFER};
+use crate::arch::common::btl::ir::DecodeMode;
+use alloc::{format, vec, vec::Vec};
 
 pub(super) fn handles(name: &str) -> bool {
     matches!(
@@ -225,6 +226,115 @@ fn unit(
         return Err(ApiError::MemoryFault);
     }
     Ok(u16::from_le_bytes(bytes))
+}
+
+pub(super) fn vsnwprintf(image: &mut GuestImage, args: &[u64]) -> Result<u64, ApiError> {
+    const MAX_UNITS: usize = MAX_BUFFER / 2;
+    let count = usize::try_from(args[1]).map_err(|_| ApiError::Unsupported)?;
+    if count > MAX_UNITS || args[0] == 0 {
+        return Err(ApiError::Unsupported);
+    }
+    let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+    let mut next_arg = args[3];
+    let mut read_arg = |memory: &mut dyn GuestMemory| -> Result<u64, ApiError> {
+        let value = word(memory, next_arg, width).map_err(|_| ApiError::MemoryFault)?;
+        next_arg = next_arg.checked_add(width as u64).ok_or(ApiError::MemoryFault)?;
+        Ok(value)
+    };
+    let mut offset = 0;
+    let mut next_format = |memory: &mut dyn GuestMemory| -> Result<u16, ApiError> {
+        if offset == MAX_UNITS {
+            return Err(ApiError::Unsupported);
+        }
+        let value = unit(memory, args[2], offset, true)?;
+        offset += 1;
+        Ok(value)
+    };
+    let mut output = Vec::new();
+    let truncated = 'render: loop {
+        let value = next_format(&mut image.memory)?;
+        if value == 0 {
+            break false;
+        }
+        if value != u16::from(b'%') {
+            if output.len() == count {
+                break true;
+            }
+            output.push(value);
+            continue;
+        }
+        let mut spec = u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
+        let zero = spec == b'0';
+        let mut padding = 0usize;
+        while spec.is_ascii_digit() {
+            padding = padding * 10 + usize::from(spec - b'0');
+            if padding > 64 {
+                return Err(ApiError::Unsupported);
+            }
+            spec = u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
+        }
+        let long = spec == b'l';
+        if long {
+            spec = u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
+        }
+        match spec {
+            b'%' if !zero && padding == 0 && !long => {
+                if output.len() == count {
+                    break true;
+                }
+                output.push(value);
+            }
+            b'c' if !zero && padding == 0 => {
+                if output.len() == count {
+                    break true;
+                }
+                output.push(read_arg(&mut image.memory)? as u16);
+            }
+            b's' if !zero && padding == 0 => {
+                let address = read_arg(&mut image.memory)?;
+                for index in 0..=count - output.len() {
+                    let character = unit(&mut image.memory, address, index, true)?;
+                    if character == 0 {
+                        break;
+                    }
+                    if output.len() == count {
+                        break 'render true;
+                    }
+                    output.push(character);
+                }
+            }
+            b'd' | b'i' | b'u' | b'x' | b'X' => {
+                let number = read_arg(&mut image.memory)? as u32;
+                let digits = match spec {
+                    b'd' | b'i' if zero => format!("{:0padding$}", number as i32),
+                    b'd' | b'i' => format!("{:padding$}", number as i32),
+                    b'u' if zero => format!("{number:0padding$}"),
+                    b'u' => format!("{number:padding$}"),
+                    b'x' if zero => format!("{number:0padding$x}"),
+                    b'x' => format!("{number:padding$x}"),
+                    b'X' if zero => format!("{number:0padding$X}"),
+                    _ => format!("{number:padding$X}"),
+                };
+                let available = count - output.len();
+                output.extend(digits.bytes().take(available).map(u16::from));
+                if digits.len() > available {
+                    break true;
+                }
+            }
+            _ => return Err(ApiError::Unsupported),
+        }
+    };
+    let result = if truncated { u32::MAX } else { output.len() as u32 };
+    if output.len() < count {
+        output.push(0);
+    }
+    if !output.is_empty() {
+        let bytes: Vec<_> = output.into_iter().flat_map(u16::to_le_bytes).collect();
+        if !image.memory.probe_write(args[0], bytes.len()) || !image.memory.write_virt(args[0], &bytes) {
+            return Err(ApiError::MemoryFault);
+        }
+    }
+    Ok(u64::from(result))
 }
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> Result<u64, ApiError> {
