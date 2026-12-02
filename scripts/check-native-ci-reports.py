@@ -33,7 +33,12 @@ IMPORT_REJECTIONS = {
 }
 FOREIGN_MACHINES = {"machine": "0x8664/0x20b", "machine-i386": "0x014c/0x10b"}
 WIN7_CASES = {"ntoskrnl.exe!RtlCompareMemory": 544, "ntoskrnl.exe!RtlCompareMemoryUlong": 261,
-              "ntoskrnl.exe!RtlComputeCrc32": 394, "ntoskrnl.exe!RtlCharToInteger": 112}
+              "ntoskrnl.exe!RtlComputeCrc32": 394, "ntoskrnl.exe!RtlCharToInteger": 112,
+              "ntoskrnl.exe!RtlInitializeSid": 48, "ntoskrnl.exe!RtlLengthSid": 16,
+              "ntoskrnl.exe!RtlSubAuthoritySid": 15, "ntoskrnl.exe!RtlCreateAcl": 96,
+              "ntoskrnl.exe!RtlCreateSecurityDescriptor": 32,
+              "ntoskrnl.exe!RtlGetDaclSecurityDescriptor": 192,
+              "ntoskrnl.exe!RtlSetDaclSecurityDescriptor": 324, "ntoskrnl.exe!strncmp": 183}
 
 
 def read_json(path):

@@ -168,7 +168,7 @@ class NativeCiReports(unittest.TestCase):
         behavior = {probe: {"candidate_sha256": "kernel", "reference_sha256": reference,
                             "mismatches": [], "cases": count}
                     for probe, count in CI_REPORTS.WIN7_CASES.items()}
-        self.assertEqual(CI_REPORTS.verify_win7_behavior(behavior, "kernel"), 1311)
+        self.assertEqual(CI_REPORTS.verify_win7_behavior(behavior, "kernel"), 2217)
         probe = next(iter(behavior))
         with self.assertRaisesRegex(ValueError, "is incomplete"):
             CI_REPORTS.verify_win7_behavior({probe: behavior[probe]}, "kernel")
