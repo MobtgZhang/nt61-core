@@ -48,6 +48,7 @@ pub const COMDLG32_BASE: u64 = 0x0000_0700_c000_0000;
 
 /// `IMAGE_FILE_MACHINE_AMD64`.
 pub const MACHINE_AMD64: u16 = 0x8664;
+const MACHINE_MIPS64EL: u16 = 0x0166;
 
 /// The RVA of the first byte of `.text`.
 pub const TEXT_RVA: u32 = 0x1000;
@@ -92,6 +93,7 @@ pub const NTDLL_EXPORTS: &[(&str, u32)] = &[
     ("NtClose", 223),
     ("NtCreateFile", 239),
     ("NtDeviceIoControlFile", 280),
+    ("NtFlushBuffersFile", 296),
     ("NtFreeVirtualMemory", 304),
     ("NtQuerySystemInformation", 435),
     ("NtReadFile", 447),
@@ -516,8 +518,8 @@ fn build_dll_image_native(spec: &DllSpec, machine: u16, return_code: &[u8]) -> V
     let native_ntdll = machine != MACHINE_AMD64 && spec.file_name == "ntdll.dll";
     let native_kernel32 = machine != MACHINE_AMD64 && spec.file_name == "kernel32.dll";
     let image_base = match (machine, native_ntdll, native_kernel32) {
-        (0x5064, true, _) => 0x0000_0030_0000_0000,
-        (0x5064, _, true) => 0x0000_0030_1000_0000,
+        (0x5064 | MACHINE_MIPS64EL, true, _) => 0x0000_0030_0000_0000,
+        (0x5064 | MACHINE_MIPS64EL, _, true) => 0x0000_0030_1000_0000,
         _ => spec.image_base,
     };
     let mut image = PeImageSpec::new(
@@ -532,7 +534,10 @@ fn build_dll_image_native(spec: &DllSpec, machine: u16, return_code: &[u8]) -> V
 
     let stride = if native_kernel32 { 80 } else if native_ntdll { 64 } else { STUB_STRIDE as usize };
     let exports = if native_kernel32 { NATIVE_KERNEL32_EXPORTS } else { spec.exports };
-    let exports = exports.iter().filter(|(name, _)| !native_ntdll || name.starts_with("Nt"));
+    let exports = exports.iter().filter(|(name, _)| {
+        (!native_ntdll || name.starts_with("Nt"))
+            && !(machine == MACHINE_MIPS64EL && native_kernel32 && *name == "Sleep")
+    });
     let mut text = vec![0u8; exports.clone().count() * stride];
     for (index, (name, ordinal)) in exports.enumerate() {
         let at = index * stride;
@@ -587,12 +592,14 @@ fn native_thread_thunk(machine: u16, service: ThreadService) -> Vec<u8> {
         0xaa64 => (0x5280_0010 | (number << 5), 0xd400_0001, None, 0xd65f_03c0),
         0x5064 => (0x0000_0893 | (number << 20), 0x0000_0073, Some(0x0005_051b), 0x0000_8067),
         0x6264 => (0x0280_000b | (number << 10), 0x002b_0000, Some(0x0280_0084), 0x4c00_0020),
+        MACHINE_MIPS64EL => (0x3402_0000 | number, 0x0000_000c, None, 0x03e0_0008),
         _ => unreachable!("no native thread syscall ABI for machine {machine:#06x}"),
     };
     let returns_word = matches!(service, ThreadService::GetLastError | ThreadService::TlsAlloc
         | ThreadService::TlsFree | ThreadService::TlsSetValue);
     [load, trap].into_iter().chain(extend_word.filter(|_| returns_word))
-        .chain([ret]).flat_map(u32::to_le_bytes).collect()
+        .chain([ret]).chain((machine == MACHINE_MIPS64EL).then_some(0u32))
+        .flat_map(u32::to_le_bytes).collect()
 }
 
 fn native_kernel32_thunk(machine: u16, name: &str) -> &'static [u32] {
@@ -603,6 +610,8 @@ fn native_kernel32_thunk(machine: u16, name: &str) -> &'static [u32] {
         (0x5064, "GetCurrentThread") => &[0xffe0_0513, 0x0000_8067],
         (0x6264, "GetCurrentProcess") => &[0x02bf_fc04, 0x4c00_0020],
         (0x6264, "GetCurrentThread") => &[0x02bf_f804, 0x4c00_0020],
+        (MACHINE_MIPS64EL, "GetCurrentProcess") => &[0x6402_ffff, 0x03e0_0008, 0],
+        (MACHINE_MIPS64EL, "GetCurrentThread") => &[0x6402_fffe, 0x03e0_0008, 0],
         (0xaa64, "Sleep") => &[
             0x5284_e209, 0x9ba9_7c08, 0xcb08_03e8, 0xd2f0_000a, 0x3100_041f, 0x9a88_0148,
             0xf81f_0fe8, 0x9100_03e1, 0x2a1f_03e0, 0x5280_0630, 0xd400_0001, 0x9100_43ff,
@@ -628,6 +637,9 @@ fn native_nt_thunk(machine: u16, service: u16, arguments: u8) -> Vec<u32> {
     assert!(service <= 0x7ff && arguments <= 11);
     if machine == 0xaa64 {
         return vec![0x5280_0010 | (service << 5), 0xd400_0001, 0xd65f_03c0];
+    }
+    if machine == MACHINE_MIPS64EL {
+        return vec![0x3402_0000 | service, 0x0000_000c, 0x03e0_0008, 0];
     }
     let extra = arguments.saturating_sub(7) as usize;
     let (reserve, spill, copies, load_service, trap, extend_status, restore, ret) = match machine {
@@ -1208,6 +1220,7 @@ pub fn build_dll_image_for_arch(spec: &DllSpec, arch: &str) -> crate::error::Res
         "aarch64" | "arm64" => (0xaa64, &[0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6]), // mov w0,#0; ret
         "riscv64" => (0x5064, &[0x13, 0x05, 0x00, 0x00, 0x67, 0x80, 0x00, 0x00]), // li a0,0; ret
         "loongarch64" => (0x6264, &[0x04, 0x00, 0x80, 0x02, 0x20, 0x00, 0x00, 0x4c]), // addi.w a0,zero,0; jr ra
+        "mips64el" => (MACHINE_MIPS64EL, &[0x25, 0x10, 0, 0, 8, 0, 0xe0, 3, 0, 0, 0, 0]),
         _ => {
             return Err(crate::error::BuildError::InvalidParam(format!(
                 "unsupported DLL architecture: {arch}"
@@ -1240,6 +1253,7 @@ mod architecture_tests {
                 0x6264,
                 &[0x04, 0x00, 0x80, 0x02, 0x20, 0x00, 0x00, 0x4c],
             ),
+            ("mips64el", MACHINE_MIPS64EL, &[0x25, 0x10, 0, 0, 8, 0, 0xe0, 3, 0, 0, 0, 0]),
         ];
         for &(arch, machine, code) in cases {
             for spec in ALL_DLLS {
@@ -1252,7 +1266,9 @@ mod architecture_tests {
                 if real_native_kernel32 {
                     assert!(image.imports.is_empty(), "{arch}/{}", spec.file_name);
                 }
-                let count = exports.iter().filter(|(name, _)| !real_native_ntdll || name.starts_with("Nt")).count();
+                let is_exported = |name: &str| (!real_native_ntdll || name.starts_with("Nt"))
+                    && !(machine == MACHINE_MIPS64EL && real_native_kernel32 && name == "Sleep");
+                let count = exports.iter().filter(|(name, _)| is_exported(name)).count();
                 assert_eq!(image.exports_by_name.len(), count);
                 if (real_native_ntdll || real_native_kernel32) && machine == 0x5064 {
                     let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
@@ -1261,7 +1277,7 @@ mod architecture_tests {
                 }
                 let text = image.sections.iter().find(|s| s.name == ".text").unwrap();
                 for &(name, ordinal) in exports {
-                    if real_native_ntdll && !name.starts_with("Nt") {
+                    if !is_exported(name) {
                         assert!(!image.exports_by_name.contains_key(name));
                         assert!(!image.exports_by_ordinal.contains_key(&(ordinal as u16)));
                         continue;
@@ -1291,6 +1307,7 @@ mod architecture_tests {
     fn native_create_file_exports_bridge_all_eleven_arguments() {
         let cases: &[(&str, &[u32])] = &[
             ("aarch64", &[0x5280_0a50, 0xd400_0001, 0xd65f_03c0]),
+            ("mips64el", &[0x3402_0052, 0x0000_000c, 0x03e0_0008, 0]),
             ("riscv64", &[0xfe01_0113, 0x0111_3023, 0x0201_3283, 0x0051_3423, 0x0281_3283, 0x0051_3823,
                 0x0301_3283, 0x0051_3c23, 0x0520_0893, 0x0000_0073, 0x0005_051b, 0x0201_0113, 0x0000_8067]),
             ("loongarch64", &[0x02ff_8063, 0x29c0_006b, 0x28c0_806c, 0x29c0_206c, 0x28c0_a06c, 0x29c0_406c,

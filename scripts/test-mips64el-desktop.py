@@ -3,7 +3,9 @@
 
 import argparse
 import datetime
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -43,6 +45,8 @@ def check_native_images(build):
         ("system/Windows/System32/winload.efi", 10, False),
         ("system/Windows/System32/ntoskrnl.exe", 1, False),
         ("system/Windows/System32/hal.dll", 1, True),
+        ("system/Windows/System32/ntdll.dll", None, True),
+        ("system/Windows/System32/kernel32.dll", None, True),
         ("system/Windows/System32/drivers/volmgr.sys", 1, False),
         ("system/Windows/explorer.exe", None, False),
         ("system/Windows/System32/logonui.exe", None, False),
@@ -140,6 +144,10 @@ def exercise(process, socket, serial, build, output, deadline, filesystem):
                        "[SMP] online cpu=3", "[SMP] cpu_count=4",
                        "[SMP] dispatch/spinlock cpu_mask=0xf updates=1024 shootdown=ok"):
             wait_for_log(marker)
+        if filesystem == "ntfs":
+            for marker in ("[BOOT_DRIVER] volmgr.sys DriverEntry succeeded; BOOT_START registered",
+                           "[BOOT_DRIVER] volmgr.sys completed IRP_MJ_READ of system volume boot sector"):
+                wait_for_log(marker)
         wait_for_log("[LOGONUI] assets loaded")
         log = serial.read_text(errors="replace")
         desktop.check_native_boot_volume(log)
@@ -155,6 +163,7 @@ def exercise(process, socket, serial, build, output, deadline, filesystem):
         wait_for_log("[LOGON] interactive session 1 authenticated")
         wait_for_log("[LOGONUI] welcome frame ready")
         wait_for_log("[EXPLORER] desktop frame ready")
+        wait_for_log("[SMP] scheduler_ap_count=3")
         wait_for_log("[AUDIO] HDA DMA position advanced")
         dimensions = screen(qmp, "desktop")
         result = desktop.check_start_menu(qmp, output, dimensions, rounds=2)
@@ -184,6 +193,7 @@ def exercise(process, socket, serial, build, output, deadline, filesystem):
         wait_for(process, deadline, properties_opened, "System Properties")
         print(f"Four-core dispatch, spinlock, TLB IPI, native desktop and high RAM verified: {ram}; {output}")
         qmp.call("quit")
+        return {"ram": ram, "interaction": result}
     finally:
         qmp.close()
 
@@ -192,27 +202,42 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "build" / "desktop-validation"
                         / time.strftime("mips64el-%Y%m%d-%H%M%S"))
-    parser.add_argument("--build-dir", type=Path, help="Use this Make BUILD_DIR instead of a temporary one")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--build-dir", type=Path, help="Use this Make BUILD_DIR instead of a temporary one")
+    source.add_argument("--staging-root", type=Path, help="Boot an already built and audited esp/system/images tree")
+    parser.add_argument("--manifest", type=Path, help="Require the staged disk to match an audited PE manifest")
     parser.add_argument("--format", choices=("fat32", "ntfs"), default="fat32")
     parser.add_argument("--timeout", type=float, default=480)
     args = parser.parse_args()
+    if args.manifest and not args.staging_root:
+        parser.error("--manifest requires --staging-root")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="nt61-mips-desktop-") as temporary:
         socket = Path(temporary) / "qmp.sock"
         build_dir = args.build_dir.resolve() if args.build_dir else Path(temporary)
-        build = build_dir / "mips64el" / args.format
+        build = args.staging_root.resolve(strict=True) if args.staging_root else build_dir / "mips64el" / args.format
         serial = build / f"images/serial_mips64el_{args.format}.log"
         audio = output / "hda-output.wav"
-        command = ["make", "run", "ARCH=mips64el", f"FORMAT={args.format}", f"BUILD_DIR={build_dir}",
-                   "MIPS64EL_MEMORY_GIB=4", "MIPS64EL_DISPLAY=none", f"MIPS64EL_QMP_SOCKET={socket}",
-                   f"MIPS64EL_RTC_BASE={RTC_BASE}",
-                   "QEMU_AUDIO_BACKEND=wav", f"QEMU_AUDIO_OPTIONS=,path={audio}"]
+        env = dict(os.environ, MIPS64EL_MEMORY_GIB="4", MIPS64EL_DISPLAY="none", MIPS64EL_QMP_SOCKET=str(socket),
+                   MIPS64EL_RTC_BASE=RTC_BASE, QEMU_AUDIO_BACKEND="wav", QEMU_AUDIO_OPTIONS=f",path={audio}")
+        disk_sha256 = None
+        if args.staging_root:
+            with (build / "images/disk.img").open("rb") as disk:
+                disk_sha256 = hashlib.file_digest(disk, "sha256").hexdigest()
+            if args.manifest:
+                manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+                if manifest["architecture"] != "mips64el" or manifest["disk"]["sha256"] != disk_sha256:
+                    raise ValueError("Source disk does not match the audited MIPS64EL image")
+            env.update(MIPS64EL_BUILD_DIR=str(build), MIPS64EL_FORMAT=args.format)
+            command = ["bash", "scripts/boot-mips64el-probe.sh", "run-system"]
+        else:
+            command = ["make", "run", "ARCH=mips64el", f"FORMAT={args.format}", f"BUILD_DIR={build_dir}"]
         with (output / "make-run.log").open("w") as log:
-            process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=log, start_new_session=True)
+            process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True)
             try:
-                exercise(process, socket, serial, build, output, time.monotonic() + args.timeout,
-                         args.format)
+                result = exercise(process, socket, serial, build, output, time.monotonic() + args.timeout,
+                                  args.format)
                 if status := process.wait(timeout=15):
                     raise RuntimeError(f"QEMU launcher exited with status {status}; see make-run.log")
             finally:
@@ -225,7 +250,11 @@ def main():
                         process.wait()
                 if serial.is_file():
                     shutil.copyfile(serial, output / "serial.log")
-        print(f"Disk-loaded kernel and HAL, platform RTC, and HDA playback verified (WAV peak={check_sound(audio)})")
+        peak = check_sound(audio)
+        result.update(passed=True, architecture="mips64el", cpus=4, format=args.format,
+                      disk_image_sha256=disk_sha256, audio_peak=peak)
+        (output / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        print(f"Disk-loaded kernel and HAL, platform RTC, and HDA playback verified (WAV peak={peak})")
 
 
 if __name__ == "__main__":

@@ -299,6 +299,7 @@ pub(super) fn full_build(build_dir: &Path, format: &str, mut size_mb: u32) -> Re
     }
     write_pe(&kernel, &system32.join("ntoskrnl.exe"), true)?;
     stage_hal(&system32)?;
+    super::generate_win32_dlls(&system32, "mips64el", false)?;
     super::stage_native_boot_drivers("mips64el", &system32)?;
     fs::copy(winload, system32.join("winload.efi"))?;
 

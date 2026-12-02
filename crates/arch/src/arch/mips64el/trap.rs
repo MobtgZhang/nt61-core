@@ -113,11 +113,14 @@ extern "C" fn nt61_mips64el_exception(frame: &mut TrapFrame) {
             frame.registers[2] = super::syscall::dispatch_desktop(
                 number, frame.registers[4..9].try_into().unwrap(),
             ).unwrap_or_else(|| {
+                if let Some(service) = nt61_abi::thread_bridge::ThreadService::from_number(u64::from(number)) {
+                    return crate::libs::ntdll::tls::dispatch(service, frame.registers[4], frame.registers[5]);
+                }
                 let status = crate::ke::ssdt_common::dispatch_syscall_with_stack(
                     number as usize,
-                    [0; crate::ke::ssdt_common::INTEGER_REGISTER_ARGUMENTS],
-                    0,
-                    frame.registers[4] as usize,
+                    core::array::from_fn(|index| frame.registers[4 + index] as usize),
+                    crate::ke::ssdt_common::INTEGER_REGISTER_ARGUMENTS,
+                    frame.registers[29] as usize,
                 );
                 status as i32 as i64 as u64
             });
