@@ -5,8 +5,8 @@
 //!
 //!   1. Uses `sscratch` to select the user thread's kernel stack;
 //!      supervisor traps stay on the interrupted kernel stack.
-//!   2. Saves the general-purpose register file plus `sepc`,
-//!      `sstatus`, `stval`, `scause` onto the new stack.
+//!   2. Saves the interrupted registers and restores supervisor `tp`
+//!      from the trusted stack before calling into Rust from a user trap.
 //!   3. Calls [`super::trap::riscv64_trap_dispatch`], which
 //!      decodes the cause and dispatches to the right handler.
 //!   4. Restores the registers, swaps `sp` back, and `sret`s to
@@ -70,6 +70,10 @@ global_asm!(
     "  sd t0, 208(sp)",
     "  csrr t0, sstatus",
     "  sd t0, 216(sp)",
+    "  andi t1, t0, 0x100",
+    "  bnez t1, 6f",
+    "  ld tp, 560(sp)",
+    "6:",
     "  csrr t0, stval",
     "  sd t0, 224(sp)",
     "  csrr t0, scause",
@@ -165,6 +169,7 @@ global_asm!(
     "  ld t0, 216(sp)",
     "  andi t1, t0, 0x100",
     "  bnez t1, 5f",
+    "  sd tp, 560(sp)",
     "  addi t1, sp, 560",
     "  csrw sscratch, t1",
     "5:",

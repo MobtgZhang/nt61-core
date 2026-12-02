@@ -86,6 +86,9 @@ pub unsafe extern "C" fn syscall_dispatch_with_tf(syscall_num: u64, tf: *mut Tra
     if syscall_num < 0x0200 {
         return crate::ke::ssdt_common::unregistered_service_status(syscall_num as usize) as u64;
     }
+    if let Some(service) = nt61_abi::thread_bridge::ThreadService::from_number(syscall_num) {
+        return crate::libs::ntdll::tls::dispatch(service, tf_ref.x0, tf_ref.x1);
+    }
     match syscall_num as u32 {
         host::SYS_PUTCHAR => host::putchar((tf_ref.x0 & 0xFF) as u8),
         host::SYS_POLL_KEY => match host::poll_key() {

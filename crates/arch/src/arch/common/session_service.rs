@@ -12,14 +12,11 @@ fn desktop() -> Result<(),u32> {
     if valid{Ok(())}else{Err(STATUS_ACCESS_DENIED)}
 }
 fn user()->Result<String,u32>{
-    let process=crate::ps::process::get_by_pid(crate::servers::smss::PID_EXPLORER).ok_or(STATUS_NOT_FOUND)?;
-    // SAFETY: Explorer retains its primary token.
-    let token=unsafe{process.get_token().as_ref()}.ok_or(STATUS_ACCESS_DENIED)?;
-    crate::se::users::account_name(&token.user).ok_or(STATUS_ACCESS_DENIED)
+    let (sid, _) = crate::ps::process::explorer_identity().ok_or(STATUS_ACCESS_DENIED)?;
+    crate::se::users::account_name(&sid).ok_or(STATUS_ACCESS_DENIED)
 }
 fn admin()->bool {
-    crate::ps::process::get_by_pid(crate::servers::smss::PID_EXPLORER)
-        .and_then(|p|unsafe{p.get_token().as_ref()}).is_some_and(|t|t.is_admin())
+    crate::ps::process::explorer_identity().is_some_and(|(_, admin)| admin)
 }
 pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
     let thread=crate::ps::thread::get_current_ethread();
@@ -78,8 +75,11 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
             let split=input.iter().position(|b|*b==0).ok_or(STATUS_INVALID_PARAMETER)?;
             let name=core::str::from_utf8(&input[..split]).map_err(|_|STATUS_INVALID_PARAMETER)?;
             let token=crate::se::logon::interactive_logon(name,&input[split+1..],1).ok_or(STATUS_ACCESS_DENIED)?;
-            let process=crate::ps::process::get_by_pid(crate::servers::smss::PID_EXPLORER).ok_or(STATUS_NOT_FOUND)?;
-            process.set_token(token);crate::drivers::audio::system_sounds::load_for(name);LOCKED.store(false,Ordering::Release);
+            if !crate::ps::process::install_explorer_token(token) {
+                unsafe { crate::mm::pool::free(token.cast()) };
+                return Err(STATUS_NOT_FOUND);
+            }
+            crate::drivers::audio::system_sounds::load_for(name);LOCKED.store(false,Ordering::Release);
             let _ = crate::drivers::audio::system_sounds::play("logon");Ok(Vec::new())
         },
         "password"=>{

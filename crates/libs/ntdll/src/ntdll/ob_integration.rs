@@ -252,32 +252,4 @@ pub unsafe extern "C" fn nt_query_directory_object(
     STATUS_SUCCESS
 }
 
-/// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// nt_open_process_token - Opens the token of a process
-pub unsafe extern "C" fn nt_open_process_token(
-    _process_handle: HANDLE,
-    _desired_access: u32,
-    token_handle: *mut HANDLE,
-) -> NTSTATUS {
-    if token_handle.is_null() {
-        return STATUS_SUCCESS;
-    }
-    if crate::mm::user_copy::probe_user_write(token_handle as u64, core::mem::size_of::<HANDLE>())
-        .is_err()
-    {
-        return crate::libs::ntdll::status::STATUS_ACCESS_VIOLATION;
-    }
-
-    // In a full implementation, this would:
-    // 1. Get the process from the handle
-    // 2. Get the token from the process
-    // 3. create a new handle for the token
-    // For now, return a dummy handle
-    let token_handle_value = 0 as HANDLE;
-    if crate::mm::user_copy::write_user_object(token_handle as u64, &token_handle_value).is_err() {
-        return crate::libs::ntdll::status::STATUS_ACCESS_VIOLATION;
-    }
-    STATUS_SUCCESS
-}
+pub use super::security::nt_open_process_token;

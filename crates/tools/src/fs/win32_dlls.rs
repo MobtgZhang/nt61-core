@@ -8,6 +8,7 @@
 //! code and thunks are built from source; no Microsoft machine code is shipped.
 
 use super::pe::{ImportSymbol, PeImageSpec, SectionSpec};
+use nt61_abi::thread_bridge::ThreadService;
 
 #[path = "../../../arch/src/arch/common/btl/win32/catalog.rs"]
 pub mod catalog;
@@ -117,6 +118,10 @@ pub const KERNEL32_EXPORTS: &[(&str, u32)] = &[
     ("LoadLibraryW", 835),
     ("ReadFile", 964),
     ("Sleep", 1218),
+    ("TlsAlloc", 1237),
+    ("TlsFree", 1238),
+    ("TlsGetValue", 1239),
+    ("TlsSetValue", 1240),
     ("VirtualAlloc", 1274),
     ("VirtualFree", 1277),
     ("WriteFile", 1334),
@@ -125,7 +130,13 @@ pub const KERNEL32_EXPORTS: &[(&str, u32)] = &[
 const NATIVE_KERNEL32_EXPORTS: &[(&str, u32)] = &[
     ("GetCurrentProcess", 455),
     ("GetCurrentThread", 459),
+    ("GetLastError", 519),
+    ("SetLastError", 1152),
     ("Sleep", 1218),
+    ("TlsAlloc", 1237),
+    ("TlsFree", 1238),
+    ("TlsGetValue", 1239),
+    ("TlsSetValue", 1240),
 ];
 
 /// The `user32.dll` surface.
@@ -525,7 +536,11 @@ fn build_dll_image_native(spec: &DllSpec, machine: u16, return_code: &[u8]) -> V
     let mut text = vec![0u8; exports.clone().count() * stride];
     for (index, (name, ordinal)) in exports.enumerate() {
         let at = index * stride;
-        if native_ntdll || native_kernel32 {
+        if let Some(service) = (spec.file_name == "kernel32.dll").then(|| ThreadService::from_export(name)).flatten() {
+            let thunk = native_thread_thunk(machine, service);
+            assert!(thunk.len() <= stride);
+            text[at..at + thunk.len()].copy_from_slice(&thunk);
+        } else if native_ntdll || native_kernel32 {
             let words = if native_ntdll {
                 let service = syscall_metadata::NATIVE_SERVICE_METADATA.iter().find(|entry| entry.name == *name)
                     .expect("native ntdll service must exist in the SP1 table");
@@ -561,6 +576,23 @@ fn build_dll_image_native(spec: &DllSpec, machine: u16, return_code: &[u8]) -> V
 
     let (bytes, _) = super::pe::emit(&image);
     bytes
+}
+
+fn native_thread_thunk(machine: u16, service: ThreadService) -> Vec<u8> {
+    let number = service as u32;
+    if machine == MACHINE_AMD64 {
+        return service_thunk(number, 0, true);
+    }
+    let (load, trap, extend_word, ret) = match machine {
+        0xaa64 => (0x5280_0010 | (number << 5), 0xd400_0001, None, 0xd65f_03c0),
+        0x5064 => (0x0000_0893 | (number << 20), 0x0000_0073, Some(0x0005_051b), 0x0000_8067),
+        0x6264 => (0x0280_000b | (number << 10), 0x002b_0000, Some(0x0280_0084), 0x4c00_0020),
+        _ => unreachable!("no native thread syscall ABI for machine {machine:#06x}"),
+    };
+    let returns_word = matches!(service, ThreadService::GetLastError | ThreadService::TlsAlloc
+        | ThreadService::TlsFree | ThreadService::TlsSetValue);
+    [load, trap].into_iter().chain(extend_word.filter(|_| returns_word))
+        .chain([ret]).flat_map(u32::to_le_bytes).collect()
 }
 
 fn native_kernel32_thunk(machine: u16, name: &str) -> &'static [u32] {
@@ -1237,7 +1269,9 @@ mod architecture_tests {
                     let rva = image.exports_by_name[name];
                     assert_eq!(image.exports_by_ordinal[&(ordinal as u16)], rva);
                     let offset = text.pointer_to_raw_data as usize + (rva - text.virtual_address) as usize;
-                    if real_native_ntdll || real_native_kernel32 {
+                    if real_native_ntdll || real_native_kernel32
+                        || (spec.file_name == "kernel32.dll" && ThreadService::from_export(name).is_some())
+                    {
                         assert_ne!(&bytes[offset..offset + code.len()], code, "{arch}/{name}");
                         continue;
                     }

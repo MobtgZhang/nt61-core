@@ -967,8 +967,7 @@ fn create_system_processes() {
 
     // 1. Verify Idle process (PID 0) was created by ps::init()
     // The Idle process represents CPU idle time and has no threads to schedule.
-    if let Some(idle) = ps::process::get_by_pid(ps::process::PID_IDLE) {
-        let _ = idle;
+    if ps::process::process_exists(ps::process::PID_IDLE) {
         boot_println!("  Phase 11: Idle process (PID 0) verified from ps::init()");
     } else {
         boot_println!("  Phase 11: WARNING: Idle process not found");
@@ -1014,7 +1013,7 @@ fn create_system_threads() {
         boot_println!("    SYS_THREADS: Creating System process threads...");
 
         // Get System process
-        let sys_process = match ps::process::get_by_pid(ps::process::PID_SYSTEM) {
+        let sys_process = match ps::process::system_process_ptr() {
             Some(p) => p,
             None => {
                 boot_println!(

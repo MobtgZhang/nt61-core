@@ -41,7 +41,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::ps::process::{
-    get_by_pid, PID_CSRSS, PID_IDLE, PID_LSASS, PID_SERVICES, PID_SMSS, PID_SYSTEM, PID_WINLOGON,
+    process_exists, PID_CSRSS, PID_IDLE, PID_LSASS, PID_SERVICES, PID_SMSS, PID_SYSTEM, PID_WINLOGON,
 };
 use crate::ps::thread::THREAD_COUNT;
 
@@ -51,7 +51,7 @@ use super::{csrss, services, smss, wininit, winlogon};
 /// Step 1: System process (PID 4) is registered.
 fn step1_system_process() -> bool {
     // kprintln!("    [SERV SMOKE] step 1: System process (PID 4)");
-    if get_by_pid(PID_SYSTEM).is_none() {
+    if !process_exists(PID_SYSTEM) {
         // kprintln!("    [SERV SMOKE FAIL] System process (PID 4) is missing");
         return false;
     }
@@ -61,7 +61,7 @@ fn step1_system_process() -> bool {
 /// Step 2: SMSS process (PID 256) is registered.
 fn step2_smss_process() -> bool {
     // kprintln!("    [SERV SMOKE] step 2: SMSS process (PID 256)");
-    if get_by_pid(PID_SMSS).is_none() {
+    if !process_exists(PID_SMSS) {
         // kprintln!("    [SERV SMOKE FAIL] SMSS process (PID 256) is missing");
         return false;
     }

@@ -19,6 +19,8 @@ mod legacy_service_cases;
 mod file_pin_cases;
 #[path = "native_sync/ktm_cases.rs"]
 mod ktm_cases;
+#[path = "../../libs/ntdll/src/ntdll/tls_slots.rs"]
+mod tls_slots;
 #[path = "native_sync/uuid_cases.rs"]
 mod uuid_cases;
 #[path = "../src/se/acl.rs"]
@@ -140,8 +142,8 @@ pub mod production_job;
 pub mod ps {
     pub use crate::production_job as job;
     pub mod process {
-        pub fn get_by_pid(pid: u64) -> Option<()> {
-            (pid == 100 || pid == 101 || pid == 102).then_some(())
+        pub fn process_exists(pid: u64) -> bool {
+            matches!(pid, 100..=102)
         }
         pub fn terminate_process(pid: u64, _: i32) -> bool {
             super::job::remove_process_from_all_jobs(pid);

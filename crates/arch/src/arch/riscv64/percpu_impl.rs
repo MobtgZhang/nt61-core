@@ -1,8 +1,8 @@
 //! riscv64 per-CPU implementation.
 //
 //! Uses the `tp` (thread pointer) register, which is typically set by
-//! the kernel to point to the per-CPU area. `sscratch` holds the kernel
-//! stack while user mode is running; trap entry preserves `tp`.
+//! the kernel to point to the per-CPU area. While user mode is running,
+//! `sscratch` locates the supervisor stack slot carrying the saved kernel `tp`.
 //
 //! ## Memory layout (must match arch::common::percpu::PerCpuArea)
 //

@@ -1,9 +1,8 @@
 //! kernel32 — error handling
 //
 //! `get_last_error` / `set_last_error` and `format_message_w`. Each
-//! thread has its own last-error value (TLS slot). The
-//! bootstrap stores the value in a single global since the
-//! user-mode side of this kernel never executes.
+//! native user thread has its own last-error value. Bootstrap callers
+//! without a native user thread use a separate fallback value.
 
 use super::types::{BOOL, DWORD, TRUE};
 use crate::ke::sync::Spinlock;
@@ -14,19 +13,18 @@ extern crate alloc;
 
 pub const TLS_OUT_OF_INDEXES: u32 = 0xFFFFFFFF;
 
-/// Thread-local last error value. The bootstrap uses a
-/// single global; a per-CPU value would be the right answer
-/// once the scheduler is up.
 static LAST_ERROR: Spinlock<u32> = Spinlock::new(0);
 
 /// `get_last_error`.
 pub extern "C" fn get_last_error() -> DWORD {
-    *LAST_ERROR.lock()
+    crate::libs::ntdll::tls::native_last_error().unwrap_or_else(|| *LAST_ERROR.lock())
 }
 
 /// `set_last_error`.
 pub extern "C" fn set_last_error(code: DWORD) {
-    *LAST_ERROR.lock() = code;
+    if !crate::libs::ntdll::tls::set_native_last_error(code) {
+        *LAST_ERROR.lock() = code;
+    }
 }
 
 /// # Safety

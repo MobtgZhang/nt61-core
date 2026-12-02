@@ -454,6 +454,8 @@ pub struct Ethread {
 
     /// Project extension: owned impersonation snapshots and pinned readers.
     pub(crate) impersonation: super::impersonation::ThreadImpersonation,
+
+    pub(crate) win32_last_error: AtomicU32,
 }
 
 // Compile-time size validation for Windows 7 x64 compatibility.
@@ -1080,6 +1082,7 @@ impl Ethread {
             user_alert: crate::libs::ntdll::alert_state::UserAlertState::new(),
             execution_request: super::execution_request::ThreadExecutionRequest::new(),
             impersonation: super::impersonation::ThreadImpersonation::new(),
+            win32_last_error: AtomicU32::new(0),
         }
     }
 
@@ -1439,7 +1442,7 @@ pub fn create_idle_thread(cpu_id: u32) -> Option<&'static mut Ethread> {
     // PID 0 is the "System Idle Process" which doesn't have a real EPROCESS structure.
     // // kprintln!("[THREAD] create_idle_thread: looking for System process (PID {})",
     // //              crate::ps::process::PID_SYSTEM);
-    let process = match crate::ps::process::get_by_pid(crate::ps::process::PID_SYSTEM) {
+    let process = match crate::ps::process::system_process_ptr() {
         Some(p) => p,
         None => {
             crate::hal::serial::write_string_always(
@@ -1543,6 +1546,7 @@ pub fn create_idle_thread(cpu_id: u32) -> Option<&'static mut Ethread> {
 pub unsafe fn terminate(thread: *mut Ethread, _exit_code: u32) {
     unsafe {
         (*thread).execution_request.terminate();
+        crate::libs::ntdll::tls::thread_exit((*thread).client_id.unique_process, (*thread).client_id.unique_thread);
         (*thread).impersonation.terminate();
         (*thread).exit_time = crate::ke::time::get_system_time() as i64;
         crate::libs::ntdll::file::terminate_user_alert(&(*thread).user_alert);
@@ -1618,8 +1622,8 @@ pub fn ps_create_system_thread_affinity(
     start_context: u64,
     affinity_mask: u64,
 ) -> SystemThreadResult {
-    let system_process = match crate::ps::process::get_by_pid(crate::ps::process::PID_SYSTEM) {
-        Some(p) => p as *mut crate::ps::process::Eprocess,
+    let system_process = match crate::ps::process::system_process_ptr() {
+        Some(process) => process,
         None => {
             // // kprintln!("[PS] PsCreateSystemThread: System process (PID 4) not found!");
             return SystemThreadResult {
@@ -1760,6 +1764,7 @@ pub unsafe fn ps_terminate_system_thread(ethread: *mut Ethread, _exit_code: u32)
     }
     unsafe {
         (*ethread).execution_request.terminate();
+        crate::libs::ntdll::tls::thread_exit((*ethread).client_id.unique_process, (*ethread).client_id.unique_thread);
         (*ethread).impersonation.terminate();
         (*ethread).exit_time = crate::ke::time::get_system_time() as i64;
         crate::libs::ntdll::file::terminate_user_alert(&(*ethread).user_alert);

@@ -60,6 +60,7 @@ name = "nt61_tools"
 path = "src/lib.rs"
 
 [dependencies]
+nt61-abi = { path = "../abi" }
 nt61-driver-package = { path = "../driver-package", features = ["serde"] }
 serde_json = "1.0"
 nt61-boot-types = { path = "../boot-types" }

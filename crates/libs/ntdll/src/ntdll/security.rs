@@ -13,7 +13,7 @@
 //!   * MSDN Library "Windows 7" — Security Functions
 //!   * Windows Internals 7th Ed. - Chapter 7 (Security)
 
-use super::file::{alloc_handle, lookup_handle, HandleKind};
+use super::file::{alloc_token_handle, free_handle, lookup_handle, HandleKind};
 use super::status::{
     STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_HANDLE,
     STATUS_INVALID_PARAMETER, STATUS_NO_TOKEN, STATUS_SUCCESS,
@@ -83,23 +83,7 @@ pub unsafe extern "C" fn nt_open_process_token(
     desired_access: u32,
     token_handle: *mut HANDLE,
 ) -> NTSTATUS {
-    if token_handle.is_null() {
-        return STATUS_INVALID_PARAMETER;
-    }
-    if crate::mm::user_copy::probe_user_write(token_handle as u64, core::mem::size_of::<HANDLE>())
-        .is_err()
-    {
-        return crate::libs::ntdll::status::STATUS_ACCESS_VIOLATION;
-    }
-
-    let mut handle = HANDLE::default();
-    let status = nt_open_process_token_kernel(process_handle, desired_access, &mut handle);
-    if status == STATUS_SUCCESS
-        && crate::mm::user_copy::write_user_object(token_handle as u64, &handle).is_err()
-    {
-        return crate::libs::ntdll::status::STATUS_ACCESS_VIOLATION;
-    }
-    status
+    open_token_to_user(token_handle, || open_process_token(process_handle, desired_access, 0))
 }
 
 /// Trusted-kernel entry point for `nt_open_process_token`.
@@ -108,26 +92,13 @@ pub fn nt_open_process_token_kernel(
     desired_access: u32,
     token_handle: &mut HANDLE,
 ) -> NTSTATUS {
-    let proc_entry = match lookup_handle(process_handle) {
-        Some(entry) if entry.kind == HandleKind::Process => entry,
-        _ => return STATUS_INVALID_HANDLE,
-    };
-
-    let token = crate::ps::process::get_by_pid(proc_entry.target)
-        .map(|process| process.get_token())
-        .filter(|token| !token.is_null())
-        .unwrap_or_else(crate::se::token::create_system_token);
-    if token.is_null() {
-        return crate::libs::ntdll::status::STATUS_NO_MEMORY;
+    match open_process_token(process_handle, desired_access, 0) {
+        Ok(handle) => {
+            *token_handle = handle;
+            STATUS_SUCCESS
+        }
+        Err(status) => status,
     }
-
-    let _ = desired_access;
-    let token_handle_value = alloc_handle(HandleKind::Token, token as u64);
-    if token_handle_value.is_null() {
-        return STATUS_INVALID_HANDLE;
-    }
-    *token_handle = token_handle_value;
-    STATUS_SUCCESS
 }
 
 /// # Safety
@@ -136,44 +107,20 @@ pub fn nt_open_process_token_kernel(
 pub unsafe extern "C" fn nt_open_thread_token(
     thread_handle: HANDLE,
     desired_access: u32,
-    open_as_self: u8,
+    _open_as_self: u8,
     token_handle: *mut HANDLE,
 ) -> NTSTATUS {
-    if token_handle.is_null() {
-        return STATUS_INVALID_PARAMETER;
-    }
-    if crate::mm::user_copy::probe_user_write(token_handle as u64, core::mem::size_of::<HANDLE>())
-        .is_err()
-    {
-        return crate::libs::ntdll::status::STATUS_ACCESS_VIOLATION;
-    }
-
-    let mut handle = HANDLE::default();
-    let status =
-        nt_open_thread_token_kernel(thread_handle, desired_access, open_as_self, &mut handle);
-    if status == STATUS_SUCCESS
-        && crate::mm::user_copy::write_user_object(token_handle as u64, &handle).is_err()
-    {
-        return crate::libs::ntdll::status::STATUS_ACCESS_VIOLATION;
-    }
-    status
+    open_token_to_user(token_handle, || open_thread_token(thread_handle, desired_access, 0))
 }
 
 /// Trusted-kernel entry point for `nt_open_thread_token`.
 pub fn nt_open_thread_token_kernel(
     thread_handle: HANDLE,
     desired_access: u32,
-    open_as_self: u8,
-    token_handle: &mut HANDLE,
+    _open_as_self: u8,
+    _token_handle: &mut HANDLE,
 ) -> NTSTATUS {
-    let thread_entry = match lookup_handle(thread_handle) {
-        Some(entry) if entry.kind == HandleKind::Thread => entry,
-        _ => return STATUS_INVALID_HANDLE,
-    };
-
-    let _ = (thread_entry, desired_access, open_as_self);
-    let _ = token_handle;
-    STATUS_NO_TOKEN
+    open_thread_token(thread_handle, desired_access, 0).err().unwrap_or(STATUS_NO_TOKEN)
 }
 
 #[path = "security/file_object.rs"]
@@ -291,57 +238,38 @@ pub use super::token_information::{
     nt_set_information_token, nt_set_information_token_kernel,
 };
 
-/// The Ex forms accept only OBJ_INHERIT and retain the requested access on the
-/// returned handle. Pointer faults after allocation retire the new handle.
-unsafe fn open_token_ex(
-    object: HANDLE,
-    access: u32,
-    attributes: u32,
-    output: *mut HANDLE,
-    thread: bool,
-    as_self: u8,
-) -> NTSTATUS {
-    use super::status::*;
-    if attributes & !2 != 0 { return STATUS_INVALID_PARAMETER; }
-    if access & !(0x1f01ff | 0xf2000000) != 0 { return STATUS_ACCESS_DENIED; }
-    if let Err(status) = probe_user_write(output as u64, core::mem::size_of::<HANDLE>()) { return status; }
-    let current = crate::ps::thread::get_current_ethread();
-    if current.is_null() { return STATUS_INVALID_HANDLE; }
-    // SAFETY: a syscall's current thread and owning process remain live.
-    let (pid, process) = unsafe { ((*current).client_id.unique_process, (*current).threads_process) };
-    let pseudo = if thread { -2i64 as u64 } else { -1i64 as u64 };
-    if object as u64 != pseudo {
-        let entry = match lookup_handle(object) {
-            Some(entry) => entry,
-            None => return STATUS_INVALID_HANDLE,
-        };
-        let expected = if thread { HandleKind::Thread } else { HandleKind::Process };
-        if entry.kind != expected { return STATUS_OBJECT_TYPE_MISMATCH; }
-        // Tokens do not yet have an independent object security descriptor.
-        // Until that is implemented, never grant access to another process's
-        // token based on the token's default DACL (which protects new objects).
-        if !thread && entry.target != pid { return STATUS_ACCESS_DENIED; }
+fn token_open_access(access: u32, attributes: u32) -> Result<u32, NTSTATUS> {
+    if attributes & !2 != 0 {
+        return Err(STATUS_INVALID_PARAMETER);
     }
-    if thread {
-        let _ = as_self;
-        return STATUS_NO_TOKEN;
+    super::token_duplicate::map_token_access(access)
+}
+
+fn open_process_token(process: HANDLE, access: u32, attributes: u32) -> Result<HANDLE, NTSTATUS> {
+    let granted = token_open_access(access, attributes)?;
+    let token = super::process::query_process_target(process)?.get_token();
+    if token.is_null() {
+        return Err(STATUS_NO_TOKEN);
     }
-    let token = if process.is_null() { core::ptr::null() } else {
-        unsafe { (*process).get_token() }
-    };
-    if token.is_null() { return STATUS_NO_TOKEN; }
-    let mut granted = access & 0x001f01ff;
-    if access & 0x02000000 != 0 { return STATUS_NOT_SUPPORTED; }
-    if access & 0x10000000 != 0 { granted |= 0xf01ff; }
-    if access & 0x80000000 != 0 { granted |= 0x20008; }
-    if access & 0x40000000 != 0 { granted |= 0x200e0; }
-    if access & 0x20000000 != 0 { granted |= 0x20000; }
-    let handle = match super::file::alloc_access_handle(HandleKind::Token, token as u64, granted, attributes & 2 != 0) {
+    alloc_token_handle(token as u64, granted, attributes & 2 != 0)
+}
+
+fn open_thread_token(thread: HANDLE, access: u32, attributes: u32) -> Result<HANDLE, NTSTATUS> {
+    token_open_access(access, attributes)?;
+    super::thread::current_thread_from_handle(thread, super::thread::THREAD_QUERY_LIMITED_INFORMATION)?;
+    Err(STATUS_NO_TOKEN)
+}
+
+fn open_token_to_user(output: *mut HANDLE, open: impl FnOnce() -> Result<HANDLE, NTSTATUS>) -> NTSTATUS {
+    if let Err(status) = probe_user_write(output as u64, core::mem::size_of::<HANDLE>()) {
+        return status;
+    }
+    let handle = match open() {
         Ok(handle) => handle,
         Err(status) => return status,
     };
     if let Err(status) = write_user_object(output as u64, &handle) {
-        super::file::free_handle(handle);
+        free_handle(handle);
         return status;
     }
     STATUS_SUCCESS
@@ -350,13 +278,13 @@ unsafe fn open_token_ex(
 /// # Safety
 /// Output points to caller memory.
 pub unsafe extern "C" fn nt_open_process_token_ex(process: HANDLE, access: u32, attributes: u32, output: *mut HANDLE) -> NTSTATUS {
-    unsafe { open_token_ex(process, access, attributes, output, false, 0) }
+    open_token_to_user(output, || open_process_token(process, access, attributes))
 }
 
 /// # Safety
 /// Output points to caller memory.
-pub unsafe extern "C" fn nt_open_thread_token_ex(thread: HANDLE, access: u32, as_self: u8, attributes: u32, output: *mut HANDLE) -> NTSTATUS {
-    unsafe { open_token_ex(thread, access, attributes, output, true, as_self) }
+pub unsafe extern "C" fn nt_open_thread_token_ex(thread: HANDLE, access: u32, _as_self: u8, attributes: u32, output: *mut HANDLE) -> NTSTATUS {
+    open_token_to_user(output, || open_thread_token(thread, access, attributes))
 }
 
 /// Compare security content, ignoring token IDs and modification counters.

@@ -64,8 +64,7 @@ impl UserProgramLoader {
     }
 
     /// Resolve `image_path` to its on-disk bytes, then perform the
-    /// full load. The file contents are owned by the file cache, so
-    /// the loader can borrow them for the duration of the call.
+    /// full load. The loader borrows the owned image buffer until mapping completes.
     pub fn load_into_user_space(
         &mut self,
         image_path: &str,
@@ -529,7 +528,7 @@ pub fn apply_base_relocations_to_image(image: &mut [u8], raw: &[u8], delta: i64)
 /// cache via SMSS. Returns `None` when the path cannot be read;
 /// callers must treat that as a load failure (`STATUS_NOT_FOUND`),
 /// never as an invitation to substitute a placeholder image.
-pub fn find_image_bytes(path: &str) -> Option<alloc::vec::Vec<u8>> {
+pub fn find_image_bytes(path: &str) -> Option<crate::servers::smss::PeFileBytes> {
     #[cfg(test)]
     {
         if let Some(image) = test_images()
@@ -537,7 +536,7 @@ pub fn find_image_bytes(path: &str) -> Option<alloc::vec::Vec<u8>> {
             .find(|(candidate, _)| candidate == path)
             .map(|(_, image)| image.clone())
         {
-            return Some(image);
+            return crate::servers::smss::PeFileBytes::from_vec(image);
         }
     }
     let mut nt_path = alloc::string::String::new();
@@ -545,8 +544,7 @@ pub fn find_image_bytes(path: &str) -> Option<alloc::vec::Vec<u8>> {
         nt_path.push('\\');
     }
     nt_path.push_str(path);
-    let data = crate::servers::smss::read_pe_from_disk(&nt_path)?;
-    Some(core::mem::ManuallyDrop::into_inner(data))
+    crate::servers::smss::read_pe_from_disk(&nt_path)
 }
 
 #[cfg(test)]

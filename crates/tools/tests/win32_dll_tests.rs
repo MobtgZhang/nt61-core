@@ -17,6 +17,27 @@
 
 use std::collections::BTreeSet;
 
+#[test]
+fn native_tls_exports_obey_riscv_and_loongarch_return_abi() {
+    let specification = win32_dlls::ALL_DLLS.iter().find(|spec| spec.file_name == "kernel32.dll").unwrap();
+    for (arch, syscall, extend_word, ret) in [
+        ("riscv64", 0x0000_0073u32, 0x0005_051b, 0x0000_8067),
+        ("loongarch64", 0x002b_0000u32, 0x0280_0084, 0x4c00_0020),
+    ] {
+        let bytes = win32_dlls::build_dll_image_for_arch(specification, arch).unwrap();
+        let image = pe_read::parse(&bytes).unwrap();
+        let text = image.sections.iter().find(|section| section.name == ".text").unwrap();
+        for (name, word_result) in [("GetLastError", true), ("TlsAlloc", true), ("TlsFree", true),
+                                   ("TlsSetValue", true), ("TlsGetValue", false), ("SetLastError", false)] {
+            let rva = image.exports_by_name[name];
+            let offset = (text.pointer_to_raw_data + rva - text.virtual_address) as usize;
+            let tail = if word_result { vec![syscall, extend_word, ret] } else { vec![syscall, ret] };
+            let expected: Vec<u8> = tail.into_iter().flat_map(u32::to_le_bytes).collect();
+            assert_eq!(&bytes[offset + 4..offset + 4 + expected.len()], expected, "{arch}/{name}");
+        }
+    }
+}
+
 use nt61_tools::fs::pe;
 use nt61_tools::fs::pe_read;
 use nt61_tools::fs::win32_dlls;

@@ -160,7 +160,6 @@ fn execute(request:&mut Request)->Result<Vec<u8>,u32>{
                 return Err(STATUS_ACCESS_DENIED);
             }
             if request.capacity>256{return Err(STATUS_INVALID_PARAMETER);}
-            let explorer=crate::ps::process::get_by_pid(crate::servers::smss::PID_EXPLORER).ok_or(STATUS_NOT_FOUND)?;
             let mut password=copy_input(request.data,request.capacity as usize)?;
             let token=crate::se::logon::interactive_logon(path,&password,1);
             for byte in &mut password {
@@ -169,7 +168,10 @@ fn execute(request:&mut Request)->Result<Vec<u8>,u32>{
                 unsafe {core::ptr::write_volatile(byte,0);}
             }
             let token=token.ok_or(STATUS_ACCESS_DENIED)?;
-            explorer.set_token(token);
+            if !crate::ps::process::install_explorer_token(token) {
+                unsafe { crate::mm::pool::free(token.cast()) };
+                return Err(STATUS_NOT_FOUND);
+            }
             crate::drivers::audio::system_sounds::load_for(path);
             let _=crate::drivers::audio::system_sounds::play("logon");
             crate::ps::process::authorize_logon_handoff();

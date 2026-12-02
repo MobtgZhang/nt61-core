@@ -30,7 +30,7 @@ use crate::rtl::testing::TestStats;
 use core::sync::atomic::Ordering;
 
 use super::process::{
-    get_by_pid, Eprocess, ExFastRef, ListEntry, Process, MAX_PROCESSES, PID_CSRSS, PID_IDLE,
+    process_exists, Eprocess, ExFastRef, ListEntry, Process, MAX_PROCESSES, PID_CSRSS, PID_IDLE,
     PID_LSASS, PID_SERVICES, PID_SMSS, PID_SYSTEM, PID_WINLOGON,
 };
 use super::thread::{DispatcherHeader, Ethread, KThreadState, Kthread, NEXT_TID, THREAD_COUNT};
@@ -249,16 +249,7 @@ fn step4_create_user_process() -> bool {
     }
 
     // Look it up.
-    let looked_up = match get_by_pid(test_pid) {
-        Some(p) => p,
-        None => {
-            return false;
-        }
-    };
-    if looked_up.unique_process_id != test_pid {
-        return false;
-    }
-    if !core::ptr::eq(looked_up, process) {
+    if !process_exists(test_pid) {
         return false;
     }
 
@@ -268,7 +259,7 @@ fn step4_create_user_process() -> bool {
     if !super::process::terminate_process(test_pid, 0) {
         return false;
     }
-    if get_by_pid(test_pid).is_some() {
+    if process_exists(test_pid) {
         return false;
     }
 

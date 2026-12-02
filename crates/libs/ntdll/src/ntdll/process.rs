@@ -9,17 +9,18 @@
 //! References: MSDN Library "Windows 7" — `ntdll.dll` process
 //! APIs.
 
-use super::file::{alloc_handle, free_handle, lookup_handle, HandleKind};
+use super::file::{alloc_process_handle, free_handle, reference_process_with_access, PROCESS_QUERY_LIMITED_INFORMATION};
 use super::status::{
     STATUS_ACCESS_DENIED, STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
 };
 use super::types::{client_id, HANDLE, NTSTATUS, PVOID};
-use crate::mm::user_copy::{copy_from_user, copy_to_user, probe_user_write};
+use crate::mm::user_copy::{copy_to_user, probe_user_write, read_user_object, write_user_object};
 use crate::ps::process as ps;
 
 const PROCESS_BASIC_INFO_SIZE: usize = 48; // NT 6.1 64-bit PROCESS_BASIC_INFORMATION
-const PROCESS_CREATE_PROCESS: u32 = 0x0080;
+const PROCESS_TERMINATE: u32 = 0x0001;
+const PROCESS_SET_INFORMATION: u32 = 0x0200;
 
 /// Current-process pseudo-handle.
 ///
@@ -48,94 +49,76 @@ pub unsafe extern "C" fn nt_create_process(
     if process_handle.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    if desired_access & PROCESS_CREATE_PROCESS == 0 {
+    if let Err(status) = probe_user_write(process_handle as u64, core::mem::size_of::<HANDLE>()) {
+        return status;
+    }
+    if !parent_process.is_null() && parent_process != nt_current_process() {
         return STATUS_ACCESS_DENIED;
     }
-    let mut image_path = alloc::vec::Vec::new();
-    if !object_attributes.is_null() {
-        if let Ok(attributes) = crate::mm::user_copy::read_user_object::<
-            super::types::ObjectAttributes,
-        >(object_attributes as u64)
-        {
-            if !attributes.object_name.is_null() {
-                if let Ok(name) = crate::mm::user_copy::read_user_object::<
-                    super::types::UnicodeString,
-                >(attributes.object_name as u64)
-                {
-                    let units = (name.length as usize) / 2;
-                    if units > 0 && !name.buffer.is_null() {
-                        let mut wide_bytes = alloc::vec![0u8; units * 2];
-                        if copy_from_user(&mut wide_bytes, name.buffer as u64).is_ok() {
-                            for pair in wide_bytes.as_chunks::<2>().0 {
-                                let unit = u16::from_le_bytes([pair[0], pair[1]]);
-                                if let Ok(byte) = u8::try_from(unit & 0xFF) {
-                                    image_path.push(byte);
-                                }
-                            }
-                            image_path.push(0);
-                        }
-                    }
-                }
-            }
-        }
+    if inherit_object_table != 0 || !section_handle.is_null() || !debug_port.is_null() || !exception_port.is_null() {
+        return super::status::STATUS_NOT_IMPLEMENTED;
     }
-    if image_path.is_empty() {
-        image_path.extend_from_slice(b"\\SystemRoot\\System32\\newproc.exe\0");
-    }
-    let parent_pid = if parent_process.is_null() || parent_process == nt_current_process() {
+    let name = if object_attributes.is_null() {
         None
     } else {
-        match super::file::lookup_handle(parent_process) {
-            Some(entry) if entry.kind == super::file::HandleKind::Process => Some(entry.target),
-            _ => return STATUS_INVALID_HANDLE,
+        let attributes = match crate::mm::user_copy::read_user_object::<super::types::ObjectAttributes>(object_attributes as u64) {
+            Ok(attributes) => attributes,
+            Err(status) => return status,
+        };
+        if attributes.length as usize != core::mem::size_of::<super::types::ObjectAttributes>() {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if !attributes.root_directory.is_null() || !attributes.security_descriptor.is_null()
+            || !attributes.security_quality_of_service.is_null() || attributes.attributes != 0
+        {
+            return super::status::STATUS_NOT_IMPLEMENTED;
+        }
+        if attributes.object_name.is_null() {
+            None
+        } else {
+            let units = match crate::mm::user_copy::read_user_unicode_string(attributes.object_name as u64, 65_534) {
+                Ok(units) => units,
+                Err(status) => return status,
+            };
+            match alloc::string::String::from_utf16(&units) {
+                Ok(name) if !name.contains('\0') => Some(name),
+                _ => return STATUS_INVALID_PARAMETER,
+            }
         }
     };
-    if !section_handle.is_null() {
-        match super::file::lookup_handle(section_handle) {
-            Some(entry) if entry.kind == super::file::HandleKind::Section => {}
-            _ => return STATUS_INVALID_HANDLE,
+    let image_name = name.as_deref().unwrap_or("\\SystemRoot\\System32\\newproc.exe");
+    create_process_with_output(image_name, desired_access, |handle| {
+        write_user_object(process_handle as u64, &handle)
+    }).map_or_else(|status| status, |_| STATUS_SUCCESS)
+}
+
+pub fn create_process_kernel(image_name: &str, access: u32) -> Result<(HANDLE, u64), NTSTATUS> {
+    create_process_with_output(image_name, access, |_| Ok(()))
+}
+
+pub(crate) fn create_process_with_output(
+    image_name: &str,
+    access: u32,
+    write_output: impl FnOnce(HANDLE) -> Result<(), NTSTATUS>,
+) -> Result<(HANDLE, u64), NTSTATUS> {
+    let pid = ps::next_user_pid().ok_or(STATUS_NO_MEMORY)?;
+    let handle = match alloc_process_handle(pid, access, false) {
+        Ok(handle) => handle,
+        Err(status) => {
+            ps::free_pid(pid);
+            return Err(status);
         }
-    }
-    for port_handle in [debug_port, exception_port] {
-        if !port_handle.is_null() && super::file::lookup_handle(port_handle).is_none() {
-            return STATUS_INVALID_HANDLE;
-        }
-    }
-    let pid = match ps::next_user_pid() {
-        Some(pid) => pid,
-        None => return STATUS_NO_MEMORY,
     };
-    let image_name = core::str::from_utf8(&image_path).unwrap_or("");
-    match ps::create_user_process_from_path(image_name, pid, None) {
-        Some(process) => {
-            if inherit_object_table != 0 {
-                if let Some(parent) = parent_pid.and_then(ps::get_by_pid) {
-                    let parent_table = parent.object_table;
-                    let child_table = process.object_table;
-                    if !parent_table.is_null() && !child_table.is_null() {
-                        unsafe {
-                            (*child_table).slots.copy_from_slice(&(*parent_table).slots);
-                            (*child_table).valid.copy_from_slice(&(*parent_table).valid);
-                            (*child_table).next_slot = (*parent_table).next_slot;
-                            (*child_table).handle_count.store(
-                                (*parent_table)
-                                    .handle_count
-                                    .load(core::sync::atomic::Ordering::SeqCst),
-                                core::sync::atomic::Ordering::SeqCst,
-                            );
-                        }
-                    }
-                }
-            }
-            let h = alloc_handle(HandleKind::Process, pid);
-            if h.is_null() {
-                return STATUS_INVALID_HANDLE;
-            }
-            *process_handle = h;
-            STATUS_SUCCESS
-        }
-        None => STATUS_NO_MEMORY,
+    let mut output = Ok(());
+    if ps::create_user_process_from_path_with_publish(image_name, pid, || {
+        output = write_output(handle);
+        output.is_ok()
+    }).is_none() {
+        free_handle(handle);
+        ps::free_pid(pid);
+        return Err(output.err().unwrap_or(STATUS_NO_MEMORY));
     }
+    Ok((handle, pid))
 }
 /// # Safety
 ///
@@ -151,8 +134,9 @@ pub unsafe extern "C" fn nt_create_process_ex(
     exception_port: PVOID,
     job_member: u32,
 ) -> NTSTATUS {
-    let _ = flags;
-    let _ = job_member;
+    if flags != 0 || job_member != 0 {
+        return super::status::STATUS_NOT_IMPLEMENTED;
+    }
     nt_create_process(
         process_handle,
         desired_access,
@@ -186,7 +170,10 @@ pub unsafe extern "C" fn nt_open_process(
         Err(status) => return status,
     };
     let pid = cid.unique_process as u64;
-    let h = match open_process_kernel(pid) {
+    if !cid.unique_thread.is_null() || !object_attributes.is_null() {
+        return super::status::STATUS_NOT_IMPLEMENTED;
+    }
+    let h = match open_current_process_handle(pid, desired_access, false) {
         Ok(handle) => handle,
         Err(status) => return status,
     };
@@ -194,21 +181,19 @@ pub unsafe extern "C" fn nt_open_process(
         free_handle(h);
         return status;
     }
-    let _ = (desired_access, object_attributes);
     STATUS_SUCCESS
 }
 
 /// Open a registered process for trusted kernel callers without passing
 /// kernel-local output pointers through the native user-copy contract.
-pub fn open_process_kernel(pid: u64) -> Result<HANDLE, NTSTATUS> {
-    if ps::get_by_pid(pid).is_none() {
+pub fn open_current_process_handle(pid: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+    if current_process()?.unique_process_id == pid {
+        return alloc_process_handle(pid, access, inherit);
+    }
+    if !ps::process_exists(pid) {
         return Err(0xC000000Bu32 as i32); // STATUS_INVALID_CID
     }
-    let h = alloc_handle(HandleKind::Process, pid);
-    if h.is_null() {
-        return Err(STATUS_NO_MEMORY);
-    }
-    Ok(h)
+    Err(STATUS_ACCESS_DENIED)
 }
 
 /// # Safety
@@ -221,20 +206,18 @@ pub unsafe extern "C" fn nt_terminate_process(
     process_handle: HANDLE,
     exit_status: i32,
 ) -> NTSTATUS {
-    if process_handle.is_null() {
-        return STATUS_INVALID_HANDLE;
+    let thread = crate::ps::thread::get_current_ethread();
+    let Some(thread) = thread.as_mut() else { return STATUS_INVALID_HANDLE; };
+    let Some(process) = thread.kthread.process.as_mut() else { return STATUS_INVALID_HANDLE; };
+    if process_handle != nt_current_process() {
+        match reference_process_with_access(process_handle, PROCESS_TERMINATE) {
+            Ok(pid) if pid == process.unique_process_id => (),
+            Ok(_) => return STATUS_ACCESS_DENIED,
+            Err(status) => return status,
+        }
     }
-    // Mark the current thread terminated. The scheduler will
-    // observe the state on the next preempt/timer tick and stop
-    // running this thread.
-    crate::ke::scheduler::with_current_thread(|thread| {
-        thread.kthread.state = crate::ps::thread::KThreadState::Terminated;
-    });
-    // Record the exit status on the EPROCESS for any future
-    // `nt_query_information_process` caller.
-    if let Some(proc) = ps::get_by_pid(0) {
-        proc.exit_status = exit_status;
-    }
+    process.exit_status = exit_status;
+    thread.kthread.state = crate::ps::thread::KThreadState::Terminated;
     STATUS_SUCCESS
 }
 
@@ -310,22 +293,21 @@ pub unsafe extern "C" fn nt_query_information_process(
     }
 }
 
-fn query_process_target(handle: HANDLE) -> Result<&'static ps::Eprocess, NTSTATUS> {
-    if handle == nt_current_process() {
-        let thread = crate::ps::thread::get_current_ethread();
-        if thread.is_null() {
-            return Err(STATUS_INVALID_HANDLE);
+pub(crate) fn query_process_target(handle: HANDLE) -> Result<&'static ps::Eprocess, NTSTATUS> {
+    let process = current_process()?;
+    if handle != nt_current_process() {
+        let pid = reference_process_with_access(handle, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        if pid != process.unique_process_id {
+            return Err(STATUS_ACCESS_DENIED);
         }
-        // The per-CPU current thread owns the authoritative process pointer.
-        return unsafe { (*thread).kthread.process.as_ref() }.ok_or(STATUS_INVALID_HANDLE);
     }
-    let entry = lookup_handle(handle).ok_or(STATUS_INVALID_HANDLE)?;
-    if entry.kind != HandleKind::Process {
-        return Err(super::status::STATUS_OBJECT_TYPE_MISMATCH);
-    }
-    ps::get_by_pid(entry.target)
-        .map(|process| &*process)
-        .ok_or(STATUS_INVALID_HANDLE)
+    Ok(process)
+}
+
+fn current_process() -> Result<&'static ps::Eprocess, NTSTATUS> {
+    let thread = unsafe { crate::ps::thread::get_current_ethread().as_ref() }
+        .ok_or(STATUS_INVALID_HANDLE)?;
+    unsafe { thread.kthread.process.as_ref() }.ok_or(STATUS_INVALID_HANDLE)
 }
 
 fn write_return_length(return_length: *mut u32, length: usize) -> Result<(), i32> {
@@ -338,32 +320,33 @@ fn write_return_length(return_length: *mut u32, length: usize) -> Result<(), i32
 /// # Safety
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_set_information_process` — implements `ProcessBreakOnTermination`
-/// (class 14). Other classes return `STATUS_INVALID_INFO_CLASS` per the
-/// Windows 7 behaviour for unrecognised info classes.
+/// Validate the target and buffer without reporting an unimplemented change as successful.
 pub unsafe extern "C" fn nt_set_information_process(
-    _process_handle: HANDLE,
+    process_handle: HANDLE,
     process_information_class: u32,
     process_information: PVOID,
     process_information_length: u32,
 ) -> NTSTATUS {
-    if process_information.is_null() {
-        return STATUS_INVALID_PARAMETER;
-    }
-    let mut value = [0u8; 4];
-    if copy_from_user(&mut value, process_information as u64).is_err() {
-        return super::status::STATUS_ACCESS_VIOLATION;
-    }
-    let _ = process_information_length;
     const PROCESS_BREAK_ON_TERMINATION: u32 = 14;
-    match process_information_class {
-        PROCESS_BREAK_ON_TERMINATION => {
-            // The process manager tracks this in the Eprocess; for
-            // now we accept the write and succeed (matching the
-            // minimal subset used by smss.exe / userinit.exe).
-            let _ = u32::from_le_bytes(value);
-            STATUS_SUCCESS
-        }
-        _ => super::status::STATUS_INVALID_INFO_CLASS,
+    if process_information_class != PROCESS_BREAK_ON_TERMINATION {
+        return STATUS_INVALID_INFO_CLASS;
     }
+    let process = match current_process() {
+        Ok(process) => process,
+        Err(status) => return status,
+    };
+    if process_handle != nt_current_process() {
+        match reference_process_with_access(process_handle, PROCESS_SET_INFORMATION) {
+            Ok(pid) if pid == process.unique_process_id => (),
+            Ok(_) => return STATUS_ACCESS_DENIED,
+            Err(status) => return status,
+        }
+    }
+    if process_information_length as usize != core::mem::size_of::<u32>() {
+        return super::status::STATUS_INFO_LENGTH_MISMATCH;
+    }
+    if let Err(status) = read_user_object::<u32>(process_information as u64) {
+        return status;
+    }
+    super::status::STATUS_NOT_IMPLEMENTED
 }

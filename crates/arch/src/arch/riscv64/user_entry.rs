@@ -1,14 +1,14 @@
 //! RISC-V 64-bit user-entry implementation.
 //
 //! Uses `sret` with `sepc` and `sstatus` to transition from S-mode (kernel)
-//! to U-mode (user mode). The kernel stack pointer is stored in the per-CPU
-//! area via the `tp` register.
+//! to U-mode (user mode). `sscratch` locates a 16-byte aligned slot on the
+//! supervisor stack that saves the kernel's per-CPU pointer across user entry.
 //
 //! ## Registers used
 //
 //! | Register | Purpose |
 //! |----------|---------|
-//! | tp (x4) | Per-CPU area pointer (set by percpu_impl) |
+//! | tp (x4) | Kernel per-CPU pointer in S-mode; zero at initial U-mode entry |
 //! | sepc    | Supervisor exception PC (user entry point) |
 //! | sstatus | Supervisor status (SPIE=1, SPP=0, SIE=0) |
 //
@@ -117,16 +117,16 @@ pub fn __user_entry_user_rflags() -> u64 {
 pub unsafe fn __user_entry_enter(user_rip: u64, user_rsp: u64) -> ! {
     let rip_v = core::hint::black_box(user_rip);
     let rsp_v = core::hint::black_box(user_rsp);
-    let kernel_sp: u64;
     unsafe {
-        core::arch::asm!("mv {}, sp", out(reg) kernel_sp, options(nostack));
         core::arch::asm!(
             // Set sepc = user entry point
             "csrw sepc, {rip}",
             // Set sstatus: SPP=0 (return to U-mode), SPIE=1, SIE=0
             "csrw sstatus, {sstatus}",
-            // Publish the kernel stack before losing the supervisor sp.
-            "csrw sscratch, {kernel_sp}",
+            "addi sp, sp, -16",
+            "sd tp, 0(sp)",
+            "csrw sscratch, sp",
+            "mv tp, zero",
             // Set sp = user stack
             "mv sp, {rsp}",
             // Return to U-mode
@@ -134,7 +134,6 @@ pub unsafe fn __user_entry_enter(user_rip: u64, user_rsp: u64) -> ! {
             rip = in(reg) rip_v,
             rsp = in(reg) rsp_v,
             sstatus = in(reg) RISCV_SSTATUS,
-            kernel_sp = in(reg) kernel_sp,
             options(noreturn),
         );
     }
@@ -224,12 +223,14 @@ pub fn enter_first_user_thread(satp_root: u64, user_rip: u64, user_rsp: u64) -> 
             "sfence.vma",
             "csrw sepc, {rip}",
             "csrw sstatus, {sstatus}",
-            "csrw sscratch, {kernel_sp}",
+            "addi sp, sp, -16",
+            "sd tp, 0(sp)",
+            "csrw sscratch, sp",
+            "mv tp, zero",
             "mv sp, {rsp}",
             "sret",
             rip = in(reg) rip_v,
             rsp = in(reg) rsp_v,
-            kernel_sp = in(reg) kernel_sp,
             satp = in(reg) (8u64 << 60) | (satp_root >> 12),
             sstatus = in(reg) RISCV_SSTATUS,
             options(noreturn),

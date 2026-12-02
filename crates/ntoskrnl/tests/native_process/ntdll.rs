@@ -3,6 +3,8 @@ pub mod file;
 pub mod process;
 #[path = "../../../libs/ntdll/src/ntdll/status.rs"]
 pub mod status;
+#[path = "../../../libs/ntdll/src/ntdll/thread.rs"]
+pub mod thread;
 #[path = "../../../libs/ntdll/src/ntdll/types.rs"]
 pub mod types;
 pub mod timer {
@@ -38,3 +40,10 @@ pub mod object;
 
 #[path = "../../../libs/ntdll/src/ntdll/alert_state.rs"]
 pub mod alert_state;
+
+pub mod apc {
+    use super::types::{HANDLE, NTSTATUS, PVOID};
+    pub unsafe fn nt_queue_apc_thread(_: HANDLE, _: PVOID, _: PVOID, _: PVOID, _: PVOID) -> NTSTATUS {
+        super::status::STATUS_NOT_IMPLEMENTED
+    }
+}

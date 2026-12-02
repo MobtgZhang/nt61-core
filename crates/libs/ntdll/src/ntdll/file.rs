@@ -55,18 +55,19 @@ fn struct_bytes<T>(value: &T) -> &[u8] {
 mod handles;
 pub use handles::handle_count;
 #[cfg(test)]
-pub(crate) use handles::HANDLE_TEST_LOCK;
+pub(crate) use handles::{alloc_access_handle, HANDLE_TEST_LOCK};
 pub(crate) use handles::namespace::{directory_entries, symbolic_link_target, set_object_permanent};
 pub(crate) use handles::{
     FileHandleReference,
     create_named_handle, directory_root,
-    create_object_handle,
+    create_object_handle, alloc_process_handle, alloc_thread_handle, alloc_token_handle, reference_process_with_access,
+    reference_thread_with_access, retire_process_handles,
     alert_user_thread, take_user_alert, terminate_user_alert, thread_alert_target,
-    abandon_mutants, alloc_dispatcher_handle, alloc_handle, alloc_access_handle, begin_keyed_wait, begin_wait, close_handle,
+    abandon_mutants, alloc_dispatcher_handle, alloc_handle, begin_keyed_wait, begin_wait, close_handle,
     close_sync_handle, clone_owned_handle, create_sync_handle, duplicate_sync_handle_with_access, free_handle,
     handle_flags, lookup_handle, pulse_event, signal_and_begin_wait, sync_object_name, tick_timers,
     update_handle_flags, with_sync_access, with_sync_handles, with_sync_handles_access, operate_event_pair, DispatcherState, HandleEntry,
-    HandleKind, MutantState, TimerState, WaitStart,
+    HandleKind, MutantState, TimerState, WaitStart, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 /// Resolve a client-side process handle to its kernel target id.

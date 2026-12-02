@@ -148,17 +148,14 @@ pub fn create_wow64_process(
         crate::ps::process::terminate_process(pid, 0xC0000005u32 as i32);
         return None;
     }
-    crate::ps::process::get_by_pid(pid)
+    Some(process)
 }
 
 /// Initialize WOW64 process state after the native process object exists.
 ///
 /// The image bytes are parsed and relocated through the PE32 loader so the
 /// executable's preferred base and entry point drive the WOW64 user state.
-pub fn initialize_wow64_process(
-    process: &'static mut Eprocess,
-    image: &[u8],
-) -> Option<&'static mut Eprocess> {
+fn initialize_wow64_process(process: &mut Eprocess, image: &[u8]) -> Option<()> {
     let loaded_image = crate::loader::pe32::load_pe32(image, 0)?;
     let image_base = loaded_image.base_address;
     let entry_point = loaded_image.entry_point();
@@ -216,7 +213,7 @@ pub fn initialize_wow64_process(
 
     Box::leak(peb32_box);
     Box::leak(wow64vas_box);
-    Some(process)
+    Some(())
 }
 
 /// Return WOW64 allocations made before a failed initialization.

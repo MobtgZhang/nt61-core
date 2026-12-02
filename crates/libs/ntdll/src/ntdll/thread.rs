@@ -9,14 +9,26 @@
 //! References: MSDN Library "Windows 7" — `ntdll.dll` thread
 //! APIs.
 
-use super::file::{alloc_handle, lookup_handle, HandleKind};
+use super::file::{alloc_thread_handle, free_handle, reference_thread_with_access};
 use super::status::{
-    STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY,
+    STATUS_ACCESS_DENIED, STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE,
+    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_PENDING,
     STATUS_SUCCESS,
 };
-use super::types::{client_id, HANDLE, NTSTATUS, PVOID};
-use crate::libs::ntdll::status::STATUS_ACCESS_VIOLATION;
-use crate::mm::user_copy::{copy_from_user, copy_to_user, read_user_object, write_user_object};
+use super::types::{client_id, ThreadBasicInformation, HANDLE, NTSTATUS, PVOID};
+use crate::mm::user_copy::{copy_to_user, probe_user_write, read_user_object, write_user_object};
+use crate::ps::thread::{get_current_ethread, Ethread};
+
+const STATUS_INVALID_CID: NTSTATUS = 0xC000000Bu32 as i32;
+const THREAD_TERMINATE: u32 = 0x0001;
+const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+const THREAD_GET_CONTEXT: u32 = 0x0008;
+const THREAD_SET_CONTEXT: u32 = 0x0010;
+const THREAD_SET_INFORMATION: u32 = 0x0020;
+const THREAD_QUERY_INFORMATION: u32 = 0x0040;
+pub(crate) const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
+const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
+const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
 
 /// Thread context structure for nt_get_context_thread/nt_set_context_thread
 #[repr(C, align(16))]
@@ -138,260 +150,150 @@ pub const CONTEXT_DEBUG_REGISTERS: u32 = 0x00010010;
 pub const CONTEXT_XSTATE: u32 = 0x00010040;
 pub const CONTEXT_FULL: u32 = 0x00010007;
 
-/// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_create_thread` — create a thread inside an existing
-/// process.
-/// nt_current_thread — pseudo-handle for the calling thread.
-///
-/// Windows exposes the calling thread to Nt* APIs through the
-/// documented pseudo-handle value `(HANDLE)-2`. Returning it here keeps
-/// the advapi32 impersonation helpers (`SetThreadToken`, `RevertToSelf`)
-/// consistent with the real ntdll contract.
+/// Return the NT pseudo-handle for the calling thread.
 pub unsafe extern "C" fn nt_current_thread() -> HANDLE {
-    0xFFFF_FFFF_FFFF_FFFEu64 as HANDLE
+    -2isize as HANDLE
 }
 
-/// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-pub unsafe extern "C" fn nt_create_thread(
-    thread_handle: *mut HANDLE,
-    desired_access: u32,
-    object_attributes: *mut super::types::ObjectAttributes,
-    process_handle: HANDLE,
-    client_id: *mut client_id,
-    start_context: PVOID,
-    start_routine: PVOID,
-    stack_committed: usize,
-    stack_size: usize,
-) -> NTSTATUS {
-    use super::status::{
-        STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
-    };
+fn current_thread() -> Result<*mut Ethread, NTSTATUS> {
+    let current = get_current_ethread();
+    if current.is_null() {
+        Err(STATUS_INVALID_HANDLE)
+    } else {
+        Ok(current)
+    }
+}
 
+pub(crate) fn current_thread_from_handle(handle: HANDLE, access: u32) -> Result<*mut Ethread, NTSTATUS> {
+    let current = current_thread()?;
+    if handle == unsafe { nt_current_thread() } {
+        return Ok(current);
+    }
+    let tid = reference_thread_with_access(handle, access)?;
+    if tid != unsafe { (*current).client_id.unique_thread } {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    Ok(current)
+}
+
+fn unavailable_thread_operation(handle: HANDLE, access: u32) -> NTSTATUS {
+    current_thread_from_handle(handle, access)
+        .map_or_else(|status| status, |_| STATUS_NOT_IMPLEMENTED)
+}
+
+fn unavailable_thread_creation(thread_handle: *mut HANDLE, start_routine: PVOID) -> NTSTATUS {
     if thread_handle.is_null() || start_routine.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    let _ = (desired_access, object_attributes, stack_committed);
-
-    // Get target process
-    let target_pid = if process_handle.is_null() {
-        // Current process - get from current thread's process
-        let current_ethread = crate::ps::thread::get_current_ethread();
-        if current_ethread.is_null() {
-            4u64 // System process as fallback
-        } else {
-            // Get process ID from ETHREAD's client_id
-            let cid = unsafe { (*current_ethread).client_id };
-            cid.unique_process
-        }
-    } else {
-        // Look up process from handle
-        if let Some(entry) = lookup_handle(process_handle) {
-            if entry.kind == HandleKind::Process {
-                entry.target
-            } else {
-                return STATUS_INVALID_HANDLE;
-            }
-        } else {
-            return STATUS_INVALID_HANDLE;
-        }
-    };
-
-    // Get process EPROCESS
-    let process = match crate::ps::process::get_by_pid(target_pid) {
-        Some(p) => p as *mut crate::ps::process::Eprocess,
-        None => return STATUS_INVALID_HANDLE,
-    };
-
-    // create the thread using kernel thread module
-    let thread_ptr = match crate::ps::thread::create_thread(process, stack_size) {
-        Some(t) => t,
-        None => return STATUS_NO_MEMORY,
-    };
-
-    // Set thread start address (RIP)
-    thread_ptr.kthread.context.user_rip = start_routine as u64;
-
-    // Set thread stack pointer (RSP) to top of user stack
-    // The kernel's create_thread allocates a stack; we set RSP to the top
-    // Default stack size is 2MB (0x200000), stack grows downward
-    let actual_stack_size: u64 = if stack_size > 0 {
-        stack_size as u64
-    } else {
-        0x200000
-    };
-    let user_stack_top: u64 = 0x7FFF_FFFE_0000u64; // Default user stack base (2GB boundary)
-    let aligned_stack = (user_stack_top - actual_stack_size) & !0xF; // 16-byte aligned
-
-    thread_ptr.kthread.context.user_rsp = aligned_stack;
-
-    // If start_context is provided, it should be passed to the thread
-    // For now, we acknowledge it but don't implement full APC
-    let _ = start_context;
-
-    // Allocate handle for the thread
-    let tid = thread_ptr.client_id.unique_thread;
-    let h = alloc_handle(HandleKind::Thread, tid);
-
-    if h.is_null() {
-        return STATUS_NO_MEMORY;
-    }
-
-    if write_user_object(thread_handle as u64, &h).is_err() {
-        return STATUS_NO_MEMORY;
-    }
-
-    // Fill in client ID if requested
-    if !client_id.is_null() {
-        let cid = client_id {
-            unique_process: target_pid as HANDLE,
-            unique_thread: tid as HANDLE,
-        };
-        if write_user_object(client_id as u64, &cid).is_err() {
-            return STATUS_ACCESS_VIOLATION;
-        }
-    }
-
-    STATUS_SUCCESS
+    probe_user_write(thread_handle as u64, core::mem::size_of::<HANDLE>())
+        .map_or_else(|status| status, |()| STATUS_NOT_IMPLEMENTED)
 }
 
-/// # Safety
+/// No user thread is published until native stack, TEB and startup dispatch exist.
 ///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_open_thread` — open a thread by `CLIENT_ID`.
+/// # Safety
+/// Pointer arguments are untrusted user addresses.
+pub unsafe extern "C" fn nt_create_thread(
+    thread_handle: *mut HANDLE,
+    _desired_access: u32,
+    _object_attributes: *mut super::types::ObjectAttributes,
+    _process_handle: HANDLE,
+    _client_id: *mut client_id,
+    _start_context: PVOID,
+    start_routine: PVOID,
+    _stack_committed: usize,
+    _stack_size: usize,
+) -> NTSTATUS {
+    unavailable_thread_creation(thread_handle, start_routine)
+}
+
+/// Open the calling thread. Other threads require a pinned lifetime and access policy.
+///
+/// # Safety
+/// Pointer arguments are untrusted user addresses.
 pub unsafe extern "C" fn nt_open_thread(
     thread_handle: *mut HANDLE,
     desired_access: u32,
     object_attributes: *mut super::types::ObjectAttributes,
     client_id: *mut client_id,
 ) -> NTSTATUS {
-    use super::status::{STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_SUCCESS};
-
     if thread_handle.is_null() || client_id.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    let _ = (object_attributes, desired_access);
-
-    let cid: client_id = match read_user_object(client_id as u64) {
+    if let Err(status) = probe_user_write(thread_handle as u64, core::mem::size_of::<HANDLE>()) {
+        return status;
+    }
+    if !object_attributes.is_null() {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+    let requested: client_id = match read_user_object(client_id as u64) {
         Ok(value) => value,
-        Err(_) => return STATUS_INVALID_PARAMETER,
+        Err(status) => return status,
     };
-
-    // Try to find the thread by TID in the kernel thread table
-    let target_tid = cid.unique_thread as u64;
-    if target_tid == 0 {
-        return STATUS_INVALID_HANDLE;
-    }
-
-    // Look up the thread in the kernel's thread table
-    let thread_ptr = crate::ps::thread::find_thread_by_tid(target_tid);
-
-    if let Some(thread) = thread_ptr {
-        // Thread found - allocate handle with real TID
-        let actual_tid = unsafe { (*thread).client_id.unique_thread };
-        let h = alloc_handle(HandleKind::Thread, actual_tid);
-        if h.is_null() {
-            return STATUS_INVALID_HANDLE;
-        }
-        if write_user_object(thread_handle as u64, &h).is_err() {
-            return STATUS_INVALID_HANDLE;
-        }
-        STATUS_SUCCESS
-    } else {
-        // Thread not found - for bootstrap compatibility, still create a handle
-        // with the requested TID
-        let h = alloc_handle(HandleKind::Thread, target_tid);
-        if h.is_null() {
-            return STATUS_INVALID_HANDLE;
-        }
-        if write_user_object(thread_handle as u64, &h).is_err() {
-            return STATUS_INVALID_HANDLE;
-        }
-        STATUS_SUCCESS
-    }
-}
-
-/// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_terminate_thread` — terminate the specified thread.
-/// If thread_handle is NULL, terminates the current thread.
-pub unsafe extern "C" fn nt_terminate_thread(thread_handle: HANDLE, exit_status: u32) -> NTSTATUS {
-    use super::status::{STATUS_INVALID_HANDLE, STATUS_SUCCESS};
-
-    // If thread_handle is NULL, terminate current thread
-    let thread_ptr = if thread_handle.is_null() {
-        // Get current thread
-        crate::ps::thread::get_current_ethread()
-    } else {
-        // Look up the thread from handle
-        if let Some(entry) = lookup_handle(thread_handle) {
-            if entry.kind == HandleKind::Thread {
-                // Find the thread by TID
-                if let Some(thread) = crate::ps::thread::find_thread_by_tid(entry.target) {
-                    thread
-                } else {
-                    return STATUS_INVALID_HANDLE;
-                }
-            } else {
-                return STATUS_INVALID_HANDLE;
-            }
-        } else {
-            return STATUS_INVALID_HANDLE;
-        }
+    let current = match current_thread() {
+        Ok(thread) => unsafe { (*thread).client_id },
+        Err(status) => return status,
     };
-
-    if !thread_ptr.is_null() {
-        // Call the kernel thread termination
-        crate::ps::thread::terminate(thread_ptr, exit_status);
+    if !requested.unique_process.is_null()
+        && requested.unique_process as u64 != current.unique_process
+    {
+        return STATUS_ACCESS_DENIED;
     }
-
+    if requested.unique_thread as u64 != current.unique_thread || current.unique_thread == 0 {
+        return STATUS_INVALID_CID;
+    }
+    let mut granted = desired_access;
+    if granted & MAXIMUM_ALLOWED != 0 {
+        granted = (granted & !MAXIMUM_ALLOWED) | THREAD_ALL_ACCESS;
+    }
+    if granted & !THREAD_ALL_ACCESS != 0 {
+        return STATUS_ACCESS_DENIED;
+    }
+    if granted & THREAD_QUERY_INFORMATION != 0 {
+        granted |= THREAD_QUERY_LIMITED_INFORMATION;
+    }
+    let handle = match alloc_thread_handle(current.unique_thread, granted) {
+        Ok(handle) => handle,
+        Err(status) => return status,
+    };
+    if let Err(status) = write_user_object(thread_handle as u64, &handle) {
+        free_handle(handle);
+        return status;
+    }
     STATUS_SUCCESS
 }
 
 /// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_suspend_thread` / `nt_resume_thread` — counters the NT
-/// kernel exposes on every thread. We return 1 (the previous
-/// count) for both.
+/// Takes only untrusted scalar arguments. Native thread teardown is unavailable.
+pub unsafe extern "C" fn nt_terminate_thread(thread_handle: HANDLE, _exit_status: u32) -> NTSTATUS {
+    let handle = if thread_handle.is_null() {
+        unsafe { nt_current_thread() }
+    } else {
+        thread_handle
+    };
+    unavailable_thread_operation(handle, THREAD_TERMINATE)
+}
+
+/// # Safety
+/// The optional output pointer is an untrusted user address and is never written on failure.
 pub unsafe extern "C" fn nt_suspend_thread(
     thread_handle: HANDLE,
-    previous_suspend_count: *mut u32,
+    _previous_suspend_count: *mut u32,
 ) -> NTSTATUS {
-    if thread_handle.is_null() {
-        return STATUS_INVALID_HANDLE;
-    }
-    if !previous_suspend_count.is_null() {
-        *previous_suspend_count = 1;
-    }
-    STATUS_SUCCESS
+    unavailable_thread_operation(thread_handle, THREAD_SUSPEND_RESUME)
 }
 
 /// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
+/// The optional output pointer is an untrusted user address and is never written on failure.
 pub unsafe extern "C" fn nt_resume_thread(
     thread_handle: HANDLE,
-    previous_suspend_count: *mut u32,
+    _previous_suspend_count: *mut u32,
 ) -> NTSTATUS {
-    if thread_handle.is_null() {
-        return STATUS_INVALID_HANDLE;
-    }
-    if !previous_suspend_count.is_null() {
-        *previous_suspend_count = 1;
-    }
-    STATUS_SUCCESS
+    unavailable_thread_operation(thread_handle, THREAD_SUSPEND_RESUME)
 }
 
 /// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_query_information_thread` — supports
-/// `ThreadBasicInformation` (size 28) and a few others.
+/// Pointer arguments are untrusted user addresses.
 pub unsafe extern "C" fn nt_query_information_thread(
     thread_handle: HANDLE,
     thread_information_class: u32,
@@ -399,52 +301,43 @@ pub unsafe extern "C" fn nt_query_information_thread(
     thread_information_length: u32,
     return_length: *mut u32,
 ) -> NTSTATUS {
-    if thread_handle.is_null() || thread_information.is_null() {
-        return STATUS_INVALID_PARAMETER;
-    }
+    let thread = match current_thread_from_handle(thread_handle, THREAD_QUERY_LIMITED_INFORMATION) {
+        Ok(thread) => thread,
+        Err(status) => return status,
+    };
     match thread_information_class {
-        0 => {
-            // ThreadBasicInformation: ExitStatus, TebAddress, client_id, ...
-            if thread_information_length < 28 {
-                return super::status::STATUS_BUFFER_TOO_SMALL;
-            }
-            let output = [0u8; 28];
-            if copy_to_user(thread_information as u64, &output).is_err() {
-                return super::status::STATUS_ACCESS_VIOLATION;
-            }
-            if write_return_length(return_length, 28).is_err() {
-                return super::status::STATUS_ACCESS_VIOLATION;
-            }
-            STATUS_SUCCESS
-        }
-        4 => {
-            // ThreadTimes — 32 bytes
-            if thread_information_length < 32 {
-                return super::status::STATUS_BUFFER_TOO_SMALL;
-            }
-            let output = [0u8; 32];
-            if copy_to_user(thread_information as u64, &output).is_err() {
-                return super::status::STATUS_ACCESS_VIOLATION;
-            }
-            if write_return_length(return_length, 32).is_err() {
-                return super::status::STATUS_ACCESS_VIOLATION;
-            }
-            STATUS_SUCCESS
-        }
-        _ => {
-            if write_return_length(return_length, 0).is_err() {
-                return super::status::STATUS_ACCESS_VIOLATION;
-            }
-            STATUS_INVALID_INFO_CLASS
+        0 => (),
+        4 => return STATUS_NOT_IMPLEMENTED,
+        _ => return STATUS_INVALID_INFO_CLASS,
+    }
+    const LENGTH: usize = core::mem::size_of::<ThreadBasicInformation>();
+    const _: () = assert!(LENGTH == 48);
+    if thread_information_length as usize != LENGTH {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    if !return_length.is_null() {
+        if let Err(status) = probe_user_write(return_length as u64, core::mem::size_of::<u32>()) {
+            return status;
         }
     }
-}
-
-fn write_return_length(return_length: *mut u32, length: usize) -> Result<(), i32> {
-    if return_length.is_null() {
-        return Ok(());
+    let mut output = [0u8; LENGTH];
+    let thread = unsafe { &*thread };
+    output[0..4].copy_from_slice(&STATUS_PENDING.to_le_bytes());
+    output[8..16].copy_from_slice(&(nt_current_teb() as u64).to_le_bytes());
+    output[16..24].copy_from_slice(&thread.client_id.unique_process.to_le_bytes());
+    output[24..32].copy_from_slice(&thread.client_id.unique_thread.to_le_bytes());
+    output[32..40].copy_from_slice(&thread.kthread.affinity_mask.to_le_bytes());
+    output[40..44].copy_from_slice(&i32::from(thread.kthread.priority).to_le_bytes());
+    output[44..48].copy_from_slice(&i32::from(thread.kthread.base_priority).to_le_bytes());
+    if let Err(status) = copy_to_user(thread_information as u64, &output) {
+        return status;
     }
-    copy_to_user(return_length as u64, &(length as u32).to_le_bytes())
+    if !return_length.is_null() {
+        if let Err(status) = write_user_object(return_length as u64, &(LENGTH as u32)) {
+            return status;
+        }
+    }
+    STATUS_SUCCESS
 }
 
 /// `nt_yield_execution` — yield the timeslice of the current
@@ -464,229 +357,39 @@ pub extern "C" fn nt_current_teb() -> PVOID {
 }
 
 /// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_create_thread_ex` — create a thread with extended parameters.
-/// This is the preferred way to create threads in Windows 7+.
+/// Pointer arguments are untrusted user addresses.
 pub unsafe extern "C" fn nt_create_thread_ex(
     thread_handle: *mut HANDLE,
     _desired_access: u32,
-    object_attributes: *mut super::types::ObjectAttributes,
-    process_handle: HANDLE,
+    _object_attributes: *mut super::types::ObjectAttributes,
+    _process_handle: HANDLE,
     start_routine: PVOID,
-    start_context: PVOID,
-    create_flags: u32,
-    zero_bits: usize,
-    stack_size: usize,
-    maximum_stack_size: usize,
-    attribute_list: PVOID,
+    _start_context: PVOID,
+    _create_flags: u32,
+    _zero_bits: usize,
+    _stack_size: usize,
+    _maximum_stack_size: usize,
+    _attribute_list: PVOID,
 ) -> NTSTATUS {
-    if thread_handle.is_null() {
-        return STATUS_INVALID_PARAMETER;
-    }
-    let _ = (
-        object_attributes,
-        zero_bits,
-        maximum_stack_size,
-        attribute_list,
-    );
-
-    // Debug flag: CREATE_SUSPENDED (0x1)
-    let _is_suspended = create_flags & 0x1 != 0;
-    // Debug flag: stack visibility (0x2)
-    let _stack_win64 = create_flags & 0x2 != 0;
-
-    // Get target process
-    let target_pid = if process_handle.is_null() {
-        // Current process
-        4u64 // System process for now
-    } else {
-        // Look up process from handle
-        if let Some(entry) = lookup_handle(process_handle) {
-            if entry.kind == HandleKind::Process {
-                entry.target
-            } else {
-                return STATUS_INVALID_HANDLE;
-            }
-        } else {
-            return STATUS_INVALID_HANDLE;
-        }
-    };
-
-    // Get process EPROCESS
-    let process = match crate::ps::process::get_by_pid(target_pid) {
-        Some(p) => p as *mut crate::ps::process::Eprocess,
-        None => return STATUS_INVALID_HANDLE,
-    };
-
-    // create the thread using kernel thread module
-    let thread_ptr = match crate::ps::thread::create_thread(process, stack_size) {
-        Some(t) => t,
-        None => return STATUS_NO_MEMORY,
-    };
-
-    // Set thread start address
-    thread_ptr.kthread.context.user_rip = start_routine as u64;
-    // If start_context is provided, pass it to the thread
-    if !start_context.is_null() {
-        thread_ptr.kthread.context.user_rsp = start_context as u64;
-    }
-
-    // Allocate handle for the thread
-    let tid = thread_ptr.client_id.unique_thread;
-    let h = alloc_handle(HandleKind::Thread, tid);
-
-    if h.is_null() {
-        return STATUS_NO_MEMORY;
-    }
-
-    if write_user_object(thread_handle as u64, &h).is_err() {
-        return STATUS_NO_MEMORY;
-    }
-
-    STATUS_SUCCESS
+    unavailable_thread_creation(thread_handle, start_routine)
 }
 
 /// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_get_context_thread` — get the register context of a thread.
+/// The context is a user address; no kernel scheduler context is exported.
 pub unsafe extern "C" fn nt_get_context_thread(
     thread_handle: HANDLE,
-    context: *mut Context,
+    _context: *mut Context,
 ) -> NTSTATUS {
-    if thread_handle.is_null() || context.is_null() {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    // Get the thread from handle
-    let tid = if let Some(entry) = lookup_handle(thread_handle) {
-        if entry.kind == HandleKind::Thread {
-            entry.target
-        } else {
-            return STATUS_INVALID_HANDLE;
-        }
-    } else {
-        return STATUS_INVALID_HANDLE;
-    };
-
-    // Find the thread
-    let thread = match crate::ps::thread::find_thread_by_tid(tid) {
-        Some(t) => t,
-        None => return STATUS_INVALID_HANDLE,
-    };
-
-    // Fill in the context structure
-    let mut ctx = Context::default();
-    let ctx_bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            &mut ctx as *mut Context as *mut u8,
-            core::mem::size_of::<Context>(),
-        )
-    };
-    if copy_from_user(ctx_bytes, context as u64).is_err() {
-        return super::status::STATUS_ACCESS_VIOLATION;
-    }
-
-    // Check what context flags are requested
-    let flags = ctx.context_flags;
-
-    if flags & CONTEXT_INTEGER != 0 || flags == 0 {
-        ctx.rax = (*thread).kthread.context.rax;
-        ctx.rcx = (*thread).kthread.context.rcx;
-        ctx.rdx = (*thread).kthread.context.rdx;
-        ctx.rbx = (*thread).kthread.context.rbx;
-        ctx.rbp = (*thread).kthread.context.rbp;
-        ctx.rsi = (*thread).kthread.context.rsi;
-        ctx.rdi = (*thread).kthread.context.rdi;
-    }
-
-    if flags & CONTEXT_CONTROL != 0 || flags == 0 {
-        ctx.rip = (*thread).kthread.context.user_rip;
-        ctx.rsp = (*thread).kthread.context.user_rsp;
-        ctx.rbp = (*thread).kthread.context.rbp;
-    }
-
-    if copy_to_user(context as u64, unsafe {
-        core::slice::from_raw_parts(
-            &ctx as *const Context as *const u8,
-            core::mem::size_of::<Context>(),
-        )
-    })
-    .is_err()
-    {
-        return super::status::STATUS_ACCESS_VIOLATION;
-    }
-
-    // Note: previous versions of this stub issued a self-assignment of
-    // `ctx.context_flags` here — a no-op that clippy flags. The flag is
-    // already populated above by the `InitializeContext` prologue and
-    // is required to remain set for the kernel's context-restore path,
-    // so leaving it untouched is the right behaviour.
-
-    STATUS_SUCCESS
+    unavailable_thread_operation(thread_handle, THREAD_GET_CONTEXT)
 }
 
 /// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_set_context_thread` — set the register context of a thread.
+/// The context is a user address; no kernel scheduler context is mutated.
 pub unsafe extern "C" fn nt_set_context_thread(
     thread_handle: HANDLE,
-    context: *const Context,
+    _context: *const Context,
 ) -> NTSTATUS {
-    if thread_handle.is_null() || context.is_null() {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    // Get the thread from handle
-    let tid = if let Some(entry) = lookup_handle(thread_handle) {
-        if entry.kind == HandleKind::Thread {
-            entry.target
-        } else {
-            return STATUS_INVALID_HANDLE;
-        }
-    } else {
-        return STATUS_INVALID_HANDLE;
-    };
-
-    // Find the thread
-    let thread = match crate::ps::thread::find_thread_by_tid(tid) {
-        Some(t) => t,
-        None => return STATUS_INVALID_HANDLE,
-    };
-
-    let mut ctx = Context::default();
-    let ctx_bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            &mut ctx as *mut Context as *mut u8,
-            core::mem::size_of::<Context>(),
-        )
-    };
-    if copy_from_user(ctx_bytes, context as u64).is_err() {
-        return super::status::STATUS_ACCESS_VIOLATION;
-    }
-
-    // Check what context flags are being set
-    let flags = ctx.context_flags;
-
-    if flags & CONTEXT_INTEGER != 0 || flags == 0 {
-        (*thread).kthread.context.rax = ctx.rax;
-        (*thread).kthread.context.rcx = ctx.rcx;
-        (*thread).kthread.context.rdx = ctx.rdx;
-        (*thread).kthread.context.rbx = ctx.rbx;
-        (*thread).kthread.context.rbp = ctx.rbp;
-        (*thread).kthread.context.rsi = ctx.rsi;
-        (*thread).kthread.context.rdi = ctx.rdi;
-    }
-
-    if flags & CONTEXT_CONTROL != 0 || flags == 0 {
-        (*thread).kthread.context.user_rip = ctx.rip;
-        (*thread).kthread.context.user_rsp = ctx.rsp;
-        (*thread).kthread.context.rbp = ctx.rbp;
-    }
-
-    STATUS_SUCCESS
+    unavailable_thread_operation(thread_handle, THREAD_SET_CONTEXT)
 }
 
 /// # Safety
@@ -702,7 +405,15 @@ pub unsafe extern "C" fn nt_queue_apc_thread(
     apc_argument3: PVOID,
 ) -> NTSTATUS {
     // SAFETY: the APC boundary treats all arguments as untrusted scalar values.
-    unsafe { super::apc::nt_queue_apc_thread(thread_handle, apc_routine, apc_argument1, apc_argument2, apc_argument3) }
+    unsafe {
+        super::apc::nt_queue_apc_thread(
+            thread_handle,
+            apc_routine,
+            apc_argument1,
+            apc_argument2,
+            apc_argument3,
+        )
+    }
 }
 
 /// # Safety
@@ -712,31 +423,11 @@ pub unsafe extern "C" fn nt_queue_apc_thread(
 pub unsafe extern "C" fn nt_set_information_thread(
     thread_handle: HANDLE,
     thread_information_class: u32,
-    thread_information: PVOID,
-    thread_information_length: u32,
+    _thread_information: PVOID,
+    _thread_information_length: u32,
 ) -> NTSTATUS {
-    if thread_handle.is_null() {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    let _ = thread_information_length;
-
     match thread_information_class {
-        0 => {
-            // ThreadBasicInformation - read only, return error
-            STATUS_INVALID_INFO_CLASS
-        }
-        17 => {
-            // ThreadAffinityMask - set CPU affinity
-            if thread_information.is_null() {
-                return STATUS_INVALID_PARAMETER;
-            }
-            STATUS_SUCCESS
-        }
-        19 => {
-            // ThreadPriority - set thread priority
-            STATUS_SUCCESS
-        }
+        17 | 19 => unavailable_thread_operation(thread_handle, THREAD_SET_INFORMATION),
         _ => STATUS_INVALID_INFO_CLASS,
     }
 }

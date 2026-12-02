@@ -198,6 +198,9 @@ fn handle(num: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64
     if num < 0x0200 {
         return crate::ke::ssdt_common::unregistered_service_status(num as usize) as u64;
     }
+    if let Some(service) = nt61_abi::thread_bridge::ThreadService::from_number(num) {
+        return crate::libs::ntdll::tls::dispatch(service, a0, a1);
+    }
     match num {
         SYS_PUTCHAR => crate::arch::common::cmd_host::putchar(a0 as u8),
         SYS_POLL_KEY => {

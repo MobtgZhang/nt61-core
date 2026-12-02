@@ -153,14 +153,7 @@ pub fn load_and_init_boot_start_drivers() {
         serial::write_string(path);
         serial::write_string("\r\n");
 
-        let bytes = match smss::read_pe_from_disk(path) {
-            Some(data) => {
-                let v: &Vec<u8> = &data;
-                Some(v.clone())
-            }
-            None => None,
-        };
-        let _ = bytes;
+        let _ = smss::read_pe_from_disk(path);
 
         let basename = path.rsplit('\\').next().unwrap_or(path);
         let basename_lc: String = basename

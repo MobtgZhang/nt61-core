@@ -471,6 +471,9 @@ fn success() -> SyscallResult {
 /// argument window. A failed validation is reported as
 /// `STATUS_ACCESS_VIOLATION` rather than faulting in Ring 0.
 fn dispatch(syscall_num: u32, tf: &TrapFrame) -> SyscallResult {
+    if let Some(service) = native_thread_service(u64::from(syscall_num)) {
+        return crate::libs::ntdll::tls::dispatch(service, tf.r10, tf.rdx) as SyscallResult;
+    }
     clear_bad_stack_arg();
     // Reject unknown service numbers before probing any caller memory.
     if syscall_num >= 0x2000
@@ -559,11 +562,6 @@ fn dispatch_service(syscall_num: u32, tf: &TrapFrame) -> SyscallResult {
     match syscall_num {
         // ---- Process / Thread ----
         nums::NT_CREATE_PROCESS => {
-            if !validate_output(arg0(tf), 4)
-                || !validate_write(arg2(tf), size_of::<ObjectAttributes>())
-            {
-                return STATUS_ACCESS_VIOLATION as SyscallResult;
-            }
             unsafe {
                 crate::libs::ntdll::process::nt_create_process(
                     arg0(tf) as *mut HANDLE,
@@ -578,11 +576,6 @@ fn dispatch_service(syscall_num: u32, tf: &TrapFrame) -> SyscallResult {
             }
         }
         nums::NT_CREATE_PROCESS_EX => {
-            if !validate_output(arg0(tf), 4)
-                || !validate_write(arg2(tf), size_of::<ObjectAttributes>())
-            {
-                return STATUS_ACCESS_VIOLATION as SyscallResult;
-            }
             unsafe {
                 crate::libs::ntdll::process::nt_create_process_ex(
                     arg0(tf) as *mut HANDLE,
@@ -598,12 +591,6 @@ fn dispatch_service(syscall_num: u32, tf: &TrapFrame) -> SyscallResult {
             }
         }
         nums::NT_OPEN_PROCESS => {
-            if !validate_output(arg0(tf), 4)
-                || !validate_write(arg2(tf), size_of::<ObjectAttributes>())
-                || !validate_write(arg3(tf), size_of::<client_id>())
-            {
-                return STATUS_ACCESS_VIOLATION as SyscallResult;
-            }
             unsafe {
                 crate::libs::ntdll::process::nt_open_process(
                     arg0(tf) as *mut HANDLE,
@@ -636,11 +623,6 @@ fn dispatch_service(syscall_num: u32, tf: &TrapFrame) -> SyscallResult {
             }
         }
         nums::NT_SET_INFORMATION_PROCESS => unsafe {
-            // arg2 is a user input buffer of arg3 bytes that the
-            // helper dereferences; probe it before handing it over.
-            if !validate_read(arg2(tf), arg3(tf) as usize) {
-                return STATUS_ACCESS_VIOLATION as SyscallResult;
-            }
             crate::libs::ntdll::process::nt_set_information_process(
                 arg0(tf) as HANDLE,
                 arg1(tf) as u32,
@@ -1783,7 +1765,7 @@ fn validate_output(pointer: u64, length: usize) -> bool {
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
 pub unsafe extern "win64" fn syscall_dispatch(syscall_num: u64, tf: *mut TrapFrame) -> u64 {
-    if syscall_num >= 0x2000 {
+    if syscall_num >= 0x2000 && native_thread_service(syscall_num).is_none() {
         return crate::libs::ntdll::status::STATUS_INVALID_SYSTEM_SERVICE as u32 as u64;
     }
     // CRITICAL: snapshot RAX/RCX/RDX/etc. AT THE VERY TOP of this
@@ -1827,6 +1809,20 @@ pub unsafe extern "win64" fn syscall_dispatch(syscall_num: u64, tf: *mut TrapFra
         let result = dispatch(syscall_num as u32, tf_ref);
         result as u64
     }
+}
+
+fn native_thread_service(number: u64) -> Option<nt61_abi::thread_bridge::ThreadService> {
+    use nt61_abi::thread_bridge::ThreadService;
+
+    Some(match number {
+        0x7f00_0003 => ThreadService::GetLastError,
+        0x7f00_0004 => ThreadService::SetLastError,
+        0x7f00_0026 => ThreadService::TlsAlloc,
+        0x7f00_0027 => ThreadService::TlsFree,
+        0x7f00_0028 => ThreadService::TlsGetValue,
+        0x7f00_0029 => ThreadService::TlsSetValue,
+        _ => return ThreadService::from_number(number),
+    })
 }
 
 // =====================================================================

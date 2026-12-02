@@ -12,21 +12,13 @@ static PROCESS_TABLE: Spinlock<ProcessTable> = Spinlock::new(ProcessTable::new()
 
 pub struct ProcessTable {
     processes: Vec<ProcessEntry>,
-    next_pid: u64,
 }
 
 impl ProcessTable {
     const fn new() -> Self {
         Self {
             processes: Vec::new(),
-            next_pid: 1000, // Start user PIDs at 1000
         }
-    }
-
-    fn allocate_pid(&mut self) -> u64 {
-        let pid = self.next_pid;
-        self.next_pid += 1;
-        pid
     }
 
     fn find_process(&self, pid: u64) -> Option<&ProcessEntry> {
@@ -176,7 +168,7 @@ pub fn create_user_process(
     work_dir: Option<&str>,
     priority: u8,
 ) -> Result<u64, NTSTATUS> {
-    let pid = PROCESS_TABLE.lock().allocate_pid();
+    let pid = crate::ps::process::allocate_pid().ok_or(0xC0000017u32 as NTSTATUS)?;
     #[cfg(test)]
     {
         if cfg!(test) {
@@ -227,7 +219,7 @@ pub fn terminate_process_by_pid(pid: u64, force: bool) -> Result<(), NTSTATUS> {
             return Err(0xC0000022u32 as NTSTATUS); // STATUS_ACCESS_DENIED
         }
         #[cfg(test)]
-        if !crate::ps::process::get_by_pid(pid).is_some() {
+        if !crate::ps::process::process_exists(pid) {
             proc.state = ProcessState::Terminated;
             proc.exit_code = Some(0);
             return Ok(());

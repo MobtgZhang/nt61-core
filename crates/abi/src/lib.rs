@@ -29,6 +29,7 @@ pub mod gdi;
 pub mod structs;
 pub mod syscall_metadata;
 pub mod syscalls;
+pub mod thread_bridge;
 pub mod types;
 pub mod winuser;
 

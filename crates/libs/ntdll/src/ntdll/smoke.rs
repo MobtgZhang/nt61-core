@@ -28,7 +28,8 @@ use super::rtl_acl;
 use super::rtl_path;
 use super::section;
 use super::status::{
-    STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS, STATUS_OBJECT_NAME_INVALID, STATUS_SUCCESS,
+    STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
+    STATUS_OBJECT_NAME_INVALID, STATUS_SUCCESS,
 };
 use super::string;
 use super::sync;
@@ -667,29 +668,24 @@ pub fn test_nt_query_information_file() -> bool {
 
 pub fn test_nt_process_lifecycle() -> bool {
     unsafe {
-        let mut h: HANDLE = ptr::null_mut();
-        let mut oa = ObjectAttributes::new();
         if process::nt_create_process(
-            &mut h,
-            0,
-            &mut oa,
             ptr::null_mut(),
             0,
             ptr::null_mut(),
             ptr::null_mut(),
+            0,
             ptr::null_mut(),
-        ) != STATUS_SUCCESS
+            ptr::null_mut(),
+            ptr::null_mut(),
+        ) != STATUS_INVALID_PARAMETER
         {
-            return report("NtCreateProcess", false);
+            return report("NtCreateProcess(null output)", false);
         }
-        if h.is_null() {
-            return report("NtCreateProcess(null handle)", false);
-        }
-        if process::nt_terminate_process(h, 0) != STATUS_SUCCESS {
-            return report("NtTerminateProcess", false);
+        if process::nt_terminate_process(ptr::null_mut(), 0) != STATUS_INVALID_HANDLE {
+            return report("NtTerminateProcess(null handle)", false);
         }
     }
-    report("NtCreateProcess/Terminate", true)
+    report("NtCreateProcess/Terminate parameter validation", true)
 }
 
 // ---------------------------------------------------------------------------

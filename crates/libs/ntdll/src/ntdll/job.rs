@@ -73,7 +73,7 @@ pub unsafe extern "C" fn nt_open_job_object(output: *mut HANDLE, access: u32, at
 pub extern "C" fn nt_assign_process_to_job_object(handle: HANDLE, process: HANDLE) -> NTSTATUS {
     let result = (|| {
         let pid = process_id(process, 0x101)?; // PROCESS_SET_QUOTA | PROCESS_TERMINATE
-        if crate::ps::process::get_by_pid(pid).is_none() { return Err(STATUS_PROCESS_IS_TERMINATING); }
+        if !crate::ps::process::process_exists(pid) { return Err(STATUS_PROCESS_IS_TERMINATING); }
         file::with_sync_access(handle, 1, |entries| {
             if entries[0].kind != HandleKind::Job { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
             Ok(job::assign_process_to_job(entries[0].target, pid) as NTSTATUS)

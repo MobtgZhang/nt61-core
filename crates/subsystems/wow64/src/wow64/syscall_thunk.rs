@@ -344,79 +344,59 @@ unsafe extern "C" fn nt_write_process_memory_thunk(args: *const u32) -> ULONG32 
 // =============================================================================
 
 unsafe extern "C" fn nt_create_process_thunk(args: *const u32) -> ULONG32 {
-    let process_handle_ptr = args.add(0) as *mut u32;
-    let desired_access = *args.add(1);
-    let object_attributes = *args.add(2);
-    let parent_process = *args.add(3);
-    let inherit_handle = *args.add(4);
-    let section_handle = *args.add(5);
-    let debug_port = *args.add(6);
-    let token = *args.add(7);
-
-    crate::wow64_klog!(
-        "NtCreateProcess parent=0x{:08x} access=0x{:08x} inherit={} section=0x{:08x}",
-        parent_process,
-        desired_access,
-        inherit_handle,
-        section_handle
-    );
-    if process_handle_ptr.is_null() {
+    use crate::mm::user_copy::{probe_user_write, read_user_object, write_user_object};
+    let [output, access, attributes, parent, inherit, section, debug, exception] =
+        match read_user_object::<[u32; 8]>(args as u64) {
+            Ok(args) => args,
+            Err(status) => return status as u32,
+        };
+    if output == 0 || output & 3 != 0 {
         return STATUS_INVALID_PARAMETER_32;
     }
-    let _ = (object_attributes, debug_port, token, inherit_handle);
-    let parent64 = parent_process as usize as *mut core::ffi::c_void;
-    let mut handle64: crate::libs::ntdll::types::HANDLE = core::ptr::null_mut();
-    let status = crate::libs::ntdll::process::nt_create_process(
-        &mut handle64,
-        desired_access,
-        core::ptr::null_mut(),
-        parent64,
-        inherit_handle as u8,
-        section_handle as usize as *mut core::ffi::c_void,
-        core::ptr::null_mut(),
-        core::ptr::null_mut(),
-    );
-    if status >= 0 {
-        *process_handle_ptr = handle64 as usize as u32;
+    if parent != 0 && parent != u32::MAX {
+        return STATUS_ACCESS_DENIED_32;
     }
-    status as u32
+    if [attributes, inherit, section, debug, exception] != [0; 5] {
+        return crate::libs::ntdll::status::STATUS_NOT_IMPLEMENTED as u32;
+    }
+    if let Err(status) = probe_user_write(u64::from(output), 4) {
+        return status as u32;
+    }
+    crate::libs::ntdll::process::create_process_with_output(
+        "\\SystemRoot\\System32\\newproc.exe", access, |handle| {
+            write_user_object(u64::from(output), &(handle as usize as u32))
+        },
+    ).map_or_else(|status| status as u32, |_| STATUS_SUCCESS_32)
 }
 
 unsafe extern "C" fn nt_open_process_thunk(args: *const u32) -> ULONG32 {
-    let process_handle_ptr = args.add(0) as *mut u32;
-    let desired_access = *args.add(1);
-    let object_attributes = *args.add(2);
-    let client_id = args.add(3) as *const ClientId32;
-
-    let pid = if !client_id.is_null() {
-        (*client_id).unique_process
-    } else {
-        0
+    use crate::mm::user_copy::{probe_user_write, read_user_object, write_user_object};
+    let [output, access, attributes, client] = match read_user_object::<[u32; 4]>(args as u64) {
+        Ok(args) => args,
+        Err(status) => return status as u32,
     };
-    crate::wow64_klog!(
-        "NtOpenProcess access=0x{:08x} pid=0x{:08x}",
-        desired_access,
-        pid
-    );
-    if process_handle_ptr.is_null() {
+    if output == 0 || output & 3 != 0 || client == 0 {
         return STATUS_INVALID_PARAMETER_32;
     }
-    let _ = object_attributes;
-    let mut handle64: crate::libs::ntdll::types::HANDLE = core::ptr::null_mut();
-    let mut cid64 = NtClientId {
-        unique_process: pid as usize as *mut core::ffi::c_void,
-        unique_thread: core::ptr::null_mut(),
+    let [pid, thread] = match read_user_object::<[u32; 2]>(u64::from(client)) {
+        Ok(client) => client,
+        Err(status) => return status as u32,
     };
-    let status = crate::libs::ntdll::process::nt_open_process(
-        &mut handle64,
-        desired_access,
-        core::ptr::null_mut(),
-        &mut cid64,
-    );
-    if status >= 0 {
-        *process_handle_ptr = handle64 as usize as u32;
+    if attributes != 0 || thread != 0 {
+        return crate::libs::ntdll::status::STATUS_NOT_IMPLEMENTED as u32;
     }
-    status as u32
+    if let Err(status) = probe_user_write(u64::from(output), 4) {
+        return status as u32;
+    }
+    let handle = match crate::libs::ntdll::process::open_current_process_handle(u64::from(pid), access, false) {
+        Ok(handle) => handle,
+        Err(status) => return status as u32,
+    };
+    if let Err(status) = write_user_object(u64::from(output), &(handle as usize as u32)) {
+        crate::libs::ntdll::file::nt_close(handle);
+        return status as u32;
+    }
+    STATUS_SUCCESS_32
 }
 
 unsafe extern "C" fn nt_query_information_process_thunk(args: *const u32) -> ULONG32 {

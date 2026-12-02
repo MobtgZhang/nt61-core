@@ -29,6 +29,8 @@
 extern crate alloc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::ops::Deref;
+use core::ptr::NonNull;
 
 use crate::boot_println;
 use crate::ke::sync::Spinlock;
@@ -584,84 +586,31 @@ pub unsafe fn init_teb(ethread: *mut crate::ps::thread::Ethread) -> *mut crate::
 ///   - being_debugged: is a debugger attached?
 ///
 /// Returns the PEB pointer.
-pub unsafe fn init_peb(process: *mut crate::ps::process::Eprocess) -> *mut crate::ps::process::peb {
-    // Allocate a page for the PEB.
-    let result = crate::mm::vas::alloc_zeroed_page_for_vas();
-    if result.is_none() {
-        boot_println!("[SMSS] init_peb failed: PEB page allocation");
-        crate::hal::serial::write_string_always("[SMSS] init_peb failed: PEB page allocation\r\n");
-        return core::ptr::null_mut();
+fn init_peb(process: &mut crate::ps::process::Eprocess) -> bool {
+    use crate::mm::vas;
+    use crate::userspace::kernel32::heap;
+    let pml4_phys = process.pml4_phys;
+    if !map_bootstrap_page(pml4_phys, PEB_BASE) {
+        return false;
     }
-    let peb_phys = result.unwrap();
-
-    // The PEB lives at a fixed location in user address space:
-    // Windows x64 places the PEB in the canonical user half. The former
-    // 0x0000_FFFF_FFDE_0000 constant was sign-extended by the CPU and
-    // therefore became a kernel address, causing #GP on access.
-    #[cfg(target_arch = "riscv64")]
-    const PEB_BASE: u64 = 0x0000_003F_FFFF_D000;
-
-    #[cfg(target_arch = "mips64")]
-    const PEB_BASE: u64 = crate::ps::process::PEB_VIRTUAL_ADDRESS;
-
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
-    const PEB_BASE: u64 = 0x0000_7FFF_FFDE_0000;
-    const PEB_SIZE: u64 = 0x1000;
-
-    let pml4_phys = unsafe { (*process).page_table_pml4 };
-    crate::hal::serial::write_string_always("[SMSS] init_peb pml4-check\r\n");
-    crate::hal::serial::write_string_always(" process=");
-    crate::hal::serial::write_hex_u64_always(process as u64);
-    crate::hal::serial::write_string_always(" page_table=");
-    crate::hal::serial::write_hex_u64_always(unsafe { (*process).page_table_pml4 });
-    crate::hal::serial::write_string_always(" alias=");
-    crate::hal::serial::write_hex_u64_always(unsafe { (*process).pml4_phys });
-    crate::hal::serial::write_string_always("\r\n");
-    if pml4_phys == 0 {
-        boot_println!("[SMSS] init_peb failed: PML4");
-        crate::hal::serial::write_string_always("[SMSS] init_peb failed: PML4\r\n");
-        if let Some((heap_base, heap_size)) = crate::mm::heap::KERNEL_HEAP.configured_region() {
-            crate::hal::serial::write_string_always("[SMSS] heap=");
-            crate::hal::serial::write_hex_u64_always(heap_base as u64);
-            crate::hal::serial::write_string_always("-");
-            crate::hal::serial::write_hex_u64_always(heap_base as u64 + heap_size as u64);
-            crate::hal::serial::write_string_always("\r\n");
-        }
-        return core::ptr::null_mut();
-    }
-
-    let map_result = crate::mm::vas::map_page_in_pml4(
-        pml4_phys,
-        PEB_BASE,
-        peb_phys,
-        crate::mm::vas::PTE_RW | crate::mm::vas::PTE_US,
-    );
-    if map_result != crate::mm::vas::MmStatus::Ok {
-        boot_println!("[SMSS] init_peb failed: PEB mapping");
-        crate::hal::serial::write_string_always("[SMSS] init_peb failed: PEB mapping\r\n");
-        return core::ptr::null_mut();
-    }
-
-    // The user heap and process parameters are initialized through their
-    // user VAs; those helpers perform short process-root attaches.
-    let heap_base = crate::userspace::kernel32::heap::init_user_heap(pml4_phys);
-    if heap_base == 0 {
-        boot_println!("[SMSS] init_peb failed: user heap");
+    let Some(heap_base) = heap::init_user_heap(pml4_phys) else {
+        let _ = vas::unmap_user_pages(pml4_phys, PEB_BASE, BOOTSTRAP_PAGE_SIZE);
         crate::hal::serial::write_string_always("[SMSS] init_peb failed: user heap\r\n");
-        return core::ptr::null_mut();
-    }
+        return false;
+    };
 
-    let session_id = unsafe { (*process).session_id };
     crate::hal::serial::write_string_always("[SMSS] init_process_parameters begin\r\n");
-    let params = init_process_parameters(process, session_id);
+    let params = init_process_parameters(process);
     boot_println!(
         "[SMSS] init_peb process parameters returned 0x{:x}",
         params as u64
     );
     crate::hal::serial::write_string_always("[SMSS] init_process_parameters return\r\n");
     if params.is_null() {
+        heap::release_user_heap(pml4_phys);
+        let _ = vas::unmap_user_pages(pml4_phys, PEB_BASE, BOOTSTRAP_PAGE_SIZE);
         crate::hal::serial::write_string_always("[SMSS] init_peb failed: parameters\r\n");
-        return core::ptr::null_mut();
+        return false;
     }
 
     crate::mm::vas::refresh_kernel_mappings(pml4_phys);
@@ -669,7 +618,6 @@ pub unsafe fn init_peb(process: *mut crate::ps::process::Eprocess) -> *mut crate
 
     unsafe {
         let peb = PEB_BASE as *mut crate::ps::process::peb;
-        core::ptr::write_bytes(peb as *mut u8, 0, PEB_SIZE as usize);
 
         // Set the image base address from the process's user_image_base.
         (*peb).image_base_address = (*process).user_image_base;
@@ -716,8 +664,41 @@ pub unsafe fn init_peb(process: *mut crate::ps::process::Eprocess) -> *mut crate
         (*peb).header = 0;
 
         crate::mm::vas::detach_process(previous_root);
-        peb
     }
+    true
+}
+
+#[cfg(target_arch = "riscv64")]
+const PEB_BASE: u64 = 0x0000_003F_FFFF_D000;
+#[cfg(target_arch = "mips64")]
+const PEB_BASE: u64 = crate::ps::process::PEB_VIRTUAL_ADDRESS;
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
+const PEB_BASE: u64 = 0x0000_7FFF_FFDE_0000;
+
+#[cfg(target_arch = "riscv64")]
+const PARAMS_BASE: u64 = 0x0000_003F_B000_0000;
+#[cfg(target_arch = "mips64")]
+const PARAMS_BASE: u64 = 0x0000_0000_7E00_0000;
+#[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
+const PARAMS_BASE: u64 = 0x0000_7FFF_B000_0000;
+const BOOTSTRAP_PAGE_SIZE: u64 = 0x1000;
+
+fn map_bootstrap_page(root: u64, base: u64) -> bool {
+    use crate::mm::vas;
+    vas::private_range_empty(root, base, BOOTSTRAP_PAGE_SIZE)
+        && vas::map_user_pages(root, base, BOOTSTRAP_PAGE_SIZE,
+            vas::PTE_RW | vas::PTE_US | vas::PTE_NX) == vas::MmStatus::Ok
+}
+
+pub(crate) fn release_initial_user_environment(process: &mut crate::ps::process::Eprocess) {
+    if process.peb as u64 != PEB_BASE || process.pml4_phys == 0 {
+        return;
+    }
+    let root = process.pml4_phys;
+    let _ = crate::mm::vas::unmap_user_pages(root, PARAMS_BASE, BOOTSTRAP_PAGE_SIZE);
+    let _ = crate::mm::vas::unmap_user_pages(root, PEB_BASE, BOOTSTRAP_PAGE_SIZE);
+    crate::userspace::kernel32::heap::release_user_heap(root);
+    process.peb = core::ptr::null_mut();
 }
 
 /// Initialize RTL_USER_PROCESS_PARAMETERS for a process.
@@ -725,50 +706,10 @@ pub unsafe fn init_peb(process: *mut crate::ps::process::Eprocess) -> *mut crate
 /// This structure holds the command line, environment, and directory
 /// information for the process.
 fn init_process_parameters(
-    process: *mut crate::ps::process::Eprocess,
-    _session_id: u32,
+    process: &crate::ps::process::Eprocess,
 ) -> *mut crate::ps::process::RtlUserProcessParameters {
-    #[cfg(target_arch = "riscv64")]
-    const PARAMS_BASE: u64 = 0x0000_003F_B000_0000;
-
-    #[cfg(target_arch = "mips64")]
-    const PARAMS_BASE: u64 = 0x0000_0000_7E00_0000;
-
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "mips64")))]
-    const PARAMS_BASE: u64 = 0x0000_7FFF_B000_0000;
-    const PARAMS_SIZE: u64 = 0x1000;
-
-    let pml4_phys = unsafe { (*process).pml4_phys };
-    if pml4_phys == 0 {
-        boot_println!("[SMSS] init_process_parameters failed: PML4");
-        crate::hal::serial::write_string_always("[SMSS] init_process_parameters failed: PML4\r\n");
-        return core::ptr::null_mut();
-    }
-
-    // Allocate a page for process parameters.
-    let result = crate::mm::vas::alloc_zeroed_page_for_vas();
-    if result.is_none() {
-        boot_println!("[SMSS] init_process_parameters failed: allocation");
-        crate::hal::serial::write_string_always(
-            "[SMSS] init_process_parameters failed: allocation\r\n",
-        );
-        return core::ptr::null_mut();
-    }
-    let params_phys = result.unwrap();
-
-    let map_result = crate::mm::vas::map_page_in_pml4(
-        pml4_phys,
-        PARAMS_BASE,
-        params_phys,
-        crate::mm::vas::PTE_RW | crate::mm::vas::PTE_US,
-    );
-    if map_result != crate::mm::vas::MmStatus::Ok {
-        boot_println!(
-            "[SMSS] init_process_parameters: map failed status={:?} va=0x{:x} pa=0x{:x}",
-            map_result,
-            PARAMS_BASE,
-            params_phys
-        );
+    let pml4_phys = process.pml4_phys;
+    if !map_bootstrap_page(pml4_phys, PARAMS_BASE) {
         crate::hal::serial::write_string_always(
             "[SMSS] init_process_parameters failed: mapping\r\n",
         );
@@ -782,8 +723,7 @@ fn init_process_parameters(
     let previous_root = crate::mm::vas::attach_process(pml4_phys);
 
     let params_va = PARAMS_BASE;
-    let params_phys_va = params_phys;
-    const IMAGE_LIMIT: u64 = PARAMS_BASE + PARAMS_SIZE;
+    const IMAGE_LIMIT: u64 = PARAMS_BASE + BOOTSTRAP_PAGE_SIZE;
 
     let string_data_base = (params_va
         + (core::mem::size_of::<crate::ps::process::RtlUserProcessParameters>() as u64 + 15))
@@ -793,7 +733,6 @@ fn init_process_parameters(
 
     // Process parameters and their strings use real user virtual
     // addresses. The process root is attached, so write them directly.
-    let _ = params_phys_va;
     let phys_for_va = |va: u64| va as *mut u8;
 
     let write_string =
@@ -816,7 +755,6 @@ fn init_process_parameters(
 
     unsafe {
         let params = phys_for_va(params_va) as *mut crate::ps::process::RtlUserProcessParameters;
-        core::ptr::write_bytes(params as *mut u8, 0, PARAMS_SIZE as usize);
 
         let structure_size =
             core::mem::size_of::<crate::ps::process::RtlUserProcessParameters>() as u32;
@@ -907,7 +845,7 @@ pub fn init_teb_peb_for_boot_processes() {
 
             // Initialize PEB if not already set.
             if (*process).peb.is_null() {
-                let _ = init_peb(process);
+                let _ = init_peb(&mut *process);
             }
             true
         });
@@ -1347,6 +1285,9 @@ pub struct SystemExeLoadResult {
     pub entry_point: u64,
     /// Image base
     pub image_base: u64,
+    root_table_phys: u64,
+    user_rsp: u64,
+    main_thread: *mut crate::ps::thread::Ethread,
 }
 
 /// Error type for executable loading
@@ -1372,151 +1313,78 @@ pub fn load_and_create_process(
     session_id: u32,
     base_pid: u64,
 ) -> Result<SystemExeLoadResult, ExeLoadError> {
-    unsafe {
-        crate::hal::serial::write_string_always("[SMSS] load_and_create_process enter\r\n");
-        crate::hal::serial::write_string_always("[SMSS] load ");
-        crate::hal::serial::write_string_always(process_name);
-        crate::hal::serial::write_string_always("\r\n");
-        boot_println!(
-            "[SMSS] load_and_create_process: path={} name={} session={} pid=0x{:x}",
-            disk_path,
-            process_name,
-            session_id,
-            base_pid
-        );
+    crate::hal::serial::write_string_always("[SMSS] load_and_create_process enter\r\n");
+    crate::hal::serial::write_string_always("[SMSS] load ");
+    crate::hal::serial::write_string_always(process_name);
+    crate::hal::serial::write_string_always("\r\n");
+    boot_println!(
+        "[SMSS] load_and_create_process: path={} name={} session={} pid=0x{:x}",
+        disk_path,
+        process_name,
+        session_id,
+        base_pid
+    );
 
-        // Step 1: read the PE file from the mounted disk
-        crate::hal::serial::write_string_always("[SMSS] read PE begin\r\n");
-        #[cfg(target_arch = "mips64")]
-        let pe_data = crate::fs::read_file_from_disk(disk_path).ok_or(ExeLoadError::FileNotFound)?;
-        #[cfg(not(target_arch = "mips64"))]
-        let pe_data = match read_pe_from_disk(disk_path) {
-            Some(data) => data,
-            None => {
-                return Err(ExeLoadError::FileNotFound);
-            }
-        };
-        crate::hal::serial::write_string_always("[SMSS] read PE done\r\n");
-        crate::hal::serial::write_string_always("[SMSS] PE len=");
-        crate::hal::serial::write_hex_u64_always(pe_data.len() as u64);
-        crate::hal::serial::write_string_always("\r\n[SMSS] PE head=");
-        for byte in pe_data.iter().take(16) {
-            crate::hal::serial::write_hex_u64_always(*byte as u64);
+    // Step 1: read the PE file from the mounted disk
+    crate::hal::serial::write_string_always("[SMSS] read PE begin\r\n");
+    #[cfg(target_arch = "mips64")]
+    let pe_data = crate::fs::read_file_from_disk(disk_path).ok_or(ExeLoadError::FileNotFound)?;
+    #[cfg(not(target_arch = "mips64"))]
+    let pe_data = match read_pe_from_disk(disk_path) {
+        Some(data) => data,
+        None => {
+            return Err(ExeLoadError::FileNotFound);
         }
-        crate::hal::serial::write_string_always("\r\n");
-        crate::hal::serial::write_string_always("[SMSS] PE ptr=");
-        crate::hal::serial::write_hex_u64_always(pe_data.as_ptr() as u64);
-        crate::hal::serial::write_string_always("\r\n");
-
-        // Step 2: Parse PE headers to get entry point and image base
-        crate::hal::serial::write_string_always("[SMSS] parse PE begin\r\n");
-        let (entry_point, _preferred_base) = match parse_pe_headers(&pe_data) {
-            Some(result) => result,
-            None => {
-                return Err(ExeLoadError::InvalidPe);
-            }
-        };
-        crate::hal::serial::write_string_always("[SMSS] parse PE done\r\n");
-
-        // Step 3: create the process using the PE data
-        crate::hal::serial::write_string_always("[SMSS] create process begin\r\n");
-        let pid = base_pid;
-        let process =
-            match crate::ps::process::create_user_process(&pe_data, pid, Some(entry_point)) {
-                Some(p) => p as *mut crate::ps::process::Eprocess,
-                None => {
-                    boot_println!("[SMSS] Failed to create process {}", process_name);
-                    return Err(ExeLoadError::ProcessCreationFailed);
-                }
-            };
-        crate::hal::serial::write_string_always("[SMSS] create process done\r\n");
-        crate::hal::serial::write_string_always("[SMSS] after create\r\n");
-        crate::hal::serial::write_string_always("[SMSS] PE head after create=");
-        for byte in pe_data.iter().take(8) {
-            crate::hal::serial::write_hex_u64_always(*byte as u64);
-        }
-        crate::hal::serial::write_string_always("\r\n");
-        crate::hal::serial::write_string_always(" process=");
-        crate::hal::serial::write_hex_u64_always(process as u64);
-        crate::hal::serial::write_string_always(" page_table=");
-        crate::hal::serial::write_hex_u64_always((*process).page_table_pml4);
-        crate::hal::serial::write_string_always(" alias=");
-        crate::hal::serial::write_hex_u64_always((*process).pml4_phys);
-        crate::hal::serial::write_string_always("\r\n");
-
-        boot_println!(
-            "[SMSS] Created process {} with PID 0x{:x}",
-            process_name,
-            pid
-        );
-        boot_println!(
-            "[SMSS] process created process=0x{:x} page_table=0x{:x} alias=0x{:x}",
-            process as u64,
-            { (*process).page_table_pml4 },
-            { (*process).pml4_phys }
-        );
-
-        // Step 4: Get PML4 for loading PE
-        let pml4_phys = { (*process).pml4_phys };
-        if pml4_phys == 0 {
-            boot_println!("[SMSS] Invalid PML4 for process {}", process_name);
-            return Err(ExeLoadError::LoadFailed);
-        }
-
-        // Step 5: Load the PE into the process's address space using the loader
-        let mapping = match crate::loader::load_into_process_address_space(&mut *process, &pe_data) {
-            Some(mapping) => mapping,
-            None => {
-                boot_println!(
-                    "[SMSS] Failed to load PE into address space for {}",
-                    process_name
-                );
-                return Err(ExeLoadError::LoadFailed);
-            }
-        };
-
-        boot_println!(
-            "[SMSS] Loaded PE into process {}: base=0x{:x} entry=0x{:x} size=0x{:x}",
-            process_name,
-            mapping.image_base,
-            mapping.entry_point,
-            mapping.image_size
-        );
-        boot_println!(
-            "[SMSS] after PE load page_table=0x{:x} alias=0x{:x}",
-            { (*process).page_table_pml4 },
-            { (*process).pml4_phys }
-        );
-        {
-            (*process).user_rip = mapping.entry_point;
-            (*process).user_image_base = mapping.image_base;
-            (*process).user_image_size = mapping.image_size;
-        }
-        crate::hal::serial::write_string_always("[SMSS] init_peb begin\r\n");
-        crate::hal::serial::write_string_always("[SMSS] before PE load\r\n");
-        crate::hal::serial::write_string_always(" process=");
-        crate::hal::serial::write_hex_u64_always(process as u64);
-        crate::hal::serial::write_string_always(" page_table=");
-        crate::hal::serial::write_hex_u64_always((*process).page_table_pml4);
-        crate::hal::serial::write_string_always(" alias=");
-        crate::hal::serial::write_hex_u64_always((*process).pml4_phys);
-        crate::hal::serial::write_string_always("\r\n");
-        let peb = init_peb(process);
-        crate::hal::serial::write_string_always("[SMSS] init_peb end\r\n");
-        if peb.is_null() {
-            boot_println!("[SMSS] Failed to initialize PEB for {}", process_name);
-            return Err(ExeLoadError::LoadFailed);
-        }
-
-        let r = SystemExeLoadResult {
-            pid,
-            entry_point: mapping.entry_point,
-            image_base: mapping.image_base,
-        };
-        crate::hal::serial::write_string_always("[SMSS] load_and_create_process done\r\n");
-        boot_println!("[SMSS] Returning Ok result");
-        Ok(r)
+    };
+    crate::hal::serial::write_string_always("[SMSS] read PE done\r\n");
+    crate::hal::serial::write_string_always("[SMSS] PE len=");
+    crate::hal::serial::write_hex_u64_always(pe_data.len() as u64);
+    crate::hal::serial::write_string_always("\r\n[SMSS] PE head=");
+    for byte in pe_data.iter().take(16) {
+        crate::hal::serial::write_hex_u64_always(*byte as u64);
     }
+    crate::hal::serial::write_string_always("\r\n");
+    crate::hal::serial::write_string_always("[SMSS] PE ptr=");
+    crate::hal::serial::write_hex_u64_always(pe_data.as_ptr() as u64);
+    crate::hal::serial::write_string_always("\r\n");
+
+    // Step 2: Parse PE headers to get entry point and image base
+    crate::hal::serial::write_string_always("[SMSS] parse PE begin\r\n");
+    parse_pe_headers(&pe_data).ok_or(ExeLoadError::InvalidPe)?;
+    crate::hal::serial::write_string_always("[SMSS] parse PE done\r\n");
+
+    // Step 3: create the process using the PE data
+    crate::hal::serial::write_string_always("[SMSS] create process begin\r\n");
+    let mut failure = ExeLoadError::ProcessCreationFailed;
+    let process = crate::ps::process::create_user_process_with_publish(
+        &pe_data, base_pid, None,
+        |process| {
+            failure = ExeLoadError::LoadFailed;
+            let Some(mapping) = crate::loader::load_into_process_address_space(process, &pe_data) else {
+                return false;
+            };
+            process.user_rip = mapping.entry_point;
+            process.session_id = session_id;
+            if !init_peb(process) {
+                return false;
+            }
+            failure = ExeLoadError::ProcessCreationFailed;
+            true
+        },
+        || true,
+    ).ok_or(failure)?;
+
+    let r = SystemExeLoadResult {
+        pid: base_pid,
+        entry_point: process.user_rip,
+        image_base: process.user_image_base,
+        root_table_phys: process.pml4_phys,
+        user_rsp: process.user_rsp,
+        main_thread: process.main_thread,
+    };
+    crate::hal::serial::write_string_always("[SMSS] load_and_create_process done\r\n");
+    boot_println!("[SMSS] Returning Ok result");
+    Ok(r)
 }
 
 /// Spawn a user-mode subsystem process from a NUL-terminated UTF-8 path
@@ -1526,9 +1394,7 @@ pub fn load_and_create_process(
 /// Reads `user_path_ptr`, copies the path out of user space, prefixes
 /// it with the system partition's `\Windows\System32\` directory if it
 /// is a bare name (e.g. `lsass.exe`), then runs
-/// `load_and_create_process` with a freshly allocated PID in the
-/// `0x9000_0000` range so it cannot collide with the static SMSS PIDs
-/// (256/512/768/1024/1280).
+/// `load_and_create_process` with a PID from the kernel's shared dynamic allocator.
 ///
 /// Returns the new PID on success or `None` on any failure (path
 /// unreadable, PE not found, headers invalid, etc.).
@@ -1567,20 +1433,7 @@ pub fn spawn_user_subsystem(user_path_ptr: *const u8) -> Option<u64> {
         None => disk_path.clone(),
     };
 
-    // Allocate a PID in the user-subsystem range. The counter starts
-    // above every static subsystem PID (SMSS, CSRSS, ...) and is
-    // monotonically increasing, so no two callers ever receive the
-    // same PID. The previous code clamped candidates that walked past
-    // 0x9000_0100 back to 0x9000_0001 without resetting the generator,
-    // causing every process created after the first 255 to reuse the
-    // same PID and silently overwrite earlier process-table entries.
-    static NEXT_USER_PID: Spinlock<u64> = Spinlock::new(0x9000_0001);
-    let pid = {
-        let mut g = NEXT_USER_PID.lock();
-        let candidate = *g;
-        *g = candidate.wrapping_add(1);
-        candidate
-    };
+    let pid = crate::ps::process::next_user_pid()?;
 
     match load_and_create_process(&disk_path, &leaf, /*session_id*/ 1, pid) {
         Ok(r) => {
@@ -1616,14 +1469,14 @@ pub fn spawn_user_subsystem(user_path_ptr: *const u8) -> Option<u64> {
 /// image comes from" — the on-disk PEs are installed by
 /// `tools/src/fs/build.rs` (`build_csrss_pe`, `build_wininit_pe`,
 /// `build_services_pe`, `build_lsass_pe`).
-pub fn read_pe_from_disk(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
+pub fn read_pe_from_disk(path: &str) -> Option<PeFileBytes> {
     boot_println!("[SMSS] read_pe_from_disk: path={}", path);
     let fs_type = crate::fs::detect_system_partition_type();
     // Probe the system partition to pick the right FS driver.
     match fs_type {
         crate::fs::FsType::Refs => {
             let data = crate::fs::read_file_from_disk(path)?;
-            if data.starts_with(b"MZ") { return Some(core::mem::ManuallyDrop::new(data)); }
+            return PeFileBytes::from_vec(data);
         }
         crate::fs::FsType::Fat32 => {
             if let Some(data) = read_pe_from_fat32(path) {
@@ -1649,8 +1502,74 @@ pub fn read_pe_from_disk(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>>
     None
 }
 
+const MAX_PE_FILE_SIZE: usize = 64 * 1024 * 1024;
+
+pub struct PeFileBytes(PeFileStorage);
+
+enum PeFileStorage {
+    Heap(Vec<u8>),
+    Pool(PePoolBuffer),
+}
+
+impl PeFileBytes {
+    pub(crate) fn from_vec(bytes: Vec<u8>) -> Option<Self> {
+        (bytes.len() <= MAX_PE_FILE_SIZE && bytes.starts_with(b"MZ"))
+            .then_some(Self(PeFileStorage::Heap(bytes)))
+    }
+}
+
+impl Deref for PeFileBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            PeFileStorage::Heap(bytes) => bytes,
+            PeFileStorage::Pool(buffer) => buffer.as_slice(),
+        }
+    }
+}
+
+struct PePoolBuffer {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+impl PePoolBuffer {
+    fn allocate(len: usize) -> Option<Self> {
+        if !(2..=MAX_PE_FILE_SIZE).contains(&len) {
+            return None;
+        }
+        let ptr = NonNull::new(crate::mm::pool::allocate(
+            crate::mm::pool::PoolType::NonPaged,
+            len,
+        ))?;
+        Some(Self { ptr, len })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+
+    fn finish(self, bytes_read: usize) -> Option<PeFileBytes> {
+        if bytes_read != self.len || !self.as_slice().starts_with(b"MZ") {
+            return None;
+        }
+        Some(PeFileBytes(PeFileStorage::Pool(self)))
+    }
+}
+
+impl Drop for PePoolBuffer {
+    fn drop(&mut self) {
+        unsafe { crate::mm::pool::free(self.ptr.as_ptr()) };
+    }
+}
+
 /// read PE from FAT32 filesystem
-fn read_pe_from_fat32(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
+fn read_pe_from_fat32(path: &str) -> Option<PeFileBytes> {
     boot_println!("[SMSS] read_pe_from_fat32: path={}", path);
 
     // Check if FAT32 is mounted
@@ -1677,7 +1596,7 @@ fn read_pe_from_fat32(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
 }
 
 /// internal implementation of FAT32 PE reading
-fn read_pe_from_fat32_impl(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
+fn read_pe_from_fat32_impl(path: &str) -> Option<PeFileBytes> {
     boot_println!(
         "[SMSS] FAT32: is_mounted={}",
         crate::fs::fat32::is_mounted()
@@ -1701,70 +1620,10 @@ fn read_pe_from_fat32_impl(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>
     let size = entry.file_size() as usize;
     boot_println!("[SMSS] FAT32: found cluster={} size={}", cluster, size);
 
-    if size == 0 || size > 64 * 1024 * 1024 {
-        boot_println!("[SMSS] FAT32: size out of range");
-        return None;
-    }
-
-    let read_size = size;
-    boot_println!("[SMSS] FAT32: starting read_file for {} bytes", read_size);
-    // Allocate via the kernel pool instead of the global allocator
-    // to avoid potential heap-corner-case stack faults.
-    let ptr = crate::mm::pool::allocate(crate::mm::pool::PoolType::NonPaged, read_size);
-    if ptr.is_null() {
-        boot_println!("[SMSS] FAT32: pool alloc failed");
-        return None;
-    }
-    let buf_slice = unsafe { core::slice::from_raw_parts_mut(ptr, read_size) };
-    boot_println!("[SMSS] FAT32: buf alloc ok, ptr={:p}", ptr);
-    let result = crate::fs::fat32::read_file(fs, cluster, read_size as u32, buf_slice);
-    boot_println!("[SMSS] FAT32: read_file returned");
-    match result {
-        Ok(n) if n >= 2 && buf_slice[0] == b'M' && buf_slice[1] == b'Z' => {
-            boot_println!("[SMSS] FAT32: read {} bytes, MZ OK", n);
-            boot_println!("[SMSS] FAT32: about to wrap pool buf into Vec");
-            // Instead of allocating a fresh Vec (which goes through
-            // KernelHeap and has been triggering #SS for reasons we
-            // haven't pinned down), repurpose the pool-allocated
-            // buffer as the Vec's storage. The pool memory outlives
-            // this function — callers will copy the bytes into the
-            // PE loader's per-process mapping before the next SMSS
-            // allocation reuses the same slot, so leaking the pool
-            // memory here is safe for now.
-            let mut v = unsafe {
-                // SAFETY: ptr came from `pool::allocate` (which uses
-                // KernelHeap with at least 8-byte alignment) and the
-                // slice has length n. Capacity is read_size so the
-                // backing allocation can hold the full data.
-                alloc::vec::Vec::from_raw_parts(ptr, n, read_size)
-            };
-            // Trim any bytes that weren't filled (read_file may
-            // return < read_size even though we sized the pool for
-            // the full file).
-            v.truncate(n);
-            boot_println!("[SMSS] FAT32: Vec built, len={}", v.len());
-            // SAFETY: We hand the caller a Vec whose backing storage
-            // is owned by `KernelPool`. If we let this Vec drop normally
-            // it will call `KernelHeap::dealloc` on a pool pointer and
-            // corrupt the heap. The PE loader copies the bytes into
-            // the per-process page tables before returning, so it is
-            // safe to leak the buffer here. To make the intent obvious
-            // (and so static analysis can see it) we wrap the return
-            // value in a `ManuallyDrop` so the Vec never runs its
-            // destructor.
-            Some(core::mem::ManuallyDrop::new(v))
-        }
-        Ok(n) => {
-            boot_println!("[SMSS] FAT32: read {} bytes, MZ bad", n);
-            // Pool memory is leaked on this path too — we never read
-            // a valid PE so the loader won't reuse it.
-            None
-        }
-        Err(_) => {
-            boot_println!("[SMSS] FAT32: read_file failed");
-            None
-        }
-    }
+    let mut buffer = PePoolBuffer::allocate(size)?;
+    let bytes_read =
+        crate::fs::fat32::read_file(fs, cluster, size as u32, buffer.as_mut_slice()).ok()?;
+    buffer.finish(bytes_read)
 }
 
 /// read PE from NTFS filesystem
@@ -1773,7 +1632,7 @@ fn read_pe_from_fat32_impl(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>
 /// MZ image. Returns `None` if NTFS is not mounted, the file is
 /// missing, or the read fails — caller (`read_pe_from_disk`)
 /// decides what to do (fall back to the in-memory PE generator).
-fn read_pe_from_ntfs(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
+fn read_pe_from_ntfs(path: &str) -> Option<PeFileBytes> {
     boot_println!("[SMSS] read_pe_from_ntfs: path={}", path);
     if !crate::fs::ntfs::is_mounted() {
         boot_println!("[SMSS] NTFS not mounted");
@@ -1824,7 +1683,7 @@ fn read_pe_from_ntfs(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
 fn read_pe_from_ntfs_impl(
     fs: &crate::fs::ntfs::NtfsFileSystem,
     path: &str,
-) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
+) -> Option<PeFileBytes> {
     // Convert path to UTF-16 (simple ASCII conversion)
     let path_bytes = path.as_bytes();
     let path_len = core::cmp::min(path_bytes.len(), 255);
@@ -1847,75 +1706,19 @@ fn read_pe_from_ntfs_impl(
     };
     boot_println!("[SMSS] NTFS: open_file succeeded");
 
-    let total_size: usize = handle.file_size.min(64 * 1024 * 1024) as usize;
-    if total_size < 2 {
-        boot_println!("[SMSS] NTFS: file too small ({} bytes)", total_size);
-        return None;
-    }
-    let ptr = crate::mm::pool::allocate(crate::mm::pool::PoolType::NonPaged, total_size);
-    if ptr.is_null() {
-        boot_println!("[SMSS] NTFS: pool alloc failed for {} bytes", total_size);
-        return None;
-    }
+    let total_size = usize::try_from(handle.file_size).ok()?;
+    let mut buffer = PePoolBuffer::allocate(total_size)?;
     let mut read_total = 0usize;
-    let mut read_count = 0usize;
-    loop {
-        if read_total >= total_size {
-            break;
+    while read_total < total_size {
+        let end = total_size.min(read_total + 8192);
+        let chunk = &mut buffer.as_mut_slice()[read_total..end];
+        let bytes_read = crate::fs::ntfs::read_file(fs, &mut handle, chunk).ok()?;
+        if bytes_read == 0 || bytes_read > chunk.len() {
+            return None;
         }
-        let remaining = total_size - read_total;
-        let chunk_cap = remaining.min(8192);
-        let buf_slice = unsafe { core::slice::from_raw_parts_mut(ptr.add(read_total), chunk_cap) };
-        crate::boot_debug_println!(
-            "[SMSS] NTFS: read_file iter {} offset=0x{:x} cap={}",
-            read_count,
-            read_total,
-            chunk_cap
-        );
-        match crate::fs::ntfs::read_file(fs, &mut handle, buf_slice) {
-            Ok(0) => {
-                boot_println!("[SMSS] NTFS: read_file returned 0 (EOF)");
-                break;
-            }
-            Ok(n) => {
-                crate::boot_debug_println!("[SMSS] NTFS: read_file returned {} bytes", n);
-                read_total += n;
-                read_count += 1;
-                if read_count >= total_size.div_ceil(8192) {
-                    boot_println!("[SMSS] NTFS: read loop cap reached");
-                    break;
-                }
-            }
-            Err(_) => {
-                boot_println!("[SMSS] NTFS read_file returned Err");
-                return None;
-            }
-        }
+        read_total += bytes_read;
     }
-
-    if read_total < 2
-        || unsafe { core::ptr::read_volatile(ptr) } != b'M'
-        || unsafe { core::ptr::read_volatile(ptr.add(1)) } != b'Z'
-    {
-        boot_println!("[SMSS] NTFS read {} bytes but MZ bad", read_total);
-        // Pool memory is leaked on this path too — we never read a
-        // valid PE so the loader won't reuse it.
-        return None;
-    }
-
-    boot_println!("[SMSS] NTFS: read {} bytes, MZ OK", read_total);
-    // Hand the caller a Vec whose backing storage is owned by the
-    // kernel pool. As with the FAT32 path we wrap it in
-    // `ManuallyDrop` so the Vec destructor never runs `KernelHeap::dealloc`
-    // on a pool pointer.
-    let mut v = unsafe {
-        // SAFETY: ptr came from `pool::allocate`, the slice has length
-        // read_total, and the capacity is `total_size` so the backing
-        // allocation can hold the full read.
-        alloc::vec::Vec::from_raw_parts(ptr, read_total, total_size)
-    };
-    v.truncate(read_total);
-    Some(core::mem::ManuallyDrop::new(v))
+    buffer.finish(read_total)
 }
 
 /// read PE from ext2/ext3/ext4 filesystem
@@ -1924,7 +1727,7 @@ fn read_pe_from_ntfs_impl(
 /// MZ image. Returns `None` if ext2 is not mounted or the read
 /// fails — caller (`read_pe_from_disk`) decides what to do
 /// (fall back to the in-memory PE generator).
-fn read_pe_from_ext2(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
+fn read_pe_from_ext2(path: &str) -> Option<PeFileBytes> {
     boot_println!("[SMSS] read_pe_from_ext2: path={}", path);
 
     if !crate::fs::ext2::is_mounted() {
@@ -1954,12 +1757,7 @@ fn read_pe_from_ext2(path: &str) -> Option<core::mem::ManuallyDrop<Vec<u8>>> {
             }
         }
     };
-    if data.len() < 2 || data[0] != b'M' || data[1] != b'Z' {
-        boot_println!("[SMSS] ext2/3/4 read {} bytes, MZ bad", data.len());
-        return None;
-    }
-    boot_println!("[SMSS] ext2/3/4: read {} bytes, MZ OK", data.len());
-    Some(core::mem::ManuallyDrop::new(data))
+    PeFileBytes::from_vec(data)
 }
 
 /// Parse PE headers to extract entry point and image base.
@@ -2632,16 +2430,15 @@ pub fn launch_cmd_shell() -> ! {
                 // back. The bootloader entry into SMSS was via
                 // `arch::boot::try_launch_cmd_exe_arch`, which now
                 // delegates to `smss::run()` — see Phase E.
-                if let Some(proc) = crate::ps::process::get_by_pid(result.pid) {
+                {
                     crate::hal::serial::write_string_always("[CMD] process found\r\n");
-                    let proc_ptr = proc as *mut crate::ps::process::Eprocess;
-                    let main_thread = { (*proc_ptr).main_thread };
+                    let main_thread = result.main_thread;
                     if !main_thread.is_null() {
                         crate::hal::serial::write_string_always("[CMD] main thread ok\r\n");
                         crate::ke::scheduler::setup_bsp(main_thread);
-                        let root_table_phys = { (*proc_ptr).pml4_phys };
-                        let user_rip = { (*proc_ptr).user_rip };
-                        let user_rsp = { (*proc_ptr).user_rsp };
+                        let root_table_phys = result.root_table_phys;
+                        let user_rip = result.entry_point;
+                        let user_rsp = result.user_rsp;
                         crate::hal::serial::write_string_always("[CMD] root=");
                         crate::hal::serial::write_hex_u64_always(root_table_phys);
                         crate::hal::serial::write_string_always(" rip=");
@@ -2679,11 +2476,6 @@ pub fn launch_cmd_shell() -> ! {
                             crate::ke::bugcheck::BugCheckCode::CriticalProcessDied,
                         );
                     }
-                } else {
-                    boot_println!("[BOOT]   ERROR: cmd.exe process not found in PID table");
-                    crate::ke::bugcheck::bugcheck(
-                        crate::ke::bugcheck::BugCheckCode::CriticalProcessDied,
-                    );
                 }
             }
             Err(e) => {
@@ -2726,24 +2518,17 @@ pub fn launch_logonui_then_explorer() -> ! {
         );
         match explorer_result {
             Ok(result) => {
-                if let Some(process) = crate::ps::process::get_by_pid(PID_EXPLORER) {
-                    let root = { (*process).pml4_phys };
-                    let rip = { (*process).user_rip };
-                    let rsp = { (*process).user_rsp };
-                    crate::ps::process::set_logon_handoff(root, rip, rsp);
-                    let main_thread = { (*process).main_thread };
-                    if !main_thread.is_null() {
-                        crate::ps::process::set_logon_handoff_thread(main_thread as u64);
-                    }
+                if !result.main_thread.is_null() {
+                    crate::ps::process::set_logon_handoff(result.root_table_phys, result.entry_point, result.user_rsp);
+                    crate::ps::process::set_logon_handoff_thread(result.main_thread as u64);
                     boot_println!(
                         "[BOOT]   explorer.exe pending (root=0x{:x} RIP=0x{:x} RSP=0x{:x})",
-                        root,
-                        rip,
-                        rsp
+                        result.root_table_phys,
+                        result.entry_point,
+                        result.user_rsp
                     );
-                    let _ = result;
                 } else {
-                    boot_println!("[BOOT]   ERROR: explorer.exe process not found");
+                    boot_println!("[BOOT]   ERROR: explorer.exe main_thread is NULL");
                     crate::ke::bugcheck::bugcheck(
                         crate::ke::bugcheck::BugCheckCode::CriticalProcessDied,
                     );
@@ -2775,13 +2560,12 @@ pub fn launch_logonui_then_explorer() -> ! {
                     "[BOOT]   logonui.exe loaded successfully (PID 0x{:x})",
                     result.pid
                 );
-                if let Some(process) = crate::ps::process::get_by_pid(PID_LOGONUI) {
-                    let process_pointer = process as *mut crate::ps::process::Eprocess;
-                    let main_thread = { (*process_pointer).main_thread };
+                {
+                    let main_thread = result.main_thread;
                     if !main_thread.is_null() {
-                        let root_table_phys = { (*process_pointer).pml4_phys };
-                        let user_rip = { (*process_pointer).user_rip };
-                        let user_rsp = { (*process_pointer).user_rsp };
+                        let root_table_phys = result.root_table_phys;
+                        let user_rip = result.entry_point;
+                        let user_rsp = result.user_rsp;
                         boot_println!(
                             "[BOOT]   Dispatching logonui.exe into Ring 3 (root=0x{:x} RIP=0x{:x} RSP=0x{:x})",
                             root_table_phys, user_rip, user_rsp
@@ -2803,11 +2587,6 @@ pub fn launch_logonui_then_explorer() -> ! {
                             crate::ke::bugcheck::BugCheckCode::CriticalProcessDied,
                         );
                     }
-                } else {
-                    boot_println!("[BOOT]   ERROR: logonui.exe process not found in PID table");
-                    crate::ke::bugcheck::bugcheck(
-                        crate::ke::bugcheck::BugCheckCode::CriticalProcessDied,
-                    );
                 }
             }
             Err(error) => {
@@ -2843,16 +2622,15 @@ pub fn launch_explorer_shell() -> ! {
                 boot_println!("[BOOT]   Entry Point: 0x{:016x}", result.entry_point);
                 boot_println!("[BOOT]   Image Base: 0x{:016x}", result.image_base);
 
-                if let Some(process) = crate::ps::process::get_by_pid(result.pid) {
+                {
                     crate::hal::serial::write_string_always("[EXPLORER] process found\r\n");
-                    let process_pointer = process as *mut crate::ps::process::Eprocess;
-                    let main_thread = { (*process_pointer).main_thread };
+                    let main_thread = result.main_thread;
                     if !main_thread.is_null() {
                         crate::hal::serial::write_string_always("[EXPLORER] main thread ok\r\n");
                         crate::ke::scheduler::setup_bsp(main_thread);
-                        let root_table_phys = { (*process_pointer).pml4_phys };
-                        let user_rip = { (*process_pointer).user_rip };
-                        let user_rsp = { (*process_pointer).user_rsp };
+                        let root_table_phys = result.root_table_phys;
+                        let user_rip = result.entry_point;
+                        let user_rsp = result.user_rsp;
                         crate::hal::serial::write_string_always("[EXPLORER] root=");
                         crate::hal::serial::write_hex_u64_always(root_table_phys);
                         crate::hal::serial::write_string_always(" rip=");
@@ -2883,11 +2661,6 @@ pub fn launch_explorer_shell() -> ! {
                             crate::ke::bugcheck::BugCheckCode::CriticalProcessDied,
                         );
                     }
-                } else {
-                    boot_println!("[BOOT]   ERROR: explorer.exe process not found in PID table");
-                    crate::ke::bugcheck::bugcheck(
-                        crate::ke::bugcheck::BugCheckCode::CriticalProcessDied,
-                    );
                 }
             }
             Err(error) => {
@@ -2905,49 +2678,6 @@ pub fn launch_explorer_shell() -> ! {
             }
         }
     }
-}
-
-/// Transfer control to a user-mode process.
-pub fn transfer_to_user_mode(pid: u64, entry_point: u64) {
-    boot_println!(
-        "[BOOT] Transferring control to PID 0x{:x} at entry 0x{:016x}",
-        pid,
-        entry_point
-    );
-
-    // Find the process
-    if let Some(process) = crate::ps::process::get_by_pid(pid) {
-        let process_ptr = process as *mut crate::ps::process::Eprocess;
-        boot_println!("[BOOT] Found process, preparing user-mode transition...");
-
-        // The main thread should already be created by create_user_process
-        let main_thread = unsafe { (*process_ptr).main_thread };
-        if !main_thread.is_null() {
-            boot_println!("[BOOT] Main thread found, setting up user-mode context...");
-
-            // Set the entry point in the process
-            unsafe {
-                (*process_ptr).user_rip = entry_point;
-            }
-
-            boot_println!("[BOOT] User-mode entry point set to 0x{:016x}", entry_point);
-        } else {
-            boot_println!("[BOOT] WARNING: No main thread found for PID 0x{:x}", pid);
-        }
-    } else {
-        boot_println!("[BOOT] ERROR: Process PID 0x{:x} not found!", pid);
-    }
-
-    // Signal that CMD is ready
-    boot_println!("");
-    boot_println!("============================================");
-    boot_println!("");
-    boot_println!("   CMD - Command Prompt");
-    boot_println!("");
-    boot_println!("   Type 'help' for available commands");
-    boot_println!("");
-    boot_println!("============================================");
-    boot_println!("");
 }
 
 /// Show boot error message.

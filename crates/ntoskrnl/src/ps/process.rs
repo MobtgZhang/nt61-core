@@ -14,6 +14,9 @@ use crate::mm::working_set::MmWorkingSet;
 use crate::ps::thread::{Ethread, KThreadState, Thread};
 use core::ptr::null_mut;
 
+#[path = "process_id.rs"]
+mod process_id;
+
 /// Process ID constants
 pub const PID_IDLE: u64 = 0;
 pub const PID_SYSTEM: u64 = 4;
@@ -1044,11 +1047,11 @@ impl Eprocess {
     ///
     /// In Windows 7, EX_FAST_REF uses low 3-4 bits for reference count.
     /// When setting a new token, we initialize the reference count to 1.
-    pub fn set_token(&mut self, token_ptr: *mut crate::se::token::Token) {
+    pub fn set_token(&self, token_ptr: *mut crate::se::token::Token) {
         // Initialize reference count to 1 when setting a new token
         let ref_count_bits = 1u64;
         let raw_value = (token_ptr as u64 & !0x7) | (ref_count_bits & 0x7);
-        self.token = crate::ps::process::ExFastRef::from_raw(raw_value);
+        self.token.value.store(raw_value, Ordering::Release);
     }
 
     /// Get the process token
@@ -1630,6 +1633,16 @@ impl ProcessList {
             smss_process: None,
         }
     }
+
+    fn index_of(&self, pid: u64) -> Option<usize> {
+        self.processes[..self.process_count].iter().position(|&process| {
+            !process.is_null() && unsafe { core::ptr::addr_of!((*process).unique_process_id).read() } == pid
+        })
+    }
+
+    fn can_insert(&self, pid: u64) -> bool {
+        self.process_count < self.processes.len() && self.index_of(pid).is_none()
+    }
 }
 
 impl Default for ProcessList {
@@ -1690,7 +1703,7 @@ pub fn create_system_process(pid: u64) -> Option<&'static mut Eprocess> {
 
         let mut list = PROCESS_LIST.lock();
         let count = list.process_count;
-        if count < list.processes.len() {
+        if list.can_insert(pid) {
             list.processes[count] = process;
             list.process_count = count + 1;
         } else {
@@ -1720,6 +1733,16 @@ pub fn create_user_process(
     image: &[u8],
     pid: u64,
     user_entry_override: Option<u64>,
+) -> Option<&'static mut Eprocess> {
+    create_user_process_with_publish(image, pid, user_entry_override, |_| true, || true)
+}
+
+pub(crate) fn create_user_process_with_publish(
+    image: &[u8],
+    pid: u64,
+    user_entry_override: Option<u64>,
+    prepare: impl FnOnce(&mut Eprocess) -> bool,
+    publish: impl FnOnce() -> bool,
 ) -> Option<&'static mut Eprocess> {
     unsafe {
         crate::hal::serial::write_string_always("PS:create enter\r\n");
@@ -1799,6 +1822,10 @@ pub fn create_user_process(
             core::mem::size_of::<VadEntry>().max(32),
         ) as *mut VadEntry;
         if stack_vad.is_null() {
+            let _ = crate::mm::vas::unmap_user_pages(
+                pml4_phys, crate::mm::vas::USER_STACK_BASE, crate::mm::vas::USER_STACK_SIZE,
+            );
+            crate::mm::pfn::free_pfn(pml4_phys >> 12);
             crate::mm::pool::free(thread_buf);
             crate::mm::pool::free(process_buf);
             return None;
@@ -1812,6 +1839,10 @@ pub fn create_user_process(
             core::mem::size_of::<ProcessHandleTable>().max(4096),
         );
         if ht_buf.is_null() {
+            let _ = crate::mm::vas::unmap_user_pages(
+                pml4_phys, crate::mm::vas::USER_STACK_BASE, crate::mm::vas::USER_STACK_SIZE,
+            );
+            crate::mm::pool::free(stack_vad.cast());
             crate::mm::pfn::free_pfn(pml4_phys >> 12);
             crate::mm::pool::free(thread_buf);
             crate::mm::pool::free(process_buf);
@@ -1914,9 +1945,10 @@ pub fn create_user_process(
             }
         }
 
+        let image_ready = prepare(&mut *process);
         let mut list = PROCESS_LIST.lock();
         let count = list.process_count;
-        if count < list.processes.len() {
+        if image_ready && list.can_insert(pid) && publish() {
             list.processes[count] = process;
             list.process_count = count + 1;
         } else {
@@ -1924,6 +1956,8 @@ pub fn create_user_process(
             // acquisition would not deadlock. All resources allocated
             // up to this point must be returned to the pool.
             drop(list);
+            crate::servers::smss::release_initial_user_environment(&mut *process);
+            release_bootstrap_image(&mut *process);
             // Unmap the user stack pages that were installed by
             // `map_user_pages` above — the frames are still backed by
             // pfn entries even though we are about to free pml4_phys.
@@ -1932,6 +1966,13 @@ pub fn create_user_process(
                 crate::mm::vas::USER_STACK_BASE,
                 crate::mm::vas::USER_STACK_SIZE,
             );
+            super::thread_list::detach(thread_ptr);
+            let token = (*process).get_token();
+            if !token.is_null() {
+                crate::mm::pool::free(token.cast());
+            }
+            core::ptr::drop_in_place(core::ptr::addr_of_mut!((*process).bootstrap_system_dlls));
+            core::ptr::drop_in_place(core::ptr::addr_of_mut!((*process).private_vm));
             crate::mm::pool::free(ht_ptr as *mut u8);
             crate::mm::pool::free(stack_vad as *mut u8);
             crate::mm::pfn::free_pfn(pml4_phys >> 12);
@@ -1959,6 +2000,20 @@ pub fn create_user_process_from_path(
     create_user_process(&image, pid, user_entry_override)
 }
 
+pub(crate) fn create_user_process_from_path_with_publish(
+    image_path: &str,
+    pid: u64,
+    publish: impl FnOnce() -> bool,
+) -> Option<&'static mut Eprocess> {
+    let image = crate::userspace::loader::find_image_bytes(image_path)?;
+    create_user_process_with_publish(&image, pid, None, |process| {
+        crate::loader::load_into_process_address_space(process, &image).is_some_and(|mapping| {
+            process.user_rip = mapping.entry_point;
+            true
+        })
+    }, publish)
+}
+
 /// Terminate the calling user-mode process with the supplied
 /// exit code.
 ///
@@ -1977,6 +2032,39 @@ pub fn process_exit(exit_code: u32) -> ! {
     crate::hal::serial::write_hex_u64_always(exit_code as u64);
     crate::hal::serial::write_string_always("\r\n");
 
+    crate::arch::disable_interrupts();
+    let current = crate::ps::thread::get_current_ethread();
+    let owner = crate::arch::common::percpu::get_current_process();
+    let exit_pid = unsafe {
+        current.as_ref().and_then(|thread| {
+            if owner.is_null() || thread.threads_process != owner || thread.kthread.process != owner {
+                return None;
+            }
+            let pid = (*owner).unique_process_id;
+            if pid <= PID_SYSTEM || pid != thread.client_id.unique_process {
+                return None;
+            }
+            Some(pid)
+        })
+    };
+    let Some(exit_pid) = exit_pid else {
+        crate::hal::serial::write_string_always("PS: refusing exit without a current user process\r\n");
+        crate::arch::halt_loop();
+    };
+    let can_reclaim = unsafe {
+        (*owner).main_thread == current && super::thread_list::count(owner) == 1
+            && crate::ke::scheduler::release_direct_exit_thread(current)
+    };
+    if !can_reclaim {
+        let list = PROCESS_LIST.lock();
+        if list.processes[..list.process_count].contains(&owner) {
+            unsafe { super::thread_list::request_termination(owner) };
+        }
+        drop(list);
+        let _ = crate::ke::scheduler::schedule();
+        crate::arch::halt_loop();
+    }
+
     // CRITICAL: return to the SYSTEM address space first. The exiting
     // user process PML4 is about to be torn down, and the desktop logon
     // handoff (refresh_kernel_mappings -> hyperspace window) must run
@@ -1984,38 +2072,8 @@ pub fn process_exit(exit_code: u32) -> ! {
     // otherwise the merge faults and the CPU hangs in the kernel.
     crate::mm::vas::detach_process(0);
 
-    // Determine which process is exiting. The caller is the last
-    // user-mode thread, so the PID was saved in the trap frame; for
-    // now we find the process whose main thread state is Terminated.
-    let exit_pid = {
-        let mut found: u64 = 0;
-        // NT semantics: the exiting process is the caller own process,
-        // reached through the per-CPU current ETHREAD.
-        let cur_thread = crate::arch::common::percpu::get_current_thread();
-        if !cur_thread.is_null() {
-            let cur_proc = unsafe { (*cur_thread).kthread.process };
-            if !cur_proc.is_null() {
-                found = unsafe { (*cur_proc).unique_process_id };
-            }
-        }
-        // Fallback: legacy Terminated-main-thread scan.
-        if found == 0 {
-            let list = PROCESS_LIST.lock();
-            for i in 0..list.process_count {
-                let p = list.processes[i];
-                if !p.is_null() {
-                    let proc = unsafe { &mut *p };
-                    if !proc.main_thread.is_null()
-                        && unsafe { (*proc.main_thread).kthread.state }
-                            == crate::ps::thread::KThreadState::Terminated
-                    {
-                        found = proc.unique_process_id;
-                        break;
-                    }
-                }
-            }
-        }
-        found
+    let Some(process) = take_process_from_list(exit_pid, |registered| registered == owner) else {
+        crate::arch::halt_loop();
     };
 
     if exit_pid == crate::servers::smss::PID_LOGONUI {
@@ -2026,13 +2084,13 @@ pub fn process_exit(exit_code: u32) -> ! {
         }
     }
     if exit_pid != 0 {
+        crate::libs::ntdll::tls::process_exit(exit_pid);
         crate::libs::ntdll::timer_resolution::process_exit(exit_pid);
         crate::libs::win32k::raw_input::release_process(exit_pid);
         crate::libs::win32k::window::session_services::release_process(exit_pid);
         crate::ps::job::remove_process_from_all_jobs(exit_pid);
         // Tear down the address space and resources.
-        let process = get_by_pid(exit_pid);
-        if let Some(process) = process {
+        if let Some(process) = unsafe { process.as_mut() } {
             unsafe {
                 let pml4_phys = process.pml4_phys;
                 let handle_table = process.object_table;
@@ -2047,16 +2105,11 @@ pub fn process_exit(exit_code: u32) -> ! {
                     );
                 }
 
+                crate::servers::smss::release_initial_user_environment(process);
                 release_bootstrap_image(process);
 
-                let process_ptr = process as *mut Eprocess;
-
-                // Remove the process while its EPROCESS memory is still
-                // valid. `remove_process_from_list` reads the PID through
-                // the list entry and must not touch freed memory.
-                remove_process_from_list(exit_pid);
-
                 if !main_thread.is_null() {
+                    super::thread_list::detach(main_thread);
                     crate::mm::pool::free(main_thread as *mut u8);
                 }
 
@@ -2070,7 +2123,7 @@ pub fn process_exit(exit_code: u32) -> ! {
                     crate::mm::pfn::free_pfn(pml4_phys >> 12);
                 }
 
-                crate::mm::pool::free(process_ptr as *mut u8);
+                crate::mm::pool::free(process as *mut Eprocess as *mut u8);
             }
         }
 
@@ -2162,32 +2215,59 @@ pub fn take_logon_handoff() -> Option<(u64, u64, u64, u64)> {
     Some((root, rip, rsp, thread))
 }
 
-/// Get process by PID
-pub fn get_by_pid(pid: u64) -> Option<&'static mut Eprocess> {
-    let list = PROCESS_LIST.lock();
-
-    for i in 0..list.process_count {
-        let process = list.processes[i];
-        if !process.is_null() && unsafe { (*process).unique_process_id } == pid {
-            return Some(unsafe { &mut *process });
-        }
-    }
-
-    None
+/// Check membership without obtaining an unretained process reference.
+pub fn process_exists(pid: u64) -> bool {
+    PROCESS_LIST.lock().index_of(pid).is_some()
 }
 
-/// Mark a process and its main thread terminated. The object remains in
-/// the process list until the caller removes it, matching NT semantics.
+pub(crate) fn explorer_identity() -> Option<(crate::se::sid::sid, bool)> {
+    let list = PROCESS_LIST.lock();
+    let index = list.index_of(crate::servers::smss::PID_EXPLORER)?;
+    let token = unsafe { (*list.processes[index]).get_token().as_ref()? };
+    Some((token.user, token.is_admin()))
+}
+
+pub(crate) fn install_explorer_token(token: *mut crate::se::token::Token) -> bool {
+    let list = PROCESS_LIST.lock();
+    let Some(index) = list.index_of(crate::servers::smss::PID_EXPLORER) else {
+        return false;
+    };
+    unsafe { (*list.processes[index]).set_token(token) };
+    true
+}
+
+/// The System process is never removed. The pointer does not grant exclusive access.
+pub(crate) fn system_process_ptr() -> Option<*mut Eprocess> {
+    PROCESS_LIST.lock().system_process
+}
+
+/// Destroy a process whose initial thread has not been dispatched.
+/// Running processes must exit through their own dispatcher context.
 pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
-    let Some(process) = get_by_pid(pid) else {
+    if pid <= PID_SYSTEM || pid == crate::servers::smss::PID_EXPLORER
+        || pid == crate::servers::smss::PID_LOGONUI
+    {
+        return false;
+    }
+    let Some(process_ptr) = take_process_from_list(pid, |process| unsafe {
+        let main = (*process).main_thread;
+        let members = super::thread_list::count(process);
+        if main.is_null() {
+            return members == 0;
+        }
+        members == 1 && (*main).kthread.state == KThreadState::Initialized
+            && !(*main).execution_request.is_terminating()
+    }) else {
         return false;
     };
     crate::ps::job::remove_process_from_all_jobs(pid);
+    crate::libs::ntdll::tls::process_exit(pid);
     crate::libs::ntdll::timer_resolution::process_exit(pid);
     crate::libs::win32k::raw_input::release_process(pid);
     crate::libs::win32k::font_services::release_process(pid);
     crate::libs::win32k::window::session_services::release_process(pid);
     unsafe {
+        let process = &mut *process_ptr;
         process.exit_status = exit_code;
         process.exit_time = crate::hal::common::pit::get_system_time_ms();
         if !process.main_thread.is_null() {
@@ -2201,15 +2281,14 @@ pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
         let handle_table = process.object_table;
         let main_thread = process.main_thread;
 
+        crate::servers::smss::release_initial_user_environment(process);
         release_bootstrap_image(process);
-
-        // Registry readers may operate on the thread while holding its lock.
-        // Unpublish before freeing either allocation, so those readers finish
-        // before teardown can release their alert state and process storage.
-        let process_ptr = process as *mut Eprocess;
-        remove_process_from_list(pid);
+        let _ = crate::mm::vas::unmap_user_pages(
+            pml4_phys, crate::mm::vas::USER_STACK_BASE, crate::mm::vas::USER_STACK_SIZE,
+        );
 
         if !main_thread.is_null() {
+            super::thread_list::detach(main_thread);
             crate::mm::pool::free(main_thread as *mut u8);
         }
         if !handle_table.is_null() {
@@ -2258,7 +2337,7 @@ fn release_bootstrap_image(process: &mut Eprocess) {
         process.user_image_size = 0;
     }
     #[cfg(not(target_arch = "x86_64"))]
-    if cfg!(target_arch = "mips64") || !dependencies.modules.is_empty()
+    if process.user_image_base != 0 && process.user_image_size != 0
     {
         let _ = crate::mm::vas::unmap_user_pages(
             process.pml4_phys, process.user_image_base, process.user_image_size);
@@ -2267,41 +2346,24 @@ fn release_bootstrap_image(process: &mut Eprocess) {
     }
 }
 
-/// Remove a terminated process from PROCESS_LIST and compact the array.
-fn remove_process_from_list(pid: u64) {
+fn take_process_from_list(
+    pid: u64,
+    can_remove: impl FnOnce(*mut Eprocess) -> bool,
+) -> Option<*mut Eprocess> {
     let mut list = PROCESS_LIST.lock();
-    let mut removed = false;
-    let mut i = 0;
-    while i < list.process_count {
-        let process = list.processes[i];
-        if !process.is_null() && unsafe { (*process).unique_process_id } == pid {
-            // Compact by shifting remaining entries left.
-            let mut j = i;
-            while j + 1 < list.process_count {
-                list.processes[j] = list.processes[j + 1];
-                j += 1;
-            }
-            let last_index = list.process_count.saturating_sub(1);
-            list.processes[last_index] = core::ptr::null_mut();
-            list.process_count -= 1;
-            removed = true;
-            break;
-        }
-        i += 1;
+    let count = list.process_count;
+    let index = list.index_of(pid)?;
+    let process = list.processes[index];
+    if !can_remove(process) {
+        return None;
     }
-    if removed {
-        // Clear special references that point to the removed process.
-        if let Some(p) = list.smss_process {
-            if unsafe { (*p).unique_process_id } == pid {
-                list.smss_process = None;
-            }
-        }
-        if let Some(p) = list.system_process {
-            if unsafe { (*p).unique_process_id } == pid {
-                list.system_process = None;
-            }
-        }
+    list.processes.copy_within(index + 1..count, index);
+    list.processes[count - 1] = core::ptr::null_mut();
+    list.process_count -= 1;
+    if list.smss_process == Some(process) {
+        list.smss_process = None;
     }
+    Some(process)
 }
 
 /// Iterate over all processes
@@ -2335,11 +2397,11 @@ pub fn get_process_list_ptr() -> &'static crate::ke::sync::Spinlock<ProcessList>
 
 /// Register a process in the global process list.
 ///
-/// Returns `false` when the list is full. The caller must not already hold
+/// Returns `false` when the list is full or the PID is in use. The caller must not already hold
 /// the `PROCESS_LIST` lock: the list is a non-reentrant `Spinlock`.
 pub fn add_to_global_list(process: &mut Eprocess) -> bool {
     let mut list = PROCESS_LIST.lock();
-    if list.process_count >= MAX_PROCESSES {
+    if !list.can_insert(process.unique_process_id) {
         return false;
     }
     let index = list.process_count;
@@ -2471,89 +2533,23 @@ fn inherit_from_parent(child: &mut Eprocess, parent: *mut Eprocess) {
     }
 }
 
-/// Number of bits we keep in the PID bitmap. Each bit represents
-/// one PID. 4096 PIDs × 8 = 32768 PIDs total, which is well above
-/// the worst-case bootstrap workload (smoke runs allocate ~12
-/// processes; a full desktop session peaks around 200).
-const PID_BITMAP_BITS: usize = 32768;
-const PID_BITMAP_WORDS: usize = PID_BITMAP_BITS / 64;
-/// First PID that the bitmap allocator will hand out. PIDs below
-/// this are reserved for the hard-coded system processes
-/// (PID_IDLE=0, PID_SYSTEM=4, PID_SMSS=256, …). This is in
-/// addition to the well-known set which is kept out of the bitmap
-/// entirely by pre-marking those bits at compile time.
-const PID_BITMAP_FIRST: u64 = 1000;
-
-/// PID allocation bitmap. Bit `i` is set when PID
-/// `(PID_BITMAP_FIRST + i)` is in use.
-///
-/// We initialise the static to a reserved-bit pattern using a
-/// const constructor. Because Rust `const fn` cannot yet call
-/// `AtomicU64::new`, we declare it as a `[AtomicU64; N]` and use
-/// const initialisers. All bits start at 0 (free), except that we
-/// also rely on the caller's invariant that the first 256 PIDs are
-/// never handed out.
-static PID_BITMAP: [core::sync::atomic::AtomicU64; PID_BITMAP_WORDS] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; PID_BITMAP_WORDS];
+static NEXT_DYNAMIC_PID: AtomicU64 = AtomicU64::new(process_id::FIRST_DYNAMIC_PID);
 
 pub fn allocate_pid() -> Option<u64> {
-    use core::sync::atomic::Ordering;
-    for reserved_pid in [PID_SERVICES, PID_LSASS, PID_WINLOGON] {
-        if reserved_pid >= PID_BITMAP_FIRST {
-            let offset = (reserved_pid - PID_BITMAP_FIRST) as usize;
-            PID_BITMAP[offset / 64].fetch_or(1u64 << (offset % 64), Ordering::SeqCst);
-        }
-    }
-    // Scan the bitmap for the first zero bit. Atomic CAS loop so
-    // multiple CPUs can allocate concurrently without racing.
-    for word_idx in 0..PID_BITMAP_WORDS {
-        let word = &PID_BITMAP[word_idx];
-        loop {
-            let cur = word.load(Ordering::Relaxed);
-            let free = !cur;
-            if free == 0 {
-                // All 64 PIDs in this word are in use.
-                break;
-            }
-            let bit = free.trailing_zeros() as u64;
-            let mask = 1u64 << bit;
-            match word.compare_exchange(cur, cur | mask, Ordering::AcqRel, Ordering::Relaxed) {
-                Ok(_) => {
-                    return Some(PID_BITMAP_FIRST + (word_idx as u64) * 64 + bit);
-                }
-                Err(_) => continue, // someone else flipped a bit; retry
-            }
-        }
-    }
-    None
+    process_id::allocate(&NEXT_DYNAMIC_PID)
 }
 
 /// Allocate a PID suitable for a newly created user process.
 pub fn next_user_pid() -> Option<u64> {
-    (0..64).find_map(|_| allocate_pid().filter(|pid| *pid > PID_SYSTEM))
+    allocate_pid()
 }
 
-/// Release a PID back to the bitmap. Called when a process is
-/// destroyed. Idempotent: releasing an already-free PID is a no-op.
+/// Retire native handles after process removal. Dynamic IDs are not recycled within a boot.
 pub fn free_pid(pid: u64) {
-    use core::sync::atomic::Ordering;
-    if pid < PID_BITMAP_FIRST {
-        // System-reserved PIDs are not tracked by the bitmap.
-        return;
+    if pid > PID_SYSTEM {
+        crate::libs::ntdll::file::retire_process_handles(pid);
     }
-    let offset = pid - PID_BITMAP_FIRST;
-    let word_idx = (offset / 64) as usize;
-    let bit = offset % 64;
-    if word_idx >= PID_BITMAP_WORDS {
-        return;
-    }
-    PID_BITMAP[word_idx].fetch_and(!(1u64 << bit), Ordering::Release);
 }
-
-// Re-export the monotonic counter under a private name so the rest
-// of this module can still read a "highest-issued" hint cheaply if
-// needed. The bitmap allocator above is the actual source of truth.
-static _NEXT_PID_HINT: AtomicU64 = AtomicU64::new(PID_BITMAP_FIRST);
 
 // =============================================================================
 // Security Access Check Functions
@@ -2573,114 +2569,6 @@ pub const STATUS_SUCCESS: u32 = _STATUS_SUCCESS_NT as u32;
 pub const STATUS_ACCESS_DENIED: u32 = _STATUS_ACCESS_DENIED_NT as u32;
 pub const STATUS_INVALID_PARAMETER: u32 = _STATUS_INVALID_PARAMETER_NT as u32;
 pub const STATUS_PRIVILEGE_NOT_HELD: u32 = _STATUS_PRIVILEGE_NOT_HELD_NT as u32;
-
-/// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// Open a process with security access check.
-///
-/// This function performs the following steps:
-/// 1. Find the target process by PID
-/// 2. Get the caller's token (from current thread)
-/// 3. Perform SeAccessCheck against the target process's security descriptor
-/// 4. Return the process if access is granted
-///
-/// # Arguments
-/// * `target_pid` - Process ID to open
-/// * `desired_access` - Access rights requested (e.g., PROCESS_QUERY_INFORMATION)
-/// * `token_ptr` - Pointer to caller's security token (can be null to use current thread's token)
-///
-/// # Returns
-/// * `Ok(eprocess_ptr)` if access is granted
-/// * `Err(ntstatus)` if access is denied or process not found
-pub unsafe fn ps_open_process(
-    target_pid: u64,
-    desired_access: u32,
-    token_ptr: *const crate::se::token::Token,
-) -> Result<*mut Eprocess, u32> {
-    // 1. Find the target process
-    let target = match get_by_pid(target_pid) {
-        Some(p) => p as *mut Eprocess,
-        None => {
-            // // kprintln!("[PS] ps_open_process: process {} not found", target_pid);
-            return Err(STATUS_INVALID_PARAMETER);
-        }
-    };
-
-    // 2. Get the caller's token
-    let current_token = crate::ps::process::get_current_thread_token();
-    let caller_token = if !token_ptr.is_null() {
-        unsafe { &*token_ptr }
-    } else {
-        // Use current thread's token
-        if current_token.is_null() {
-            // // kprintln!("[PS] ps_open_process: no token available");
-            return Err(STATUS_ACCESS_DENIED);
-        }
-        current_token.as_ref().expect("checked effective token")
-    };
-
-    // 3. Get the target's security descriptor
-    // For now, we use the token's embedded security info
-    // In a full implementation, this would be a separate security descriptor
-    let security_descriptor = build_process_security_descriptor(target);
-    if security_descriptor.is_null() {
-        // // kprintln!("[PS] ps_open_process: failed to get security descriptor");
-        return Err(STATUS_ACCESS_DENIED);
-    }
-
-    // 4. Perform SeAccessCheck
-    let (result, granted) = crate::se::seaccess::se_access_check(
-        crate::se::seaccess::ObTypeIndex::Process,
-        security_descriptor,
-        desired_access,
-        caller_token as *const crate::se::token::Token,
-    );
-    let _ = &granted;
-
-    // // kprintln!("[PS] ps_open_process: PID={} access=0x{:x} result={:?} granted=0x{:x}",
-    // //              target_pid, desired_access, result, granted);
-
-    match result {
-        crate::se::seaccess::AccessCheckResult::Allowed => Ok(target),
-        crate::se::seaccess::AccessCheckResult::Denied => Err(STATUS_ACCESS_DENIED),
-    }
-}
-
-/// # Safety
-///
-/// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// Open a process for debugging.
-///
-/// Special access check: if the caller has SeDebugPrivilege, they can
-/// open any process regardless of DACL. This is the implementation of
-/// NT_DEBUG_ACTIVE_PROCESS.
-pub unsafe fn ps_open_process_for_debug(
-    target_pid: u64,
-    token_ptr: *const crate::se::token::Token,
-) -> Result<*mut Eprocess, u32> {
-    // Check for SeDebugPrivilege
-    if !token_ptr.is_null() {
-        let token = unsafe { &*token_ptr };
-        let debug_luid = crate::se::token::luid {
-            low_part: crate::se::seaccess::privileges::SE_DEBUG as u32,
-            high_part: 0,
-        };
-
-        if token.has_privilege(&debug_luid) {
-            // SeDebugPrivilege overrides DACL check
-            // // kprintln!("[PS] ps_open_process_for_debug: SeDebugPrivilege override for PID {}", target_pid);
-
-            if let Some(p) = get_by_pid(target_pid) {
-                return Ok(p as *mut Eprocess);
-            }
-            return Err(STATUS_INVALID_PARAMETER);
-        }
-    }
-
-    // No debug privilege, do normal access check
-    ps_open_process(target_pid, 0x1F0FFF, token_ptr) // PROCESS_ALL_ACCESS
-}
 
 /// # Safety
 ///

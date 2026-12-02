@@ -1163,6 +1163,35 @@ pub unsafe fn setup_bsp(thread: *mut Ethread) -> bool {
     newly_created
 }
 
+/// Relinquish the direct-entry BSP thread without saving a resumable stack.
+/// # Safety
+/// `thread` is the sole member of its retained process. Local interrupts
+/// must stay disabled until the caller switches out of its address space.
+pub(crate) unsafe fn release_direct_exit_thread(thread: *mut Ethread) -> bool {
+    use crate::arch::common::percpu;
+    if thread.is_null() || get_current_cpu() != 0 || percpu::get_current_thread() != thread
+        || unsafe { (*thread).kthread.context.kernel_rsp } != 0
+    {
+        return false;
+    }
+    let mut scheduler = SCHEDULER.lock();
+    if (1..MAX_CPUS).any(|cpu| scheduler.prcb(cpu).is_some_and(|prcb| prcb.current_thread == thread)) {
+        return false;
+    }
+    let Some(prcb) = scheduler.prcb_mut(0) else { return false; };
+    if prcb.current_thread != thread || prcb.idle_thread == thread {
+        return false;
+    }
+    unsafe {
+        (*thread).execution_request.terminate();
+        (*thread).kthread.state = KThreadState::Terminated;
+        percpu::set_current_thread(null_mut());
+        percpu::set_current_process(null_mut());
+    }
+    prcb.current_thread = null_mut();
+    true
+}
+
 /// Initialize SMP (called during kernel init after ACPI table parsing).
 pub fn init_smp(cpu_count: u32) {
     let mut scheduler = SCHEDULER.lock();
@@ -1213,7 +1242,7 @@ pub fn init_smp(cpu_count: u32) {
         // early kernel init the System process is not created yet, so
         // fall back to the AP creating its own idle thread inside
         // init_smp_this_cpu (the previous behavior).
-        if crate::ps::process::get_by_pid(crate::ps::process::PID_SYSTEM).is_some() {
+        if crate::ps::process::system_process_ptr().is_some() {
             if let Some(idle) = create_thread_idle(i as u32) {
                 if scheduler.num_idle_threads < scheduler.idle_threads.len() {
                     let slot = scheduler.num_idle_threads;
@@ -2214,7 +2243,7 @@ pub fn init_smp_this_cpu(cpu_id: u32) {
     };
     let idle = if pre_created.is_none() {
         crate::hal::serial::write_string_always("[DBG] ap idle create enter\r\n");
-        if crate::ps::process::get_by_pid(crate::ps::process::PID_SYSTEM).is_some() {
+        if crate::ps::process::system_process_ptr().is_some() {
             let idle = create_thread_idle(idx as u32);
             crate::hal::serial::write_string_always("[DBG] ap idle create done\r\n");
             idle

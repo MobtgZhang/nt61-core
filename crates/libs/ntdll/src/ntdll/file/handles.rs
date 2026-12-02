@@ -13,6 +13,8 @@ pub(crate) mod namespace;
 pub(crate) use namespace::directory_root;
 
 const MAX_HANDLES: usize = 4096;
+const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+pub(crate) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MutantState {
@@ -186,8 +188,72 @@ pub(crate) unsafe fn alloc_authorized_file_handle(
 }
 
 /// Publish a handle with an explicit granted access mask and inherit flag.
+#[cfg(test)]
 pub(crate) fn alloc_access_handle(kind: HandleKind, target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
     HANDLE_TABLE.lock().allocate(kind, target, DispatcherState::None, access, u8::from(inherit))
+}
+
+pub(crate) fn alloc_process_handle(target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+    let access = if access & PROCESS_QUERY_INFORMATION != 0 {
+        access | PROCESS_QUERY_LIMITED_INFORMATION
+    } else {
+        access
+    };
+    alloc_process_owned_handle(HandleKind::Process, target, access, inherit)
+}
+
+pub(crate) fn alloc_thread_handle(target: u64, access: u32) -> Result<HANDLE, NTSTATUS> {
+    alloc_process_owned_handle(HandleKind::Thread, target, access, false)
+}
+
+pub(crate) fn alloc_token_handle(target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+    alloc_process_owned_handle(HandleKind::Token, target, access, inherit)
+}
+
+fn alloc_process_owned_handle(kind: HandleKind, target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+    let owner = super::current_file_process().ok_or(STATUS_INVALID_HANDLE)?;
+    let mut table = HANDLE_TABLE.lock();
+    let handle = table.allocate(kind, target, DispatcherState::None, access, u8::from(inherit))?;
+    table.slots[decode_handle(handle)].as_mut().unwrap().process = Some(owner);
+    Ok(handle)
+}
+
+pub(crate) fn reference_thread_with_access(handle: HANDLE, access: u32) -> Result<u64, NTSTATUS> {
+    reference_owned_handle(handle, HandleKind::Thread, access)
+}
+
+pub(crate) fn reference_process_with_access(handle: HANDLE, access: u32) -> Result<u64, NTSTATUS> {
+    reference_owned_handle(handle, HandleKind::Process, access)
+}
+
+fn reference_owned_handle(handle: HANDLE, kind: HandleKind, access: u32) -> Result<u64, NTSTATUS> {
+    use super::super::status::{STATUS_ACCESS_DENIED, STATUS_OBJECT_TYPE_MISMATCH};
+    let table = HANDLE_TABLE.lock();
+    let slot = table.slots.get(decode_handle(handle)).copied().flatten()
+        .filter(HandleSlot::visible).ok_or(STATUS_INVALID_HANDLE)?;
+    let entry = table.objects[slot.object].ok_or(STATUS_INVALID_HANDLE)?.entry;
+    if entry.kind != kind {
+        return Err(STATUS_OBJECT_TYPE_MISMATCH);
+    }
+    if slot.process.is_none() || slot.access & access != access {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    Ok(entry.target)
+}
+
+pub(crate) fn retire_process_handles(pid: u64) {
+    let mut table = HANDLE_TABLE.lock();
+    for index in 0..table.slots.len() {
+        if let Some(slot) = table.slots[index] {
+            if table.objects[slot.object].is_some_and(|object| {
+                (matches!(object.entry.kind, HandleKind::Process | HandleKind::Thread | HandleKind::Token)
+                    && slot.process == Some(pid))
+                    || (object.entry.kind == HandleKind::Process && object.entry.target == pid)
+            }) {
+                table.retire_sync_slot(index, slot.object);
+            }
+        }
+    }
 }
 
 /// Clone a payload while its source handle is pinned. The initializer must not
@@ -204,7 +270,7 @@ pub(crate) fn clone_owned_handle(
     use super::super::status::*;
     let mut table = HANDLE_TABLE.lock();
     let slot = table.slots.get(decode_handle(source))
-        .and_then(|slot| *slot).ok_or(STATUS_INVALID_HANDLE)?;
+        .and_then(|slot| *slot).filter(HandleSlot::visible).ok_or(STATUS_INVALID_HANDLE)?;
     let entry = table.objects[slot.object].ok_or(STATUS_INVALID_HANDLE)?.entry;
     if entry.kind != kind { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
     if slot.access & required != required { return Err(STATUS_ACCESS_DENIED); }
@@ -221,7 +287,9 @@ pub(crate) fn clone_owned_handle(
             return Err(status);
         }
     };
-    let object = table.slots[decode_handle(handle)].expect("allocated slot").object;
+    let allocated = table.slots[decode_handle(handle)].as_mut().expect("allocated slot");
+    allocated.process = slot.process;
+    let object = allocated.object;
     table.objects[object].as_mut().expect("allocated object").release = Some(release);
     Ok(handle)
 }
@@ -293,7 +361,7 @@ impl HandleTable {
         Ok(encode_handle(slot))
     }
 
-    fn alias(&mut self, object: usize, access: u32, flags: u8) -> Result<HANDLE, NTSTATUS> {
+    fn alias(&mut self, object: usize, access: u32, flags: u8, process: Option<u64>) -> Result<HANDLE, NTSTATUS> {
         let slot = self
             .slots
             .iter()
@@ -307,7 +375,7 @@ impl HandleTable {
             object,
             flags,
             access,
-            process: None,
+            process,
         });
         Ok(encode_handle(slot))
     }
@@ -371,7 +439,7 @@ pub(crate) fn create_named_handle(
             if create && !attributes.open_if {
                 return Err(STATUS_OBJECT_NAME_COLLISION);
             }
-            let handle = table.alias(object, access, attributes.flags)?;
+            let handle = table.alias(object, access, attributes.flags, None)?;
             return Ok((
                 handle,
                 if create {
@@ -444,6 +512,7 @@ pub(crate) fn close_sync_handle(handle: HANDLE) -> Result<(), NTSTATUS> {
         .slots
         .get(decode_handle(handle))
         .and_then(|slot| *slot)
+        .filter(HandleSlot::visible)
         .ok_or(STATUS_INVALID_HANDLE)?;
     let entry = table.objects[slot.object]
         .ok_or(STATUS_INVALID_HANDLE)?
@@ -513,6 +582,7 @@ pub(crate) fn duplicate_sync_handle_with_access(
         .slots
         .get(source_index)
         .and_then(|slot| *slot)
+        .filter(HandleSlot::visible)
         .ok_or(STATUS_INVALID_HANDLE)?;
     let entry = table.objects[source.object]
         .ok_or(STATUS_INVALID_HANDLE)?
@@ -541,7 +611,7 @@ pub(crate) fn duplicate_sync_handle_with_access(
         } else {
             flags
         };
-        table.alias(source.object, access, attributes)
+        table.alias(source.object, access, attributes, source.process)
     })();
     // CLOSE_SOURCE applies even when access validation or target allocation
     // fails. retire_sync_slot also releases section and completion payloads
@@ -583,6 +653,7 @@ pub(crate) fn thread_alert_target(handle: HANDLE) -> Result<u64, NTSTATUS> {
         .slots
         .get(decode_handle(handle))
         .and_then(|slot| *slot)
+        .filter(HandleSlot::visible)
         .ok_or(STATUS_INVALID_HANDLE)?;
     let object = table.objects[slot.object].ok_or(STATUS_INVALID_HANDLE)?;
     if object.entry.kind != HandleKind::Thread {
@@ -640,6 +711,7 @@ pub(crate) fn sync_object_name(handle: HANDLE) -> Result<Option<Vec<u16>>, NTSTA
         .slots
         .get(decode_handle(handle))
         .and_then(|slot| *slot)
+        .filter(HandleSlot::visible)
         .ok_or(STATUS_INVALID_HANDLE)?;
     let entry = table.objects[slot.object]
         .ok_or(STATUS_INVALID_HANDLE)?
@@ -888,6 +960,7 @@ pub(crate) fn with_sync_handles_access<T>(
             .slots
             .get(decode_handle(handle))
             .and_then(|slot| *slot)
+            .filter(HandleSlot::visible)
             .ok_or(STATUS_INVALID_HANDLE)?;
         if slot.access & access != access {
             return Err(super::super::status::STATUS_ACCESS_DENIED);
@@ -1042,6 +1115,7 @@ pub(crate) fn operate_event_pair(
     let slot = table.slots
         .get(decode_handle(handle))
         .and_then(|slot| *slot)
+        .filter(HandleSlot::visible)
         .ok_or(STATUS_INVALID_HANDLE)?;
     let entry = table.objects[slot.object].ok_or(STATUS_INVALID_HANDLE)?.entry;
     if entry.kind != HandleKind::EventPair {
@@ -1223,6 +1297,7 @@ impl HandleTable {
                 .slots
                 .get(decode_handle(handle))
                 .and_then(|slot| *slot)
+                .filter(HandleSlot::visible)
                 .ok_or(STATUS_INVALID_HANDLE)?;
             let required = keyed.map_or(0x0010_0000, |(_, release)| if release { 2 } else { 1 });
             if pair_bit == 0 && slot.access & required == 0 {

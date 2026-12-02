@@ -11,7 +11,6 @@ use super::error::set_last_error;
 use super::types::{BOOL, DWORD, FALSE, HANDLE, HANDLE_CURRENT_PROCESS, LPSTR, TRUE};
 use crate::libs::ntdll::process as ntdll_process;
 use crate::libs::ntdll::status::STATUS_SUCCESS;
-use crate::libs::ntdll::types::ObjectAttributes;
 use alloc::string::String;
 use core::ptr;
 
@@ -125,57 +124,21 @@ pub unsafe extern "C" fn create_process_w(
             return FALSE;
         }
     };
-    let _ = (inherit_handles, creation_flags, startup_info);
-    let mut h: HANDLE = ptr::null_mut();
-    let name_units = display_name.encode_utf16().count() + 1;
-    let name_size = name_units * core::mem::size_of::<u16>();
-    let storage_size = core::mem::size_of::<ObjectAttributes>()
-        + core::mem::size_of::<crate::libs::ntdll::types::UnicodeString>()
-        + name_size;
-    let storage = crate::mm::pool::allocate(crate::mm::pool::PoolType::NonPaged, storage_size);
-    if storage.is_null() {
-        set_last_error(8);
-        return FALSE;
-    }
-    let oa = storage as *mut ObjectAttributes;
-    let name = storage.add(core::mem::size_of::<ObjectAttributes>())
-        as *mut crate::libs::ntdll::types::UnicodeString;
-    let buffer = storage
-        .add(core::mem::size_of::<ObjectAttributes>())
-        .add(core::mem::size_of::<crate::libs::ntdll::types::UnicodeString>())
-        as *mut u16;
-    let mut units = alloc::vec::Vec::with_capacity(name_units);
-    units.extend(display_name.encode_utf16());
-    units.push(0);
-    unsafe {
-        core::ptr::write_bytes(storage, 0, storage_size);
-        core::ptr::copy_nonoverlapping(units.as_ptr(), buffer, units.len());
-        (*name).length = (units.len() * 2) as u16;
-        (*name).maximum_length = (units.len() * 2) as u16;
-        (*name).buffer = buffer;
-        core::ptr::write(oa, ObjectAttributes::with_name(name));
-    }
-    let status = ntdll_process::nt_create_process(
-        &mut h,
-        0,
-        oa,
-        ptr::null_mut(),
-        0,
-        ptr::null_mut(),
-        ptr::null_mut(),
-        ptr::null_mut(),
-    );
-    crate::mm::pool::free(storage);
-    if status != STATUS_SUCCESS {
+    let _ = (creation_flags, startup_info);
+    if inherit_handles != FALSE || process_info.is_null() {
         set_last_error(50);
         return FALSE;
     }
-    if !process_info.is_null() {
-        (*process_info).h_process = h;
-        (*process_info).h_thread = ptr::null_mut();
-        (*process_info).dw_process_id = crate::ps::process::PID_SYSTEM as u32;
-        (*process_info).dw_thread_id = 0;
-    }
+    let (handle, pid) = match ntdll_process::create_process_kernel(&display_name, 0x001f_0fff) {
+        Ok(created) => created,
+        Err(status) => {
+            set_last_error(crate::libs::ntdll::status::nt_status_to_dos_error(status));
+            return FALSE;
+        }
+    };
+    *process_info = ProcessInformation {
+        h_process: handle, h_thread: ptr::null_mut(), dw_process_id: pid as u32, dw_thread_id: 0,
+    };
     TRUE
 }
 
@@ -236,15 +199,15 @@ pub unsafe extern "C" fn get_exit_code_process(_process: HANDLE, exit_code: *mut
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
 /// `open_process`.
 pub unsafe extern "C" fn open_process(
-    _desired_access: DWORD,
-    _inherit_handle: BOOL,
+    desired_access: DWORD,
+    inherit_handle: BOOL,
     process_id: DWORD,
 ) -> HANDLE {
     if process_id == 0 {
         set_last_error(87);
         return ptr::null_mut();
     }
-    match ntdll_process::open_process_kernel(u64::from(process_id)) {
+    match ntdll_process::open_current_process_handle(u64::from(process_id), desired_access, inherit_handle != FALSE) {
         Ok(handle) => handle,
         Err(status) => {
             let error = if status == 0xC000000Bu32 as i32 {

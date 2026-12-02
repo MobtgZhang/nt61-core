@@ -86,22 +86,12 @@ fn test_process_lookup() -> bool {
         None => return false,
     };
 
-    let eprocess = match process::create_system_process(pid) {
-        Some(eprocess) => eprocess,
-        None => return false,
-    };
-
-    let found = match process::get_by_pid(pid) {
-        Some(found) => found,
-        None => return false,
-    };
-
-    if !core::ptr::eq(found, eprocess) {
+    if process::create_system_process(pid).is_none() || !process::process_exists(pid) {
         return false;
     }
 
-    process::terminate_process(pid, 0);
-    true
+    let duplicate_rejected = process::create_system_process(pid).is_none();
+    duplicate_rejected && process::terminate_process(pid, 0) && !process::process_exists(pid)
 }
 
 fn test_process_termination() -> bool {

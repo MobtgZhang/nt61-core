@@ -15,7 +15,6 @@ extern crate alloc;
 use super::error::set_last_error;
 use super::types::{BOOL, DWORD, FALSE, HANDLE, TRUE};
 use alloc::string::String;
-use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::ptr;
 
@@ -145,166 +144,23 @@ pub fn build_environment_block(env: &[(String, String)]) -> Vec<u16> {
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
 pub unsafe extern "C" fn create_process_w(
-    application_name: *const u16,
-    command_line: *mut u16,
-    process_attributes: *const u8,
-    thread_attributes: *const u8,
-    inherit_handles: BOOL,
-    creation_flags: DWORD,
-    environment: *const u16,
-    current_directory: *const u16,
+    _application_name: *const u16,
+    _command_line: *mut u16,
+    _process_attributes: *const u8,
+    _thread_attributes: *const u8,
+    _inherit_handles: BOOL,
+    _creation_flags: DWORD,
+    _environment: *const u16,
+    _current_directory: *const u16,
     startup_info: *const STARTUPINFOW,
     process_information: *mut PROCESS_INFORMATION,
 ) -> BOOL {
-    if startup_info.is_null() || process_information.is_null() {
-        set_last_error(87); // ERROR_INVALID_PARAMETER
-        return FALSE;
-    }
-
-    let app_name = if !application_name.is_null() {
-        wide_to_string(application_name)
+    set_last_error(if startup_info.is_null() || process_information.is_null() {
+        87
     } else {
-        None
-    };
-
-    let cmd_line_str = if !command_line.is_null() {
-        wide_to_string(command_line)
-    } else {
-        None
-    };
-
-    let executable = if let Some(ref app) = app_name {
-        app.clone()
-    } else if let Some(ref cmd) = cmd_line_str {
-        let args = parse_command_line(cmd);
-        if args.is_empty() {
-            set_last_error(2); // ERROR_FILE_NOT_FOUND
-            return FALSE;
-        }
-        args[0].clone()
-    } else {
-        set_last_error(87);
-        return FALSE;
-    };
-
-    let _args = if let Some(ref cmd) = cmd_line_str {
-        parse_command_line(cmd)
-    } else {
-        Vec::new()
-    };
-
-    let _env_vars = if !environment.is_null() {
-        let mut vars = Vec::new();
-        let mut offset = 0;
-        loop {
-            let var_start = environment.add(offset);
-            if *var_start == 0 {
-                break; // End of environment block
-            }
-
-            let var_str = wide_to_string(var_start);
-            if let Some(s) = var_str {
-                if let Some(eq_pos) = s.find('=') {
-                    let key = s[..eq_pos].to_string();
-                    let value = s[eq_pos + 1..].to_string();
-                    vars.push((key, value));
-                }
-
-                offset += s.encode_utf16().count() + 1;
-            } else {
-                break;
-            }
-        }
-        Some(vars)
-    } else {
-        None
-    };
-
-    let _cur_dir = if !current_directory.is_null() {
-        wide_to_string(current_directory)
-    } else {
-        None
-    };
-
-    let si = &*startup_info;
-    let use_std_handles = (si.dw_flags & STARTF_USESTDHANDLES) != 0;
-
-    let _ = (
-        process_attributes,
-        thread_attributes,
-        inherit_handles,
-        creation_flags,
-    );
-
-    let mut proc_handle: HANDLE = ptr::null_mut();
-    let mut thread_handle: HANDLE = ptr::null_mut();
-
-    let mut image_name_buf: [u16; 260] = [0; 260];
-    let mut idx = 0;
-    for ch in executable.encode_utf16() {
-        if idx >= 259 {
-            break;
-        }
-        image_name_buf[idx] = ch;
-        idx += 1;
-    }
-
-    let _us = crate::libs::ntdll::types::UnicodeString {
-        length: (idx * 2) as u16,
-        maximum_length: 520,
-        buffer: image_name_buf.as_mut_ptr(),
-    };
-
-    let status = crate::libs::ntdll::process::nt_create_process(
-        &mut proc_handle,
-        0x001F0FFF, // PROCESS_ALL_ACCESS
-        ptr::null_mut(),
-        crate::libs::ntdll::process::nt_current_process(),
-        inherit_handles as u8,
-        ptr::null_mut(),
-        ptr::null_mut(),
-        ptr::null_mut(),
-    );
-
-    if status != crate::libs::ntdll::status::STATUS_SUCCESS {
-        set_last_error(5); // ERROR_ACCESS_DENIED
-        return FALSE;
-    }
-
-    let status = crate::libs::ntdll::thread::nt_create_thread(
-        &mut thread_handle,
-        0x001F03FF, // THREAD_ALL_ACCESS
-        ptr::null_mut(),
-        proc_handle,
-        ptr::null_mut(),
-        ptr::null_mut(),
-        ptr::null_mut(), // start_routine
-        0,               // stack_committed
-        0,               // stack_size
-    );
-
-    if status != crate::libs::ntdll::status::STATUS_SUCCESS {
-        crate::libs::ntdll::file::nt_close(proc_handle);
-        set_last_error(5);
-        return FALSE;
-    }
-
-    if use_std_handles {
-        let _ = (si.h_std_input, si.h_std_output, si.h_std_error);
-    }
-
-    let pi = &mut *process_information;
-    pi.h_process = proc_handle;
-    pi.h_thread = thread_handle;
-    // The handle table records the object each handle refers to, so the real
-    // client ids are available here; returning fixed values made every
-    // create_process_w caller see the same process/thread.
-    pi.dw_process_id =
-        crate::libs::ntdll::file::process_handle_target(proc_handle).unwrap_or(0) as DWORD;
-    pi.dw_thread_id =
-        crate::libs::ntdll::file::thread_handle_target(thread_handle).unwrap_or(0) as DWORD;
-
-    TRUE
+        120
+    });
+    FALSE
 }
 
 /// # Safety

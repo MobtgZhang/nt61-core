@@ -3,6 +3,8 @@
 //! are supplied by this fixture; no query/open implementation is duplicated.
 #![allow(dead_code, non_camel_case_types)]
 extern crate alloc;
+#[path = "../src/ps/process_id.rs"]
+mod process_id;
 #[path = "native_process/kernel32.rs"]
 pub mod kernel32;
 #[path = "native_process/ntdll.rs"]
@@ -28,6 +30,8 @@ pub mod ke {
         }
     }
     pub mod scheduler {
+        pub fn yield_() {}
+
         pub fn with_current_thread(f: impl FnOnce(&mut crate::ps::thread::Ethread)) {
             let pointer = crate::ps::thread::get_current_ethread();
             if !pointer.is_null() {
@@ -43,7 +47,7 @@ pub mod ps {
         }
     }
     pub mod process {
-        use std::sync::atomic::{AtomicPtr, AtomicU32};
+        use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
         pub const PID_SYSTEM: u64 = 4;
         pub struct Affinity {
             pub mask: [u64; 1],
@@ -74,23 +78,42 @@ pub mod ps {
             }
         }
         pub static TARGET: AtomicPtr<Eprocess> = AtomicPtr::new(core::ptr::null_mut());
+        pub static PID_ALLOCATED: AtomicBool = AtomicBool::new(false);
+        pub static CHILD_PUBLISHED: AtomicBool = AtomicBool::new(false);
         pub fn get_by_pid(pid: u64) -> Option<&'static mut Eprocess> {
             let pointer = TARGET.load(std::sync::atomic::Ordering::SeqCst);
             unsafe { pointer.as_mut() }.filter(|process| process.unique_process_id == pid)
         }
-        pub fn next_user_pid() -> Option<u64> {
-            None
+        pub fn process_exists(pid: u64) -> bool {
+            get_by_pid(pid).is_some()
         }
-        pub fn create_user_process_from_path(
-            _: &str,
-            _: u64,
-            _: Option<u64>,
+        pub fn next_user_pid() -> Option<u64> {
+            (!PID_ALLOCATED.swap(true, Ordering::SeqCst)).then_some(932)
+        }
+        pub fn free_pid(pid: u64) {
+            assert_eq!(pid, 932);
+            PID_ALLOCATED.store(false, Ordering::SeqCst);
+        }
+        pub fn create_user_process_from_path_with_publish(
+            path: &str,
+            pid: u64,
+            publish: impl FnOnce() -> bool,
         ) -> Option<&'static mut Eprocess> {
-            None
+            assert_eq!(pid, 932);
+            if path != "\\SystemRoot\\System32\\newproc.exe" || !publish() {
+                return None;
+            }
+            CHILD_PUBLISHED.store(true, Ordering::SeqCst);
+            get_by_pid(731)
         }
     }
     pub mod thread {
         use std::sync::atomic::{AtomicPtr, Ordering};
+        #[derive(Clone, Copy)]
+        pub struct ThreadId {
+            pub unique_process: u64,
+            pub unique_thread: u64,
+        }
         pub enum KThreadState {
             Running,
             Terminated,
@@ -98,9 +121,13 @@ pub mod ps {
         pub struct Kthread {
             pub process: *mut super::process::Eprocess,
             pub state: KThreadState,
+            pub affinity_mask: u64,
+            pub priority: i8,
+            pub base_priority: i8,
         }
         pub struct Ethread {
             pub kthread: Kthread,
+            pub client_id: ThreadId,
         }
         pub static CURRENT: AtomicPtr<Ethread> = AtomicPtr::new(core::ptr::null_mut());
         pub fn get_current_ethread() -> *mut Ethread {
@@ -133,6 +160,18 @@ pub mod mm {
             probe_user_write(address, core::mem::size_of::<T>())?;
             Ok(unsafe { (address as *const T).read_unaligned() })
         }
+        pub fn read_user_unicode_string(address: u64, maximum: usize) -> Result<Vec<u16>, i32> {
+            use crate::ntdll::status::STATUS_ACCESS_VIOLATION;
+            let name: crate::ntdll::types::UnicodeString = read_user_object(address)?;
+            let length = usize::from(name.length);
+            if length == 0 || length % 2 != 0 || length > maximum || name.length > name.maximum_length {
+                return Err(STATUS_ACCESS_VIOLATION);
+            }
+            let mut units = vec![0u16; length / 2];
+            let bytes = unsafe { core::slice::from_raw_parts_mut(units.as_mut_ptr().cast(), length) };
+            copy_from_user(bytes, name.buffer as u64)?;
+            Ok(units)
+        }
         pub fn write_user_object<T: Copy>(address: u64, value: &T) -> Result<(), i32> {
             probe_user_write(address, core::mem::size_of::<T>())?;
             if FAIL_WRITE.load(Ordering::SeqCst) == address {
@@ -158,11 +197,19 @@ pub mod mm {
     }
 }
 
-use ntdll::{file::*, process::*, status::*, types::*};
+pub mod arch {
+    pub fn current_teb() -> Option<u64> {
+        Some(0x7fff_0000)
+    }
+}
+
+use ntdll::{file::{self, *}, process::*, status::*, types::*};
 use std::sync::atomic::Ordering;
+static CURRENT_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn process_query_uses_64_bit_layout_real_targets_and_safe_outputs() {
+    let _fixture = CURRENT_FIXTURE.lock().unwrap();
     assert_eq!(core::mem::size_of::<ProcessBasicInformation>(), 48);
     let mut process = ps::process::Eprocess {
         unique_process_id: 731,
@@ -180,12 +227,17 @@ fn process_query_uses_64_bit_layout_real_targets_and_safe_outputs() {
         kthread: ps::thread::Kthread {
             process: &mut process,
             state: ps::thread::KThreadState::Running,
+            affinity_mask: 1,
+            priority: 8,
+            base_priority: 8,
         },
+        client_id: ps::thread::ThreadId { unique_process: 731, unique_thread: 732 },
     };
     ps::thread::CURRENT.store(&mut thread, Ordering::SeqCst);
-    let handle = alloc_handle(HandleKind::Process, 731);
+    let handle = alloc_process_handle(731, 0x0400, false).unwrap();
     let wrong_kind = alloc_handle(HandleKind::Event, 731);
-    let missing_pid = alloc_handle(HandleKind::Process, 999);
+    let another_pid = alloc_process_handle(999, 0x1000, false).unwrap();
+    let no_query_access = alloc_process_handle(731, 1, false).unwrap();
     let mut output = [0xaau8; 64];
     let mut length = 0;
     unsafe {
@@ -230,7 +282,8 @@ fn process_query_uses_64_bit_layout_real_targets_and_safe_outputs() {
             (core::ptr::null_mut(), STATUS_INVALID_HANDLE),
             (731usize as HANDLE, STATUS_INVALID_HANDLE),
             (wrong_kind, STATUS_OBJECT_TYPE_MISMATCH),
-            (missing_pid, STATUS_INVALID_HANDLE),
+            (another_pid, STATUS_ACCESS_DENIED),
+            (no_query_access, STATUS_ACCESS_DENIED),
         ] {
             assert_eq!(
                 nt_query_information_process(
@@ -345,10 +398,135 @@ fn process_query_uses_64_bit_layout_real_targets_and_safe_outputs() {
         assert!(kernel32::process::open_process(0, 0, 999).is_null());
         assert_eq!(kernel32::error::get_last_error(), 87);
         mm::user_copy::REJECT_USER_ACCESS.store(false, Ordering::SeqCst);
+
+        let access_limited = open_current_process_handle(731, 0, false).unwrap();
+        let another_process = alloc_process_handle(999, 1, false).unwrap();
+        let set_information = open_current_process_handle(731, 0x0200, false).unwrap();
+        let foreign_set_information = alloc_process_handle(999, 0x0200, false).unwrap();
+        let mut setting = 1u32;
+        for (target, input, size, status) in [
+            (core::ptr::null_mut(), core::ptr::null_mut(), 4, STATUS_INVALID_HANDLE),
+            (access_limited, core::ptr::null_mut(), 4, STATUS_ACCESS_DENIED),
+            (foreign_set_information, core::ptr::null_mut(), 4, STATUS_ACCESS_DENIED),
+            (set_information, core::ptr::null_mut(), 0, STATUS_INFO_LENGTH_MISMATCH),
+            (set_information, core::ptr::null_mut(), 4, STATUS_ACCESS_VIOLATION),
+            (set_information, (&mut setting as *mut u32).cast(), 4, STATUS_NOT_IMPLEMENTED),
+        ] {
+            assert_eq!(nt_set_information_process(target, 14, input, size), status);
+        }
+        assert_eq!(setting, 1);
+        free_handle(set_information);
+        free_handle(foreign_set_information);
+        for (candidate, status) in [
+            (core::ptr::null_mut(), STATUS_INVALID_HANDLE),
+            (0x3456usize as HANDLE, STATUS_INVALID_HANDLE),
+            (wrong_kind, STATUS_OBJECT_TYPE_MISMATCH),
+            (access_limited, STATUS_ACCESS_DENIED),
+            (another_process, STATUS_ACCESS_DENIED),
+        ] {
+            assert_eq!(nt_terminate_process(candidate, 42), status);
+        }
+        assert_eq!(process.exit_status, 0x103);
+        assert!(matches!(thread.kthread.state, ps::thread::KThreadState::Running));
+
+        let terminate = open_current_process_handle(731, 1, false).unwrap();
+        let waitable = open_current_process_handle(731, 0x0010_0000, false).unwrap();
+        assert!(matches!(begin_wait(&[waitable], false, 731, 1, None, None), Err(STATUS_NOT_SUPPORTED)));
+        file::OWNER.store(732, Ordering::SeqCst);
+        assert_eq!(nt_terminate_process(terminate, 42), STATUS_INVALID_HANDLE);
+        assert!(matches!(begin_wait(&[waitable], false, 732, 1, None, None), Err(STATUS_INVALID_HANDLE)));
+        assert!(!free_handle(terminate));
+        file::OWNER.store(731, Ordering::SeqCst);
+        assert_eq!(nt_terminate_process(terminate, 42), STATUS_SUCCESS);
+        assert_eq!(process.exit_status, 42);
+        assert!(matches!(thread.kthread.state, ps::thread::KThreadState::Terminated));
+        for handle in [terminate, waitable, access_limited, another_process] {
+            free_handle(handle);
+        }
+
+        opened = core::ptr::null_mut();
+        mm::user_copy::FAIL_WRITE.store((&mut opened as *mut HANDLE) as u64, Ordering::SeqCst);
+        assert_eq!(nt_create_process(&mut opened, 1, core::ptr::null_mut(), nt_current_process(),
+            0, core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut()), STATUS_ACCESS_VIOLATION);
+        assert!(opened.is_null());
+        assert!(!ps::process::PID_ALLOCATED.load(Ordering::SeqCst));
+        assert!(!ps::process::CHILD_PUBLISHED.load(Ordering::SeqCst));
+        assert_eq!(handle_count(), before);
+        mm::user_copy::FAIL_WRITE.store(0, Ordering::SeqCst);
     }
-    for handle in [handle, wrong_kind, missing_pid] {
+    for handle in [handle, wrong_kind, another_pid, no_query_access] {
         free_handle(handle);
     }
     ps::thread::CURRENT.store(core::ptr::null_mut(), Ordering::SeqCst);
     ps::process::TARGET.store(core::ptr::null_mut(), Ordering::SeqCst);
+}
+
+#[test]
+fn thread_handles_are_owned_and_unsupported_operations_do_not_change_state() {
+    use ntdll::thread::*;
+    use ps::thread::{Ethread, KThreadState, Kthread, ThreadId, CURRENT};
+
+    let _fixture = CURRENT_FIXTURE.lock().unwrap();
+    let mut thread = Ethread {
+        kthread: Kthread { process: core::ptr::null_mut(), state: KThreadState::Running,
+                           affinity_mask: 5, priority: 9, base_priority: 8 },
+        client_id: ThreadId { unique_process: 731, unique_thread: 732 },
+    };
+    CURRENT.store(&mut thread, Ordering::SeqCst);
+    let null: PVOID = core::ptr::null_mut();
+    let mut cid = client_id { unique_process: 731usize as HANDLE, unique_thread: 732usize as HANDLE };
+    let mut handle = null;
+    let count = handle_count();
+    unsafe {
+        assert_eq!(nt_open_thread(core::ptr::without_provenance_mut(1), 0x40, null.cast(), &mut cid),
+                   STATUS_ACCESS_VIOLATION);
+        cid.unique_process = 4usize as HANDLE;
+        assert_eq!(nt_open_thread(&mut handle, 0x40, null.cast(), &mut cid), STATUS_ACCESS_DENIED);
+        cid.unique_process = 731usize as HANDLE;
+        cid.unique_thread = 733usize as HANDLE;
+        assert_eq!(nt_open_thread(&mut handle, 0x40, null.cast(), &mut cid) as u32, 0xc000000b);
+        cid.unique_thread = 732usize as HANDLE;
+        mm::user_copy::FAIL_WRITE.store((&mut handle as *mut HANDLE) as u64, Ordering::SeqCst);
+        assert_eq!(nt_open_thread(&mut handle, 0x40, null.cast(), &mut cid), STATUS_ACCESS_VIOLATION);
+        mm::user_copy::FAIL_WRITE.store(0, Ordering::SeqCst);
+        assert!(handle.is_null());
+        assert_eq!(handle_count(), count);
+        assert_eq!(nt_open_thread(&mut handle, 0x40, null.cast(), &mut cid), STATUS_SUCCESS);
+
+        let mut output = [0xabu8; 48];
+        let mut length = 0;
+        assert_eq!(nt_query_information_thread(handle, 0, output.as_mut_ptr().cast(), 48, &mut length),
+                   STATUS_SUCCESS);
+        assert_eq!(length, 48);
+        assert_eq!(&output[4..8], &[0; 4]);
+        assert_eq!(&output[8..16], &0x7fff_0000u64.to_le_bytes());
+        assert_eq!(&output[16..24], &731u64.to_le_bytes());
+        assert_eq!(&output[24..32], &732u64.to_le_bytes());
+        assert_eq!(&output[32..40], &5u64.to_le_bytes());
+        assert_eq!(&output[40..44], &9i32.to_le_bytes());
+        assert_eq!(nt_terminate_thread(handle, 0), STATUS_ACCESS_DENIED);
+        assert_eq!(nt_set_context_thread(handle, core::ptr::null()), STATUS_ACCESS_DENIED);
+        assert_eq!(nt_suspend_thread(handle, core::ptr::without_provenance_mut(1)), STATUS_ACCESS_DENIED);
+
+        let mut previous = 55;
+        assert_eq!(nt_resume_thread(nt_current_thread(), &mut previous), STATUS_NOT_IMPLEMENTED);
+        assert_eq!(previous, 55);
+        let mut untouched = null;
+        assert_eq!(nt_create_thread_ex(&mut untouched, 0, null.cast(), nt_current_process(), 1usize as PVOID,
+                    null, 0, 0, 0, 0, null), STATUS_NOT_IMPLEMENTED);
+        assert!(untouched.is_null());
+        assert!(matches!(thread.kthread.state, KThreadState::Running));
+
+        let alertable = alloc_thread_handle(732, 2).unwrap();
+        assert_eq!(thread_alert_target(alertable), Ok(732));
+        file::OWNER.store(932, Ordering::SeqCst);
+        assert_eq!(thread_alert_target(alertable), Err(STATUS_INVALID_HANDLE));
+        assert_eq!(nt_query_information_thread(handle, 0, output.as_mut_ptr().cast(), 48, &mut length),
+                   STATUS_INVALID_HANDLE);
+        assert!(!free_handle(handle));
+        file::OWNER.store(731, Ordering::SeqCst);
+        retire_process_handles(731);
+        assert_eq!(handle_count(), count);
+    }
+    CURRENT.store(core::ptr::null_mut(), Ordering::SeqCst);
 }
