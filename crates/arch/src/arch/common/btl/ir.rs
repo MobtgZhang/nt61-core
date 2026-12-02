@@ -294,6 +294,7 @@ pub enum IROp {
     Scan {
         repeat: u8,
     },
+    CompareString { repeat: u8 },
     /// Store one accumulator element; REP restarts at this instruction until
     /// the address-sized count reaches zero, allowing bounded execution.
     StoreString { repeat: bool },

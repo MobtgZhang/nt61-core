@@ -11,6 +11,107 @@ impl GuestMemory for Memory {
 fn thread(mode:DecodeMode)->GuestThread {GuestThread::new(mode,0x100,0x1800)}
 
 #[test]
+fn original_i386_notepad_compares_window_placement_with_repe_cmpsd() {
+    let mut memory = Memory::new(&[0xf3, 0xa7]);
+    assert!(memory.write_virt(0x800, &[1, 0, 0, 0, 2, 0, 0, 0]));
+    assert!(memory.write_virt(0x900, &[1, 0, 0, 0, 3, 0, 0, 0]));
+    let mut guest = thread(DecodeMode::X86);
+    guest.context.set_reg(X86Reg::Rsi, 0x800);
+    guest.context.set_reg(X86Reg::Rdi, 0x900);
+    guest.context.set_reg(X86Reg::Rcx, 3);
+
+    assert_eq!(guest.run(&mut memory, 1).reason, StopReason::QuantumExpired);
+    assert_eq!(guest.context.rip, 0x100);
+    assert_eq!(guest.context.rflags & 0x8d5, 0x44);
+    assert_eq!(guest.run(&mut memory, 1).reason, StopReason::QuantumExpired);
+    assert_eq!(guest.context.rip, 0x102);
+    assert_eq!(guest.context.reg(X86Reg::Rsi), 0x808);
+    assert_eq!(guest.context.reg(X86Reg::Rdi), 0x908);
+    assert_eq!(guest.context.reg(X86Reg::Rcx), 1);
+    assert_eq!(guest.context.rflags & 0x8d5, 0x95);
+}
+
+#[test]
+fn cmps_supports_reverse_repne_segment_overrides_and_address_sizes() {
+    for (mode, code, upper, preserved, width) in [
+        (DecodeMode::X86, &[0x67, 0x64, 0xf2, 0x66, 0xa7][..], 0xbeef0000, 0xbeef0000, 2u64),
+        (DecodeMode::X64, &[0x67, 0x65, 0xf2, 0x48, 0xa7][..], 0xface00000000, 0, 8),
+    ] {
+        let mut memory = Memory::new(code);
+        assert!(memory.write_virt(0x800, &7u64.to_le_bytes()[..width as usize]));
+        assert!(memory.write_virt(0x900, &7u64.to_le_bytes()[..width as usize]));
+        assert!(memory.write_virt(0x800 + width, &9u64.to_le_bytes()[..width as usize]));
+        assert!(memory.write_virt(0x900 + width, &8u64.to_le_bytes()[..width as usize]));
+        let mut guest = thread(mode);
+        guest.context.fs_base = if mode == DecodeMode::X86 { 0x600 } else { 0x3000 };
+        guest.context.gs_base = if mode == DecodeMode::X64 { 0x600 } else { 0x3000 };
+        guest.context.rflags = 0x442;
+        guest.context.set_reg(X86Reg::Rsi, upper | (0x200 + width));
+        guest.context.set_reg(X86Reg::Rdi, upper | (0x900 + width));
+        guest.context.set_reg(X86Reg::Rcx, upper | 3);
+        assert_eq!(guest.run(&mut memory, 2).retired, 2);
+        assert_eq!(guest.context.rip, 0x100 + code.len() as u64);
+        assert_eq!(guest.context.reg(X86Reg::Rsi), preserved | (0x200 - width));
+        assert_eq!(guest.context.reg(X86Reg::Rdi), preserved | (0x900 - width));
+        assert_eq!(guest.context.reg(X86Reg::Rcx), preserved | 1);
+        assert_eq!(guest.context.rflags, 0x446);
+    }
+}
+
+#[test]
+fn cmpsb_does_not_access_memory_with_zero_repeat_count_and_updates_indexes_without_rep() {
+    let mut memory = Memory::new(&[0xf3, 0xa6, 0xa6]);
+    let mut guest = thread(DecodeMode::X64);
+    guest.context.rflags = 0x813;
+    guest.context.set_reg(X86Reg::Rsi, 0x8800);
+    guest.context.set_reg(X86Reg::Rdi, 0x9900);
+    assert_eq!(guest.run(&mut memory, 1).retired, 1);
+    assert_eq!(guest.context.rflags, 0x813);
+    assert_eq!(guest.context.reg(X86Reg::Rsi), 0x8800);
+    assert_eq!(guest.context.reg(X86Reg::Rdi), 0x9900);
+    assert_eq!(guest.context.rip, 0x102);
+
+    assert!(memory.write_virt(0x800, &[0x80]));
+    assert!(memory.write_virt(0x900, &[1]));
+    guest.context.set_reg(X86Reg::Rsi, 0x800);
+    guest.context.set_reg(X86Reg::Rdi, 0x900);
+    assert_eq!(guest.run(&mut memory, 1).retired, 1);
+    assert_eq!(guest.context.rflags, 0x812);
+    assert_eq!(guest.context.reg(X86Reg::Rsi), 0x801);
+    assert_eq!(guest.context.reg(X86Reg::Rdi), 0x901);
+    assert_eq!(guest.context.reg(X86Reg::Rcx), 0);
+    assert_eq!(guest.context.rip, 0x103);
+}
+
+#[test]
+fn repeated_comparisons_restore_entry_flags_on_either_read_fault_after_rescheduling() {
+    for (opcode, source, target) in [(0xa7, 0x1ffc, 0x900), (0xa7, 0x800, 0x1ffc), (0xaf, 0x800, 0x1ffc)] {
+        let mut memory = Memory::new(&[0xf3, opcode]);
+        let mut guest = thread(DecodeMode::X86);
+        guest.context.rflags = 0x813;
+        guest.context.set_reg(X86Reg::Rsi, source);
+        guest.context.set_reg(X86Reg::Rdi, target);
+        guest.context.set_reg(X86Reg::Rcx, 2);
+        assert_eq!(guest.run(&mut memory, 1).retired, 1);
+        assert_eq!(guest.context.rflags, 0x46);
+        let result = guest.run(&mut memory, 2);
+        assert_eq!(result.reason, StopReason::DataFault { pc: 0x100 });
+        assert_eq!(result.retired, 0);
+        assert_eq!(guest.context.rflags, 0x813);
+        assert_eq!(guest.context.reg(X86Reg::Rsi), source + if opcode == 0xa7 { 4 } else { 0 });
+        assert_eq!(guest.context.reg(X86Reg::Rdi), target + 4);
+        assert_eq!(guest.context.reg(X86Reg::Rcx), 1);
+        assert_eq!(guest.context.rip, 0x100);
+
+        memory.bytes.resize(0x2004, 0);
+        assert_eq!(guest.run(&mut memory, 1).retired, 1);
+        assert_eq!(guest.context.rflags, 0x46);
+        assert_eq!(guest.context.reg(X86Reg::Rcx), 0);
+        assert_eq!(guest.context.rip, 0x102);
+    }
+}
+
+#[test]
 fn firefox_direction_flag_drives_reverse_string_scan_in_both_modes() {
     for mode in [DecodeMode::X86, DecodeMode::X64] {
         let mut memory = Memory::new(&[0xfd, 0xf2, 0xae, 0xfc]);

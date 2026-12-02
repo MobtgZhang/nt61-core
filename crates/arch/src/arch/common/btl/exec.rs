@@ -77,6 +77,8 @@ pub struct GuestState {
     pub x87_instruction_pointer: u64,
     /// SSE reset state: exceptions masked, round to nearest, gradual underflow.
     pub mxcsr: u32,
+    /// Pre-instruction flags for a repeated comparison paused between elements.
+    repeat_compare: Option<(IrInst, u64)>,
 }
 impl GuestState {
     pub const fn new() -> Self {
@@ -94,7 +96,11 @@ impl GuestState {
             x87_empty: 0xff,
             x87_instruction_pointer: 0,
             mxcsr: 0x1f80,
+            repeat_compare: None,
         }
+    }
+    pub(super) fn has_pending_comparison(&self) -> bool {
+        self.repeat_compare.is_some()
     }
     pub fn reg(&self, r: X86Reg) -> u64 {
         if r == X86Reg::Rip {
@@ -355,14 +361,13 @@ fn effective_address(s: &GuestState, m: &MemOperand, i: &IrInst, segment: bool) 
     } else {
         offset
     };
-    let base = if !segment {
-        0
-    } else {
-        match i.segment {
-            Segment::Flat => 0,
-            Segment::Fs => s.fs_base,
-            Segment::Gs => s.gs_base,
-        }
+    segmented_address(s, offset, if segment { i.segment } else { Segment::Flat })
+}
+fn segmented_address(s: &GuestState, offset: u64, segment: Segment) -> u64 {
+    let base = match segment {
+        Segment::Flat => 0,
+        Segment::Fs => s.fs_base,
+        Segment::Gs => s.gs_base,
     };
     let addr = base.wrapping_add(offset);
     if s.mode == DecodeMode::X86 {
@@ -409,6 +414,9 @@ pub fn execute_block(
         if i.guest_va != s.rip {
             return ExecOutcome::Retired { next_rip: s.rip };
         }
+        let entry_flags = s.repeat_compare.take()
+            .filter(|(instruction, _)| instruction == i)
+            .map(|(_, flags)| flags);
         let before = *s;
         if let Err(out) = execute_one(i, s, m, h) {
             let mxcsr = s.mxcsr;
@@ -419,7 +427,15 @@ pub fn execute_block(
                 && matches!(i.op, IROp::SimdArith { .. } | IROp::SimdToInteger { .. } | IROp::IntegerToSimd { .. }) {
                 s.mxcsr = mxcsr;
             }
+            if let (ExecOutcome::MemoryFault { .. }, Some(flags)) = (out, entry_flags) {
+                s.rflags = flags;
+            }
             return out;
+        }
+        if s.rip == i.guest_va
+            && matches!(i.op, IROp::CompareString { repeat } | IROp::Scan { repeat } if repeat != 0)
+        {
+            s.repeat_compare = Some((*i, entry_flags.unwrap_or(before.rflags)));
         }
         if matches!(
             i.op,
@@ -525,13 +541,7 @@ fn execute_one(
             if !repeat || count != 0 {
                 let source = s.reg(X86Reg::Rsi) & mask(aw);
                 let target = s.reg(X86Reg::Rdi) & mask(aw);
-                let segment_base = match i.segment {
-                    Segment::Flat => 0,
-                    Segment::Fs => s.fs_base,
-                    Segment::Gs => s.gs_base,
-                };
-                let address = source.wrapping_add(segment_base);
-                let address = if s.mode == DecodeMode::X86 { address as u32 as u64 } else { address };
+                let address = segmented_address(s, source, i.segment);
                 let value = mem_read(m, address, w).ok_or(fault)?;
                 // Reading before writing preserves MOVS overlap ordering.
                 // Only a completed element advances either index or count.
@@ -563,19 +573,29 @@ fn execute_one(
                 }
             }
         }
-        IROp::Scan { repeat } => {
+        IROp::CompareString { repeat } | IROp::Scan { repeat } => {
             let aw = i.address_width;
             let count = s.reg(X86Reg::Rcx) & mask(aw);
             if repeat == 0 || count != 0 {
-                let ptr = s.reg(X86Reg::Rdi) & mask(aw);
-                let value = mem_read(m, ptr, w).ok_or(fault)?;
-                alu(s, AluOp::Cmp, s.reg(X86Reg::Rax), value, w);
+                let compare = matches!(i.op, IROp::CompareString { .. });
+                let source = s.reg(X86Reg::Rsi) & mask(aw);
+                let target = s.reg(X86Reg::Rdi) & mask(aw);
+                let left = if compare {
+                    mem_read(m, segmented_address(s, source, i.segment), w).ok_or(fault)?
+                } else {
+                    s.reg(X86Reg::Rax)
+                };
+                let right = mem_read(m, target, w).ok_or(fault)?;
+                alu(s, AluOp::Cmp, left, right, w);
                 let step = if s.flag(FLAG_DF) {
                     (w as u64).wrapping_neg()
                 } else {
                     w as u64
                 };
-                s.write_reg(X86Reg::Rdi, ptr.wrapping_add(step), aw);
+                if compare {
+                    s.write_reg(X86Reg::Rsi, source.wrapping_add(step), aw);
+                }
+                s.write_reg(X86Reg::Rdi, target.wrapping_add(step), aw);
                 if repeat != 0 {
                     let count = count.wrapping_sub(1) & mask(aw);
                     s.write_reg(X86Reg::Rcx, count, aw);

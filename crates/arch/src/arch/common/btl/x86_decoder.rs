@@ -178,7 +178,7 @@ struct Decoder<'a> {
     rex_x: bool,
     rex_b: bool,
     op_size_64: bool,
-    addr_size_64: bool,
+    address_override: bool,
     has_66: bool,
     has_f3: bool,
     has_f2: bool,
@@ -202,7 +202,7 @@ impl<'a> Decoder<'a> {
             rex_x: false,
             rex_b: false,
             op_size_64: false,
-            addr_size_64: true,
+            address_override: false,
             has_66: false,
             has_f3: false,
             has_f2: false,
@@ -225,9 +225,16 @@ impl<'a> Decoder<'a> {
             4
         }
     }
-    fn address_width(&self) -> u8 {
-        if self.addr_size_64 {
+    fn address_size_64(&self) -> bool {
+        self.mode == DecodeMode::X64 && !self.address_override
+    }
+    fn address_width(&self, op: IROp) -> u8 {
+        if self.address_size_64() {
             8
+        } else if self.mode == DecodeMode::X86 && self.address_override
+            && matches!(op, IROp::CompareString { .. } | IROp::Scan { .. })
+        {
+            2
         } else {
             4
         }
@@ -280,7 +287,7 @@ impl<'a> Decoder<'a> {
         self.op_size_64 = false;
         self.segment = Segment::Flat;
         self.byte_operand = false;
-        self.addr_size_64 = self.mode == DecodeMode::X64;
+        self.address_override = false;
         self.has_66 = false;
         self.has_f3 = false;
         self.has_f2 = false;
@@ -302,7 +309,7 @@ impl<'a> Decoder<'a> {
                     self.offset += 1;
                 }
                 Some(PREFIX_ADDRSIZE) => {
-                    self.addr_size_64 = false;
+                    self.address_override = true;
                     self.offset += 1;
                 }
                 Some(PREFIX_SEGMENT_ES)
@@ -371,7 +378,7 @@ impl<'a> Decoder<'a> {
                     }
                 } else if rm_field == 0x05 && mode == 0x00 {
                     (
-                        if self.addr_size_64 {
+                        if self.address_size_64() {
                             Some(X86Reg::Rip)
                         } else {
                             None
@@ -467,11 +474,9 @@ impl<'a> Decoder<'a> {
             | OPCODE_XOR_RM_R | 0x0f | 0x80 | 0x81 | 0x83 | 0xfe | 0xff) {
             return Some(IROp::Unsupported);
         }
-        // 16-bit addressing is deliberately rejected until its BX/SI forms exist.
-        if self.mode == DecodeMode::X86 && self.bytes[start..self.offset].contains(&0x67)
-            // LEAVE has no explicit address operand: 67h does not change its
-            // stack segment address size, so no 16-bit ModRM support is needed.
-            && op != 0xc9
+        // CMPS, SCAS and LEAVE do not use 16-bit ModRM addressing.
+        if self.mode == DecodeMode::X86 && self.address_override
+            && !matches!(op, 0xa6 | 0xa7 | 0xae | 0xaf | 0xc9)
         {
             return Some(IROp::Unsupported);
         }
@@ -481,7 +486,7 @@ impl<'a> Decoder<'a> {
         // prefix. REPNE on ordinary integer operations stays unsupported.
         let bnd_control = self.has_f2 && !self.has_f3
             && matches!(op, 0x70..=0x7f | 0xc2 | 0xc3 | 0xe8 | 0xe9 | 0xeb | 0xff);
-        if (self.has_f2 || self.has_f3) && !bnd_control && !matches!(op, 0x0f | 0x90 | 0xa4 | 0xa5 | 0xaa | 0xab | 0xae | 0xaf | OPCODE_RET_NEAR) {
+        if (self.has_f2 || self.has_f3) && !bnd_control && !matches!(op, 0x0f | 0x90 | 0xa4..=0xa7 | 0xaa | 0xab | 0xae | 0xaf | OPCODE_RET_NEAR) {
             return Some(IROp::Unsupported);
         }
         if op == OPCODE_SYSCALL_HI {
@@ -774,7 +779,7 @@ impl<'a> Decoder<'a> {
             0xa0..=0xa3 => {
                 self.byte_operand = op & 1 == 0;
                 let mut address = 0u64;
-                for byte in 0..if self.addr_size_64 { 8 } else { 4 } {
+                for byte in 0..if self.address_size_64() { 8 } else { 4 } {
                     address |= u64::from(self.fetch()?) << (byte * 8);
                 }
                 Some(IROp::AccumulatorMemory { address, store: op & 2 != 0 })
@@ -787,16 +792,13 @@ impl<'a> Decoder<'a> {
                 self.byte_operand = op == 0xaa;
                 Some(IROp::StoreString { repeat: self.has_f2 || self.has_f3 })
             }
-            0xae | 0xaf => {
-                self.byte_operand = op == 0xae;
-                Some(IROp::Scan {
-                    repeat: if self.has_f2 {
-                        2
-                    } else if self.has_f3 {
-                        1
-                    } else {
-                        0
-                    },
+            0xa6 | 0xa7 | 0xae | 0xaf => {
+                self.byte_operand = op & 1 == 0;
+                let repeat = if self.has_f2 { 2 } else if self.has_f3 { 1 } else { 0 };
+                Some(if matches!(op, 0xa6 | 0xa7) {
+                    IROp::CompareString { repeat }
+                } else {
+                    IROp::Scan { repeat }
                 })
             }
             0x00 | 0x02 | 0x08 | 0x0a | 0x18 | 0x1a | 0x20 | 0x22 | 0x28 | 0x2a | 0x30 | 0x32 | 0x38 | 0x3a
@@ -1433,7 +1435,7 @@ pub fn decode_block_mode(
             guest_va: va,
             guest_len: len,
             operand_width: dec.operand_width(),
-            address_width: dec.address_width(),
+            address_width: dec.address_width(op),
             segment: dec.segment,
         };
         written += 1;
@@ -1476,7 +1478,7 @@ pub fn decode_one_mode(bytes: &[u8], base_va: u64, mode: DecodeMode) -> Option<(
             guest_va: va,
             guest_len: len as u8,
             operand_width: dec.operand_width(),
-            address_width: dec.address_width(),
+            address_width: dec.address_width(op),
             segment: dec.segment,
         },
         len,

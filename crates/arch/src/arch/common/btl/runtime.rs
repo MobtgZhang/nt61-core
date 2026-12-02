@@ -148,7 +148,9 @@ impl GuestThread {
                 Ok(i) => i,
                 Err(reason) => break reason,
             };
-            if jit.as_deref_mut().is_some_and(|jit| jit.try_execute(instruction, &mut self.context)) {
+            if !self.context.has_pending_comparison()
+                && jit.as_deref_mut().is_some_and(|jit| jit.try_execute(instruction, &mut self.context))
+            {
                 retired += 1;
                 self.retired = self.retired.saturating_add(1);
                 continue;
