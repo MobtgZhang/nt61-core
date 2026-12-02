@@ -5,8 +5,12 @@ use spin::Mutex;
 
 const PAGE_SIZE: u64 = 4096;
 const RESERVE_ALIGNMENT: u64 = 65536;
+#[cfg(target_arch = "x86_64")]
+const ARENA_START: u64 = 0x0000_0200_0000_0000;
+#[cfg(not(target_arch = "x86_64"))]
 const ARENA_START: u64 = 0x0000_0020_0000_0000;
-const ARENA_END: u64 = 0x0000_0024_0000_0000;
+const ARENA_END: u64 = ARENA_START + (16 << 30);
+const _: () = assert!(ARENA_END - 1 <= super::constants::USER_LIMIT);
 
 struct Allocation {
     base: u64,

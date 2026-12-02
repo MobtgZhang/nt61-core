@@ -39,6 +39,26 @@ pub(super) struct ImportBindings {
 }
 
 impl ImportBindings {
+    pub(super) fn validate_native(&mut self, image: &[u8]) -> Option<()> {
+        let ranges = super::native_patch_ranges(image, false)?;
+        self.writes.sort_unstable_by_key(|&(offset, _)| offset);
+        let (_, _, 0x20b, optional) = parse_headers(image)? else { return None; };
+        let (descriptors, size) = directory(image, optional, true, 1);
+        let descriptor_end = descriptors.checked_add(size)?;
+        let mut previous_end = 0;
+        for &(offset, _) in &self.writes {
+            let end = offset.checked_add(self.width)?;
+            if offset % self.width != 0 || offset < previous_end
+                || (offset < descriptor_end && descriptors < end)
+                || !super::contains_native_patch(&ranges, offset, end)
+            {
+                return None;
+            }
+            previous_end = end;
+        }
+        Some(())
+    }
+
     pub(super) fn apply(self, image: &mut [u8]) {
         for (offset, address) in self.writes {
             image[offset..offset + self.width]

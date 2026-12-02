@@ -40,6 +40,19 @@ struct Table([u64; 512]);
 
 #[test]
 #[cfg(target_arch = "x86_64")]
+fn private_allocation_rejects_inherited_supervisor_branches() {
+    let mut system = Table([0; 512]);
+    system.0[0] = 0x12345003;
+    system.0[5] = 0x56789003;
+    let root = system.0.as_ptr() as u64;
+    assert!(native_user_protection::private_root_slot(root, 0x400000));
+    assert!(native_user_protection::private_root_slot(root, 4 << 39));
+    assert!(!native_user_protection::private_root_slot(root, 5 << 39));
+    assert!(!native_user_protection::private_root_slot(0, 4 << 39));
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
 fn noaccess_restore_and_invalid_range_through_kernel_wrapper() {
     use native_user_protection::protect_user_range as protect;
     let mut tables = [

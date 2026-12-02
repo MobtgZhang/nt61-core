@@ -56,13 +56,7 @@ pub fn reserve_boot_stack(base: u64, size: u64) {
 }
 
 fn user_address_limit() -> u64 {
-    if cfg!(target_arch = "riscv64") {
-        1u64 << 38
-    } else if cfg!(target_arch = "mips64") {
-        1u64 << 40
-    } else {
-        1u64 << 47
-    }
+    super::constants::USER_LIMIT + 1
 }
 
 pub fn user_mapping_available(base: u64, size: u64) -> bool {
@@ -1397,9 +1391,15 @@ pub fn is_user_range_mapped(pml4_phys: u64, va: u64, size: u64) -> bool {
 
 pub use native_user_protection::protect_user_range;
 
-pub(super) fn private_range_empty(root: u64, va: u64, size: u64) -> bool {
+pub fn private_range_empty(root: u64, va: u64, size: u64) -> bool {
     user_mapping_available(va, size)
-        && user_mapping_range::all_pages(va, size, |page| native_user_protection::empty_slot(root, page))
+        && user_mapping_range::all_pages(va, size, |page| {
+            #[cfg(target_arch = "x86_64")]
+            if !native_user_protection::private_root_slot(system_root_phys(), page) {
+                return false;
+            }
+            native_user_protection::empty_slot(root, page)
+        })
 }
 
 /// Map a contiguous range `[va, va+size)` of 4-KiB user pages,
@@ -1925,11 +1925,7 @@ pub const USER_STACK_GUARD_BASE: u64 = USER_STACK_BASE - 0x1000;
 // the kernel half or overlapping PEB/TEB addresses. See CRITICAL-005
 // and CRITICAL-006.
 const _: () = {
-    // 2 MiB below the user-space canonical limit
-    #[cfg(target_arch = "riscv64")]
-    const USER_LIMIT: u64 = 0x0000_0000_7F_E0_0000;
-    #[cfg(not(target_arch = "riscv64"))]
-    const USER_LIMIT: u64 = 0x0000_7FFF_FFFF_FFFF;
+    use super::constants::USER_LIMIT;
     assert!(
         USER_STACK_BASE < USER_LIMIT - 0x0040_0000,
         "USER_STACK_BASE must be at least 4 MiB below USER_LIMIT"

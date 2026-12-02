@@ -69,7 +69,7 @@ pub const USER_BASE: u64 = 0x0000_0000_0001_0000;
 
 /// User space upper limit (canonical form, Windows 7 x64 default).
 #[cfg(target_arch = "riscv64")]
-pub const USER_LIMIT: u64 = 0x0000_0000_7F_E0_0000;
+pub const USER_LIMIT: u64 = (1 << 38) - 1;
 
 #[cfg(target_arch = "mips64")]
 pub const USER_LIMIT: u64 = (1 << 40) - 1;

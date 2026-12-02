@@ -19,6 +19,19 @@ pub struct Header {
 }
 
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
+const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
+const MAX_STATIC_TLS_BYTES: usize = 1024 * 1024;
+const MAX_STATIC_TLS_CALLBACKS: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaticTls<'image> {
+    pub template: &'image [u8],
+    pub zero_fill: usize,
+    pub alignment: Option<usize>,
+    pub index_rva: usize,
+    pub callback_count: usize,
+}
 
 fn range(data: &[u8], offset: usize, size: usize) -> Option<&[u8]> {
     data.get(offset..offset.checked_add(size)?)
@@ -164,6 +177,107 @@ impl Header {
             raw_offset: u32_at(data, offset + 20).ok_or("missing raw offset")? as usize,
             characteristics: u32_at(data, offset + 36).ok_or("missing section flags")?,
         })
+    }
+
+    /// Inspect the PE32+ static TLS metadata in the same raw image passed to `parse`.
+    /// None means no TLS directory. The returned template still needs relocation,
+    /// and this routine does not install TLS, write the index or invoke callbacks.
+    pub fn static_tls(self, data: &[u8]) -> Result<Option<StaticTls<'_>>, &'static str> {
+        if self.directory_count <= 9 {
+            return Ok(None);
+        }
+        let error = "invalid native static TLS directory";
+        let directory = self.optional_offset + 0x70 + 9 * 8;
+        let tls_rva = u32_at(data, directory).ok_or(error)? as usize;
+        let tls_size = u32_at(data, directory + 4).ok_or(error)? as usize;
+        if (tls_rva, tls_size) == (0, 0) {
+            return Ok(None);
+        }
+        if tls_size < 40 || tls_rva == 0 || self.image_base == 0 {
+            return Err(error);
+        }
+        let fields = range(self.tls_initialized(data, tls_rva, IMAGE_SCN_MEM_READ).ok_or(error)?, 0, tls_size)
+            .ok_or(error)?;
+        let to_rva = |offset| {
+            let address = u64_at(fields, offset).ok_or(error)?;
+            if address == 0 {
+                return Ok(None);
+            }
+            let relative = address.checked_sub(self.image_base).ok_or(error)?;
+            let rva = usize::try_from(relative).map_err(|_| error)?;
+            (rva <= self.image_size).then_some(Some(rva)).ok_or(error)
+        };
+        let zero_fill = u32_at(fields, 32).ok_or(error)? as usize;
+        let flags = u32_at(fields, 36).ok_or(error)?;
+        let alignment_code = (flags >> 20) & 0xf;
+        if flags & !0x00f0_0000 != 0 || alignment_code == 15 {
+            return Err(error);
+        }
+        let template = match (to_rva(0)?, to_rva(8)?) {
+            (None, None) => &[][..],
+            (Some(start), Some(end)) if start == end => &[][..],
+            (Some(start), Some(end)) => {
+                let length = end.checked_sub(start).ok_or(error)?;
+                let backing = self.tls_initialized(data, start, IMAGE_SCN_MEM_READ).ok_or(error)?;
+                backing.get(..length).ok_or(error)?
+            }
+            _ => return Err(error),
+        };
+        if template.len().checked_add(zero_fill).is_none_or(|length| length > MAX_STATIC_TLS_BYTES) {
+            return Err("native static TLS template exceeds the per-module limit");
+        }
+        let index_rva = to_rva(16)?.filter(|rva| rva % 4 == 0).ok_or(error)?;
+        let index_end = index_rva.checked_add(4).filter(|&end| end <= self.image_size).ok_or(error)?;
+        let writable_index = (0..self.section_count).any(|section_index| {
+            self.section(data, section_index).is_ok_and(|section| {
+                section.characteristics & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE) == IMAGE_SCN_MEM_WRITE
+                    && index_rva >= section.rva
+                    && section.rva.checked_add(section.virtual_size.max(section.raw_size))
+                        .is_some_and(|end| index_end <= end)
+            })
+        });
+        if !writable_index {
+            return Err(error);
+        }
+        let callback_count = match to_rva(24)? {
+            None => 0,
+            Some(table) if table % 8 == 0 => {
+                let bytes = self.tls_initialized(data, table, IMAGE_SCN_MEM_READ).ok_or(error)?;
+                let mut terminator = None;
+                for (index, entry) in bytes.chunks_exact(8).take(MAX_STATIC_TLS_CALLBACKS + 1).enumerate() {
+                    let address = u64_at(entry, 0).ok_or(error)?;
+                    if address == 0 {
+                        terminator = Some(index);
+                        break;
+                    }
+                    let rva = address.checked_sub(self.image_base).and_then(|rva| usize::try_from(rva).ok()).ok_or(error)?;
+                    self.tls_initialized(data, rva, IMAGE_SCN_MEM_EXECUTE).ok_or(error)?;
+                }
+                terminator.ok_or(error)?
+            }
+            Some(_) => return Err(error),
+        };
+        let alignment = alignment_code.checked_sub(1).map(|shift| 1usize << shift);
+        Ok(Some(StaticTls { template, zero_fill, alignment, index_rva, callback_count }))
+    }
+
+    fn tls_initialized<'image>(self, data: &'image [u8], rva: usize, flags: u32) -> Option<&'image [u8]> {
+        for index in 0..self.section_count {
+            let section = self.section(data, index).ok()?;
+            if section.characteristics & flags != flags || rva < section.rva {
+                continue;
+            }
+            let initialized = if section.virtual_size == 0 {
+                section.raw_size
+            } else {
+                section.virtual_size.min(section.raw_size)
+            };
+            let offset = rva - section.rva;
+            if offset < initialized && section.rva.checked_add(initialized)? <= self.image_size {
+                return range(data, section.raw_offset.checked_add(offset)?, initialized - offset);
+            }
+        }
+        None
     }
 
     pub fn native_boot_driver(
@@ -351,6 +465,9 @@ mod tests {
     fn put32(bytes: &mut [u8], offset: usize, value: u32) {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
+    fn put64(bytes: &mut [u8], offset: usize, value: u64) {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
     fn image(machine: u16) -> Vec<u8> {
         let mut bytes = vec![0; 0x400];
         bytes[..2].copy_from_slice(b"MZ");
@@ -372,6 +489,80 @@ mod tests {
         put32(&mut bytes, 0x1ac, IMAGE_SCN_MEM_EXECUTE);
         bytes
     }
+
+    fn tls_image(machine: u16) -> Vec<u8> {
+        let mut raw = image(machine);
+        raw.resize(0x600, 0);
+        put16(&mut raw, 0x86, 2);
+        put32(&mut raw, 0xd0, 0x3000);
+        put32(&mut raw, 0x150, 0x2020);
+        put32(&mut raw, 0x154, 40);
+        put32(&mut raw, 0x1b8, 0x300);
+        put32(&mut raw, 0x1bc, 0x2000);
+        put32(&mut raw, 0x1c0, 0x200);
+        put32(&mut raw, 0x1c4, 0x400);
+        put32(&mut raw, 0x1d4, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE);
+        put64(&mut raw, 0x420, 0x402060);
+        put64(&mut raw, 0x428, 0x402064);
+        put64(&mut raw, 0x430, 0x402200);
+        put64(&mut raw, 0x438, 0x402080);
+        put32(&mut raw, 0x440, 12);
+        put32(&mut raw, 0x444, 5 << 20);
+        raw[0x460..0x464].copy_from_slice(b"tls!");
+        put64(&mut raw, 0x480, 0x401000);
+        raw
+    }
+
+    #[test]
+    fn static_tls_reads_file_backed_data_and_allows_a_zero_initialized_index() {
+        for machine in [0x8664, 0xaa64, 0x5064, 0x6264] {
+            let mut raw = tls_image(machine);
+            let header = Header::parse(&raw, machine).unwrap();
+            assert_eq!(header.static_tls(&raw), Ok(Some(StaticTls {
+                template: b"tls!", zero_fill: 12, alignment: Some(16), index_rva: 0x2200,
+                callback_count: 1,
+            })));
+            put64(&mut raw, 0x420, 0);
+            put64(&mut raw, 0x428, 0);
+            put64(&mut raw, 0x438, 0);
+            assert_eq!(header.static_tls(&raw), Ok(Some(StaticTls {
+                template: b"", zero_fill: 12, alignment: Some(16), index_rva: 0x2200,
+                callback_count: 0,
+            })));
+            put32(&mut raw, 0x150, 0);
+            put32(&mut raw, 0x154, 0);
+            assert_eq!(header.static_tls(&raw), Ok(None));
+        }
+    }
+
+    #[test]
+    fn static_tls_rejects_invalid_ranges_alignment_and_unterminated_callbacks() {
+        let machine = 0x8664;
+        for (offset, value) in [
+            (0x420, 0x3fffff), (0x428, 0x40205f), (0x428, 0x402201),
+            (0x430, 0x401000), (0x430, 0x402203), (0x438, 0x402081),
+            (0x480, 0x402060), (0x480, 0x401200), (0x480, u64::MAX),
+        ] {
+            let mut raw = tls_image(machine);
+            put64(&mut raw, offset, value);
+            let header = Header::parse(&raw, machine).unwrap();
+            assert_eq!(header.static_tls(&raw), Err("invalid native static TLS directory"));
+        }
+        for (offset, value) in [(0x150, 0x200), (0x150, 0x21f0), (0x154, 39), (0x444, 15 << 20)] {
+            let mut raw = tls_image(machine);
+            put32(&mut raw, offset, value);
+            let header = Header::parse(&raw, machine).unwrap();
+            assert_eq!(header.static_tls(&raw), Err("invalid native static TLS directory"));
+        }
+        let mut raw = tls_image(machine);
+        put64(&mut raw, 0x438, 0x4021f8);
+        put64(&mut raw, 0x5f8, 0x401000);
+        let header = Header::parse(&raw, machine).unwrap();
+        assert_eq!(header.static_tls(&raw), Err("invalid native static TLS directory"));
+        put32(&mut raw, 0x440, MAX_STATIC_TLS_BYTES as u32);
+        assert_eq!(header.static_tls(&raw), Err("native static TLS template exceeds the per-module limit"));
+    }
+
     #[test]
     fn nonzero_entry_must_be_initialized_executable_code() {
         for machine in [0x8664, 0xaa64, 0x5064, 0x6264, 0x0166] {

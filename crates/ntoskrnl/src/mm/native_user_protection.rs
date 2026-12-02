@@ -24,6 +24,12 @@ pub(super) fn empty_slot(root: u64, va: u64) -> bool {
     ARCHITECTURE.empty_slot(root, va, read_entry)
 }
 
+#[cfg(target_arch = "x86_64")]
+pub(super) fn private_root_slot(system_root: u64, va: u64) -> bool {
+    let index = ((va >> 39) & 511) as usize;
+    index == 0 || (system_root != 0 && read_entry(system_root, index) == Some(0))
+}
+
 /// Protect existing user 4 KiB leaves in the architecture's native format.
 /// The caller must serialize mapping/unmapping and retain the root/tables.
 /// The complete range is checked before writes. Concurrent leaf changes fail
