@@ -23,6 +23,22 @@ ntcall:
     ecall
     addi sp, sp, 80
     ret
+.global thread_pointer_round_trip
+thread_pointer_round_trip:
+    bnez tp, 1f
+    mv t2, a0
+    mv tp, sp
+    li a7, 0x340
+    ecall
+    bne tp, sp, 1f
+    mv tp, zero
+    xor a0, a0, t2
+    seqz a0, a0
+    ret
+1:
+    mv tp, zero
+    li a0, 0
+    ret
 .section .note.GNU-stack,"",@progbits
 
 .section .rodata

@@ -38,15 +38,18 @@ def main():
     parser.add_argument('--images-dir',type=pathlib.Path,help='Override the images directory for a single architecture')
     parser.add_argument('--cpus',type=int,default=4)
     parser.add_argument('--memory-gib',type=int,choices=(4,8),default=8)
+    parser.add_argument('--gpu', choices=('virtio', 'ramfb'), help='Override the architecture-specific display backend')
     parser.add_argument('--timeout',type=float,default=180)
     parser.add_argument('--output',type=pathlib.Path,default=ROOT/'build'/'smp-validation'/time.strftime('%Y%m%d-%H%M%S'))
     options=parser.parse_args()
     if not 1 <= options.cpus <= 64: parser.error('cpus must be 1..64')
     if options.images_dir and len(options.architectures) != 1:
         parser.error('--images-dir requires a single architecture')
-    options.format='ntfs';options.gpu='virtio';options.launcher='qemu';options.input_rounds=1
+    options.format='ntfs';options.launcher='qemu';options.input_rounds=1
+    gpu_override = options.gpu
     results=[]
     for arch in options.architectures:
+        options.gpu = gpu_override or ('virtio' if arch == 'x86_64' else 'ramfb')
         desktop=boot.run(arch,options)
         out=options.output/arch
         result=verify_serial((out/'serial.log').read_text(errors='replace'),options.cpus)

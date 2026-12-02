@@ -11,14 +11,9 @@ import struct
 import pefile
 
 
-REFERENCE = {
-    "advapi32.dll": "2dc945f6f2c4a82189bc7da2fcbb7d9a0e2588a909539249e55ba82468e0c677",
-    "gdi32.dll": "6e972cf624f7c0de8190434b3b30279a01c551713109f97b9ebb77fac9364754",
-    "kernel32.dll": "182351570856cd6eedd9df7e2fb8ab76bd4d8fc70be11ad5de6484cfd70c21c6",
-    "ntdll.dll": "91e3d98ad3119e8addf8d2aa1dd6795162842fff7101e4c70c5137e847b4ff50",
-    "user32.dll": "f7d219d75037bc98f6c69143b00ab6000a31f8b5e211e0af514f4f4b681522a0",
-}
-REFERENCE_KERNEL = "7fba129db114e8808a2ee5ae597f66176b7eb3c4077e0b5e9a3be3f74aa2e6a6"
+REFERENCE = json.loads(Path(__file__).with_name("win7-api-reference.json").read_text(encoding="utf-8"))
+REFERENCE_DLLS = {name: digest for name, digest in REFERENCE["sha256"].items() if name.endswith(".dll")}
+REFERENCE_KERNEL = REFERENCE["sha256"]["ntoskrnl.exe"]
 
 
 def exports(blob):
@@ -95,7 +90,14 @@ def run_leaf_probes(blob, name, cases):
                 emulator.mem_write(pointer, data)
             arguments = (seed | (0x89abcdef << 32), pointer, len(data) | (0xdeadbeef << 32))
             result_mask = 0xffffffff
-        else:
+        elif name == "RtlCompareMemoryUlong":
+            pattern, data, alignment = case
+            pointer = buffer + alignment
+            if data:
+                emulator.mem_write(pointer, data)
+            arguments = (pointer, len(data), pattern | (0x89abcdef << 32))
+            result_mask = 0xffffffffffffffff
+        elif name == "RtlCompareMemory":
             left, right, left_offset, right_offset = case
             left_pointer, right_pointer = buffer + left_offset, other_buffer + right_offset
             if left:
@@ -103,6 +105,14 @@ def run_leaf_probes(blob, name, cases):
                 emulator.mem_write(right_pointer, right)
             arguments = (left_pointer, right_pointer, len(left))
             result_mask = 0xffffffffffffffff
+        elif name == "RtlCharToInteger":
+            radix, text = case
+            emulator.mem_write(buffer, text + b"\0")
+            emulator.mem_write(other_buffer, struct.pack("<II", 0x13579bdf, 0x2468ace0))
+            arguments = (buffer, radix | (0x89abcdef << 32), other_buffer)
+            result_mask = 0xffffffff
+        else:
+            raise ValueError(f"unknown behavior probe: {name}")
         emulator.mem_write(stack_pointer, struct.pack("<Q", stop) + bytes(32))
         emulator.reg_write(UC_X86_REG_RSP, stack_pointer)
         for register, argument in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8), arguments):
@@ -110,7 +120,10 @@ def run_leaf_probes(blob, name, cases):
         emulator.emu_start(entry, stop, count=250_000)
         if (emulator.reg_read(UC_X86_REG_RIP), emulator.reg_read(UC_X86_REG_RSP)) != (stop, stack_pointer + 8):
             raise ValueError(f"{name} did not return to the caller")
-        results.append(emulator.reg_read(UC_X86_REG_RAX) & result_mask)
+        result = emulator.reg_read(UC_X86_REG_RAX) & result_mask
+        if name == "RtlCharToInteger":
+            result = (result, *struct.unpack("<II", emulator.mem_read(other_buffer, 8)))
+        results.append(result)
     return results
 
 
@@ -135,8 +148,24 @@ def compare_kernel_behavior(reference, candidate):
             for offset in sorted({0, length - 1, generator.randrange(length)}):
                 changed = data[:offset] + bytes([data[offset] ^ 0x80]) + data[offset + 1:]
                 memory_cases.append((data, changed, generator.randrange(64), generator.randrange(64)))
+    ulong_cases = []
+    for pattern in [0, 0xffffffff, 0x81726354, generator.getrandbits(32)]:
+        word = struct.pack("<I", pattern)
+        for length in [*range(13), 255, 256, 257, 4095, 4096, 8192]:
+            data = (word * ((length + 3) // 4))[:length]
+            ulong_cases.append((pattern, data, 0))
+            if length:
+                for offset in sorted({0, length - 1, generator.randrange(length)}):
+                    changed = data[:offset] + bytes([data[offset] ^ 0x80]) + data[offset + 1:]
+                    ulong_cases.append((pattern, changed, 0))
+    integer_cases = [(radix, text) for radix in (0, 2, 8, 10, 16, 3, 0xffffffff) for text in (
+        b"", b"  \t-42suffix", b"+17", b"-0xFf", b"0Xff", b"0b1012", b"0o77", b"012",
+        b"4294967295", b"4294967296", b"-4294967297", b"abcdef", b"1\0ignored", b"-",
+        b" \x80+7", b"1_2",
+    )]
     report = {}
-    for name, cases in (("RtlComputeCrc32", crc_cases), ("RtlCompareMemory", memory_cases)):
+    for name, cases in (("RtlComputeCrc32", crc_cases), ("RtlCompareMemory", memory_cases),
+                        ("RtlCompareMemoryUlong", ulong_cases), ("RtlCharToInteger", integer_cases)):
         try:
             expected = run_leaf_probes(original, name, cases)
             observed = run_leaf_probes(actual, name, cases)
@@ -161,10 +190,10 @@ def main():
     args = parser.parse_args()
     try:
         contracts = json.loads(args.contracts.read_text(encoding="utf-8"))
-        if not contracts or set(contracts) - REFERENCE.keys() or not all(contracts.values()):
+        if not contracts or set(contracts) - REFERENCE_DLLS.keys() or not all(contracts.values()):
             raise ValueError("invalid or empty API contract set")
-        report = {"reference": "Windows 7 SP1 AMD64 6.1.7601.17514", "modules": {}, "regressions": []}
-        for module, digest in REFERENCE.items():
+        report = {"reference": REFERENCE["reference"], "modules": {}, "regressions": []}
+        for module, digest in REFERENCE_DLLS.items():
             original = (args.reference / module).read_bytes()
             if hashlib.sha256(original).hexdigest() != digest:
                 raise ValueError(f"{module}: unexpected Windows 7 SP1 reference hash")
@@ -174,13 +203,14 @@ def main():
                 **compare_exports(expected, actual),
                 "reference_sha256": digest,
                 "candidate_sha256": hashlib.sha256(candidate).hexdigest(),
+                "checked_exports": sorted(contracts.get(module, [])),
             }
             for name in contracts.get(module, []):
                 ref = expected[0].get(name)
                 output = actual[0].get(name)
                 if ref is None:
                     raise ValueError(f"{module}!{name}: contract absent from reference")
-                if output is None or output["ordinal"] != ref["ordinal"]:
+                if output != ref:
                     report["regressions"].append({"module": module, "name": name,
                                                   "reference": ref, "candidate": output})
         if args.behavior:

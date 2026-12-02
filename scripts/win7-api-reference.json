@@ -1,0 +1,14 @@
+{
+  "reference": "Windows 7 SP1 AMD64 6.1.7601.17514",
+  "tls_reference": {
+    "KernelBase.dll": "21aa4779fc21e762178517268c95467238c92851ad9160bffc36b2379c58337f"
+  },
+  "sha256": {
+    "advapi32.dll": "2dc945f6f2c4a82189bc7da2fcbb7d9a0e2588a909539249e55ba82468e0c677",
+    "gdi32.dll": "6e972cf624f7c0de8190434b3b30279a01c551713109f97b9ebb77fac9364754",
+    "kernel32.dll": "182351570856cd6eedd9df7e2fb8ab76bd4d8fc70be11ad5de6484cfd70c21c6",
+    "ntdll.dll": "91e3d98ad3119e8addf8d2aa1dd6795162842fff7101e4c70c5137e847b4ff50",
+    "ntoskrnl.exe": "7fba129db114e8808a2ee5ae597f66176b7eb3c4077e0b5e9a3be3f74aa2e6a6",
+    "user32.dll": "f7d219d75037bc98f6c69143b00ab6000a31f8b5e211e0af514f4f4b681522a0"
+  }
+}

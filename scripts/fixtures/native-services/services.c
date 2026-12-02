@@ -512,11 +512,20 @@ static void graphic_formats(void) {
     print("[NATIVE-SERVICES] halftone mask palette passed\r\n");
 }
 
-/* Publish genuinely executable code, overwrite the same instructions, and
- * execute them again. The target is a dedicated PE RWX section; the
- * fixture image's own data remains non-executable. This is a local fetch test;
- * SMP acknowledgement is exercised by each native flush on multi-CPU boots. */
-extern u8 code_probe[], code_probe_end[], code_replacement[], code_page[];
+extern u8 code_probe[], code_probe_end[], code_replacement[];
+static void publish_code(u64 base, u64 size, const u8 *source, unsigned length) {
+    u64 protection_base = base, protection_size = size;
+    u32 old = 0;
+    memcpy((void*)base, source, length);
+    status(CALL(0x4d, ~0ULL, PTR(&protection_base), PTR(&protection_size), 0x20, PTR(&old)), 0);
+    require(protection_base == base && protection_size == size && old == 4);
+    status(CALL(0xc2, ~0ULL, base, length), 0);
+}
+static void reopen_code_for_write(u64 base, u64 size) {
+    u32 old = 0;
+    status(CALL(0x4d, ~0ULL, PTR(&base), PTR(&size), 4, PTR(&old)), 0);
+    require(old == 0x20);
+}
 static void instruction_cache(void) {
     stage = 30;
     status(CALL(0xc2, 0, 0, 0), 0xc0000008);
@@ -527,13 +536,15 @@ static void instruction_cache(void) {
     stage = 31;
     unsigned length = (unsigned)(code_probe_end - code_probe);
     require(length && length < 4096);
-    memcpy((void*)code_page, code_probe, length);
-    status(CALL(0xc2, ~0ULL, PTR(code_page), length), 0);
+    u64 code_page = 0, page_size = 4096;
+    status(CALL(0x15, ~0ULL, PTR(&code_page), 0, PTR(&page_size), 0x3000, 4), 0);
+    require(code_page && (code_page & 4095) == 0 && page_size == 4096);
+    publish_code(code_page, page_size, code_probe, length);
     int (*execute)(void) = (int (*)(void))code_page;
     last = (u64)execute();
     require(last == 37);
-    memcpy((void*)code_page, code_replacement, length);
-    status(CALL(0xc2, ~0ULL, PTR(code_page), length), 0);
+    reopen_code_for_write(code_page, page_size);
+    publish_code(code_page, page_size, code_replacement, length);
     last = (u64)execute();
     require(last == 73);
     status(CALL(0xc2, ~0ULL, 0, 0), 0);
@@ -542,11 +553,13 @@ static void instruction_cache(void) {
     stage = 32;
     /* Reuse the interrupt line and rendezvous arrays across generations. */
     for (unsigned generation=0; generation<32; ++generation) {
-        memcpy((void*)code_page, generation & 1 ? code_replacement : code_probe, length);
-        status(CALL(0xc2, ~0ULL, PTR(code_page), length), 0);
+        reopen_code_for_write(code_page, page_size);
+        publish_code(code_page, page_size, generation & 1 ? code_replacement : code_probe, length);
         last = (u64)execute();
         require(last == (generation & 1 ? 73 : 37));
     }
+    page_size = 0;
+    status(CALL(0x1b, ~0ULL, PTR(&code_page), PTR(&page_size), 0x8000), 0);
     print("[NATIVE-SERVICES] instruction execution passed\r\n");
 }
 
@@ -1104,6 +1117,12 @@ static void information_dc(void) {
 void fixture_main(void) __attribute__((noreturn));
 void fixture_main(void) {
     print("[NATIVE-SERVICES] started\r\n");
+#if defined(NATIVE_VM_ONLY)
+    instruction_cache();
+    virtual_memory_capture();
+    print("[NATIVE-SERVICES] PASS\r\n");
+    park();
+#endif
     native_sync_cases();
 #if defined(NATIVE_SYNC_ONLY)
     print("[NATIVE-SERVICES] PASS\r\n");
@@ -1114,6 +1133,8 @@ void fixture_main(void) {
     require(exception_state_probe());
     print("[NATIVE-SERVICES] exception state passed\r\n");
 #endif
+    instruction_cache();
+    virtual_memory_capture();
     legacy_service_bodies();
     retired_gui_services();
     device_object_catalog();
@@ -1123,8 +1144,6 @@ void fixture_main(void) {
     directory_queries();
     server_metafiles();
     volatile_manager_recovery();
-    instruction_cache();
-    virtual_memory_capture();
     registry();
     window_text();
     session_objects();

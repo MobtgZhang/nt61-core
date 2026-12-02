@@ -45,7 +45,8 @@ def memory_font_fixture():
     return bytes(data)
 
 
-def portable_fixture(out, arch, sync_only=False, native_imports=False, missing_import=False):
+def portable_fixture(out, arch, sync_only=False, native_imports=False, missing_import=False,
+                     thread_boundary=False, vm_only=False):
     """Compile identical C assertions with a small native syscall trampoline."""
     prefix, machine = ARCH_TOOLS[arch]
     for tool in ('gcc', 'ld', 'objcopy', 'objdump'):
@@ -57,6 +58,10 @@ def portable_fixture(out, arch, sync_only=False, native_imports=False, missing_i
              '-fno-unwind-tables', '-nostdlib', '-Wall', '-Wextra', '-Werror']
     if sync_only:
         flags += ['-DNATIVE_SYNC_ONLY']
+    if vm_only:
+        flags += ['-DNATIVE_VM_ONLY']
+    if arch == 'x86_64' and (native_imports or thread_boundary):
+        flags += ['-mcmodel=large']
     if arch == 'riscv64':
         # Match the project's rv64gc baseline; distro compilers may default
         # to compressed extensions (e.g. Zcb) absent from the target CPU.
@@ -64,13 +69,15 @@ def portable_fixture(out, arch, sync_only=False, native_imports=False, missing_i
     if arch == 'loongarch64':
         # Shipping user images use scalar LA64, without LSX/LASX context.
         flags += ['-march=la64v1.0', '-msimd=none', '-G0']
-    fixture_source = 'imports.c' if native_imports else 'services.c'
+    fixture_source = ('thread_boundary.c' if thread_boundary else
+                      'imports.c' if native_imports else 'services.c')
+    services_fixture = not (native_imports or thread_boundary)
     subprocess.run([prefix+'gcc', *flags, '-c', str(source / fixture_source),
                     '-o', str(out / 'services.o')], check=True)
     subprocess.run([prefix+'gcc', *flags, '-c', str(source / f'{arch}.S'),
                     '-o', str(out / 'thunk.o')], check=True)
     additional_objects = []
-    if not native_imports:
+    if services_fixture:
         (out / 'private-font.ttf').write_bytes(memory_font_fixture())
         font_assembly = out / 'private-font.S'
         font_assembly.write_text('.section .rodata\n.balign 8\n.global private_font\n'
@@ -80,23 +87,23 @@ def portable_fixture(out, arch, sync_only=False, native_imports=False, missing_i
                         '-o', 'private-font.o'], cwd=out, check=True)
         additional_objects.append(str(out / 'private-font.o'))
     script = out / 'fixture.ld'
-    image_base = 0x0000_0010_0000_0000 if native_imports and arch == 'loongarch64' else 0x400000
-    import_reservation = 'fixture_iat = . + 0x40; . += 0x200;' if native_imports else ''
-    scratch_section = '' if native_imports else '.jit : { code_page = .; . += 4095; BYTE(0) } :jit'
+    image_base = 0x400000
+    if not services_fixture and arch == 'x86_64':
+        image_base = 0x0000_1000_0000_0000
+    elif not services_fixture and arch == 'loongarch64':
+        image_base = 0x0000_0010_0000_0000
+    import_reservation = 'fixture_iat = . + 0x40; . += 0x200;' if native_imports or thread_boundary else ''
     script.write_text('''ENTRY(_start)
-PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); jit PT_LOAD FLAGS(7); }
+PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }
 SECTIONS {
   . = TEXT_START;
   .text : { *(.text.start) *(.text .text.*) } :text
   . = ALIGN(4096);
   .data : { IMPORT_RESERVATION *(.rodata .rodata.*) *(.data .data.*) *(.sdata .sdata.*)
             *(.bss .bss.*) *(.sbss .sbss.*) *(COMMON) BYTE(0) } :data
-  . = ALIGN(4096);
-  SCRATCH_SECTION
   /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.riscv.attributes) }
 }
-'''.replace('TEXT_START', hex(image_base + 0x1000)).replace('IMPORT_RESERVATION', import_reservation)
-       .replace('SCRATCH_SECTION', scratch_section))
+'''.replace('TEXT_START', hex(image_base + 0x1000)).replace('IMPORT_RESERVATION', import_reservation))
     subprocess.run([prefix+'ld', '-T', str(script), str(out / 'services.o'),
                     str(out / 'thunk.o'), *additional_objects,
                     '-o', str(out / 'fixture.elf')], check=True)
@@ -109,10 +116,12 @@ SECTIONS {
     code = (out / 'text.bin').read_bytes()
     text_span = (len(code)+0xfff) & ~0xfff
     data = (out / 'data.bin').read_bytes()
-    if native_imports:
-        data = native_import_table(0x1000 + text_span, missing_import) + data[0x200:]
+    if native_imports or thread_boundary:
+        imports = (thread_import_table(0x1000 + text_span) if thread_boundary else
+                   native_import_table(0x1000 + text_span, missing_import))
+        data = imports + data[0x200:]
     return pe_fixture(code + bytes(text_span-len(code)) + data, text_span, machine,
-                      executable_scratch=not native_imports, native_imports=native_imports,
+                      native_imports=native_imports or thread_boundary,
                       image_base=image_base)
 
 
@@ -127,6 +136,19 @@ def native_import_table(rva, missing_import=False):
                          (0x110, b'kernel32.dll\0'), (0x122, b'GetCurrentProcess\0'),
                          (0x142, b'Sleep\0')):
         table[offset:offset+len(text)] = text
+    return bytes(table)
+
+
+def thread_import_table(rva):
+    table = bytearray(0x200)
+    struct.pack_into('<5I', table, 0, rva+0x80, 0, 0, rva+0xc0, rva+0x40)
+    table[0xc0:0xcd] = b'kernel32.dll\0'
+    offset = 0xe0
+    for index, name in enumerate((b'GetLastError', b'SetLastError', b'TlsAlloc', b'TlsFree',
+                                  b'TlsGetValue', b'TlsSetValue')):
+        struct.pack_into('<Q', table, 0x80+8*index, rva+offset)
+        table[offset+2:offset+2+len(name)] = name
+        offset = (offset + len(name) + 4) & ~1
     return bytes(table)
 
 
@@ -151,8 +173,7 @@ def fixture(out, source=None):
     return pe_fixture(code, text_span, 0x8664)
 
 
-def pe_fixture(code, text_span, machine, executable_scratch=False, native_imports=False,
-               image_base=0x400000):
+def pe_fixture(code, text_span, machine, native_imports=False, image_base=0x400000):
     data_rva = 0x1000 + text_span
     headers = bytearray(0x200)
     headers[:2] = b'MZ'
@@ -160,13 +181,12 @@ def pe_fixture(code, text_span, machine, executable_scratch=False, native_import
     headers[0x80:0x84] = b'PE\0\0'
     def put(offset, value, size=4):
         headers[offset:offset+size] = value.to_bytes(size, 'little')
-    put(0x84, machine, 2); put(0x86, 3 if executable_scratch else 2, 2)
+    put(0x84, machine, 2); put(0x86, 2, 2)
     put(0x94, 240, 2); put(0x96, 0x22, 2)
     o = 0x98
     put(o, 0x20b, 2); put(o+16, 0x1000); put(o+24, image_base, 8)
     put(o+32, 0x1000); put(o+36, 0x200)
-    scratch_rva = (0x1000+len(code)+0xfff) & ~0xfff
-    put(o+56, scratch_rva + (4096 if executable_scratch else 0)); put(o+60, 0x200)
+    put(o+56, (0x1000+len(code)+0xfff) & ~0xfff); put(o+60, 0x200)
     put(o+68, 3, 2); put(o+108, 16)
     if native_imports:
         put(o+120, data_rva); put(o+124, 60)
@@ -180,40 +200,45 @@ def pe_fixture(code, text_span, machine, executable_scratch=False, native_import
     headers[s:s+5] = b'.data'
     put(s+8, len(code)-text_span); put(s+12, data_rva)
     put(s+16, padded-text_span); put(s+20, 0x200+text_span); put(s+36, 0xc0000040)
-    payload = code + bytes(padded-len(code))
-    if executable_scratch:
-        # A dedicated JIT page isolates cache synchronization from the VM
-        # allocation API. Ordinary fixture code is RX and its data stays NX.
-        s += 40
-        headers[s:s+4] = b'.jit'
-        put(s+8, 4096); put(s+12, scratch_rva)
-        put(s+16, 4096); put(s+20, 0x200+padded); put(s+36, 0xe0000020)
-        payload += bytes(4096)
-    return bytes(headers) + payload
+    return bytes(headers) + code + bytes(padded-len(code))
 
 
 def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_root=None,
-        sync_only=False, memory_mb=None, reject_import=None):
+        sync_only=False, memory_mb=None, reject_import=None, vm_only=False):
     if sync_only and fixture_name != 'native-services':
         raise ValueError('--sync-only requires --fixture native-services')
+    if vm_only and (fixture_name != 'native-services' or sync_only):
+        raise ValueError('--vm-only requires --fixture native-services without --sync-only')
     if memory_mb is not None and memory_mb <= 0:
         raise ValueError('--memory-mb must be positive')
     native_imports = fixture_name == 'native-imports'
-    if arch != 'x86_64' and fixture_name not in ('native-services', 'native-imports'):
-        raise ValueError('Non-x86 fixtures use --fixture native-services or native-imports')
+    thread_boundary = fixture_name == 'native-thread'
+    portable = fixture_name == 'native-services' or native_imports or thread_boundary
+    if arch != 'x86_64' and not portable:
+        raise ValueError('Non-x86 fixtures require native-services, native-imports or native-thread')
     if native_imports and arch == 'x86_64':
         raise ValueError('The native imports fixture uses the non-x86 shipping ntdll ABI')
     if reject_import and not native_imports:
         raise ValueError('--reject-import requires --fixture native-imports')
-    rejection = {'missing': 'invalid or unresolved PE imports',
-                 'overlap': 'invalid or missing dependency relocations'}.get(reject_import)
+    rejections = {
+        'missing': ('invalid or unresolved PE imports',),
+        'overlap': ('dependency address range unavailable', 'invalid or missing dependency relocations'),
+        'tls': ('invalid native static TLS directory',),
+    }.get(reject_import, ())
     foreign_pe = {'machine': (0x8664, 0x20b), 'machine-i386': (0x014c, 0x10b)}.get(reject_import)
     fixture_source = ROOT / f'scripts/fixtures/{fixture_name}/x86_64.S'
-    if native_imports:
+    if thread_boundary:
+        fixture_source = ROOT / 'scripts/fixtures/native-services/thread_boundary.c'
+        marker = '[NATIVE-THREAD]'
+        checks = ('basic information layout', 'handle access and lifetime',
+                  'unsupported operation fails closed', 'process query access',
+                  'token access and lifetime', 'Kernel32 dynamic TLS and last error')
+    elif native_imports:
         fixture_source = ROOT / 'scripts/fixtures/native-services/imports.c'
         marker = '[NATIVE-IMPORTS]'
         checks = ('system information by name', 'invalid user pointer rejected', 'NtClose by ordinal',
-                  'Kernel32 pseudo-handles', 'Kernel32 finite Sleep', 'private virtual memory lifecycle')
+                  'Kernel32 pseudo-handles', 'Kernel32 finite Sleep', 'private virtual memory lifecycle',
+                  'process handle isolation')
     elif fixture_name == 'win32k-gdi':
         marker = '[WIN32K-GDI]'
         checks = ('regions', 'clipping', 'transforms', 'pixels', 'selection',
@@ -253,6 +278,8 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
                   'information dc pixels', 'information dc saved state lifetime')
         if sync_only:
             checks = checks[:9]
+        elif vm_only:
+            checks = ('instruction validation', 'instruction execution', 'virtual memory capture')
         elif arch == 'aarch64':
             checks += ('exception state',)
     else:
@@ -267,13 +294,14 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
     spec = importlib.util.spec_from_file_location('desktop_boot', ROOT / 'scripts/test-desktop-boot.py')
     boot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(boot)
-    image = (portable_fixture(out, arch, sync_only, native_imports, reject_import == 'missing')
-             if native_imports or fixture_name == 'native-services' else fixture(out, fixture_source))
+    image = (portable_fixture(out, arch, sync_only, native_imports, reject_import == 'missing',
+                              thread_boundary=thread_boundary, vm_only=vm_only)
+             if portable else fixture(out, fixture_source))
     (out / 'logonui.exe').write_bytes(image)
     execution = 'native-ring3-syscall'
     if foreign_pe:
         execution = 'staging-machine-rejection'
-    elif rejection:
+    elif rejections:
         execution = 'bootstrap-load-rejection'
     result = dict(passed=False, architecture=arch, execution=execution,
                   sync_only=sync_only,
@@ -284,6 +312,8 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
                   limitation='Selected semantic assertions; no Windows differential parity claim.')
     if fixture_name == 'native-services':
         result['fixture_font_sha256'] = hashlib.sha256(memory_font_fixture()).hexdigest()
+        result['vm_only'] = vm_only
+    if portable:
         result['fixture_thunk_sha256'] = hashlib.sha256(
             (fixture_source.parent / f'{arch}.S').read_bytes()).hexdigest()
     # Image assembly needs more space than the host's /tmp quota may allow.
@@ -299,9 +329,13 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
         # Bind evidence to the copied kernel that will actually be packaged.
         result['staged_kernel_sha256'] = hashlib.sha256(
             (staging / 'system/Windows/System32/ntoskrnl.exe').read_bytes()).hexdigest()
+        if thread_boundary:
+            result['staged_kernel32_sha256'] = hashlib.sha256(
+                (staging / 'system/Windows/System32/kernel32.dll').read_bytes()).hexdigest()
         if native_imports:
             dll = staging / 'system/Windows/System32/ntdll.dll'
             library = bytearray(dll.read_bytes())
+            result['source_ntdll_sha256'] = hashlib.sha256(library).hexdigest()
             if foreign_pe:
                 pe = struct.unpack_from('<I', library, 0x3c)[0]
                 struct.pack_into('<H', library, pe + 4, foreign_pe[0])
@@ -309,7 +343,13 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
             if reject_import == 'overlap':
                 pe = struct.unpack_from('<I', library, 0x3c)[0]
                 struct.pack_into('<Q', library, pe + 48, struct.unpack_from('<Q', image, 0xb0)[0])
-            if foreign_pe or reject_import == 'overlap':
+            if reject_import == 'tls':
+                optional = struct.unpack_from('<I', library, 0x3c)[0] + 24
+                mapped_rva = struct.unpack_from('<I', library, optional + 112)[0]
+                if mapped_rva == 0:
+                    raise ValueError('TLS rejection fixture needs a mapped DLL data directory')
+                struct.pack_into('<II', library, optional + 112 + 9 * 8, mapped_rva, 40)
+            if foreign_pe or reject_import in ('overlap', 'tls'):
                 dll.write_bytes(library)
             result['staged_ntdll_sha256'] = hashlib.sha256(library).hexdigest()
             result['staged_kernel32_sha256'] = hashlib.sha256(dll.with_name('kernel32.dll').read_bytes()).hexdigest()
@@ -365,13 +405,13 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
                     if 'K:native-import: ' in serial and 'PROCESS_INITIALIZATION_FAILED' in serial:
                         diagnostic = next(line for line in serial.splitlines() if line.startswith('K:native-import: '))
                         result['loader_diagnostic'] = diagnostic
-                        result['passed'] = bool(rejection and diagnostic == f'K:native-import: {rejection}'
+                        result['passed'] = bool(diagnostic.removeprefix('K:native-import: ') in rejections
                                                 and '[LOGONUI] enter ring3' not in serial)
                         if not result['passed']:
                             result['error'] = 'Unexpected bootstrap image rejection'
                         break
                     if f'{marker} PASS' in serial:
-                        result['passed'] = not rejection and '[LOGONUI] enter ring3' in serial
+                        result['passed'] = not rejections and '[LOGONUI] enter ring3' in serial
                         result['checks'] = [name for name in checks
                                             if f'{marker} {name} passed' in serial]
                         result['passed'] = result['passed'] and len(result['checks']) == len(checks)
@@ -422,14 +462,17 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fixture', choices=('native-sync', 'win32k-gdi', 'native-registry', 'win32k-text', 'native-services', 'native-imports'), default='native-sync')
+    parser.add_argument('--fixture', choices=('native-sync', 'win32k-gdi', 'native-registry', 'win32k-text',
+                                            'native-services', 'native-imports', 'native-thread'), default='native-sync')
     parser.add_argument('--arch', choices=tuple(ARCH_TOOLS), default='x86_64')
     parser.add_argument('--output', type=pathlib.Path, required=True)
     parser.add_argument('--timeout', type=int, default=180)
     parser.add_argument('--cpus', type=int, default=1)
     parser.add_argument('--sync-only', action='store_true',
                         help='Run only the nine shared native synchronization checks')
-    parser.add_argument('--reject-import', choices=('machine', 'machine-i386', 'missing', 'overlap'),
+    parser.add_argument('--vm-only', action='store_true',
+                        help='Run only native virtual-memory and instruction-cache checks')
+    parser.add_argument('--reject-import', choices=('machine', 'machine-i386', 'missing', 'overlap', 'tls'),
                         help='Require the staging gate or bootstrap loader to reject this fixture')
     parser.add_argument('--memory-mb', type=int,
                         help='Override the guest RAM size for constrained test hosts')
@@ -437,4 +480,5 @@ if __name__ == '__main__':
                         help='Read esp/system from an isolated architecture staging directory')
     args = parser.parse_args()
     raise SystemExit(0 if run(args.output.resolve(), args.timeout, args.cpus, args.fixture, args.arch,
-                             args.staging_root, args.sync_only, args.memory_mb, args.reject_import) else 1)
+                             args.staging_root, args.sync_only, args.memory_mb, args.reject_import,
+                             vm_only=args.vm_only) else 1)
