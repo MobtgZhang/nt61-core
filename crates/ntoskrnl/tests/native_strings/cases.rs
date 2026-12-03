@@ -7,6 +7,44 @@ const INIT: InitAnsi = super::api::nt61_export_RtlInitAnsiString;
 const COPY: CopyUnicode = super::api::nt61_export_RtlCopyUnicodeString;
 
 #[test]
+fn add_access_allowed_ace_accepts_an_uninitialized_acl_tail() {
+    use core::mem::MaybeUninit;
+
+    let create = super::api::nt61_export_RtlCreateAcl;
+    let add: unsafe extern "efiapi" fn(*mut u8, u32, u32, *const u8) -> i32 =
+        super::api::nt61_export_RtlAddAccessAllowedAce;
+    let mut storage = MaybeUninit::<[u16; 16]>::uninit();
+    let acl = storage.as_mut_ptr().cast::<u8>();
+    let sid = [1, 1, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0];
+    let expected = [3, 0, 32, 0, 1, 0, 0, 0, 0, 0, 20, 0, 0x78, 0x56, 0x34, 0x12,
+                    1, 1, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0];
+    unsafe {
+        assert_eq!(create(acl, 32, 2), 0);
+        assert_eq!(add(acl, 3, 0x1234_5678, sid.as_ptr()), 0);
+        assert_eq!(core::slice::from_raw_parts(acl, expected.len()), expected);
+        assert_eq!(add(acl, 4, 0, sid.as_ptr()), 0xc000_0099_u32 as i32);
+        assert_eq!(core::slice::from_raw_parts(acl, expected.len()), expected);
+    }
+}
+
+#[test]
+fn counted_guid_parses_mixed_case_and_preserves_partial_field_writes() {
+    let convert: unsafe extern "efiapi" fn(*const UnicodeString, *mut [u8; 16]) -> i32 =
+        super::api::nt61_export_RtlGUIDFromString;
+    let guid = [0x78, 0x56, 0x34, 0x12, 0xbc, 0x9a, 0xf0, 0xde, 0xa1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    let text: Vec<u16> = "{12345678-9ABC-DeF0-a123-456789abcdef}\0suffix".encode_utf16().collect();
+    for (length, written) in [(16, 0), (18, 4), (28, 6), (74, 8), (76, 16), (77, 16), (90, 16)] {
+        let descriptor = UnicodeString { length, maximum_length: 0, buffer: text.as_ptr() };
+        let mut bytes = [0xa5u8; 18];
+        let status = unsafe { convert(&descriptor, bytes.as_mut_ptr().add(1).cast()) };
+        assert_eq!(status, if written == 16 { 0 } else { 0xc000000du32 as i32 });
+        assert_eq!(&bytes[1..1 + written], &guid[..written]);
+        assert_eq!(bytes[0], 0xa5);
+        assert!(bytes[1 + written..].iter().all(|&byte| byte == 0xa5));
+    }
+}
+
+#[test]
 fn ansi_64_bit_descriptor_layout_and_byte_semantics() {
     assert_eq!(core::mem::size_of::<AnsiString>(), 16);
     assert_eq!(core::mem::offset_of!(AnsiString, buffer), 8);
@@ -135,4 +173,9 @@ fn null_source_descriptor_and_empty_nonnull_descriptor_have_distinct_effects() {
         COPY(&mut destination, &empty);
     }
     assert_eq!(destination.length, 0);
+}
+#[test]
+fn ke_query_time_increment_uses_the_native_abi_and_fixed_clock_interval() {
+    let query: extern "efiapi" fn() -> u32 = super::api::nt61_export_KeQueryTimeIncrement;
+    assert_eq!(query(), 10_000);
 }

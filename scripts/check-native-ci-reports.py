@@ -36,9 +36,20 @@ WIN7_CASES = {"ntoskrnl.exe!RtlCompareMemory": 544, "ntoskrnl.exe!RtlCompareMemo
               "ntoskrnl.exe!RtlComputeCrc32": 394, "ntoskrnl.exe!RtlCharToInteger": 112,
               "ntoskrnl.exe!RtlInitializeSid": 48, "ntoskrnl.exe!RtlLengthSid": 16,
               "ntoskrnl.exe!RtlSubAuthoritySid": 15, "ntoskrnl.exe!RtlCreateAcl": 96,
+              "ntoskrnl.exe!RtlAddAccessAllowedAce": 1524,
               "ntoskrnl.exe!RtlCreateSecurityDescriptor": 32,
               "ntoskrnl.exe!RtlGetDaclSecurityDescriptor": 192,
-              "ntoskrnl.exe!RtlSetDaclSecurityDescriptor": 324, "ntoskrnl.exe!strncmp": 183}
+              "ntoskrnl.exe!RtlSetDaclSecurityDescriptor": 324, "ntoskrnl.exe!strncmp": 183,
+              "ntoskrnl.exe!RtlTimeToTimeFields": 156, "ntoskrnl.exe!RtlGUIDFromString": 518,
+              "ntoskrnl.exe!RtlGetVersion": 16}
+NOTEPAD_IMAGES = {
+    "notepad64.exe": ("142e1d688ef0568370c37187fd9f2351d7ddeda574f8bfa9b0fa4ef42db85aa2",
+                      "de593c27c5ffa17c3731e8c1e2a2ecbf01d7a5470d0bb4ed38c19ddf99b1483a"),
+    "notepad32.exe": ("c4232ddd4d37b9c0884bd44d8476578c54d7f98d58945728e425736a6a07e102",
+                      "0e3b0ec4db1219044fc89d844b4c3f267d3df26550ab3b79c28ec404bd6e701d"),
+}
+NOTEPAD_CHECKS = ("passed", "linked", "window_opened", "typing_visible_and_reversible",
+                  "window_closed", "exit_status_zero")
 
 
 def read_json(path):
@@ -94,7 +105,7 @@ def verify_fixture_sources(report, directory, arch, source):
     image = (directory / "logonui.exe").read_bytes()
     require(report["fixture_sha256"] == hashlib.sha256(image).hexdigest(),
             f"{directory.name} fixture evidence does not match logonui.exe")
-    machine, magic, flags = NATIVE_PE.read_header(io.BytesIO(image))
+    machine, magic, flags, _ = NATIVE_PE.read_header(io.BytesIO(image))
     require((machine, magic) == (MACHINES[arch], 0x20b) and not flags & 0x2000,
             f"{directory.name} fixture is not a native {arch} PE32+ executable")
 
@@ -129,6 +140,22 @@ def verify_import_outcome(fixture, mode):
         require(fixture["execution"] == "bootstrap-load-rejection"
                 and fixture["loader_diagnostic"] in IMPORT_REJECTIONS[mode],
                 f"{mode} did not demonstrate bootstrap loader rejection")
+
+
+def verify_original_notepad(report, disk):
+    interaction = report["interaction"]
+    boot = interaction["boot_image"]
+    require(report["architecture"] == "x86_64" and report["passed"] is True
+            and interaction["passed"] is True and boot["boot_chain_verified"] is True
+            and boot["source_sha256"] == boot["base_sha256"] == disk
+            and boot["boot_disk_sha256"] == report["disk_image_sha256"] != disk,
+            "original Notepad did not run successfully on a disposable copy of the audited disk")
+    programs = interaction["original_programs"]
+    require([program["image"] for program in programs] == list(NOTEPAD_IMAGES)
+            and all((program["sha256"], program["zh_cn_mui_sha256"]) == NOTEPAD_IMAGES[program["image"]]
+                    and all(program[check] is True for check in NOTEPAD_CHECKS) for program in programs),
+            "original Notepad did not verify both SP1 binaries and their interactive lifecycle")
+    return list(NOTEPAD_IMAGES)
 
 
 def verify(reports, arch):
@@ -169,6 +196,8 @@ def verify(reports, arch):
                "native_thread_checks": thread["checks"]}
     if arch == "x86_64":
         summary["native_vm_checks"] = verify_native_vm(reports, arch, kernel)
+        summary["original_notepad"] = verify_original_notepad(
+            read_json(reports / "original-notepad" / arch / "result.json"), disk)
         difference = read_json(reports / "win7-api.json")
         contracts = read_json(Path(__file__).with_name("win7-api-contracts.json"))
         require(difference["reference"] == WIN7_REFERENCE["reference"] and not difference["regressions"]

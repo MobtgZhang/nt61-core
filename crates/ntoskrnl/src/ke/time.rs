@@ -17,8 +17,9 @@
 use crate::ke::sync::Spinlock;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-/// Tick frequency in Hz. The PIT/HAL is programmed to this rate.
-pub const TICKS_PER_SECOND: u32 = 1000;
+#[path = "clock_rate.rs"]
+mod clock_rate;
+pub use clock_rate::{CLOCK_INCREMENT_100NS, TICKS_PER_SECOND};
 /// 100-ns intervals per millisecond. NT epoch math.
 pub const HUNDRED_NS_PER_MS: u64 = 10_000;
 /// Number of 100-ns intervals between 1601-01-01 and 1970-01-01.
@@ -161,8 +162,8 @@ pub fn report_boot_clock() {
 /// math.
 pub fn advance_tick() {
     let _guard = CLOCK_UPDATE.lock();
-    let _ = SYSTEM_TIME.fetch_add(HUNDRED_NS_PER_MS, Ordering::Relaxed);
-    let _ = INTERRUPT_TIME.fetch_add(HUNDRED_NS_PER_MS, Ordering::Relaxed);
+    let _ = SYSTEM_TIME.fetch_add(u64::from(CLOCK_INCREMENT_100NS), Ordering::Relaxed);
+    let _ = INTERRUPT_TIME.fetch_add(u64::from(CLOCK_INCREMENT_100NS), Ordering::Relaxed);
     ADVANCE_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -170,7 +171,7 @@ pub fn advance_tick() {
 /// to fast-forward without spinning.
 pub fn advance_ticks(n: u64) {
     let _guard = CLOCK_UPDATE.lock();
-    let delta = n * HUNDRED_NS_PER_MS;
+    let delta = n * u64::from(CLOCK_INCREMENT_100NS);
     SYSTEM_TIME.fetch_add(delta, Ordering::Relaxed);
     INTERRUPT_TIME.fetch_add(delta, Ordering::Relaxed);
     ADVANCE_COUNT.fetch_add(n, Ordering::Relaxed);

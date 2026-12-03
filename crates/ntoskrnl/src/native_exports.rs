@@ -13,6 +13,8 @@ pub use bitmap::{RtlBitmap, RtlBitmapRun};
 mod integer;
 #[path = "../../libs/ntdll/src/ntdll/rtl_epoch.rs"]
 mod epoch;
+#[path = "ke/clock_rate.rs"]
+mod clock_rate;
 
 #[repr(C)]
 struct AbsoluteSecurityDescriptor {
@@ -25,6 +27,18 @@ struct AbsoluteSecurityDescriptor {
     dacl: *mut u8,
 }
 
+#[repr(C)]
+struct VersionInfo {
+    size: u32,
+    identity: [u32; 4],
+    csd: [u16; 128],
+    service_pack_major: u16,
+    service_pack_minor: u16,
+    suite: u16,
+    product_type: u8,
+    reserved: u8,
+}
+
 unsafe fn time_to_seconds(time: *const i64, seconds: *mut u32, epoch: i64) -> u8 {
     let Some(value) = epoch::to_seconds(unsafe { time.read_unaligned() }, epoch) else {
         return 0;
@@ -33,8 +47,108 @@ unsafe fn time_to_seconds(time: *const i64, seconds: *mut u32, epoch: i64) -> u8
     1
 }
 
+fn nt_time_fields(time: i64) -> [i16; 8] {
+    const MILLIS_PER_DAY: i64 = 86_400_000;
+    let millis = time / 10_000;
+    let days = (millis / MILLIS_PER_DAY) as u32;
+    let elapsed = (millis % MILLIS_PER_DAY) as u32;
+    let mut day = days % 146_097;
+    let centuries = (day / 36_524).min(3);
+    day -= centuries * 36_524;
+    let four_years = day / 1_461;
+    day %= 1_461;
+    let years = (day / 365).min(3);
+    day -= years * 365;
+    let year = 1601 + (days / 146_097) * 400 + centuries * 100 + four_years * 4 + years;
+    let february = if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 };
+    let mut month = 1;
+    for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+        if day < length {
+            break;
+        }
+        day -= length;
+        month += 1;
+    }
+    [
+        year as i16, month, (day + 1) as i16,
+        (elapsed / 3_600_000) as i16, (elapsed / 60_000 % 60) as i16,
+        (elapsed / 1000 % 60) as i16, (elapsed % 1000) as i16,
+        (days.wrapping_add(1) % 7) as i16,
+    ]
+}
+
+fn acl_sid_size(bytes: &[u8]) -> Option<usize> {
+    let header = bytes.get(..8)?;
+    let size = 8 + 4 * usize::from(header[1]);
+    (header[0] == 1 && header[1] <= 15 && size <= bytes.len()).then_some(size)
+}
+
+fn valid_acl_ace(ace: &[u8], revision: u8) -> bool {
+    let sid_at = |offset| ace.get(offset..).and_then(acl_sid_size);
+    match ace[0] {
+        0..=3 => ace.len() % 4 == 0 && sid_at(8).is_some(),
+        4 => revision >= 3 && ace.len() % 4 == 0 && ace.get(8..10) == Some(&[1, 0])
+            && sid_at(12).is_some_and(|size| size + 24 <= ace.len() && sid_at(12 + size).is_some()),
+        5..=8 => {
+            let Some(flags) = ace.get(8) else { return false };
+            let sid_offset = 12 + 16 * ((flags & 3).count_ones() as usize);
+            revision == 4 && ace.len() % 4 == 0 && ace.len() >= sid_offset + 12
+                && sid_at(sid_offset).is_some()
+        }
+        _ => true,
+    }
+}
+
+unsafe fn acl_used_bytes(acl: *const u8, capacity: usize, count: u16, revision: u8) -> Option<usize> {
+    let mut used = 8;
+    for _ in 0..count {
+        if used % 2 != 0 || used + 4 >= capacity {
+            return None;
+        }
+        let ace = unsafe { acl.add(used) };
+        let size = usize::from(u16::from_le_bytes(unsafe { ace.add(2).cast::<[u8; 2]>().read() }));
+        if size < 4 || used + size > capacity {
+            return None;
+        }
+        if !valid_acl_ace(unsafe { core::slice::from_raw_parts(ace, size) }, revision) {
+            return None;
+        }
+        used += size;
+    }
+    Some(used)
+}
+
 macro_rules! define_native_exports {
     ($abi:literal) => {
+#[no_mangle]
+#[inline(never)]
+pub extern $abi fn nt61_export_KeQueryTimeIncrement() -> u32 {
+    clock_rate::CLOCK_INCREMENT_100NS
+}
+
+/// # Safety
+/// `version` must point to a readable size and writable version fields. When
+/// the size is 284, it must also have writable extended version fields.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlGetVersion(version: *mut u8) -> i32 {
+    use core::ptr::{addr_of, addr_of_mut};
+
+    let info = version.cast::<VersionInfo>();
+    unsafe {
+        let size = addr_of!((*info).size).read_unaligned();
+        addr_of_mut!((*info).identity).write_unaligned([6, 1, 7601, 2]);
+        if size as usize == core::mem::size_of::<VersionInfo>() {
+            addr_of_mut!((*info).service_pack_major).write_unaligned(1);
+            addr_of_mut!((*info).service_pack_minor).write_unaligned(0);
+            addr_of_mut!((*info).suite).write_unaligned(0x0100);
+            addr_of_mut!((*info).product_type).write(1);
+            addr_of_mut!((*info).reserved).write(0);
+        }
+    }
+    0
+}
+
 /// # Safety
 /// On success, `acl` must point to writable caller-owned storage of `length` bytes.
 #[no_mangle]
@@ -48,6 +162,53 @@ pub unsafe extern $abi fn nt61_export_RtlCreateAcl(acl: *mut u8, length: u32, re
     }
     let [size_low, size_high] = ((length & !3) as u16).to_le_bytes();
     unsafe { acl.cast::<[u8; 8]>().write([revision as u8, 0, size_low, size_high, 0, 0, 0, 0]); }
+    0
+}
+
+/// # Safety
+/// The SID must be null or initialized for its declared subauthorities. The ACL
+/// must have initialized header and existing ACEs, be writable for its declared
+/// capacity, and must not overlap the SID. The unused ACL tail need not be initialized.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlAddAccessAllowedAce(
+    acl: *mut u8, revision: u32, access: u32, sid: *const u8,
+) -> i32 {
+    const INVALID_ACL: i32 = 0xc000_0077_u32 as i32;
+    if sid.is_null() || unsafe { sid.read() } & 0x0f != 1 {
+        return 0xc000_0078_u32 as i32;
+    }
+    let sid_count = unsafe { sid.add(1).read() };
+    if sid_count > 15 {
+        return 0xc000_0078_u32 as i32;
+    }
+    let current = unsafe { acl.read() };
+    if u32::from(current) > 4 || revision > 4 {
+        return 0xc000_0059_u32 as i32;
+    }
+    if current < 2 || acl.addr() % 2 != 0 {
+        return INVALID_ACL;
+    }
+    let capacity = usize::from(u16::from_le_bytes(unsafe { acl.add(2).cast::<[u8; 2]>().read() }));
+    if capacity < 8 {
+        return INVALID_ACL;
+    }
+    let count = u16::from_le_bytes(unsafe { acl.add(4).cast::<[u8; 2]>().read() });
+    let Some(used) = (unsafe { acl_used_bytes(acl, capacity, count, current) }) else { return INVALID_ACL };
+    let sid_size = 8 + 4 * usize::from(sid_count);
+    let ace_size = sid_size + 8;
+    if used + ace_size > capacity {
+        return 0xc000_0099_u32 as i32;
+    }
+    unsafe {
+        let ace = acl.add(used);
+        ace.cast::<[u8; 2]>().write([0, 0]);
+        ace.add(2).cast::<[u8; 2]>().write((ace_size as u16).to_le_bytes());
+        ace.add(4).cast::<[u8; 4]>().write(access.to_le_bytes());
+        core::ptr::copy_nonoverlapping(sid, ace.add(8), sid_size);
+        acl.add(4).cast::<[u8; 2]>().write((count + 1).to_le_bytes());
+        acl.write(current.max(revision as u8));
+    }
     0
 }
 
@@ -188,6 +349,15 @@ pub unsafe extern $abi fn nt61_export_RtlTimeToSecondsSince1970(time: *const i64
 #[inline(never)]
 pub unsafe extern $abi fn nt61_export_RtlTimeToSecondsSince1980(time: *const i64, seconds: *mut u32) -> u8 {
     unsafe { time_to_seconds(time, seconds, epoch::EPOCH_1980) }
+}
+
+/// # Safety
+/// `time` must be readable for eight bytes and `fields` writable for 16 bytes.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlTimeToTimeFields(time: *const i64, fields: *mut [i16; 8]) {
+    let value = unsafe { time.read_unaligned() };
+    unsafe { fields.write_unaligned(nt_time_fields(value)) };
 }
 
 /// # Safety
@@ -445,6 +615,61 @@ pub struct AnsiString {
 }
 
 const STATUS_BUFFER_TOO_SMALL: i32 = 0xc0000023u32 as i32;
+
+fn guid_hex(input: &mut impl Iterator<Item = u16>, width: usize) -> Option<u32> {
+    let mut value = 0;
+    for _ in 0..width {
+        value = (value << 4) | match input.next()? {
+            code @ 0x30..=0x39 => u32::from(code - 0x30),
+            code @ 0x41..=0x46 => u32::from(code - 0x41 + 10),
+            code @ 0x61..=0x66 => u32::from(code - 0x61 + 10),
+            _ => return None,
+        };
+    }
+    Some(value)
+}
+
+/// # Safety
+/// `string` and its counted UTF-16 buffer must be readable, and `output` must
+/// be writable for 16 bytes. Invalid input can write the leading GUID fields.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlGUIDFromString(
+    string: *const UnicodeString,
+    output: *mut [u8; 16],
+) -> i32 {
+    const INVALID_PARAMETER: i32 = 0xc000000du32 as i32;
+    let descriptor = unsafe { string.read_unaligned() };
+    let mut input = (0..usize::from(descriptor.length / 2))
+        .map(|offset| unsafe { descriptor.buffer.add(offset).read_unaligned() });
+    let output = output.cast::<u8>();
+    let mut parse = || -> Option<()> {
+        if input.next() != Some(u16::from(b'{')) {
+            return None;
+        }
+        unsafe { output.cast::<u32>().write_unaligned(guid_hex(&mut input, 8)?.to_le()) };
+        for offset in [4, 6] {
+            if input.next() != Some(u16::from(b'-')) {
+                return None;
+            }
+            let value = guid_hex(&mut input, 4)? as u16;
+            unsafe { output.add(offset).cast::<u16>().write_unaligned(value.to_le()) };
+        }
+        let mut tail = [0; 8];
+        for (index, byte) in tail.iter_mut().enumerate() {
+            if matches!(index, 0 | 2) && input.next() != Some(u16::from(b'-')) {
+                return None;
+            }
+            *byte = guid_hex(&mut input, 2)? as u8;
+        }
+        if input.next() != Some(u16::from(b'}')) || !matches!(input.next(), None | Some(0)) {
+            return None;
+        }
+        unsafe { output.add(8).cast::<[u8; 8]>().write_unaligned(tail) };
+        Some(())
+    };
+    if parse().is_some() { 0 } else { INVALID_PARAMETER }
+}
 
 /// # Safety
 /// The descriptors must be valid. Nonempty source bytes must be readable and
@@ -1012,7 +1237,9 @@ define_native_exports!("C");
 struct ExportRoot(*const ());
 unsafe impl Sync for ExportRoot {}
 #[used]
-static EXPORT_ROOTS: [ExportRoot; 61] = [
+static EXPORT_ROOTS: [ExportRoot; 66] = [
+    ExportRoot(nt61_export_KeQueryTimeIncrement as *const ()),
+    ExportRoot(nt61_export_RtlAddAccessAllowedAce as *const ()),
     ExportRoot(nt61_export_RtlAppendStringToString as *const ()),
     ExportRoot(nt61_export_RtlAppendUnicodeStringToString as *const ()),
     ExportRoot(nt61_export_RtlAppendUnicodeToString as *const ()),
@@ -1044,7 +1271,9 @@ static EXPORT_ROOTS: [ExportRoot; 61] = [
     ExportRoot(nt61_export_RtlFindNextForwardRunClear as *const ()),
     ExportRoot(nt61_export_RtlFindSetBits as *const ()),
     ExportRoot(nt61_export_RtlFindSetBitsAndClear as *const ()),
+    ExportRoot(nt61_export_RtlGUIDFromString as *const ()),
     ExportRoot(nt61_export_RtlGetDaclSecurityDescriptor as *const ()),
+    ExportRoot(nt61_export_RtlGetVersion as *const ()),
     ExportRoot(nt61_export_RtlInitializeBitMap as *const ()),
     ExportRoot(nt61_export_RtlInitializeSid as *const ()),
     ExportRoot(nt61_export_RtlInitAnsiString as *const ()),
@@ -1070,6 +1299,7 @@ static EXPORT_ROOTS: [ExportRoot; 61] = [
     ExportRoot(nt61_export_RtlTestBit as *const ()),
     ExportRoot(nt61_export_RtlTimeToSecondsSince1970 as *const ()),
     ExportRoot(nt61_export_RtlTimeToSecondsSince1980 as *const ()),
+    ExportRoot(nt61_export_RtlTimeToTimeFields as *const ()),
     ExportRoot(nt61_export_RtlUnicodeStringToInteger as *const ()),
     ExportRoot(nt61_export_RtlValidateUnicodeString as *const ()),
     ExportRoot(nt61_export_RtlZeroMemory as *const ()),

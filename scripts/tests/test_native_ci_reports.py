@@ -163,12 +163,30 @@ class NativeCiReports(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not a native aarch64 PE32\\+ executable"):
             CI_REPORTS.verify(self.reports, self.arch)
 
+    def test_original_notepad_requires_both_bitnesses_and_the_audited_disk(self):
+        programs = [dict.fromkeys(CI_REPORTS.NOTEPAD_CHECKS, True)
+                    | {"image": name, "sha256": digest, "zh_cn_mui_sha256": mui_digest}
+                    for name, (digest, mui_digest) in CI_REPORTS.NOTEPAD_IMAGES.items()]
+        boot = {"boot_chain_verified": True, "source_sha256": "base", "base_sha256": "base",
+                "boot_disk_sha256": "disposable"}
+        report = {"architecture": "x86_64", "passed": True, "disk_image_sha256": "disposable",
+                  "interaction": {"original_programs": programs, "boot_image": boot, "passed": True}}
+        self.assertEqual(CI_REPORTS.verify_original_notepad(report, "base"), list(CI_REPORTS.NOTEPAD_IMAGES))
+        with self.assertRaisesRegex(ValueError, "audited disk"):
+            CI_REPORTS.verify_original_notepad(report, "different")
+        programs[1]["exit_status_zero"] = False
+        with self.assertRaisesRegex(ValueError, "interactive lifecycle"):
+            CI_REPORTS.verify_original_notepad(report, "base")
+        programs.pop()
+        with self.assertRaisesRegex(ValueError, "both SP1 binaries"):
+            CI_REPORTS.verify_original_notepad(report, "base")
+
     def test_win7_requires_every_probe_and_case(self):
         reference = CI_REPORTS.WIN7_REFERENCE["sha256"]["ntoskrnl.exe"]
         behavior = {probe: {"candidate_sha256": "kernel", "reference_sha256": reference,
                             "mismatches": [], "cases": count}
                     for probe, count in CI_REPORTS.WIN7_CASES.items()}
-        self.assertEqual(CI_REPORTS.verify_win7_behavior(behavior, "kernel"), 2217)
+        self.assertEqual(CI_REPORTS.verify_win7_behavior(behavior, "kernel"), 4431)
         probe = next(iter(behavior))
         with self.assertRaisesRegex(ValueError, "is incomplete"):
             CI_REPORTS.verify_win7_behavior({probe: behavior[probe]}, "kernel")

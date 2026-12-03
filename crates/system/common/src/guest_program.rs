@@ -526,7 +526,7 @@ impl IoHost for VolumeIo {
     fn time_adjustment(&mut self) -> Result<crate::arch::common::btl::nt61::TimeAdjustment, u32> {
         // advance_tick advances both clocks by this interval. The kernel has
         // no periodic clock adjustment, so automatic adjustment is disabled.
-        let increment = crate::ke::time::HUNDRED_NS_PER_MS as u32;
+        let increment = crate::ke::time::CLOCK_INCREMENT_100NS;
         Ok(crate::arch::common::btl::nt61::TimeAdjustment {
             adjustment: increment,
             increment,

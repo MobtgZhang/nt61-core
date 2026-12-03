@@ -18,6 +18,16 @@ pub struct NativeExport {
 
 pub const NTOS_EXPORTS: &[NativeExport] = &[
     NativeExport {
+        name: "KeQueryTimeIncrement",
+        ordinal: 817,
+        target: ExportTarget::Function("nt61_export_KeQueryTimeIncrement"),
+    },
+    NativeExport {
+        name: "RtlAddAccessAllowedAce",
+        ordinal: 1316,
+        target: ExportTarget::Function("nt61_export_RtlAddAccessAllowedAce"),
+    },
+    NativeExport {
         name: "RtlAppendStringToString",
         ordinal: 1326,
         target: ExportTarget::Function("nt61_export_RtlAppendStringToString"),
@@ -173,9 +183,19 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         target: ExportTarget::Function("nt61_export_RtlFindSetBitsAndClear"),
     },
     NativeExport {
+        name: "RtlGUIDFromString",
+        ordinal: 1433,
+        target: ExportTarget::Function("nt61_export_RtlGUIDFromString"),
+    },
+    NativeExport {
         name: "RtlGetDaclSecurityDescriptor",
         ordinal: 1438,
         target: ExportTarget::Function("nt61_export_RtlGetDaclSecurityDescriptor"),
+    },
+    NativeExport {
+        name: "RtlGetVersion",
+        ordinal: 1455,
+        target: ExportTarget::Function("nt61_export_RtlGetVersion"),
     },
     NativeExport {
         name: "RtlInitAnsiString",
@@ -301,6 +321,11 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         name: "RtlTimeToSecondsSince1980",
         ordinal: 1600,
         target: ExportTarget::Function("nt61_export_RtlTimeToSecondsSince1980"),
+    },
+    NativeExport {
+        name: "RtlTimeToTimeFields",
+        ordinal: 1601,
+        target: ExportTarget::Function("nt61_export_RtlTimeToTimeFields"),
     },
     NativeExport {
         name: "RtlUnicodeStringToInteger",

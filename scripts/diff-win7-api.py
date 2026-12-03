@@ -12,7 +12,7 @@ import pefile
 
 
 REFERENCE = json.loads(Path(__file__).with_name("win7-api-reference.json").read_text(encoding="utf-8"))
-REFERENCE_DLLS = {name: digest for name, digest in REFERENCE["sha256"].items() if name.endswith(".dll")}
+REFERENCE_IMAGES = REFERENCE["sha256"]
 REFERENCE_KERNEL = REFERENCE["sha256"]["ntoskrnl.exe"]
 
 
@@ -81,6 +81,13 @@ def run_leaf_probes(blob, name, cases):
     emulator.mem_map(other_buffer, 0x3000)
     emulator.mem_map(stop, 0x1000)
     stack_pointer = stack + 0x1008
+    if name == "RtlGetVersion" and hashlib.sha256(blob).hexdigest() == REFERENCE_KERNEL:
+        shared = 0xfffff78000000000 & ((1 << 52) - 1)
+        emulator.mem_map(shared, 0x1000)
+        emulator.mem_write(base + 0x27f43c, struct.pack("<H", 0x0100))
+        emulator.mem_write(base + 0x27f510, struct.pack("<I", 1))
+        emulator.mem_write(shared + 0x264, struct.pack("<IB", 1, 1))
+        emulator.mem_write(shared + 0x2d0, struct.pack("<I", 0x0100))
     results = []
     for case in cases:
         if name == "RtlComputeCrc32":
@@ -138,6 +145,15 @@ def run_leaf_probes(blob, name, cases):
             emulator.mem_write(buffer, b"\xa5" * 32)
             arguments = (buffer + 1, length | 0x9e3779b900000000, revision | 0xccddeeff00000000)
             result_mask = 0xffffffff
+        elif name == "RtlAddAccessAllowedAce":
+            acl, revision, mask, sid, offset = case
+            emulator.mem_write(buffer, b"\xa5" * 164)
+            emulator.mem_write(buffer + offset, acl)
+            if sid is not None:
+                emulator.mem_write(other_buffer + 1, sid)
+            arguments = (buffer + offset, revision | 0x9e3779b900000000,
+                         mask | 0xccddeeff00000000, other_buffer + 1 if sid is not None else 0)
+            result_mask = 0xffffffff
         elif name == "RtlCreateSecurityDescriptor":
             revision, offset = case
             emulator.mem_write(buffer, b"\xa5" * 64)
@@ -163,6 +179,29 @@ def run_leaf_probes(blob, name, cases):
                          0x1234567887654320 if has_acl else 0,
                          0x9e3779b900000000 | defaulted)
             result_mask = 0xffffffff
+        elif name == "RtlTimeToTimeFields":
+            ticks, offset = case
+            emulator.mem_write(buffer + offset, struct.pack("<q", ticks))
+            emulator.mem_write(other_buffer, b"\xa5" * 24)
+            arguments = (buffer + offset, other_buffer + offset)
+            result_mask = 0
+        elif name == "RtlGUIDFromString":
+            text, length, maximum = case
+            encoded = text.encode("utf-16-le")
+            pointer = buffer + 0x3000 - len(encoded)
+            if encoded:
+                emulator.mem_write(pointer, encoded)
+            emulator.mem_write(buffer + 1, struct.pack("<HH4xQ", length, maximum, pointer))
+            emulator.mem_write(other_buffer, b"\xa5" * 18)
+            arguments = (buffer + 1, other_buffer + 1)
+            result_mask = 0xffffffff
+        elif name == "RtlGetVersion":
+            size, allocation, sentinel = case
+            pointer = buffer + 0x3000 - allocation
+            emulator.mem_write(pointer - 3, bytes([sentinel]) * (allocation + 3))
+            emulator.mem_write(pointer, struct.pack("<I", size))
+            arguments = (pointer,)
+            result_mask = 0xffffffff
         else:
             raise ValueError(f"unknown behavior probe: {name}")
         emulator.mem_write(stack_pointer, struct.pack("<Q", stop) + bytes(32))
@@ -182,6 +221,8 @@ def run_leaf_probes(blob, name, cases):
                       bytes(emulator.mem_read(other_buffer, len(case[1]))).hex())
         elif name == "RtlCreateAcl":
             result = (result, bytes(emulator.mem_read(buffer, 32)).hex())
+        elif name == "RtlAddAccessAllowedAce":
+            result = (result, bytes(emulator.mem_read(buffer, 164)).hex())
         elif name == "RtlCreateSecurityDescriptor":
             result = (result, bytes(emulator.mem_read(buffer, 64)).hex())
         elif name == "RtlGetDaclSecurityDescriptor":
@@ -192,6 +233,12 @@ def run_leaf_probes(blob, name, cases):
             result = (result, data.hex(), bytes(emulator.mem_read(buffer, 64)).hex())
         elif name == "RtlSetDaclSecurityDescriptor":
             result = (result, bytes(emulator.mem_read(buffer, 42)).hex())
+        elif name == "RtlTimeToTimeFields":
+            result = bytes(emulator.mem_read(other_buffer, 24)).hex()
+        elif name == "RtlGUIDFromString":
+            result = (result, bytes(emulator.mem_read(other_buffer, 18)).hex())
+        elif name == "RtlGetVersion":
+            result = (result, emulator.mem_read(pointer - 3, allocation + 3).hex())
         results.append(result)
     return results
 
@@ -242,6 +289,23 @@ def compare_kernel_behavior(reference, candidate):
                       for authority in (b"\xa5\0\0\0\0\0\x05\x5a", b"\xa5\x80\x0a\x06\x08\x10\xfe\x5a")]
     acl_cases = [(length, revision) for revision in (0, 1, 2, 3, 4, 5, 0x102, 0xffffffff)
                  for length in (0, 7, 8, 9, 10, 11, 12, 0x101, 0xfffc, 0xfffd, 0x10000, 0xffffffff)]
+    sid = b"\x01\x01\0\0\0\0\0\x05" + struct.pack("<I", 32)
+    grant = struct.pack("<BBHI", 0, 0, 8 + len(sid), 1) + sid
+    acl_image = lambda revision, size, count, data=b"": struct.pack("<BBHHH", revision, 0x7e, size, count, 0x2468) + data
+    allow_ace_cases = [(acl_image(current, size, len(data) // len(grant), data), desired,
+                        0x87654321, sid, offset)
+                       for current in (0, 1, 2, 3, 4, 5) for desired in (0, 2, 3, 4, 5, 0x102)
+                       for data in (b"", grant, grant * 2) for size in (7, 8, 27, 28, 47, 48, 96)
+                       for offset in (1, 2)]
+    allow_ace_cases.extend((acl_image(2, 96, 0), 2, 0, identifier, 2) for identifier in (
+        None, b"\x02" + sid[1:], b"\xf1" + sid[1:], b"\x01\x10" + sid[2:],
+        sid[:1] + b"\0" + sid[2:8], sid[:1] + b"\x0f" + sid[2:8] + bytes(range(60)),
+    ))
+    allow_ace_cases.extend((acl_image(4, 80, 1, data), 4, 0xfe00, sid, 2) for data in (
+        grant[:2] + b"\x04\0" + grant[4:], grant[:2] + b"\xff\xff" + grant[4:],
+        grant[:8] + b"\x02" + grant[9:], grant[:8] + b"\x01\x10" + grant[10:],
+        b"\x05\0\x18\0" + bytes(8) + sid, b"\x05\0\x18\0" + bytes(4) + b"\x01\0\0\0" + sid,
+    ))
     descriptor_cases = [(revision, offset) for revision in (0, 1, 2, 0xff, 0x100, 0x101, 0x10001, 0xffffffff)
                         for offset in (1, 2, 4, 8)]
     get_dacl_cases = [(revision, control, dacl, offset)
@@ -254,14 +318,38 @@ def compare_kernel_behavior(reference, candidate):
     octets = (0, 1, 0x7f, 0x80, 0xfe, 0xff)
     strncmp_cases.extend((b"abc" + bytes([left]), b"abc" + bytes([right]), limit)
                          for left in octets for right in octets for limit in range(5))
+    time_fields_cases = [(ticks, offset) for ticks in (
+        0, 9_999, 10_000, 863_999_999_999, 864_000_000_000, 94_403_520_000_000_000,
+        116_444_736_000_000_000, 125_962_560_001_234_567, 2_650_467_744_000_000_000,
+        (1 << 63) - 1, -1, -10_000, -864_000_000_000, -(1 << 63),
+    ) for offset in (1, 4)]
+    time_fields_cases.extend((generator.randrange(-(1 << 63), 1 << 63), 1) for _ in range(128))
+    guid = "{12345678-9ABC-DeF0-a123-456789abcdef}"
+    guid_cases = [(guid, length, 0) for length in range(78)]
+    guid_cases.extend((guid[:index] + char + guid[index + 1:], 76, 120)
+                      for index in range(len(guid)) for char in "09af-+\0ａ")
+    guid_cases.extend((text, len(text.encode("utf-16-le")), 0) for text in (
+        "", guid[:-1], guid + "\0", guid + "\0more", guid + " ", guid + "suffix", " " + guid,
+        "{0x123456-9ABC-DeF0-a123-456789abcdef}",
+    ))
+    for _ in range(128):
+        value = [generator.choice("0123456789ABCDEFabcdef") if char not in "{}-" else char for char in guid]
+        guid_cases.append(("".join(value), 76, 76))
+    version_cases = [(size, allocation, sentinel)
+                     for size, allocation in ((0, 20), (20, 21), (276, 276), (276, 285),
+                                              (284, 284), (284, 285), (285, 285), (0xffffffff, 20))
+                     for sentinel in (0x00, 0xa5)]
     report = {}
     for name, cases in (("RtlComputeCrc32", crc_cases), ("RtlCompareMemory", memory_cases),
                         ("RtlCompareMemoryUlong", ulong_cases), ("RtlCharToInteger", integer_cases),
                         ("RtlLengthSid", sid_length_cases), ("RtlSubAuthoritySid", sid_authority_cases),
                         ("RtlInitializeSid", sid_init_cases), ("RtlCreateAcl", acl_cases),
+                        ("RtlAddAccessAllowedAce", allow_ace_cases),
                         ("RtlCreateSecurityDescriptor", descriptor_cases),
                         ("RtlGetDaclSecurityDescriptor", get_dacl_cases),
-                        ("RtlSetDaclSecurityDescriptor", dacl_cases), ("strncmp", strncmp_cases)):
+                        ("RtlSetDaclSecurityDescriptor", dacl_cases), ("strncmp", strncmp_cases),
+                        ("RtlTimeToTimeFields", time_fields_cases), ("RtlGUIDFromString", guid_cases),
+                        ("RtlGetVersion", version_cases)):
         expected_export = expected_exports.get(name)
         actual_export = actual_exports.get(name)
         if expected_export is None or expected_export["forwarder"] or actual_export != expected_export:
@@ -290,10 +378,11 @@ def main():
     args = parser.parse_args()
     try:
         contracts = json.loads(args.contracts.read_text(encoding="utf-8"))
-        if not contracts or set(contracts) - REFERENCE_DLLS.keys() or not all(contracts.values()):
+        if not contracts or set(contracts) - REFERENCE_IMAGES.keys() or not all(contracts.values()):
             raise ValueError("invalid or empty API contract set")
         report = {"reference": REFERENCE["reference"], "modules": {}, "regressions": []}
-        for module, digest in REFERENCE_DLLS.items():
+        for module, names in contracts.items():
+            digest = REFERENCE_IMAGES[module]
             original = (args.reference / module).read_bytes()
             if hashlib.sha256(original).hexdigest() != digest:
                 raise ValueError(f"{module}: unexpected Windows 7 SP1 reference hash")
@@ -303,9 +392,9 @@ def main():
                 **compare_exports(expected, actual),
                 "reference_sha256": digest,
                 "candidate_sha256": hashlib.sha256(candidate).hexdigest(),
-                "checked_exports": sorted(contracts.get(module, [])),
+                "checked_exports": sorted(names),
             }
-            for name in contracts.get(module, []):
+            for name in names:
                 ref = expected[0].get(name)
                 output = actual[0].get(name)
                 if ref is None:

@@ -11,7 +11,18 @@
     "LdrGetProcedureAddress", "LdrLoadDll", "NtAllocateVirtualMemory", "NtClose", "NtCreateFile",
     "NtCreateProcessEx", "NtCreateThread", "NtFreeVirtualMemory", "NtOpenProcess", "NtOpenThread",
     "NtProtectVirtualMemory", "NtQueryInformationProcess", "NtQueryVirtualMemory", "NtReadFile",
-    "NtTerminateProcess", "NtTerminateThread", "NtWriteFile", "RtlInitUnicodeString"
+    "NtTerminateProcess", "NtTerminateThread", "NtWriteFile", "RtlGetVersion", "RtlInitUnicodeString"
   ],
-  "user32.dll": ["CreateWindowExW", "DispatchMessageW", "GetMessageW"]
+  "ntoskrnl.exe": ["KeQueryTimeIncrement", "RtlAddAccessAllowedAce", "RtlGUIDFromString", "RtlGetVersion", "RtlTimeToTimeFields"],
+  "rpcrt4.dll": [
+    "NdrOleAllocate", "NdrOleFree",
+    "RpcNetworkIsProtseqValidA", "RpcNetworkIsProtseqValidW", "RpcStringBindingComposeA", "RpcStringBindingComposeW",
+    "RpcStringBindingParseA", "RpcStringBindingParseW", "RpcStringFreeA", "RpcStringFreeW", "UuidCompare", "UuidCreate",
+    "UuidCreateNil", "UuidEqual", "UuidFromStringA", "UuidFromStringW", "UuidHash", "UuidIsNil", "UuidToStringA", "UuidToStringW"
+  ],
+  "user32.dll": ["CreateWindowExW", "DispatchMessageW", "GetMessageW"],
+  "winmm.dll": [
+    "mmioStringToFOURCCA", "mmioStringToFOURCCW", "mmsystemGetVersion", "timeBeginPeriod", "timeEndPeriod",
+    "timeGetDevCaps", "timeGetSystemTime", "timeGetTime"
+  ]
 }
