@@ -17,6 +17,8 @@ MACHINES = {"x86_64": 0x8664, "aarch64": 0xAA64, "riscv64": 0x5064, "loongarch64
             "mips64el": 0x0166}
 EXTENSIONS = {".dll", ".drv", ".exe", ".sys", ".efi", ".cpl", ".scr", ".ocx", ".mui"}
 REQUIRED = {"ntoskrnl.exe", "hal.dll", "ntdll.dll", "kernel32.dll", "winspool.drv", "winload.efi"}
+REQUIRED_X86_RUNTIME = {"rpcrt4.dll", "winmm.dll"}
+WIN32_SUBSYSTEMS = {2, 3}
 
 
 def read_header(stream):
@@ -35,7 +37,9 @@ def read_header(stream):
     stream.seek(0, 2)
     if offset + 24 + optional_size + sections * 40 > stream.tell():
         raise ValueError("truncated optional header or section table")
-    return machine, magic, flags
+    stream.seek(offset + 24 + 68)
+    subsystem, = struct.unpack("<H", stream.read(2))
+    return machine, magic, flags, subsystem
 
 
 def audit(root, architecture, with_btl=False):
@@ -71,7 +75,7 @@ def audit(root, architecture, with_btl=False):
                 raise ValueError(f"{relative}: guest executable is excluded from this image")
             with path.open("rb") as stream:
                 try:
-                    machine, magic, flags = read_header(stream)
+                    machine, magic, flags, subsystem = read_header(stream)
                 except ValueError as failure:
                     raise ValueError(f"{relative}: {failure}") from failure
                 if (machine, magic) != expected:
@@ -79,6 +83,8 @@ def audit(root, architecture, with_btl=False):
                                      f"expected {expected[0]:#06x}/{expected[1]:#05x} ({namespace})")
                 if namespace != "native" and kind in {".sys", ".efi"}:
                     raise ValueError(f"{relative}: guest directory contains a driver or boot image")
+                if namespace != "native" and subsystem not in WIN32_SUBSYSTEMS:
+                    raise ValueError(f"{relative}: guest directory contains a non-Win32 subsystem ({subsystem})")
                 if kind in {".dll", ".drv", ".exe"} and bool(flags & 0x2000) != (kind != ".exe"):
                     raise ValueError(f"{relative}: IMAGE_FILE_DLL conflicts with file extension")
                 stream.seek(0)
@@ -86,10 +92,16 @@ def audit(root, architecture, with_btl=False):
             records.append({"path": relative.as_posix(), "namespace": namespace, "kind": kind[1:],
                             "machine": f"{machine:#06x}", "sha256": digest})
     native_files = [record for record in records if record["namespace"] == "native"]
-    paths = [record["path"].lower() for record in native_files]
+    paths = {record["path"].lower() for record in records}
     system32 = "system/windows/system32/"
     if missing := sorted(name for name in REQUIRED if system32 + name not in paths):
         raise ValueError(f"missing native System32 deliverables: {', '.join(missing)}")
+    runtime_directories = ("System32", "SysWOW64") if architecture == "x86_64" else (
+        ("SysX64", "SysWOW64") if with_btl else ())
+    for directory in runtime_directories:
+        prefix = f"system/windows/{directory.lower()}/"
+        if missing := sorted(name for name in REQUIRED_X86_RUNTIME if prefix + name not in paths):
+            raise ValueError(f"missing {directory} runtime deliverables: {', '.join(missing)}")
     if not any(path.startswith(system32 + "drivers/") and path.endswith(".sys") for path in paths):
         raise ValueError("missing native System32 driver")
     if not any(path.startswith("esp/") and path.endswith(".efi") for path in paths):

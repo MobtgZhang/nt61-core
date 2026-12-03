@@ -52,7 +52,24 @@ if [[ $arch == x86_64 ]]; then
     "$seven_zip" x -y "-o$reference" "$wim" \
         4/Windows/System32/ntoskrnl.exe 4/Windows/System32/ntdll.dll \
         4/Windows/System32/kernel32.dll 4/Windows/System32/advapi32.dll \
-        4/Windows/System32/user32.dll 4/Windows/System32/gdi32.dll 4/Windows/System32/KernelBase.dll
+        4/Windows/System32/user32.dll 4/Windows/System32/gdi32.dll 4/Windows/System32/KernelBase.dll \
+        4/Windows/System32/rpcrt4.dll 4/Windows/System32/winmm.dll \
+        4/Windows/System32/C_1252.NLS \
+        4/Windows/SysWOW64/ntdll.dll 4/Windows/SysWOW64/rpcrt4.dll 4/Windows/SysWOW64/winmm.dll \
+        4/Windows/System32/drivers/Classpnp.sys 4/Windows/System32/drivers/disk.sys \
+        4/Windows/System32/drivers/partmgr.sys 4/Windows/System32/drivers/volmgr.sys \
+        4/Windows/System32/notepad.exe 4/Windows/SysWOW64/notepad.exe \
+        4/Windows/System32/zh-CN/notepad.exe.mui 4/Windows/SysWOW64/zh-CN/notepad.exe.mui
+    python scripts/tests/test_sp1_driver_imports.py
+    python scripts/audit-sp1-driver-imports.py --reference "$reference/4/Windows/System32/drivers" \
+        --candidate "$output/stage/system/Windows/System32" --output "$output/reports/sp1-driver-imports.json" \
+        --native-pe-manifest "$output/reports/native-pe.json" --require-baseline
+    python scripts/capture-sp1-runtime-leaves.py --windows "$reference/4/Windows" \
+        --output "$reference/rpc-uuid.tsv" --fourcc-output "$reference/winmm-fourcc.tsv" \
+        --binding-output "$reference/rpc-bindings.tsv" --version-output "$reference/winmm-version.tsv" \
+        --protocol-output "$reference/rpc-protocols.tsv" \
+        --binding-parse-output "$reference/rpc-parse.tsv" --timer-output "$reference/winmm-timers.tsv" \
+        --ntdll-version-output "$reference/ntdll-version.tsv"
     python scripts/diff-win7-api.py --reference "$reference/4/Windows/System32" \
         --candidate "$output/stage/system/Windows/System32" \
         --contracts scripts/win7-api-contracts.json --output "$output/reports/win7-api.json" --behavior
@@ -62,18 +79,28 @@ if [[ $arch == x86_64 ]]; then
     cargo test -p ntoskrnl --test virtual_memory --test user_mapping_range \
         --test user_page_protection --test native_user_protection \
         --test native_access_fault --test native_tlb_revocation --test native_process --test native_sync \
-        --test private_driver_lifecycle
+        --test native_strings --test private_driver_lifecycle
     cargo test -p nt61-driver-package
     rustc --edition=2021 --test scripts/tests/system_volume_flush.rs -o "$output/system-volume-flush"
     "$output/system-volume-flush"
-    cargo test -p nt61-tools --test native_pe_exports --test win32_dll_tests
+    NT61_SP1_RUNTIME_WINDOWS="$reference/4/Windows" \
+        NT61_STAGED_RUNTIME_WINDOWS="$output/stage/system/Windows" \
+        cargo test -p nt61-tools --test native_pe_exports --test win32_dll_tests
     cargo test -p nt61-tools --bin build-tool native_staging
     cargo test -p nt61-tools --bin build-tool subsystem_images_have_
     python scripts/tests/test_native_pe_archive.py
     python scripts/tests/test_native_ci_reports.py
     python scripts/tests/test_native_fixture.py
     python scripts/tests/test_smp_boot.py
-    python scripts/tests/test_btl_lifecycle.py
+    NT61_TEST_RUNTIME_SYSTEM="$output/stage/system" NT61_TEST_SP1_RPC_QUERIES="$reference/rpc-uuid.tsv" \
+        NT61_TEST_SP1_WINMM_FOURCC="$reference/winmm-fourcc.tsv" \
+        NT61_TEST_SP1_RPC_BINDINGS="$reference/rpc-bindings.tsv" \
+        NT61_TEST_SP1_RPC_PARSE="$reference/rpc-parse.tsv" \
+        NT61_TEST_SP1_RPC_PROTOCOLS="$reference/rpc-protocols.tsv" \
+        NT61_TEST_SP1_WINMM_TIMERS="$reference/winmm-timers.tsv" \
+        NT61_TEST_SP1_WINMM_VERSION="$reference/winmm-version.tsv" \
+        NT61_TEST_SP1_NTDLL_VERSION="$reference/ntdll-version.tsv" \
+        python scripts/tests/test_btl_lifecycle.py
 fi
 
 make prepare-firmware ARCH="$arch" IMAGES_DIR="$output/stage/images"
@@ -95,6 +122,13 @@ if [[ $arch == x86_64 ]]; then
         --cpus 4 --memory-mb 4096 --timeout 240
     run_guest_check win7-tls python scripts/win7_tls.py --reference "$reference/4/Windows/System32" \
         --guest "$output/reports/native-thread" --output "$output/reports/win7-tls.json"
+    disk_digest=$(sha256sum "$output/stage/images/disk.img")
+    run_guest_check original-notepad python scripts/test-original-notepad.py \
+        --x64 "$reference/4/Windows/System32/notepad.exe" --x86 "$reference/4/Windows/SysWOW64/notepad.exe" \
+        --x64-mui "$reference/4/Windows/System32/zh-CN/notepad.exe.mui" \
+        --x86-mui "$reference/4/Windows/SysWOW64/zh-CN/notepad.exe.mui" \
+        --images-dir "$output/stage/images" --expected-image-sha256 "${disk_digest%% *}" \
+        --output "$output/reports/original-notepad" --timeout 360
 else
     for mode in valid machine machine-i386 missing overlap tls; do
         fixture_args=()

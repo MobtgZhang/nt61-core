@@ -2689,7 +2689,7 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool)
                     return Err(BuildError::PeError(format!("{}: guest executable is excluded from this image", path.display())));
                 }
                 let header = super::pe_read::pe_file_header(std::fs::File::open(&path)?);
-                let actual = header.map(|(machine, magic, _)| (machine, magic));
+                let actual = header.map(|(machine, magic, _, _)| (machine, magic));
                 if actual != Some(expected) {
                     let actual = actual.map_or_else(|| "invalid PE header".into(), |(machine, magic)| format!("{machine:#06x}/{magic:#05x}"));
                     return Err(BuildError::PeError(format!(
@@ -2699,11 +2699,18 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool)
                 let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
                 let dll = extension.eq_ignore_ascii_case("dll") || extension.eq_ignore_ascii_case("drv");
                 if (dll || extension.eq_ignore_ascii_case("exe"))
-                    && header.is_some_and(|(_, _, flags)| (flags & 0x2000 != 0) != dll)
+                    && header.is_some_and(|(_, _, flags, _)| (flags & 0x2000 != 0) != dll)
                 {
                     return Err(BuildError::PeError(format!(
                         "{}: IMAGE_FILE_DLL conflicts with file extension", path.display()
                     )));
+                }
+                if let Some((_, _, _, subsystem)) = header {
+                    if guest && !matches!(subsystem, 2 | 3) {
+                        return Err(BuildError::PeError(format!(
+                            "{}: guest namespace requires a Win32 subsystem, found {subsystem}", path.display()
+                        )));
+                    }
                 }
             }
         }
@@ -3959,14 +3966,25 @@ mod tests {
         let mut i386 = image;
         i386[68..70].copy_from_slice(&0x014cu16.to_le_bytes());
         i386[88..90].copy_from_slice(&0x010bu16.to_le_bytes());
+        i386[156..158].copy_from_slice(&3u16.to_le_bytes());
         write_image(&guest32, i386);
         assert!(validate_native_images(&esp, &system, "loongarch64", false).is_err());
         validate_native_images(&esp, &system, "loongarch64", true).unwrap();
         let mut foreign = image;
         foreign[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        foreign[156..158].copy_from_slice(&2u16.to_le_bytes());
         write_image(&guest.join("guest.dll"), foreign);
         assert!(validate_native_images(&esp, &system, "loongarch64", false).is_err());
         validate_native_images(&esp, &system, "loongarch64", true).unwrap();
+        for (guest_path, mut guest_image) in [(&guest32, i386), (&guest.join("guest.dll"), foreign)] {
+            guest_image[156..158].copy_from_slice(&1u16.to_le_bytes());
+            write_image(guest_path, guest_image);
+            let error = validate_native_images(&esp, &system, "loongarch64", true).unwrap_err().to_string();
+            assert!(error.contains("guest namespace requires a Win32 subsystem, found 1"));
+            assert!(error.contains(guest_path.to_str().unwrap()));
+            guest_image[156..158].copy_from_slice(&2u16.to_le_bytes());
+            write_image(guest_path, guest_image);
+        }
         for path in &boot_images {
             write_image(path, foreign);
         }

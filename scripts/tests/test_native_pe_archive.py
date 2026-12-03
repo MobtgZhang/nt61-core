@@ -15,12 +15,14 @@ NATIVE_PE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(NATIVE_PE)
 
 
-def pe_header(machine, fill=0, dll=True):
+def pe_header(machine, fill=0, dll=True, magic=0x20B, subsystem=3):
     image = bytearray(242)
     image[:2] = b"MZ"
     struct.pack_into("<I", image, 60, 64)
-    struct.pack_into("<4sHHIIIHHH", image, 64, b"PE\0\0", machine, 1, 0, 0, 0, 112,
-                     0x2002 if dll else 2, 0x20B)
+    optional_size = 96 if magic == 0x10B else 112
+    struct.pack_into("<4sHHIIIHHH", image, 64, b"PE\0\0", machine, 1, 0, 0, 0, optional_size,
+                     0x2002 if dll else 2, magic)
+    struct.pack_into("<H", image, 64 + 24 + 68, subsystem)
     image[-1] = fill
     return image
 
@@ -28,6 +30,47 @@ def pe_header(machine, fill=0, dll=True):
 class NativePeArchive(unittest.TestCase):
     native_path = "system/Windows/System32/ntdll.dll"
     guest_path = "system/Windows/SysX64/ntdll.dll"
+
+    def create_native_stage(self, stage, machine):
+        system32 = stage / "system/Windows/System32"
+        drivers = system32 / "drivers"
+        drivers.mkdir(parents=True)
+        (stage / "esp").mkdir()
+        (stage / "esp/boot.efi").write_bytes(pe_header(machine, dll=False))
+        for name in NATIVE_PE.REQUIRED:
+            (system32 / name).write_bytes(pe_header(machine, dll=name.endswith((".dll", ".drv"))))
+        driver = drivers / "native.sys"
+        driver.write_bytes(pe_header(machine, dll=False))
+        return system32, driver
+
+    def create_paired_runtime(self, system32, amd64_dir):
+        wow64 = system32.with_name("SysWOW64")
+        amd64_dir.mkdir(exist_ok=True)
+        wow64.mkdir(exist_ok=True)
+        for name in ("rpcrt4.dll", "winmm.dll"):
+            (amd64_dir / name).write_bytes(pe_header(0x8664))
+            (wow64 / name).write_bytes(pe_header(0x014C, magic=0x10B))
+
+    def test_amd64_images_require_both_bitnesses_of_rpc_and_winmm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            system32, _ = self.create_native_stage(stage, 0x8664)
+            self.create_paired_runtime(system32, system32)
+            for dll_dir in (system32, system32.with_name("SysWOW64")):
+                for dll in ("rpcrt4.dll", "winmm.dll"):
+                    with self.subTest(directory=dll_dir.name, dll=dll):
+                        path = dll_dir / dll
+                        image = path.read_bytes()
+                        path.unlink()
+                        with self.assertRaisesRegex(ValueError, f"missing {dll_dir.name} runtime deliverables: {dll}"):
+                            NATIVE_PE.audit(stage, "x86_64")
+                        path.write_bytes(image)
+            wow64_rpc = system32.with_name("SysWOW64") / "rpcrt4.dll"
+            wow64_rpc.write_bytes(pe_header(0x8664))
+            with self.assertRaisesRegex(ValueError, "SysWOW64/rpcrt4.dll: machine/magic"):
+                NATIVE_PE.audit(stage, "x86_64")
+            wow64_rpc.write_bytes(pe_header(0x014C, magic=0x10B))
+            NATIVE_PE.audit(stage, "x86_64")
 
     def manifest(self, image, arch="aarch64"):
         return json.dumps({"architecture": arch, "files": [
@@ -65,14 +108,7 @@ class NativePeArchive(unittest.TestCase):
                 continue
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
                 stage = Path(directory)
-                system32 = stage / "system/Windows/System32"
-                drivers = system32 / "drivers"
-                drivers.mkdir(parents=True)
-                (stage / "esp").mkdir()
-                (stage / "esp/boot.efi").write_bytes(pe_header(machine, dll=False))
-                for name in NATIVE_PE.REQUIRED:
-                    (system32 / name).write_bytes(pe_header(machine, dll=name.endswith((".dll", ".drv"))))
-                native_driver = drivers / "native.sys"
+                system32, native_driver = self.create_native_stage(stage, machine)
                 guest_enabled = arch != "mips64el"
                 native_driver.write_bytes(pe_header(0x8664, dll=False))
                 with self.assertRaisesRegex(ValueError, "native.sys: machine/magic"):
@@ -92,9 +128,21 @@ class NativePeArchive(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "does not package a BTL guest runtime"):
                         NATIVE_PE.audit(stage, arch, with_btl=True)
                     continue
+                with self.assertRaisesRegex(ValueError, "missing SysX64 runtime deliverables"):
+                    NATIVE_PE.audit(stage, arch, with_btl=True)
+                self.create_paired_runtime(system32, guest_dll.parent)
                 report = NATIVE_PE.audit(stage, arch, with_btl=True)
-                self.assertEqual([entry["path"] for entry in report["files"]
-                                  if entry["namespace"] != "native"], [self.guest_path])
+                guests = {entry["path"]: entry["machine"] for entry in report["files"]
+                          if entry["namespace"] != "native"}
+                self.assertEqual(guests, {self.guest_path: "0x8664", **{
+                    f"system/Windows/{directory}/{name}": machine_code
+                    for directory, machine_code in (("SysX64", "0x8664"), ("SysWOW64", "0x014c"))
+                    for name in ("rpcrt4.dll", "winmm.dll")}})
+                disguised = guest_dll.with_name("native.dll")
+                disguised.write_bytes(pe_header(0x8664, subsystem=1))
+                with self.assertRaisesRegex(ValueError, "native.dll:.*non-Win32 subsystem"):
+                    NATIVE_PE.audit(stage, arch, with_btl=True)
+                disguised.unlink()
                 guest_dll.with_name("guest.sys").write_bytes(pe_header(0x8664, dll=False))
                 with self.assertRaisesRegex(ValueError, "guest directory contains a driver"):
                     NATIVE_PE.audit(stage, arch, with_btl=True)

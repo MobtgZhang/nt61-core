@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 
 pub(super) fn pe64_machine(input: impl Read + Seek) -> Option<u16> {
-    let (machine, magic, _) = pe_file_header(input)?;
+    let (machine, magic, _, _) = pe_file_header(input)?;
     (magic == 0x020b).then_some(machine)
 }
 
-pub(super) fn pe_file_header(mut input: impl Read + Seek) -> Option<(u16, u16, u16)> {
+pub(super) fn pe_file_header(mut input: impl Read + Seek) -> Option<(u16, u16, u16, u16)> {
     let mut dos = [0; 64];
     input.read_exact(&mut dos).ok()?;
     if dos[..2] != *b"MZ" {
@@ -46,7 +46,10 @@ pub(super) fn pe_file_header(mut input: impl Read + Seek) -> Option<(u16, u16, u
     {
         return None;
     }
-    Some((machine, magic, flags))
+    input.seek(SeekFrom::Start(u64::from(offset) + 24 + 68)).ok()?;
+    let mut subsystem = [0; 2];
+    input.read_exact(&mut subsystem).ok()?;
+    Some((machine, magic, flags, u16::from_le_bytes(subsystem)))
 }
 
 /// A parsed PE32+ image.
