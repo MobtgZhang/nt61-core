@@ -676,6 +676,83 @@ fn runtime_drive_enumeration_exports_preserve_machine_and_sp1_ordinals() {
 }
 
 #[test]
+fn rpc_and_winmm_exports_are_local_sp1_thunks_in_both_guest_machines() {
+    let references = std::env::var_os("NT61_SP1_RUNTIME_WINDOWS");
+    let staged = std::env::var_os("NT61_STAGED_RUNTIME_WINDOWS");
+    assert_eq!(references.is_some(), staged.is_some(), "reference and staged Windows roots must be provided together");
+    let regenerated = staged.as_ref().map(|_| {
+        let directory = tempfile::tempdir().unwrap();
+        nt61_tools::fs::build::stage_guest_runtime("x86_64", directory.path()).unwrap();
+        directory
+    });
+    let rpc = [
+        ("NdrOleAllocate", 271, 262, 1u16), ("NdrOleFree", 272, 263, 1),
+        ("RpcNetworkIsProtseqValidA", 435, 427, 1u16), ("RpcNetworkIsProtseqValidW", 436, 428, 1),
+        ("RpcStringBindingComposeA", 506, 498, 6u16), ("RpcStringBindingComposeW", 507, 499, 6),
+        ("RpcStringBindingParseA", 508, 500, 6), ("RpcStringBindingParseW", 509, 501, 6),
+        ("RpcStringFreeA", 510, 502, 1u16), ("RpcStringFreeW", 511, 503, 1),
+        ("UuidCreate", 520, 512, 1), ("UuidCreateNil", 521, 513, 1),
+        ("UuidFromStringA", 524, 516, 2), ("UuidFromStringW", 525, 517, 2),
+        ("UuidToStringA", 528, 520, 2), ("UuidToStringW", 529, 521, 2),
+        ("UuidCompare", 519, 511, 3), ("UuidEqual", 523, 515, 3),
+        ("UuidHash", 526, 518, 2), ("UuidIsNil", 527, 519, 2),
+    ];
+    let winmm = [
+        ("mmioStringToFOURCCA", 131, 138, 2), ("mmioStringToFOURCCW", 132, 139, 2),
+        ("mmsystemGetVersion", 134, 141, 0),
+        ("timeBeginPeriod", 137, 147, 1), ("timeEndPeriod", 138, 148, 1),
+        ("timeGetDevCaps", 139, 149, 2), ("timeGetSystemTime", 140, 150, 2),
+        ("timeGetTime", 141, 151, 0),
+    ];
+    for (x64, machine, magic) in [(false, 0x014c, 0x10b), (true, 0x8664, 0x20b)] {
+        let directory = if x64 { "System32" } else { "SysWOW64" };
+        for (library, exports) in [("rpcrt4.dll", rpc.as_slice()), ("winmm.dll", winmm.as_slice())] {
+            let bytes = win32_dlls::build_runtime_dll(library, x64).unwrap();
+            assert_reference_header(library, x64, &bytes);
+            let image = pe_read::parse(&bytes).unwrap();
+            let original = references.as_ref().zip(staged.as_ref()).map(|(reference, stage)| {
+                let reference_path = std::path::Path::new(reference).join(directory).join(library);
+                let stage_path = std::path::Path::new(stage).join(directory).join(library);
+                let packed = std::fs::read(&stage_path).unwrap_or_else(|error| panic!("{stage_path:?}: {error}"));
+                let regenerated_path = regenerated.as_ref().unwrap().path().join("Windows").join(directory).join(library);
+                assert!(packed == std::fs::read(regenerated_path).unwrap(), "generated image differs from {stage_path:?}");
+                let reference_bytes = std::fs::read(&reference_path).unwrap_or_else(|error| panic!("{reference_path:?}: {error}"));
+                assert_reference_header(library, x64, &reference_bytes);
+                let reference = pe_read::parse(&reference_bytes).unwrap();
+                assert_eq!((reference.machine, reference.magic), (machine, magic), "{reference_path:?}");
+                reference
+            });
+            assert_eq!((image.machine, image.magic), (machine, magic));
+            assert!(image.imports.is_empty());
+            assert_eq!(image.exports_by_name.len(), exports.len());
+            let code = image.sections.iter().find(|section| section.name == ".text").unwrap();
+            for &(name, amd64_ordinal, i386_ordinal, args) in exports {
+                let ordinal = if x64 { amd64_ordinal } else { i386_ordinal };
+                let rva = image.exports_by_name[name];
+                assert_eq!(rva, image.exports_by_ordinal[&ordinal]);
+                if let Some(original) = &original {
+                    assert_eq!(original.exports_by_name.get(name), original.exports_by_ordinal.get(&ordinal),
+                               "SP1 {directory}/{library}!{name}: ordinal {ordinal}");
+                    assert!(original.exports_by_name.contains_key(name) && !original.forwarders.contains_key(name),
+                            "SP1 {directory}/{library}!{name} is not a local export");
+                }
+                assert!((code.virtual_address..code.virtual_address + code.virtual_size).contains(&rva));
+                let offset = (code.pointer_to_raw_data + rva - code.virtual_address) as usize;
+                let api = win32_dlls::catalog::find(library, name).unwrap();
+                let id = (win32_dlls::catalog::GATEWAY_BASE | api.id).to_le_bytes();
+                assert_eq!(&bytes[offset..offset+5], &[0xb8, id[0], id[1], id[2], id[3]]);
+                if x64 {
+                    assert_eq!(&bytes[offset+5..offset+11], &[0x4c, 0x8b, 0xd1, 0x0f, 0x05, 0xc3]);
+                } else {
+                    assert_eq!(&bytes[offset+5..offset+12], &[0x8d, 0x54, 0x24, 0x04, 0xcd, 0x2e, 0xc2]);
+                    assert_eq!(&bytes[offset+12..offset+14], &(args * 4).to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn oleaut32_automation_exports_preserve_sp1_ordinals() {
     for x64 in [false, true] {
         let bytes = win32_dlls::build_runtime_dll("oleaut32.dll", x64).unwrap();

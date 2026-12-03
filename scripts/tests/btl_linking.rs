@@ -1,13 +1,19 @@
 // Guest DLL fixtures live only in host tests; they never enter system images.
 fn import_fixture(x64: bool, ordinal: bool) -> Vec<u8> {
+    imported_call_fixture(x64, "sample.dll", "Entry", ordinal.then_some(7), &[], &[])
+}
+
+fn imported_call_fixture(x64: bool, dll: &str, symbol: &str, ordinal: Option<u16>, prefix: &[u8], suffix: &[u8]) -> Vec<u8> {
     let base = if x64 { 0x140000000u64 } else { 0x400000 };
-    let call = if x64 {
-        vec![0xff, 0x15, 0x7a, 1, 0, 0]
+    let mut call = prefix.to_vec();
+    call.extend_from_slice(&[0xff, 0x15]);
+    let target = if x64 {
+        0x180 - (prefix.len() as u32 + 6)
     } else {
-        let mut c = vec![0xff, 0x15];
-        c.extend_from_slice(&((base + 0x1180) as u32).to_le_bytes());
-        c
+        (base + 0x1180) as u32
     };
+    call.extend_from_slice(&target.to_le_bytes());
+    call.extend_from_slice(suffix);
     let mut b = pe_fixture(x64, &call);
     let o = 0x98;
     let dir = o + if x64 { 112 } else { 96 };
@@ -16,9 +22,9 @@ fn import_fixture(x64: bool, ordinal: bool) -> Vec<u8> {
     put32(&mut b, 0x300, 0x1160);
     put32(&mut b, 0x30c, 0x1140);
     put32(&mut b, 0x310, 0x1180);
-    b[0x340..0x34b].copy_from_slice(b"sample.dll\0");
-    let thunk = if ordinal {
-        (1u64 << if x64 { 63 } else { 31 }) | 7
+    b[0x340..0x340 + dll.len()].copy_from_slice(dll.as_bytes());
+    let thunk = if let Some(ordinal) = ordinal {
+        (1u64 << if x64 { 63 } else { 31 }) | u64::from(ordinal)
     } else {
         0x11a0
     };
@@ -27,7 +33,7 @@ fn import_fixture(x64: bool, ordinal: bool) -> Vec<u8> {
     } else {
         put32(&mut b, 0x360, thunk as u32)
     }
-    b[0x3a2..0x3a8].copy_from_slice(b"Entry\0");
+    b[0x3a2..0x3a2 + symbol.len()].copy_from_slice(symbol.as_bytes());
     b
 }
 fn library_fixture(x64: bool, forward: Option<&str>) -> Vec<u8> {

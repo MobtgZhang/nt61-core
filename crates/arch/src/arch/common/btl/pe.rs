@@ -711,6 +711,29 @@ impl GuestImage {
         // A return through an uninitialised process-start thunk is a fault,
         // not a call into host/kernel code. NT termination uses the syscall API.
         let mut put = |va, value: u64, width| memory.write_virt(va, &value.to_le_bytes()[..width]);
+        let (version, csd, width) = if mode == DecodeMode::X86 {
+            (peb + 0xa4, peb + 0x1f0, 4)
+        } else {
+            (peb + 0x118, peb + 0x2e8, 8)
+        };
+        let service_pack = "Service Pack 1";
+        let csd_buffer = peb + 0xc00;
+        let csd_length = (service_pack.len() * 2) as u64;
+        for (offset, value, bytes) in [(0, 6, 4), (4, 1, 4), (8, 7601, 2), (10, 0x100, 2), (12, 2, 4)] {
+            if !put(version + offset, value, bytes) {
+                return Err(bad);
+            }
+        }
+        if !put(csd, csd_length, 2) || !put(csd + 2, csd_length + 2, 2)
+            || !put(csd + width as u64, csd_buffer, width)
+        {
+            return Err(bad);
+        }
+        for (index, unit) in service_pack.encode_utf16().chain(core::iter::once(0)).enumerate() {
+            if !put(csd_buffer + 2 * index as u64, u64::from(unit), 2) {
+                return Err(bad);
+            }
+        }
         if mode == DecodeMode::X86 {
             thread.context.fs_base = teb;
             for (offset, value) in [
@@ -726,12 +749,7 @@ impl GuestImage {
                     return Err(bad);
                 }
             }
-            for (offset, value) in [(8, base), (0xa4, 6), (0xa8, 1)] {
-                if !put(peb + offset, value, 4) {
-                    return Err(bad);
-                }
-            }
-            if !memory.write_virt(peb + 0xac, &7601u16.to_le_bytes()) {
+            if !put(peb + 8, base, 4) {
                 return Err(bad);
             }
         } else {
@@ -741,12 +759,7 @@ impl GuestImage {
                     return Err(bad);
                 }
             }
-            for (offset, value, width) in [(0x10, base, 8), (0x118, 6, 4), (0x11c, 1, 4)] {
-                if !put(peb + offset, value, width) {
-                    return Err(bad);
-                }
-            }
-            if !memory.write_virt(peb + 0x120, &7601u16.to_le_bytes()) {
+            if !put(peb + 0x10, base, 8) {
                 return Err(bad);
             }
         }

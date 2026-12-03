@@ -4607,6 +4607,34 @@ pub const APIS: &[Api] = &[
     Api { id: 3492, dll: "kernel32.dll", name: "UnlockFile", arguments: 5, x86_arguments: 5, cdecl: false },
     Api { id: 3493, dll: "kernel32.dll", name: "GetLogicalDriveStringsA", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 3494, dll: "kernel32.dll", name: "GetLogicalDriveStringsW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3495, dll: "rpcrt4.dll", name: "UuidCreate", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3496, dll: "rpcrt4.dll", name: "UuidCreateNil", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3497, dll: "rpcrt4.dll", name: "UuidFromStringA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3498, dll: "rpcrt4.dll", name: "UuidFromStringW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3499, dll: "rpcrt4.dll", name: "UuidToStringA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3500, dll: "rpcrt4.dll", name: "UuidToStringW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3501, dll: "rpcrt4.dll", name: "RpcStringFreeA", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3502, dll: "rpcrt4.dll", name: "RpcStringFreeW", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3503, dll: "winmm.dll", name: "timeGetTime", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 3504, dll: "winmm.dll", name: "timeGetSystemTime", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3505, dll: "winmm.dll", name: "timeGetDevCaps", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3506, dll: "winmm.dll", name: "timeBeginPeriod", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3507, dll: "winmm.dll", name: "timeEndPeriod", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3508, dll: "rpcrt4.dll", name: "UuidCompare", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 3509, dll: "rpcrt4.dll", name: "UuidEqual", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 3510, dll: "rpcrt4.dll", name: "UuidHash", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3511, dll: "rpcrt4.dll", name: "UuidIsNil", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3512, dll: "winmm.dll", name: "mmioStringToFOURCCA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3513, dll: "winmm.dll", name: "mmioStringToFOURCCW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3514, dll: "rpcrt4.dll", name: "RpcStringBindingComposeA", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 3515, dll: "rpcrt4.dll", name: "RpcStringBindingComposeW", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 3516, dll: "winmm.dll", name: "mmsystemGetVersion", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 3517, dll: "rpcrt4.dll", name: "RpcStringBindingParseA", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 3518, dll: "rpcrt4.dll", name: "RpcStringBindingParseW", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 3519, dll: "rpcrt4.dll", name: "RpcNetworkIsProtseqValidA", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3520, dll: "rpcrt4.dll", name: "RpcNetworkIsProtseqValidW", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3521, dll: "rpcrt4.dll", name: "NdrOleAllocate", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3522, dll: "rpcrt4.dll", name: "NdrOleFree", arguments: 1, x86_arguments: 1, cdecl: false },
 ];
 
 pub fn resolve(id: u32) -> Option<&'static Api> {
@@ -4652,6 +4680,33 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         (L, "Process-private writable CRT data; not a callable gateway")
     } else if find(dll, name).is_none() {
         (U, "No catalog entry or runtime implementation")
+    } else if dll.eq_ignore_ascii_case("rpcrt4.dll") {
+        match name {
+            "UuidCreate" => (H, "Version 4 UUID from host entropy, without a predictable fallback"),
+            "UuidCompare" | "UuidEqual" | "UuidHash" | "UuidIsNil" =>
+                (L, "SP1 UUID field ordering, equality, hash and nil operations within the guest; no RPC transport"),
+            "UuidCreateNil" | "UuidFromStringA" | "UuidFromStringW" | "UuidToStringA"
+            | "UuidToStringW" | "RpcStringFreeA" | "RpcStringFreeW" =>
+                (L, "Windows UUID layout, strict A/W text conversion and process-owned RPC strings; no RPC transport"),
+            "RpcStringBindingComposeA" | "RpcStringBindingComposeW" | "RpcStringBindingParseA" | "RpcStringBindingParseW" =>
+                (L, "SP1 binding syntax, delimiter escaping and RPC-owned strings; bounded fields, single-byte ANSI and no transport"),
+            "RpcNetworkIsProtseqValidA" | "RpcNetworkIsProtseqValidW" =>
+                (L, "SP1 protocol sequence name classification for the fixed ANSI/UTF-16 profile; does not open or implement transports"),
+            "NdrOleAllocate" | "NdrOleFree" =>
+                (L, "Bounded process-private COM task allocations shared with ole32; no NDR marshalling"),
+            _ => (U, "No RPC runtime implementation"),
+        }
+    } else if dll.eq_ignore_ascii_case("winmm.dll") {
+        match name {
+            "mmsystemGetVersion" => (L, "Windows 7 SP1 legacy multimedia version query"),
+            "mmioStringToFOURCCA" | "mmioStringToFOURCCW" =>
+                (L, "Four-byte Windows FOURCC packing, space padding and optional uppercase; fixed CP1252, fullwidth ASCII best-fit and fallback, bounded UTF-16 scan; other best-fit mappings and alternate ACPs are unavailable"),
+            "timeGetTime" | "timeGetSystemTime" =>
+                (H, "Host interrupt time in wrapping DWORD milliseconds; MMTIME writes only TIME_MS and its value"),
+            "timeGetDevCaps" | "timeBeginPeriod" | "timeEndPeriod" =>
+                (H, "Uses the fixed-rate host clock; periods that cannot improve that clock require no request; no audio or timer callbacks"),
+            _ => (U, "No multimedia runtime implementation"),
+        }
     } else if dll.eq_ignore_ascii_case("msvcrt.dll") {
         match name {
             "__getmainargs" => (L, "Builds process-owned ANSI argv and environment from the guest command line; no wildcard expansion or full code-page translation"),
@@ -4732,6 +4787,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
                 (L, "Per-thread I386 file view and previous-state tokens 0 and 1; AMD64 returns STATUS_NOT_IMPLEMENTED"),
             "RtlGetLastWin32Error" | "RtlSetLastWin32Error" =>
                 (L, "Last-error DWORD in the current guest TEB, shared with Kernel32/KernelBase without process-global state"),
+            "RtlGetVersion" => (L, "Guest PEB version and service-pack string, with SP1 workstation suite and product fields; preserves unused output bytes and LastError"),
             "strcpy" | "strncpy" | "strcat" | "strncat"
             | "wcscpy" | "wcsncpy" | "wcscat" | "wcsncat" =>
                 (L, "Checked C byte/UTF-16 copy and concatenation with bounded padding/termination; at most 1 MiB, caller owns destination capacity, overlapping strings outside contract; invalid memory faults, LastError preserved"),

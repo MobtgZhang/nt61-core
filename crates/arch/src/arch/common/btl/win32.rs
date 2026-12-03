@@ -25,6 +25,10 @@ mod text_layout;
 mod user;
 #[path = "win32/local_memory.rs"]
 mod local_memory;
+#[path = "win32/rpc.rs"]
+mod rpc;
+#[path = "win32/multimedia.rs"]
+mod multimedia;
 #[path = "win32/sync.rs"]
 pub(super) mod sync;
 #[path = "win32/winsock.rs"]
@@ -107,6 +111,7 @@ pub struct Runtime {
     allocations: Vec<(u64, usize)>,
     heap_allocations: Vec<(u64, usize)>,
     local_memory: local_memory::State,
+    rpc: rpc::State,
     private_heaps: Vec<PrivateHeap>,
     virtual_allocations: Vec<VirtualAllocation>,
     mappings: mapping::State,
@@ -162,6 +167,7 @@ impl Runtime {
             allocations: Vec::new(),
             heap_allocations: Vec::new(),
             local_memory: local_memory::State::default(),
+            rpc: rpc::State::default(),
             private_heaps: Vec::new(),
             virtual_allocations: Vec::new(),
             mappings: mapping::State::default(),
@@ -1058,6 +1064,8 @@ fn invoke(
     services: &mut dyn GuestServices,
 ) -> Result<u64, ApiError> {
     match (api.dll, api.name) {
+        ("rpcrt4.dll", _) => return rpc::invoke(image, services, api.name, a),
+        ("winmm.dll", _) => return multimedia::invoke(image, services, api.name, a),
         ("kernel32.dll", "GetDiskFreeSpaceA" | "GetDiskFreeSpaceW"
             | "GetDiskFreeSpaceExA" | "GetDiskFreeSpaceExW") => {
             return volume_space(image, services, api.name, a);
@@ -1119,6 +1127,7 @@ fn invoke(
     }
     if api.dll == "ntdll.dll" {
         match api.name {
+            "RtlGetVersion" => return version::rtl_get_version(image, a[0]),
             "RtlTimeToSecondsSince1970" | "RtlTimeToSecondsSince1980" => {
                 let epoch = if api.name == "RtlTimeToSecondsSince1970" { rtl_epoch::EPOCH_1970 } else { rtl_epoch::EPOCH_1980 };
                 let time = word(&mut image.memory, a[0], 8).map_err(|_| ApiError::MemoryFault)? as i64;
@@ -2769,14 +2778,16 @@ fn logical_drives(image: &mut GuestImage, services: &mut dyn GuestServices, name
     if name == "GetLogicalDrives" {
         return Ok(1 << (b'C' - b'A'));
     }
-    if (args[0] as u32) < 5 {
-        return Ok(5);
-    }
-    let bytes: &[u8] = if name == "GetLogicalDriveStringsW" {
+    let wide = name == "GetLogicalDriveStringsW";
+    let bytes: &[u8] = if wide {
         b"C\0:\0\\\0\0\0\0\0"
     } else {
         b"C:\\\0\0"
     };
+    let capacity = (args[0] as u16).wrapping_mul(if wide { 2 } else { 1 });
+    if usize::from(capacity) < bytes.len() {
+        return Ok(5);
+    }
     if !image.memory.probe_write(args[1], bytes.len()) || !image.memory.write_virt(args[1], bytes) {
         return Err(ApiError::MemoryFault);
     }

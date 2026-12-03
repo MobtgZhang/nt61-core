@@ -4,6 +4,52 @@ use super::*;
 const OLD_VERSION: u32 = 1150;
 const BAD_ARGUMENTS: u32 = 160;
 
+pub(super) fn rtl_get_version(image: &mut GuestImage, output: u64) -> Result<u64, ApiError> {
+    if output == 0 {
+        return Err(ApiError::MemoryFault);
+    }
+    let (version, csd_pointer, pointer_width) = if image.thread.context.mode == DecodeMode::X86 {
+        (image.peb + 0xa4, image.peb + 0x1f4, 4)
+    } else {
+        (image.peb + 0x118, image.peb + 0x2f0, 8)
+    };
+    let memory = &mut image.memory;
+    let store = |memory: &mut dyn GuestMemory, offset, value, width| {
+        let address = output.checked_add(offset).ok_or(ApiError::MemoryFault)?;
+        put(memory, address, value, width).map_err(|_| ApiError::MemoryFault)
+    };
+    for (source, destination, width) in [(0, 4, 4), (4, 8, 4), (8, 12, 2), (12, 16, 4)] {
+        let value = word(memory, version + source, width).map_err(|_| ApiError::MemoryFault)?;
+        store(memory, destination, value, 4)?;
+    }
+    let text = word(memory, csd_pointer, pointer_width).map_err(|_| ApiError::MemoryFault)?;
+    for index in 0..128 {
+        let offset = index * 2;
+        let unit = if text == 0 {
+            0
+        } else {
+            let address = text.checked_add(offset).ok_or(ApiError::MemoryFault)?;
+            word(memory, address, 2).map_err(|_| ApiError::MemoryFault)?
+        };
+        if index == 127 && unit != 0 {
+            store(memory, 20 + offset, 0, 2)?;
+            store(memory, 20, 0, 2)?;
+            break;
+        }
+        store(memory, 20 + offset, unit, 2)?;
+        if unit == 0 {
+            break;
+        }
+    }
+    if word(memory, output, 4).map_err(|_| ApiError::MemoryFault)? == 284 {
+        let csd = word(memory, version + 10, 2).map_err(|_| ApiError::MemoryFault)?;
+        for (offset, value, width) in [(276, csd >> 8, 2), (278, csd & 0xff, 2), (280, 0x0100, 2), (282, 1, 1)] {
+            store(memory, offset, value, width)?;
+        }
+    }
+    Ok(0)
+}
+
 struct VersionNode {
     end: usize,
     value: usize,

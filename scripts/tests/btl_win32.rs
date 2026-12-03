@@ -305,20 +305,699 @@ fn logical_drive_strings_use_the_mounted_root_and_win32_character_counts() {
             assert_eq!(call(&mut image, &mut volume, name, &[0, 0]), 5);
             let mut observed = [0; 12];
             let sentinel = [0xa5; 12];
-            assert!(image.memory.write_virt(output, &sentinel));
-            assert_eq!(call(&mut image, &mut volume, name, &[4, output]), 5);
-            assert_eq!(image.memory.read_virt(output, &mut observed), observed.len());
-            assert_eq!(observed, sentinel);
-            assert_eq!(call(&mut image, &mut volume, name, &[5, output]), 4);
-            assert_eq!(image.memory.read_virt(output, &mut observed), observed.len());
-            assert_eq!(&observed[..bytes.len()], bytes);
-            assert_eq!(&observed[bytes.len()..], &sentinel[bytes.len()..]);
+            let cutoff = if name.ends_with('W') { 32768 } else { 65536 };
+            for (capacity, result) in [(4, 5), (5, 4), (cutoff - 1, 4), (cutoff, 5),
+                                       (cutoff + 4, 5), (cutoff + 5, 4), (65536, 5)] {
+                assert!(image.memory.write_virt(output, &sentinel));
+                assert_eq!(call(&mut image, &mut volume, name, &[capacity, output]), result);
+                assert_eq!(image.memory.read_virt(output, &mut observed), observed.len());
+                if result == 5 {
+                    assert_eq!(observed, sentinel);
+                } else {
+                    assert_eq!(&observed[..bytes.len()], bytes);
+                    assert_eq!(&observed[bytes.len()..], &sentinel[bytes.len()..]);
+                }
+            }
             assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 1234);
         }
         volume.0 = false;
         assert_eq!(call(&mut image, &mut volume, "GetLogicalDrives", &[]), 0);
         assert_eq!(call(&mut image, &mut volume, "GetLogicalDriveStringsW", &[5, output]), 0);
         assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 2);
+    }
+}
+
+#[test]
+fn sp1_rpc_uuid_buffers_and_ownership_use_guest_width() {
+    struct Entropy(bool);
+    impl GuestServices for Entropy {
+        fn random_bytes(&mut self, bytes: &mut [u8]) -> Result<(), u32> {
+            bytes.fill(0x7f);
+            if self.0 { Ok(()) } else { Err(0xc00000bb) }
+        }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+    }
+    let rpc = "rpcrt4.dll";
+    let uuid = [0x33, 0x22, 0x11, 0, 0x55, 0x44, 0x77, 0x66,
+                0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let base = image.thread.context.reg(X86Reg::Rsp) - 0x800;
+        let (input, output, slot) = (base, base + 0x100, base + 0x200);
+        let width = if x64 { 8 } else { 4 };
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+        for (from, to, free, wide) in [
+            ("UuidFromStringA", "UuidToStringA", "RpcStringFreeA", false),
+            ("UuidFromStringW", "UuidToStringW", "RpcStringFreeW", true),
+        ] {
+            let encode = |text: &str| if wide {
+                text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()
+            } else { text.as_bytes().to_vec() };
+            let mut bytes = [0; 18];
+            for invalid in ["\0", "00112233-4455-6677-8899-aabbccddeefg\0",
+                            "00112233-4455-6677-8899-aabbccddeeff0\0"] {
+                assert!(image.memory.write_virt(input, &encode(invalid)));
+                assert!(image.memory.write_virt(output, &[0xa5; 18]));
+                assert_eq!(win32_value(&mut image, rpc, from, &[input, output]), 1705);
+                assert_eq!(image.memory.read_virt(output, &mut bytes), bytes.len());
+                assert_eq!(bytes, [0xa5; 18]);
+            }
+            assert_eq!(win32_value(&mut image, rpc, from, &[0, output]), 0);
+            assert_eq!(image.memory.read_virt(output, &mut bytes), bytes.len());
+            assert_eq!(&bytes[..16], &[0; 16]);
+            assert!(image.memory.write_virt(input, &encode("00112233-4455-6677-8899-AABBCCDDEEFF\0")));
+            assert_eq!(win32_value(&mut image, rpc, from, &[input, output]), 0);
+            assert_eq!(image.memory.read_virt(output, &mut bytes), bytes.len());
+            assert_eq!(&bytes[..16], &uuid);
+            assert_eq!(&bytes[16..], &[0xa5; 2]);
+            assert!(image.memory.write_virt(slot, &[0x5a; 9]));
+            assert_eq!(win32_value(&mut image, rpc, to, &[output, slot]), 0);
+            let pointer = if x64 { win32_u64(&mut image, slot) } else { u64::from(win32_u32(&mut image, slot)) };
+            let formatted = encode("00112233-4455-6677-8899-aabbccddeeff\0");
+            let mut observed = vec![0; formatted.len()];
+            assert_eq!(image.memory.read_virt(pointer, &mut observed), formatted.len());
+            assert_eq!(observed, formatted);
+            assert_eq!(win32_value(&mut image, rpc, free, &[slot]), 0);
+            assert_eq!(image.memory.read_virt(pointer, &mut observed), 0);
+            let mut cleared = [0; 9];
+            assert_eq!(image.memory.read_virt(slot, &mut cleared), cleared.len());
+            assert_eq!(&cleared[..width], &vec![0; width]);
+            assert_eq!(&cleared[width..], &vec![0x5a; 9 - width]);
+            assert_eq!(win32_value(&mut image, rpc, free, &[slot]), 0);
+            assert_eq!(win32_value(&mut image, rpc, free, &[0]), 87);
+            assert!(image.memory.write_virt(slot, &input.to_le_bytes()[..width]));
+            assert_eq!(win32_value(&mut image, rpc, free, &[slot]), 0);
+            assert!(image.memory.probe_write(input, 1));
+        }
+        assert_eq!(win32_value(&mut image, rpc, "UuidCreateNil", &[output]), 0);
+        assert_eq!(win32_u64(&mut image, output), 0);
+        assert_eq!(win32_u64(&mut image, output + 8), 0);
+        assert!(image.memory.write_virt(output, &[0x5a; 16]));
+        for available in [false, true] {
+            let result = if available { 0 } else { 1721 };
+            assert_eq!(win32_call_with_services(&mut image, rpc, "UuidCreate", &[output], &mut Entropy(available)), ImageRunResult::Yielded);
+            assert_eq!(image.thread.context.reg(X86Reg::Rax), result);
+            let mut observed = [0; 16];
+            assert_eq!(image.memory.read_virt(output, &mut observed), observed.len());
+            let mut expected = if available { [0x7f; 16] } else { [0x5a; 16] };
+            if available { expected[7] = 0x4f; expected[8] = 0xbf; }
+            assert_eq!(observed, expected);
+        }
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
+    }
+}
+
+#[test]
+fn sp1_rpc_uuid_queries_preserve_fields_status_and_null_as_nil() {
+    let rpc = "rpcrt4.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let left = image.thread.context.reg(X86Reg::Rsp) - 0x101;
+        let right = left - 0x32;
+        let status = right - 0x12;
+        for (name, args, expected) in [
+            ("UuidCompare", &[0, 0, status][..], 0), ("UuidEqual", &[0, 0, status], 1),
+            ("UuidIsNil", &[0, status], 1), ("UuidHash", &[0, status], 0),
+        ] {
+            assert!(image.memory.write_virt(status - 1, &[0xa5; 6]));
+            assert_eq!(win32_value(&mut image, rpc, name, args), expected, "{name} ({x64})");
+            let mut observed = [0; 6];
+            assert_eq!(image.memory.read_virt(status - 1, &mut observed), observed.len());
+            assert_eq!(observed, [0xa5, 0, 0, 0, 0, 0xa5]);
+        }
+        assert!(image.memory.write_virt(left, &[0; 16]));
+        assert_eq!(win32_value(&mut image, rpc, "UuidEqual", &[left, 0, status]), 1);
+        assert_eq!(win32_value(&mut image, rpc, "UuidIsNil", &[left, status]), 1);
+        for (low, high) in [(0, 1), (4, 5), (6, 7), (15, 14)] {
+            let mut first = [0; 16];
+            let mut second = [0; 16];
+            first[low] = 0xff;
+            second[high] = 1;
+            assert!(image.memory.write_virt(left, &first));
+            assert!(image.memory.write_virt(right, &second));
+            assert_eq!(win32_value(&mut image, rpc, "UuidCompare", &[left, right, status]), u64::from(u32::MAX));
+            assert_eq!(win32_value(&mut image, rpc, "UuidCompare", &[right, left, status]), 1);
+            assert_eq!(win32_value(&mut image, rpc, "UuidCompare", &[right, right, status]), 0);
+            assert_eq!(win32_value(&mut image, rpc, "UuidEqual", &[left, right, status]), 0);
+            assert_eq!(win32_value(&mut image, rpc, "UuidEqual", &[right, right, status]), 1);
+        }
+        assert_eq!(win32_value(&mut image, rpc, "UuidCompare", &[0, left, status]), u64::from(u32::MAX));
+        assert_eq!(win32_value(&mut image, rpc, "UuidCompare", &[left, 0, status]), 1);
+        assert_eq!(win32_value(&mut image, rpc, "UuidIsNil", &[right, status]), 0);
+        assert!(image.memory.write_virt(left, &[0x33, 0x22, 0x11, 0, 0x55, 0x44, 0x77, 0x66,
+                                                0x88, 0x99, 0xaa, 0xbb, 0x01, 0xdd, 0xee, 0xff]));
+        assert_eq!(win32_value(&mut image, rpc, "UuidHash", &[left, status]), 0x00cd);
+
+        if let Some(path) = std::env::var_os("NT61_TEST_SP1_RPC_QUERIES") {
+            let directory = if x64 { "System32" } else { "SysWOW64" };
+            let fixture = std::fs::read_to_string(path).unwrap();
+            let decode = |value: &str| -> Vec<u8> {
+                (0..value.len()).step_by(2).map(|index| u8::from_str_radix(&value[index..index+2], 16).unwrap()).collect()
+            };
+            let mut cases = std::collections::BTreeMap::new();
+            for line in fixture.lines() {
+                let fields: Vec<_> = line.split('\t').collect();
+                let [arch, name, first, second, result, sentinel] = fields.as_slice() else { panic!("invalid UUID observation: {line}"); };
+                if *arch != directory { continue; }
+                *cases.entry(*name).or_insert(0) += 1;
+                let mut store = |data: &str, pointer| {
+                    if data == "-" { return 0; }
+                    let bytes = decode(data);
+                    assert_eq!(bytes.len(), 16);
+                    assert!(image.memory.write_virt(pointer, &bytes));
+                    pointer
+                };
+                let left = store(first, left);
+                let right = store(second, right);
+                let binary = [left, right, status];
+                let unary = [left, status];
+                let args = if matches!(*name, "UuidCompare" | "UuidEqual") { &binary[..] } else { &unary[..] };
+                assert!(image.memory.write_virt(status - 1, &[0xa5; 6]));
+                assert_eq!(win32_value(&mut image, rpc, name, args), u64::from_str_radix(result, 16).unwrap(), "{line}");
+                let mut observed = [0; 6];
+                assert_eq!(image.memory.read_virt(status - 1, &mut observed), observed.len());
+                assert_eq!(observed.as_slice(), decode(sentinel), "{line}");
+            }
+            assert_eq!(cases, [("UuidCompare", 85), ("UuidEqual", 85), ("UuidHash", 66),
+                               ("UuidIsNil", 66)].into_iter().collect(), "{directory} differential coverage");
+        }
+    }
+}
+
+#[test]
+fn sp1_rpc_binding_composition_preserves_escaped_text_and_rpc_string_ownership() {
+    const RPC: &str = "rpcrt4.dll";
+    let observations = std::env::var_os("NT61_TEST_SP1_RPC_BINDINGS")
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    let decode = |hex: &str| -> Vec<u8> {
+        assert_eq!(hex.len() % 2, 0);
+        (0..hex.len()).step_by(2).map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap()).collect()
+    };
+    for (x64, directory, width) in [(true, "System32", 8), (false, "SysWOW64", 4)] {
+        let mut image = win32_image(x64);
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x101;
+        let mut check = |name: &str, inputs: [Option<Vec<u8>>; 5], wants_output: bool, status: u64, expected: Option<Vec<u8>>| {
+            let mut arguments = [0; 6];
+            for (index, input) in inputs.into_iter().enumerate() {
+                if let Some(input) = input {
+                    arguments[index] = output - 0x100 * (1 + index as u64);
+                    assert!(image.memory.write_virt(arguments[index], &input));
+                }
+            }
+            arguments[5] = if wants_output { output } else { 0 };
+            let mut observed = [0xa5; 10];
+            assert!(image.memory.write_virt(output - 1, &observed));
+            assert_eq!(win32_value(&mut image, RPC, name, &arguments), status, "{directory}/{name}");
+            assert_eq!(image.memory.read_virt(output - 1, &mut observed), observed.len());
+            assert_eq!(observed[0], 0xa5);
+            assert_eq!(&observed[width + 1..], &[0xa5; 10][width + 1..]);
+            if let Some(expected) = expected {
+                assert!(wants_output);
+                let pointer = if x64 { win32_u64(&mut image, output) } else { u64::from(win32_u32(&mut image, output)) };
+                let mut text = vec![0xa5; expected.len()];
+                assert_eq!(image.memory.read_virt(pointer, &mut text), expected.len());
+                assert_eq!(text, expected, "{directory}/{name}");
+                let free = if name.ends_with('W') { "RpcStringFreeW" } else { "RpcStringFreeA" };
+                assert_eq!(win32_value(&mut image, RPC, free, &[output]), 0);
+                assert_eq!(image.memory.read_virt(pointer, &mut text), 0);
+                assert_eq!(image.memory.read_virt(output - 1, &mut observed), observed.len());
+                assert_eq!(&observed[1..width + 1], &[0; 8][..width]);
+                assert_eq!((observed[0], observed[width + 1]), (0xa5, 0xa5));
+            } else {
+                assert_eq!(observed, [0xa5; 10]);
+            }
+        };
+        for (name, wide) in [("RpcStringBindingComposeA", false), ("RpcStringBindingComposeW", true)] {
+            let encode = |s: &str| if wide { s.encode_utf16().flat_map(u16::to_le_bytes).collect() } else { s.as_bytes().to_vec() };
+            check(name, [None, Some(encode("ncalrpc\0")), None, None, Some(encode("a=b,c=d\0"))],
+                  true, 0, Some(encode("ncalrpc:[,a=b\\,c=d]\0")));
+            check(name, [Some(encode("invalid\0")), None, None, None, None], true, 1705, None);
+            if wide {
+                check(name, [None, None, Some(encode("雪😀\0")), None, None],
+                      true, 0, Some(encode(":雪😀\0")));
+            }
+            if let Some(observations) = &observations {
+                let mut count = 0;
+                for line in observations.lines() {
+                    let fields: Vec<_> = line.split('\t').collect();
+                    let [arch, api, object, protocol, address, endpoint, options, output, status, result] = fields.as_slice() else {
+                        panic!("invalid RPC binding observation: {line}");
+                    };
+                    if (*arch, *api) != (directory, name) { continue; }
+                    assert!(matches!(*output, "0" | "1"));
+                    check(api, [object, protocol, address, endpoint, options].map(|field| (*field != "-").then(|| decode(field))),
+                          *output == "1", status.parse().unwrap(), (*result != "preserved").then(|| decode(result)));
+                    count += 1;
+                }
+                assert_eq!(count, 19, "{directory}/{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn sp1_rpc_binding_parse_preserves_optional_slots_and_returns_owned_strings() {
+    let observations = std::env::var_os("NT61_TEST_SP1_RPC_PARSE")
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    const RPC: &str = "rpcrt4.dll";
+    let decode = |hex: &str| (0..hex.len()).step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap()).collect::<Vec<_>>();
+    for (x64, directory) in [(true, "System32"), (false, "SysWOW64")] {
+        let mut image = win32_image(x64);
+        let input = image.thread.context.reg(X86Reg::Rsp) - 0x200;
+        let destinations: [u64; 5] = core::array::from_fn(|index| input + 0x81 + 16 * index as u64);
+        let width = if x64 { 8 } else { 4 };
+        for (name, free) in [("RpcStringBindingParseA", "RpcStringFreeA"), ("RpcStringBindingParseW", "RpcStringFreeW")] {
+            let mut check = |encoded: Option<Vec<u8>>, mask: u32, status, expected: [Option<Vec<u8>>; 5]| {
+                let source = if let Some(encoded) = &encoded {
+                    assert!(image.memory.write_virt(input, encoded)); input
+                } else { 0 };
+                let mut args = [source; 6];
+                for (index, dest) in destinations.iter().copied().enumerate() {
+                    args[index + 1] = if mask & (1 << index) == 0 { 0 } else { dest };
+                    assert!(image.memory.write_virt(dest - 1, &[0xa5; 10]));
+                }
+                assert_eq!(win32_value(&mut image, RPC, name, &args), status,
+                           "{directory}/{name} {encoded:?}, mask {mask:#x}");
+                for (dest, expected) in destinations.into_iter().zip(expected) {
+                    let mut slot = [0; 10];
+                    assert_eq!(image.memory.read_virt(dest - 1, &mut slot), slot.len());
+                    assert_eq!((slot[0], slot[width + 1]), (0xa5, 0xa5));
+                    if let Some(expected) = expected {
+                        let pointer = if x64 { win32_u64(&mut image, dest) } else { u64::from(win32_u32(&mut image, dest)) };
+                        let mut observed = vec![0xa5; expected.len()];
+                        assert_eq!(image.memory.read_virt(pointer, &mut observed), expected.len());
+                        assert_eq!(observed, expected, "{directory}/{name} {encoded:?}, mask {mask:#x}, slot {dest:#x}");
+                        assert_eq!(win32_value(&mut image, RPC, free, &[dest]), 0);
+                        assert_eq!(image.memory.read_virt(pointer, &mut observed), 0);
+                    } else {
+                        assert_eq!(slot, [0xa5; 10]);
+                    }
+                }
+            };
+            let encode = |text: &str| if name.ends_with('W') {
+                text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+            } else { text.as_bytes().to_vec() };
+            check(Some(encode("ncalrpc:[ep\\,2,foo=x]\0")), 25, 0,
+                [Some(encode("\0")), None, None, Some(encode("ep,2\0")), Some(encode("foo=x\0"))]);
+            check(Some(encode("invalid@ncalrpc:\0")), 31, 1705, [None, None, None, None, None]);
+            if let Some(observations) = &observations {
+                let mut count = 0;
+                for line in observations.lines() {
+                    let row: Vec<_> = line.split('\t').collect();
+                    let [arch, api, source, mask, status, uuid, protocol, network, endpoint, options] = row.as_slice() else {
+                        panic!("invalid RPC parse observation: {line}");
+                    };
+                    if (*arch, *api) != (directory, name) { continue; }
+                    check((*source != "-").then(|| decode(source)), mask.parse().unwrap(), status.parse().unwrap(),
+                        [uuid, protocol, network, endpoint, options].map(|field| (*field != "preserved").then(|| decode(field))));
+                    count += 1;
+                }
+                assert_eq!(count, 65, "{directory}/{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn sp1_winmm_version_reports_the_same_mmsystem_revision_in_both_machines() {
+    let observations = std::env::var_os("NT61_TEST_SP1_WINMM_VERSION")
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    for (x64, directory) in [(true, "System32"), (false, "SysWOW64")] {
+        let mut image = win32_image(x64);
+        let name = "mmsystemGetVersion";
+        let version = win32_value(&mut image, "winmm.dll", name, &[]);
+        assert_eq!(version, 0x030a);
+        if let Some(observations) = &observations {
+            assert!(observations.lines().any(|line| line == format!("{directory}\t{name}\t{version}")));
+        }
+    }
+}
+
+#[test]
+fn rpc_and_ole_share_task_memory_in_both_guest_machines() {
+    let rpc = "rpcrt4.dll";
+    let ole = "ole32.dll";
+    let kernel = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        win32_value(&mut image, kernel, "SetLastError", &[0x1234]);
+        for (alloc_dll, alloc, free_dll, free) in [
+            (rpc, "NdrOleAllocate", ole, "CoTaskMemFree"),
+            (ole, "CoTaskMemAlloc", rpc, "NdrOleFree"),
+        ] {
+            for size in [0, 1, 17, 4097] {
+                let pointer = win32_value(&mut image, alloc_dll, alloc, &[size]);
+                assert_ne!(pointer, 0);
+                assert!(image.memory.probe_write(pointer, size.max(1) as usize));
+                assert!(image.memory.write_virt(pointer + size.saturating_sub(1), &[0xa5]));
+                win32_value(&mut image, free_dll, free, &[pointer]);
+                assert!(!image.memory.probe_write(pointer, 1));
+            }
+            let too_large = if x64 { u64::MAX } else { u64::from(u32::MAX) };
+            assert_eq!(win32_value(&mut image, alloc_dll, alloc, &[too_large]), 0);
+            win32_value(&mut image, free_dll, free, &[0]);
+        }
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 0x1234);
+    }
+}
+
+#[test]
+fn packaged_rpc_and_winmm_execute_through_both_guest_iats() {
+    let Some(stage) = std::env::var_os("NT61_TEST_RUNTIME_SYSTEM") else {
+        return;
+    };
+    struct PackagedLibrary<'a> {
+        directory: std::path::PathBuf,
+        dll: &'a str,
+        mode: DecodeMode,
+    }
+    impl ImportResolver for PackagedLibrary<'_> {
+        fn read_library(&mut self, name: &str, mode: DecodeMode) -> Result<Vec<u8>, u32> {
+            assert_eq!((name, mode), (self.dll, self.mode));
+            Ok(std::fs::read(self.directory.join(name)).unwrap())
+        }
+    }
+    struct Clock;
+    impl GuestServices for Clock {
+        fn unbiased_interrupt_time(&mut self) -> Result<u64, u32> { Ok(170_000) }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+    }
+    for (mode, directory) in [(DecodeMode::X86, "SysWOW64"), (DecodeMode::X64, "System32")] {
+        let x64 = mode == DecodeMode::X64;
+        for (dll, name, ordinal, argument_count) in [
+            ("rpcrt4.dll", "UuidCreateNil", None, 1),
+            ("rpcrt4.dll", "UuidHash", Some(if x64 { 526 } else { 518 }), 2),
+            ("rpcrt4.dll", "NdrOleAllocate", None, 1),
+            ("rpcrt4.dll", "NdrOleAllocate", Some(if x64 { 271 } else { 262 }), 1),
+            ("rpcrt4.dll", "NdrOleFree", Some(if x64 { 272 } else { 263 }), 1),
+            ("rpcrt4.dll", "RpcStringBindingComposeA", None, 6),
+            ("rpcrt4.dll", "RpcStringBindingComposeA", Some(if x64 { 506 } else { 498 }), 6),
+            ("rpcrt4.dll", "RpcStringBindingComposeW", None, 6),
+            ("rpcrt4.dll", "RpcStringBindingComposeW", Some(if x64 { 507 } else { 499 }), 6),
+            ("rpcrt4.dll", "RpcStringBindingParseA", None, 6),
+            ("rpcrt4.dll", "RpcStringBindingParseA", Some(if x64 { 508 } else { 500 }), 6),
+            ("rpcrt4.dll", "RpcStringBindingParseW", None, 6),
+            ("rpcrt4.dll", "RpcStringBindingParseW", Some(if x64 { 509 } else { 501 }), 6),
+            ("rpcrt4.dll", "RpcNetworkIsProtseqValidA", None, 1),
+            ("rpcrt4.dll", "RpcNetworkIsProtseqValidA", Some(if x64 { 435 } else { 427 }), 1),
+            ("rpcrt4.dll", "RpcNetworkIsProtseqValidW", None, 1),
+            ("rpcrt4.dll", "RpcNetworkIsProtseqValidW", Some(if x64 { 436 } else { 428 }), 1),
+            ("winmm.dll", "mmsystemGetVersion", None, 0),
+            ("winmm.dll", "mmsystemGetVersion", Some(if x64 { 134 } else { 141 }), 0),
+            ("winmm.dll", "timeGetSystemTime", Some(if x64 { 140 } else { 150 }), 2),
+            ("winmm.dll", "mmioStringToFOURCCA", None, 2),
+            ("winmm.dll", "mmioStringToFOURCCW", Some(if x64 { 132 } else { 139 }), 2),
+        ] {
+            let prefix: &[u8] = match (x64, argument_count) {
+                (true, 6) => &[0x48, 0x83, 0xec, 0x38, 0x48, 0x89, 0x44, 0x24, 0x20, 0x4c, 0x89, 0x54, 0x24, 0x28],
+                (true, _) => &[0x48, 0x83, 0xec, 0x28],
+                (false, 6) => &[0x56, 0x50, 0x53, 0x57, 0x52, 0x51],
+                (false, 2) => &[0x52, 0x51],
+                (false, 1) => &[0x51],
+                (false, 0) => &[],
+                _ => unreachable!(),
+            };
+            let suffix: &[u8] = match (x64, argument_count) {
+                (true, 6) => &[0x48, 0x83, 0xc4, 0x38, 0xeb, 0xfe],
+                (true, _) => &[0x48, 0x83, 0xc4, 0x28, 0xeb, 0xfe],
+                (false, _) => &[0xeb, 0xfe],
+            };
+            let mut resolver = PackagedLibrary {
+                directory: std::path::Path::new(&stage).join("Windows").join(directory),
+                dll,
+                mode,
+            };
+            let executable = imported_call_fixture(x64, dll, name, ordinal, prefix, suffix);
+            let mut image = GuestImage::load_linked(&executable, &mut resolver).unwrap();
+            let stack = image.thread.context.reg(X86Reg::Rsp);
+            let output = stack - 0x100;
+            let mut bytes = [0xa5; 16];
+            assert!(image.memory.write_virt(output, &bytes));
+            let hash = name == "UuidHash";
+            let input = output - 32;
+            let fourcc = name.starts_with("mmioStringToFOURCC");
+            let compose = name.starts_with("RpcStringBindingCompose");
+            let parse = name.starts_with("RpcStringBindingParse");
+            let protocol = name.starts_with("RpcNetworkIsProtseqValid");
+            let version = name == "mmsystemGetVersion";
+            let task_allocate = name == "NdrOleAllocate";
+            let task_free = name == "NdrOleFree";
+            let encode = |text: &str| -> Vec<u8> {
+                if name.ends_with('W') { text.encode_utf16().flat_map(u16::to_le_bytes).collect() }
+                else { text.as_bytes().to_vec() }
+            };
+            if hash {
+                let mut uuid = [0; 16];
+                uuid[1] = 7;
+                assert!(image.memory.write_virt(input, &uuid));
+            } else if fourcc {
+                let text: &[u8] = if name.ends_with('W') { b"r\0i\0f\0f\0\0\0" } else { b"riff\0" };
+                assert!(image.memory.write_virt(input, text));
+            } else if protocol {
+                assert!(image.memory.write_virt(input, &encode("ncacn_IP_TCP\0")));
+            }
+            if compose {
+                assert!(image.memory.write_virt(input, &encode("ncalrpc\0")));
+                let options = input - 32;
+                assert!(image.memory.write_virt(options, &encode("a=b,c=d\0")));
+                image.thread.context.set_reg(X86Reg::Rcx, 0);
+                image.thread.context.set_reg(X86Reg::Rdx, input);
+                image.thread.context.set_reg(if x64 { X86Reg::R8 } else { X86Reg::Rdi }, 0);
+                image.thread.context.set_reg(if x64 { X86Reg::R9 } else { X86Reg::Rbx }, 0);
+                image.thread.context.set_reg(X86Reg::Rax, options);
+                image.thread.context.set_reg(if x64 { X86Reg::R10 } else { X86Reg::Rsi }, output);
+            } else if parse {
+                let input = output - 80;
+                assert!(image.memory.write_virt(input, &encode("ncalrpc:[ep\\,2,foo=x]\0")));
+                image.thread.context.set_reg(X86Reg::Rcx, input);
+                image.thread.context.set_reg(X86Reg::Rdx, 0);
+                image.thread.context.set_reg(if x64 { X86Reg::R8 } else { X86Reg::Rdi }, 0);
+                image.thread.context.set_reg(if x64 { X86Reg::R9 } else { X86Reg::Rbx }, 0);
+                image.thread.context.set_reg(X86Reg::Rax, output);
+                image.thread.context.set_reg(if x64 { X86Reg::R10 } else { X86Reg::Rsi }, 0);
+            } else {
+                let first = if hash || fourcc || protocol { input } else if task_allocate { 17 }
+                    else if task_free { 0 } else { output };
+                image.thread.context.set_reg(X86Reg::Rcx, first);
+                image.thread.context.set_reg(X86Reg::Rdx, if fourcc { 0x10 } else if hash { output } else { 12 });
+            }
+            assert_eq!(image.run(100, &mut Clock), ImageRunResult::Yielded);
+            assert_eq!(image.thread.context.rip, image.image_base + 0x1000 + (prefix.len() + 6 + suffix.len() - 2) as u64);
+            assert_eq!(image.thread.context.reg(X86Reg::Rsp), stack);
+            let value = if fourcc { 0x46464952 } else if hash { 0x700 } else if version { 0x030a } else { 0 };
+            let observed = image.thread.context.reg(X86Reg::Rax);
+            if task_allocate {
+                assert_ne!(observed, 0);
+                assert!(image.memory.probe_write(observed, 17));
+            } else {
+                assert_eq!(observed, value, "{directory}/{dll}!{name}");
+            }
+            assert_eq!(image.memory.read_virt(output, &mut bytes), bytes.len());
+            let mut expected = [0; 16];
+            if name == "timeGetSystemTime" {
+                expected[0] = 1;
+                expected[4] = 17;
+                expected[8..].fill(0xa5);
+            } else if hash {
+                expected[4..].fill(0xa5);
+            } else if fourcc || version || protocol || task_allocate || task_free {
+                expected.fill(0xa5);
+            } else if compose || parse {
+                let text = encode(if compose { "ncalrpc:[,a=b\\,c=d]\0" } else { "ep,2\0" });
+                let mut actual = vec![0; text.len()];
+                let pointer = if x64 { win32_u64(&mut image, output) } else { u64::from(win32_u32(&mut image, output)) };
+                assert_eq!(image.memory.read_virt(pointer, &mut actual), text.len());
+                assert_eq!(actual, text, "{directory}/{dll}!{name} {ordinal:?}");
+                let width = if x64 { 8 } else { 4 };
+                expected[..width].copy_from_slice(&pointer.to_le_bytes()[..width]);
+                expected[width..].fill(0xa5);
+            }
+            assert_eq!(bytes, expected);
+        }
+    }
+}
+
+#[test]
+fn sp1_rpc_protocol_validation_distinguishes_invalid_and_unsupported_sequences() {
+    let observations = std::env::var_os("NT61_TEST_SP1_RPC_PROTOCOLS")
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    let dll = "rpcrt4.dll";
+    for (x64, directory) in [(true, "System32"), (false, "SysWOW64")] {
+        let mut image = win32_image(x64);
+        let input = image.thread.context.reg(X86Reg::Rsp) - 0x801;
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[1234]);
+        for api in ["RpcNetworkIsProtseqValidA", "RpcNetworkIsProtseqValidW"] {
+            for (name, expected) in [("ncalrpc\0", 0), ("NCALRPC\0", 1704), ("ncacn_IP_TCP\0", 0),
+                                     ("ncacn_\0", 1703), ("ncadg_ipx\0", 1703), ("ncadg_cluster\0", 0)] {
+                let bytes: Vec<u8> = if api.ends_with('W') {
+                    name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+                } else {
+                    name.as_bytes().to_vec()
+                };
+                assert!(image.memory.write_virt(input, &bytes));
+                assert_eq!(win32_value(&mut image, dll, api, &[input]), expected, "{directory}/{api}: {name:?}");
+            }
+            if let Some(observations) = &observations {
+                let mut count = 0;
+                for line in observations.lines() {
+                    let mut columns = line.split('\t');
+                    let (arch, name, hex, status) = (columns.next().unwrap(), columns.next().unwrap(),
+                                                    columns.next().unwrap(), columns.next().unwrap());
+                    assert!(columns.next().is_none());
+                    if (arch, name) != (directory, api) { continue; }
+                    let bytes: Vec<_> = (0..hex.len()).step_by(2)
+                        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap()).collect();
+                    assert!(image.memory.write_virt(input, &bytes));
+                    assert_eq!(win32_value(&mut image, dll, api, &[input]), status.parse::<u64>().unwrap(), "{line}");
+                    count += 1;
+                }
+                assert_eq!(count, 35, "{directory}/{api}");
+            }
+            let mut fault = win32_image(x64);
+            assert!(matches!(win32_call(&mut fault, dll, api, &[0]), ImageRunResult::Fault(StopReason::DataFault { .. })));
+        }
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1234);
+    }
+}
+
+#[test]
+fn sp1_winmm_fourcc_preserves_byte_order_padding_and_flag_mask() {
+    for x64 in [false, true] {
+        let directory = if x64 { "System32" } else { "SysWOW64" };
+        let mut image = win32_image(x64);
+        let input = image.thread.context.reg(X86Reg::Rsp) - 0x401;
+        for (name, bytes, flags, expected) in [
+            ("mmioStringToFOURCCA", None, 0, 0),
+            ("mmioStringToFOURCCA", Some(&b"\0"[..]), 0, 0x20202020),
+            ("mmioStringToFOURCCA", Some(&b"rIfFa"[..]), 0x8000_0000, u64::from(u32::from_le_bytes(*b"rIfF"))),
+            ("mmioStringToFOURCCA", Some(&b"avi\0"[..]), 0x8000_0010, 0x20495641),
+            ("mmioStringToFOURCCA", Some(&b"\xff\xe9\x9a\0"[..]), 0x10, 0x208ac99f),
+            ("mmioStringToFOURCCW", Some(&b"a\0v\0i\0\0\0"[..]), 0x10, 0x20495641),
+            ("mmioStringToFOURCCW", Some(&b"\xe9\0\xac\x20\0\0"[..]), 0, 0x202080e9),
+            ("mmioStringToFOURCCW", Some(&b"\x41\xff\x56\xff\x49\xff\0\0"[..]), 0x10, 0x20495641),
+            ("mmioStringToFOURCCW", Some(&b"\x60\x4fZ\0\0\0"[..]), 0, 0x20205a3f),
+        ] {
+            let pointer = if let Some(bytes) = bytes {
+                assert!(image.memory.write_virt(input, bytes));
+                input
+            } else {
+                0
+            };
+            assert_eq!(win32_value(&mut image, "winmm.dll", name, &[pointer, flags]), expected, "{directory}/{name}");
+        }
+        for (name, pointer) in [("mmioStringToFOURCCA", 1), ("mmioStringToFOURCCW", 0)] {
+            let mut invalid_image = win32_image(x64);
+            assert!(matches!(win32_call(&mut invalid_image, "winmm.dll", name, &[pointer, 0]), ImageRunResult::Fault(StopReason::DataFault { .. })));
+        }
+        if let Some(path) = std::env::var_os("NT61_TEST_SP1_WINMM_FOURCC") {
+            let fixture = std::fs::read_to_string(path).unwrap();
+            let mut counts = std::collections::BTreeMap::new();
+            for line in fixture.lines() {
+                let fields: Vec<_> = line.split('\t').collect();
+                let [arch, name, flags, encoded, result] = fields.as_slice() else { panic!("invalid FOURCC observation: {line}"); };
+                if *arch != directory { continue; }
+                *counts.entry(*name).or_insert(0) += 1;
+                let pointer = if *encoded == "-" {
+                    0
+                } else {
+                    let bytes: Vec<_> = encoded.as_bytes().chunks_exact(2).map(|pair| {
+                        u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+                    }).collect();
+                    assert!(image.memory.write_virt(input, &bytes));
+                    input
+                };
+                let flags = u64::from_str_radix(flags, 16).unwrap();
+                let expected = u64::from_str_radix(result, 16).unwrap();
+                assert_eq!(win32_call(&mut image, "winmm.dll", name, &[pointer, flags]), ImageRunResult::Yielded, "{line}");
+                assert_eq!(image.thread.context.reg(X86Reg::Rax), expected, "{line}");
+            }
+            assert_eq!(counts, [("mmioStringToFOURCCA", 72), ("mmioStringToFOURCCW", 76)].into_iter().collect());
+        }
+    }
+}
+
+#[test]
+fn sp1_winmm_timer_validates_sizes_and_replays_fixed_resolution() {
+    use arch::common::btl::nt61::TimeAdjustment;
+    struct Clock { samples: u32, interrupt_time: u64, increment: u32 }
+    impl GuestServices for Clock {
+        fn unbiased_interrupt_time(&mut self) -> Result<u64, u32> {
+            self.samples += 1;
+            Ok(self.interrupt_time)
+        }
+        fn time_adjustment(&mut self) -> Result<TimeAdjustment, u32> {
+            Ok(TimeAdjustment { adjustment: self.increment, increment: self.increment, disabled: true })
+        }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+    }
+    let observations = std::env::var_os("NT61_TEST_SP1_WINMM_TIMERS")
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    for (x64, directory) in [(true, "System32"), (false, "SysWOW64")] {
+        let mut image = win32_image(x64);
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x800;
+        let mut clock = Clock { samples: 0, interrupt_time: ((1u64 << 32) + 17) * 10_000 + 9_999, increment: 10_000 };
+        let call = |image: &mut GuestImage, clock: &mut Clock, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, "winmm.dll", name, args, clock), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+        assert!(image.memory.write_virt(output, &[0xa5; 16]));
+        assert_eq!(call(&mut image, &mut clock, "timeGetSystemTime", &[0, 12]), 129);
+        assert_eq!(call(&mut image, &mut clock, "timeGetSystemTime", &[output, 11]), 129);
+        assert_eq!(call(&mut image, &mut clock, "timeGetDevCaps", &[0, 8]), 97);
+        assert_eq!(call(&mut image, &mut clock, "timeGetDevCaps", &[output, 7]), 97);
+        assert_eq!(clock.samples, 0);
+        assert_eq!(win32_u64(&mut image, output), 0xa5a5a5a5a5a5a5a5);
+        assert_eq!(call(&mut image, &mut clock, "timeGetSystemTime", &[output, 12]), 0);
+        assert_eq!(win32_u32(&mut image, output), 1);
+        assert_eq!(win32_u32(&mut image, output + 4), 17);
+        assert_eq!(win32_u64(&mut image, output + 8), 0xa5a5a5a5a5a5a5a5);
+        assert_eq!(call(&mut image, &mut clock, "timeGetTime", &[]), 17);
+        assert_eq!(call(&mut image, &mut clock, "timeGetDevCaps", &[output, 8]), 0);
+        assert_eq!(win32_u32(&mut image, output), 1);
+        assert_eq!(win32_u32(&mut image, output + 4), 1_000_000);
+        assert_eq!(win32_u64(&mut image, output + 8), 0xa5a5a5a5a5a5a5a5);
+        for name in ["timeBeginPeriod", "timeEndPeriod"] {
+            assert_eq!(call(&mut image, &mut clock, name, &[0]), 97);
+            for period in [1, 16, 1_000_001] {
+                assert_eq!(call(&mut image, &mut clock, name, &[period]), 0);
+            }
+        }
+        assert_eq!(clock.samples, 2);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
+        if let Some(observations) = &observations {
+            let mut count = 0;
+            for line in observations.lines() {
+                let row: Vec<_> = line.split('\t').collect();
+                let [arch, api, resolution, value, present, size, status, bytes] = row.as_slice() else {
+                    panic!("invalid WinMM timer observation: {line}");
+                };
+                if *arch != directory { continue; }
+                let size = size.parse::<u64>().unwrap();
+                let args = [if *present == "1" { output } else { 0 }, size];
+                let args = match *api {
+                    "timeGetTime" => &args[..0],
+                    "timeGetDevCaps" | "timeGetSystemTime" => &args[..],
+                    _ => &args[1..],
+                };
+                clock.interrupt_time = value.parse::<u64>().unwrap();
+                clock.increment = resolution.parse::<u32>().unwrap() * 10_000;
+                let mut result = [0xa5; 18];
+                assert!(image.memory.write_virt(output - 1, &result));
+                assert_eq!(call(&mut image, &mut clock, api, args), status.parse::<u64>().unwrap(), "{line}");
+                assert_eq!(image.memory.read_virt(output - 1, &mut result), result.len());
+                assert_eq!(result.map(|byte| format!("{byte:02x}")).concat(), *bytes, "{line}");
+                count += 1;
+            }
+            assert_eq!(count, 108, "{directory}");
+        }
     }
 }
 
@@ -2966,6 +3645,60 @@ fn process_times_invalid_final_output_does_not_partially_publish_snapshot() {
         assert!(image.memory.write_virt(base,&[0xa5;32]));
         assert!(matches!(win32_call_with_services(&mut image,"kernel32.dll","GetProcessTimes",&[if x64{u64::MAX}else{u32::MAX as u64},base,base+8,base+16,0xdead0000],&mut Snapshot),ImageRunResult::Fault(StopReason::DataFault{..})));
         let mut output=[0;32];assert_eq!(image.memory.read_virt(base,&mut output),32);assert_eq!(output,[0xa5;32]);
+    }
+}
+
+#[test]
+fn sp1_rtl_get_version_preserves_unused_bytes_in_both_guest_abis() {
+    let observations = std::env::var_os("NT61_TEST_SP1_NTDLL_VERSION")
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    for (x64, directory, csd_offset, width) in [(true, "System32", 0x2f0, 8), (false, "SysWOW64", 0x1f4, 4)] {
+        let mut count = 0;
+        for line in observations.as_deref().unwrap_or("").lines() {
+            let fields = line.split('\t').collect::<Vec<_>>();
+            let [machine, label, size, status, contents] = fields.as_slice() else { panic!("bad row: {line}"); };
+            if *machine != directory { continue; }
+            let mut image = win32_image(x64);
+            let stack = image.thread.context.reg(X86Reg::Rsp);
+            let output = stack - 0x801;
+            let text = stack - 0x600;
+            let csd_pointer = image.peb + csd_offset;
+            match *label {
+                "default" => {}
+                "absent" => assert!(image.memory.write_virt(csd_pointer, &[0; 8][..width])),
+                "empty" | "long" => {
+                    let mut data = Vec::new();
+                    if *label == "long" {
+                        data.extend_from_slice(&[b'X', 0].repeat(128));
+                    }
+                    data.extend_from_slice(&[0, 0]);
+                    assert!(image.memory.write_virt(text, &data));
+                    assert!(image.memory.write_virt(csd_pointer, &text.to_le_bytes()[..width]));
+                }
+                _ => panic!("unknown service pack fixture label: {label}"),
+            }
+            let mut actual = [0xa5; 288];
+            actual[..4].copy_from_slice(&size.parse::<u32>().unwrap().to_le_bytes());
+            assert!(image.memory.write_virt(output, &actual));
+            win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x12345678]);
+            assert_eq!(win32_value(&mut image, "ntdll.dll", "RtlGetVersion", &[output]), status.parse::<u64>().unwrap());
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x12345678);
+            let expected = (0..contents.len()).step_by(2)
+                .map(|index| u8::from_str_radix(&contents[index..index + 2], 16).unwrap()).collect::<Vec<_>>();
+            assert_eq!(image.memory.read_virt(output, &mut actual), actual.len());
+            assert_eq!(actual.as_slice(), expected, "{machine}/{label}/{size}");
+            count += 1;
+        }
+        if observations.is_some() { assert_eq!(count, 24); }
+        let mut image = win32_image(x64);
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x800;
+        assert!(image.memory.write_virt(output, &284u32.to_le_bytes()));
+        assert_eq!(win32_value(&mut image, "ntdll.dll", "RtlGetVersion", &[output]), 0);
+        let mut identity = [0; 16];
+        assert_eq!(image.memory.read_virt(output + 4, &mut identity), identity.len());
+        assert_eq!(identity, [6, 0, 0, 0, 1, 0, 0, 0, 0xb1, 0x1d, 0, 0, 2, 0, 0, 0]);
+        assert!(matches!(win32_call(&mut image, "ntdll.dll", "RtlGetVersion", &[0]),
+            ImageRunResult::Fault(StopReason::DataFault { .. })));
     }
 }
 
