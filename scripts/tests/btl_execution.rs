@@ -365,6 +365,49 @@ fn packed_integer_memory_operands_reject_unaligned_or_inaccessible_reads() {
 }
 
 #[test]
+fn simd_moves_enforce_alignment_only_for_aligned_memory_forms() {
+    let variants: &[(&[u8], u8, u8, bool)] = &[
+        (&[], 0x28, 0x29, true),
+        (&[0x66], 0x28, 0x29, true),
+        (&[0x66], 0x6f, 0x7f, true),
+        (&[0xf3], 0x6f, 0x7f, false),
+        (&[], 0x10, 0x11, false),
+        (&[0x66], 0x10, 0x11, false),
+    ];
+    let payload = [0xab; 16];
+    let initial = [0x19; 16];
+    for mode in [DecodeMode::X86, DecodeMode::X64] {
+        for &(prefix, load, store, aligned) in variants {
+            for address in [0x800, 0x801] {
+                for opcode in [load, store] {
+                    let mut code = prefix.to_vec();
+                    code.extend([0x0f, opcode, 0x03]);
+                    let mut memory = Memory::new(&code);
+                    let mut guest = thread(mode);
+                    guest.context.set_reg(X86Reg::Rbx, address);
+                    guest.context.xmm[0] = initial;
+                    assert!(memory.write_virt(address, &payload));
+
+                    let fault = aligned && address % 16 != 0;
+                    let result = guest.run(&mut memory, 1);
+                    let mut data = [0; 16];
+                    assert_eq!(memory.read_virt(address, &mut data), data.len());
+                    if fault {
+                        assert_eq!(result.reason, StopReason::DataFault { pc: 0x100 });
+                        assert_eq!(guest.context.xmm[0], initial);
+                        assert_eq!(data, payload);
+                    } else {
+                        assert_eq!(result.retired, 1);
+                        assert_eq!(guest.context.xmm[0], if opcode == load { payload } else { initial });
+                        assert_eq!(data, if opcode == store { initial } else { payload });
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn integer_bit_and_simd_stores_preserve_flags_and_registers_on_write_failure() {
  struct ReadOnly(Memory);
  impl GuestMemory for ReadOnly {

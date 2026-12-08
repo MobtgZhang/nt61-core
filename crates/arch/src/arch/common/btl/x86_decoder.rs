@@ -511,7 +511,7 @@ impl<'a> Decoder<'a> {
                     Some(IROp::SimdExtractWord { dst: X86Reg::from_modrm((raw >> 3) & 7, self.rex_r), src: X86Xmm::from_modrm(raw & 7, self.rex_b), index })
                 }
                 0x7e if self.has_f3 && !self.has_66 && !self.has_f2 => {
-                    self.decode_simd_mov(SimdWidth::LowQword)
+                    self.decode_simd_mov(SimdWidth::LowQword, false)
                 }
                 0x7e if self.has_66 && !self.has_f2 && !self.has_f3 => {
                     let raw = self.peek()?;
@@ -675,7 +675,7 @@ impl<'a> Decoder<'a> {
                     Some(IROp::SimdToInteger { dst, src, double: self.has_f2, width: if self.rex_w {8} else {4} })
                 }
                 0x13 if !self.has_f2 && !self.has_f3 && self.peek()? >> 6 != 3 => {
-                    self.decode_simd_store(SimdWidth::ScalarF64)
+                    self.decode_simd_store(SimdWidth::ScalarF64, false)
                 }
                 0xae => {
                     let group = (self.peek()? >> 3) & 7;
@@ -686,15 +686,15 @@ impl<'a> Decoder<'a> {
                         _ => Some(IROp::Unsupported),
                     }
                 }
-                SSE_MOVAPS => self.decode_simd_mov(SimdWidth::PackedF32),
-                SSE_MOVAPS_STORE => self.decode_simd_store(SimdWidth::PackedF32),
-                SSE_MOVUPS => self.decode_simd_mov(self.simd_width()),
-                SSE_MOVUPS_STORE => self.decode_simd_store(self.simd_width()),
+                SSE_MOVAPS if !self.has_f2 && !self.has_f3 => self.decode_simd_mov(self.simd_width(), true),
+                SSE_MOVAPS_STORE if !self.has_f2 && !self.has_f3 => self.decode_simd_store(self.simd_width(), true),
+                SSE_MOVUPS => self.decode_simd_mov(self.simd_width(), false),
+                SSE_MOVUPS_STORE => self.decode_simd_store(self.simd_width(), false),
                 SSE_MOVDQA if self.has_66 || self.has_f3 => {
-                    self.decode_simd_mov(SimdWidth::PackedI128)
+                    self.decode_simd_mov(SimdWidth::PackedI128, !self.has_f3)
                 }
                 SSE_MOVDQA_STORE if self.has_66 || self.has_f3 => {
-                    self.decode_simd_store(SimdWidth::PackedI128)
+                    self.decode_simd_store(SimdWidth::PackedI128, !self.has_f3)
                 }
                 // SSE arithmetic.
                 SSE_ADD => self.decode_simd_arith(SimdOp::Add),
@@ -1320,7 +1320,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// Decode a SIMD move (dst_xmm ← src).
-    fn decode_simd_mov(&mut self, width: SimdWidth) -> Option<IROp> {
+    fn decode_simd_mov(&mut self, width: SimdWidth, aligned: bool) -> Option<IROp> {
         let modrm = self.fetch()?;
         let reg_idx = (modrm >> 3) & 0x07;
         let mode = (modrm >> 6) & 0x03;
@@ -1332,6 +1332,7 @@ impl<'a> Decoder<'a> {
                 dst,
                 src: SimdSrc::Xmm(src),
                 width,
+                aligned,
             })
         } else {
             let mem = self.decode_simd_mem_operand(rm_field, mode)?;
@@ -1339,12 +1340,13 @@ impl<'a> Decoder<'a> {
                 dst,
                 src: SimdSrc::Mem(mem),
                 width,
+                aligned,
             })
         }
     }
 
     /// Decode a SIMD store (mem ← src_xmm).
-    fn decode_simd_store(&mut self, width: SimdWidth) -> Option<IROp> {
+    fn decode_simd_store(&mut self, width: SimdWidth, aligned: bool) -> Option<IROp> {
         let modrm = self.fetch()?;
         let reg_idx = (modrm >> 3) & 0x07;
         let mode = (modrm >> 6) & 0x03;
@@ -1356,10 +1358,11 @@ impl<'a> Decoder<'a> {
                 dst,
                 src: SimdSrc::Xmm(src),
                 width,
+                aligned,
             })
         } else {
             let mem = self.decode_simd_mem_operand(rm_field, mode)?;
-            Some(IROp::SimdStore { mem, src, width })
+            Some(IROp::SimdStore { mem, src, width, aligned })
         }
     }
 

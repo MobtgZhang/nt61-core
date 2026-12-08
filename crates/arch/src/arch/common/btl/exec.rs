@@ -1370,7 +1370,10 @@ fn execute_one(
                 }
             }
         }
-        IROp::SimdMov { dst, src, width } => {
+        IROp::SimdMov { dst, src, width, aligned } => {
+            if let SimdSrc::Mem(mem) = src {
+                if aligned && effective_address(s, &mem, i, true) & 15 != 0 { return Err(fault); }
+            }
             let n = simd_size(width);
             let v = simd_read(s, m, i, src, n).ok_or(fault)?;
             if n == 16 {
@@ -1401,9 +1404,9 @@ fn execute_one(
             }
             s.xmm[dst as usize] = result;
         }
-        IROp::SimdStore { mem, src, width } => {
+        IROp::SimdStore { mem, src, width, aligned } => {
             let a = effective_address(s, &mem, i, true);
-            if !m.write_virt(a, &s.xmm[src as usize][..simd_size(width)]) {
+            if (aligned && a & 15 != 0) || !m.write_virt(a, &s.xmm[src as usize][..simd_size(width)]) {
                 return Err(fault);
             }
         }

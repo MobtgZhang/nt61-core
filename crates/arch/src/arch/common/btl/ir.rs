@@ -488,6 +488,7 @@ pub enum IROp {
         dst: X86Xmm,
         src: SimdSrc,
         width: SimdWidth,
+        aligned: bool,
     },
     SimdMoveInteger { dst: X86Xmm, src: Result<X86Reg, MemOperand>, width: u8 },
     SimdShuffle { dst: X86Xmm, src: SimdSrc, kind: SimdShuffle, control: u8 },
@@ -501,6 +502,7 @@ pub enum IROp {
         mem: MemOperand,
         src: X86Xmm,
         width: SimdWidth,
+        aligned: bool,
     },
     /// SIMD arithmetic: dst_xmm = dst_xmm <op> src.
     SimdArith {
