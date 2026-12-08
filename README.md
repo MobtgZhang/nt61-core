@@ -54,7 +54,7 @@ Run commands from the repository root. The build tools create architecture-speci
 
 A Linux development host needs:
 
-- Rust and Cargo with the required bare-metal and UEFI targets; use a toolchain that supports the targets below and the crate feature requirements.
+- Rustup, which selects the Rust and Cargo versions pinned in `rust-toolchain.toml`.
 - GNU Make, Python 3 for validation scripts, and QEMU system emulators for the architectures being tested.
 - OVMF for x86-64 and EDK2 firmware under `scripts/firmware/` for the other architectures. RISC-V also uses OpenSBI.
 - Cross-binutils used by the firmware/PE build paths, particularly `riscv64-linux-gnu-*` and `loongarch64-linux-gnu-*`. The cross-linker configuration under `crates/boot/.cargo/` and `crates/winload/.cargo/` must match the host installation.
@@ -70,11 +70,23 @@ rustup target add \
   riscv64gc-unknown-none-elf loongarch64-unknown-none
 ```
 
+### Check host and target code
+
+Generate the desktop icon rasters once with `python3 scripts/generate-application-icons.py --missing-only` using Pillow. The PR workflow runs the same checks from a fresh checkout.
+
+```sh
+make check-host
+make check-targets
+make check-targets CHECK_ARCH=aarch64
+```
+
+`check-host` checks workspace libraries and the host resource tools that can run without the SP1 WIM. `check-targets` checks the kernel, desktop, Boot Manager and Winload binaries for all five architectures using their target ABIs. The MIPS64EL check builds `core` and `alloc` from the pinned `rust-src` component. Set `CARGO_CHECK_FLAGS=--offline` to use a populated Cargo cache. After preparing the SP1 inputs below, `cargo check --locked -p nt61-tools --all-targets --features with-nt61,testing` also checks the image tools on the host.
+
 ### Prepare build inputs
 
 From a fresh checkout, provide the Windows 7 SP1 Ultimate zh-CN AMD64 `sources/install.wim` from a Windows ISO you are licensed to use. Keep the ISO and WIM outside the repository. The generator selects index `4` (build `6.1.7601.17514`) and verifies the WIM SHA-256 `1066ac545963f0f931a6ffd8fc1502ed3086e9dd1c60290e445035e443874d9b`. The reference ISO SHA-256 is `70cdfb0cdcbeb2659163e9417d5c242b37ae564da810e7da21dac5c8492ab72f`.
 
-Use Python 3.11 or later and 7-Zip (`7z` or `7zz`). The baseline uses Python `3.14.6`, p7zip `16.02`, and Rust nightly `1.102.0` (`2026-11-10`).
+Use Python 3.11 or later and 7-Zip (`7z` or `7zz`). The baseline uses Python `3.14.6`, p7zip `16.02`, and Rust toolchain `nightly-2026-11-11`.
 
 ```sh
 python3 -m venv .venv-nt61
@@ -85,7 +97,7 @@ make prepare-build-inputs SP1_WIM=/absolute/path/to/install.wim
 
 - `scripts/sp1-runtime-members.txt` selects WIM members. Preparation extracts them into a temporary directory and writes data-only metadata to `crates/tools/src/fs/sp1_reference.rs` and file fingerprints to `docs/desktop/baselines/win7-sp1-window-placement/original-fingerprints.json`. The generator prints both output hashes. Keep these outputs local.
 - The same target restores missing `icon-*.rgba` and `icon.rgba` files beside their retained `icon.ico` sources under `crates/desktop/src/applications/`. See [desktop artwork provenance](docs/desktop/theme-license.md). The System panel logo is optional. When supplied locally, it must be a 157 × 151 RGBA image at `crates/desktop/src/applications/explorer/resources/shell/system-logo.rgba`.
-- `build/build-inputs.json` records the reference identity, tool versions, generator commands, and SHA-256 digests of consumed and generated files. Archive the manifest with build and boot evidence. `BUILD_DIR` changes its output directory.
+- `build/build-inputs.json` records the reference identity, tool versions, generator commands, and SHA-256 digests of consumed and generated files. For Git checkouts it also records `HEAD` and a digest of tracked and non-ignored untracked files. Native CI checks the worktree digest before publishing its validation report. Archive the manifest with build and boot evidence. `BUILD_DIR` changes its output directory.
 
 Prepare firmware:
 
@@ -108,7 +120,18 @@ make run ARCH=riscv64
 make run ARCH=loongarch64
 ```
 
-The default interactive user is **Administrator**, with **no password**. Submit the empty password field on the login screen to enter the desktop. Right-click **Computer** and choose **Properties** to inspect the guest architecture.
+The default development image lets **Administrator** sign in with an empty password. Submit the empty password field on the login screen to enter the desktop. Right-click **Computer** and choose **Properties** to inspect the guest architecture. If an older development image predates the explicit blank-password policy, rebuild it before signing in with an empty password.
+
+### Build a release account image
+
+Set `NT61_ACCOUNT_PROFILE=release` and point `NT61_ADMIN_PASSWORD_FILE` to a private file outside the source and staging trees. The file must contain 12 to 32 printable, non-space ASCII characters, with an optional final newline.
+
+```sh
+NT61_ACCOUNT_PROFILE=release NT61_ADMIN_PASSWORD_FILE=/path/to/private/password \
+    make build-ntfs ARCH=x86_64
+```
+
+The image stores a randomly salted SHA-256 credential in the project SAM hive and disables empty interactive passwords. Release packaging checks the staged SAM for this policy and an enabled Administrator credential before writing the disk image.
 
 `make run` configures 8 GiB of QEMU RAM on every supported architecture, including MIPS64EL. The System page reports installed RAM; Task Manager reports the memory managed by the kernel, which excludes firmware reservations and memory-manager bookkeeping.
 
@@ -141,7 +164,7 @@ SP1_WIM=/absolute/path/to/install.wim bash scripts/run-native-ci.sh aarch64 buil
 
 The job checks PE headers under `esp/` and `system/`, then reads back the GPT disk and compares PE paths, machine types and SHA-256 hashes with staging. It puts the target architecture's `.dll`, `.sys`, `.exe`, `.drv` and `.efi` files in `reports/nt61-native-<arch>.zip` and verifies the archive against the audited manifest. Each job boots its disk in QEMU with four CPUs and verifies secondary CPU scheduling and desktop input. AArch64, RISC-V 64 and LoongArch64 also run native Ring 3 fixtures for named and ordinal imports, test the private virtual memory lifecycle, and verify that staging rejects both I386 and AMD64 DLLs. Startup must reject unresolved symbols, dependencies that cannot be relocated out of a collision, and DLLs that advertise TLS while native TLS is unsupported. Install the matching QEMU emulator, firmware, cross GCC and binutils on the runner.
 
-`reports/validated.json` is written only after the runtime reports match the audited build and the final native ZIP is rechecked against the manifest. It records the ZIP SHA-256; the non-MIPS desktop reports also identify VirtIO GPU on x86-64 or firmware RAMFB on the other architectures. A RAMFB run does not verify VirtIO GPU or WDDM. The MIPS64EL desktop test boots the audited disk and verifies native `volmgr.sys` initialization and boot-sector I/O. A separate Ring 3 fixture on a disposable copy imports `NtClose` by ordinal, plus last-error and dynamic TLS functions by name. A native ZIP alone establishes PE architecture and integrity, not successful boot or API validation.
+`reports/validated.json` is written only after the runtime reports match the audited build and the final native ZIP is rechecked against the manifest. It records the disk, ZIP and build-input manifest SHA-256 digests. From a Git checkout it also identifies the source revision and whether the checkout contained changes. The non-MIPS desktop reports identify VirtIO GPU on x86-64 or firmware RAMFB on the other architectures. A RAMFB run does not verify VirtIO GPU or WDDM. The MIPS64EL desktop test boots the audited disk and verifies native `volmgr.sys` initialization and boot-sector I/O. A separate Ring 3 fixture on a disposable copy imports `NtClose` by ordinal, plus last-error and dynamic TLS functions by name. A native ZIP alone establishes PE architecture and integrity, not successful boot or API validation.
 
 The four non-MIPS jobs run a native Ring 3 thread boundary fixture. It checks the PE32+ `ThreadBasicInformation` layout, thread handle access and lifetime, and fail-closed behavior for unavailable resume. It checks that process token opens require process query access, token handles keep their requested access, invalid token output pointers are rejected, and a thread without an impersonation token returns `STATUS_NO_TOKEN`. Process information queries and termination currently accept only the calling process; real handles must have the corresponding access rights. This is not yet a full process-rundown or SMP lifetime audit.
 

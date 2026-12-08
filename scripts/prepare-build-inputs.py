@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from sp1_reference import WIM_HASH
+from build_source import worktree_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +43,9 @@ def prepare(wim):
     seven_zip_info = subprocess.check_output([seven_zip, "i"], text=True)
     seven_zip_version = next(line.strip() for line in seven_zip_info.splitlines() if line.strip())
     rust_version = subprocess.check_output(["rustc", "--version"], cwd=ROOT, text=True).strip()
-    records = {"python": platform.python_version(), "7zip": seven_zip_version, "rustc": rust_version}
+    cargo_version = subprocess.check_output(["cargo", "--version"], cwd=ROOT, text=True).strip()
+    records = {"python": platform.python_version(), "7zip": seven_zip_version,
+               "rustc": rust_version, "cargo": cargo_version}
     records.update(versions)
 
     sp1 = "scripts/audit-sp1-foundation.py"
@@ -51,6 +54,9 @@ def prepare(wim):
     icons_command = [icons, "--missing-only"]
     run_generator(sp1, "--metadata-only", "--wim", str(wim))
     run_generator(*icons_command)
+
+    source = worktree_source(ROOT)
+    source["inputs"] = [file_record(ROOT / path) for path in ("Cargo.lock", "rust-toolchain.toml")]
 
     icon_sources = []
     icon_outputs = []
@@ -68,6 +74,7 @@ def prepare(wim):
     return {
         "schema_version": 1,
         "tools": records,
+        "source": source,
         "sp1": {
             "reference": {"version": "6.1.7601.17514", "architecture": "amd64", "index": 4,
                           "sku": "Ultimate", "language": "zh-CN", "sha256": WIM_HASH},

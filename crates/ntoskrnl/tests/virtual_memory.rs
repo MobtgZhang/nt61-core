@@ -2,6 +2,7 @@
 //! The host mapping backend records page ownership and injected failures.
 #![allow(dead_code, non_camel_case_types)]
 extern crate alloc;
+use ntoskrnl::mm::constants;
 
 pub mod ke {
     pub mod sync {

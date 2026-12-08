@@ -1,70 +1,26 @@
-# NT61 Win7 SP1 Aero — Visual Metrics Specification
+# NT61 desktop parameters and separately measured Windows 7 SP1 reference.
 #
-# This file is the SINGLE SOURCE OF TRUTH for every pixel-level decision
-# in the NT61 desktop. Rendering code (theme engine, uxtheme, comctl32,
-# explorer shell, DWM compositor, LogonUI) must read these numbers
-# instead of hard-coding literals.
-#
-# All numbers are Win7 SP1 (6.1.7601) values at 96 DPI unless the key
-# name says otherwise. Colours are RGB triplets (0..=255).
-#
-# Colour sources: `GetSysColor` / `GetSysColorBrush` index values are
-# part of the public Win32 API and are documented by Microsoft. Image
-# assets are procedurally generated — no Microsoft artwork is shipped.
+# Only [reference_system_metrics] is checked against the original guest capture
+# baselines/win7-sp1-window-placement/metrics.json (800x600, Basic, 96 DPI).
+# Other sections retain existing NT61 rendering parameters pending independent
+# Aero measurements. They are NOT exact SP1 values or pixel golden references.
+# GetSystemMetrics must use the current display/session configuration at runtime;
+# the reference resolution is not a fixed API result.
 
 [meta]
-spec_version = "1.0.0"
+spec_version = "1.1.0"
+verification_status = "partial; Basic system metrics measured, Aero parameters unverified"
+reference_theme = "Windows 7 Basic"
+reference_capture = "baselines/win7-sp1-window-placement/metrics.json"
 target_os = "Windows 7 SP1"
 target_build = 7601
 dpi = 96
 
 [screen]
-# The reference resolution is 1024x768; the desktop must scale the
-# taskbar and Start orb by the *actual* display height when the
-# resolution changes, but the metrics below are the 96 DPI baseline.
+# NT61 layout canvas. DPI controls physical UI sizes; changing resolution
+# alone does not establish a new DPI or scale the taskbar height.
 reference_width = 1024
 reference_height = 768
-
-# ---------------------------------------------------------------------
-# System metrics that GetSystemMetrics(SM_*) must report.
-# These are the Win7 values, not the 1024x768 hard-code that the
-# pre-A baseline used.
-# ---------------------------------------------------------------------
-sm_cxscreen = 1024
-sm_cyscreen = 768
-sm_cxframe = 8          # SM_CXFRAME (includes resize border)
-sm_cyframe = 8
-sm_cxcaption = 22       # SM_CYCAPTION
-sm_cycaption = 22
-sm_cxmenu = 0
-sm_cymenu = 19
-sm_cxborder = 1
-sm_cyborder = 1
-sm_cxscrollbar = 17
-sm_cyscrollbar = 17
-sm_cxicon = 32
-sm_cyicon = 32
-sm_cxiconv = 16
-sm_cyiconv = 16
-sm_cxiconh = 24
-sm_cyiconh = 24
-sm_cxmenudropdown = 16
-sm_cxmenubar = 0
-sm_cxsize = 26          # SM_CXSIZE (caption button width)
-sm_cysize = 26
-sm_cxmin = 26           # SM_CXMIN (minimize button width)
-sm_cymin = 26
-sm_cxmax = 26
-sm_cymax = 26
-sm_cxsizegrrip = 26
-sm_cysizegrrip = 26
-sm_cxdoubleclk = 4
-sm_cydoubleclk = 4
-sm_cxhline = 0
-sm_cxvscroll = 17
-sm_cxicon_spacing = 12
-sm_cxborderwidth = 1
-sm_cxsizeframework = 4  # SM_CXSIZEFRAME
 
 # ---------------------------------------------------------------------
 # Taskbar (Win7 "Superbar")
@@ -229,7 +185,7 @@ families = ["NT61 Sans", "Liberation Sans", "DejaVu Sans", "Noto Sans CJK SC"]
 cjk_family = "Noto Sans CJK SC"
 
 [animation]
-# Win7 animation durations (ms).
+# Existing NT61 animation durations (ms); original SP1 timing not measured.
 menu_fade_in = 140
 menu_fade_out = 100
 window_minimize = 200
@@ -241,3 +197,59 @@ start_orb_press = 60
 flip_3d_step = 90
 peek_fade = 120
 snap_preview = 120
+
+# Measured API values only; canonical SDK SM_* names in lowercase.
+# This records one configuration, not universal constants.
+[reference_system_metrics]
+sm_cxscreen = 800
+sm_cyscreen = 600
+sm_cxvscroll = 17
+sm_cyhscroll = 17
+sm_cycaption = 22
+sm_cxborder = 1
+sm_cyborder = 1
+sm_cxdlgframe = 3
+sm_cydlgframe = 3
+sm_cyvthumb = 17
+sm_cxhthumb = 17
+sm_cxicon = 32
+sm_cyicon = 32
+sm_cxcursor = 32
+sm_cycursor = 32
+sm_cymenu = 20
+sm_cxfullscreen = 800
+sm_cyfullscreen = 538
+sm_cykanjiwindow = 0
+sm_mousepresent = 1
+sm_cyvscroll = 17
+sm_cxhscroll = 17
+sm_debug = 0
+sm_swapbutton = 0
+sm_cxmin = 132
+sm_cymin = 38
+sm_cxsize = 35
+sm_cysize = 21
+sm_cxframe = 8
+sm_cyframe = 8
+sm_cxmintrack = 132
+sm_cymintrack = 38
+sm_cxdoubleclk = 4
+sm_cydoubleclk = 4
+sm_cxiconspacing = 75
+sm_cyiconspacing = 75
+sm_cxsmicon = 16
+sm_cysmicon = 16
+sm_cysmcaption = 20
+sm_cxsmsize = 19
+sm_cysmsize = 19
+sm_cxmenusize = 19
+sm_cymenusize = 19
+sm_cxmaxtrack = 820
+sm_cymaxtrack = 620
+sm_cxmaximized = 816
+sm_cymaximized = 576
+sm_cxdrag = 4
+sm_cydrag = 4
+sm_cxfocusborder = 1
+sm_cyfocusborder = 1
+sm_cxpaddedborder = 0

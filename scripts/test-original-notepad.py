@@ -11,11 +11,13 @@ import struct
 import subprocess
 import tempfile
 import time
+import tomllib
 from types import SimpleNamespace
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MACHINES = {'notepad64.exe': 0x8664, 'notepad32.exe': 0x014c}
+SAVE_PAYLOADS = {'notepad64.exe': 'ntcompatx64', 'notepad32.exe': 'ntcompatx86'}
 PROJECT_BOOT_MARKERS = (
     '[BOOTMGR] framebuffer mailbox:',
     '[WINLOAD] os_loader_run entered',
@@ -117,7 +119,46 @@ def editor_disappeared(frame, width, area):
     return white_pixels * 2 < (right - left) * 25
 
 
-def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_digests, project_image):
+def locate_console(frame, width, height):
+    row_size = width * 3
+    console_run = re.compile(rb'(?:\x0c\x0c\x0c){160,}')
+    for row in range(40, height - 100):
+        offset = row * row_size
+        match = console_run.search(frame, offset, offset + row_size)
+        if match is not None and match.start() % 3 == 0:
+            start, end = match.span()
+            below = row_size * 30
+            if frame[start + below:end + below] == match[0]:
+                return (start + end - 2 * offset) // 6, row + 15
+    return None
+
+
+def editor_glyphs(frame, width, area, baseline=None):
+    left, top, right = area
+    edge = min(right, left + 160)
+    row_size = width * 3
+    if baseline is None:
+        first_candidate = max(0, top - 25)
+        while top > first_candidate:
+            previous = (top - 1) * row_size + left * 3
+            row = frame[previous:previous + (edge - left) * 3]
+            white = sum(row[index:index + 3] == b'\xff\xff\xff'
+                        for index in range(0, len(row), 3))
+            if white * 2 <= edge - left:
+                break
+            top -= 1
+    pixels = set()
+    for y in range(top, top + 25):
+        for x in range(left, edge):
+            start = y * row_size + x * 3
+            if (max(frame[start:start + 3]) <= 200 and
+                    (baseline is None or baseline[start:start + 3] == b'\xff\xff\xff')):
+                pixels.add((x - left, y - top))
+    return pixels
+
+
+def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_digests,
+          project_image, *, persistence=None, saved_glyphs=None):
     def key(name):
         qmp.call('human-monitor-command', **{'command-line': f'sendkey {name} 40'})
         time.sleep(.13)
@@ -149,14 +190,7 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
         return path.read_bytes()[-row_size * height:]
 
     def edits(frame, baseline, area):
-        left, top, right = area
-        changes = 0
-        for y in range(top, top + 25):
-            for x in range(left, min(right, left + 160)):
-                start = y * row_size + x * 3
-                changes += (baseline[start:start + 3] == b'\xff\xff\xff' and
-                            max(frame[start:start + 3]) <= 200)
-        return changes
+        return len(editor_glyphs(frame, width, area, baseline))
 
     def close_button(frame, area):
         _, top, right = area
@@ -175,18 +209,7 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
     time.sleep(.5)
     key('ret')
     time.sleep(1)
-    console_frame = capture('cmd-open')
-    console_run = re.compile(rb'(?:\x0c\x0c\x0c){160,}')
-    console_focus = None
-    for row in range(40, height - 100):
-        offset = row * row_size
-        match = console_run.search(console_frame, offset, offset + row_size)
-        if match is not None and match.start() % 3 == 0:
-            start, end = match.span()
-            below = row_size * 30
-            if console_frame[start + below:end + below] == match[0]:
-                console_focus = ((start + end - 2 * offset) // 6, row + 15)
-                break
+    console_focus = locate_console(capture('cmd-open'), width, height)
     if console_focus is None:
         return {'passed': False, 'error': 'Could not locate the project Command Prompt; see cmd-open.ppm'}
 
@@ -196,11 +219,14 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
             stream.seek(offset)
             return guest_records(stream.read(), guest_path)
 
-    def launch(name):
+    def launch(name, argument=None):
         time.sleep(.5)
         click(*console_focus)
         key('ctrl-c')
         text('\\' + name.lower())
+        if argument is not None:
+            key('spc')
+            text(argument)
         move(width - 2, height - 2)
         key('ret')
 
@@ -229,9 +255,11 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
     records = []
     for name, digest in digests.items():
         guest_path = f'C:\\{name}'
+        saved_path = f'c:\\{pathlib.Path(name).stem}.txt'
+        reopening = persistence == 'reopen'
         offset = serial.stat().st_size
         before = capture(f'{name}-before')
-        launch(name)
+        launch(name, saved_path if reopening else None)
         running = f'[PE] Running {guest_path}'
         exited = f'[PE] Guest exited {guest_path}:'
 
@@ -249,19 +277,48 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
             time.sleep(.25)
 
         echoed = False
+        save_dialog_opened = False
         close = None
         if area:
             click(area[0] + 8, area[1] + 8)
             move(width - 2, height - 2)
             time.sleep(.25)
             empty = capture(f'{name}-empty')
-            typed = 'ntcompat'
-            text(typed)
-            with_text = capture(f'{name}-typed')
-            for _ in typed:
-                key('backspace')
-            erased = capture(f'{name}-erased')
-            echoed = edits(with_text, empty, area) >= 20 and edits(erased, empty, area) < 20
+            if reopening:
+                actual = editor_glyphs(empty, width, area)
+                expected = saved_glyphs[name]
+                echoed = (len(expected) >= 20 and
+                          len(actual & expected) * 10 >= len(actual | expected) * 9)
+            else:
+                typed = SAVE_PAYLOADS[name] if persistence else 'ntcompat'
+                text(typed)
+                with_text = capture(f'{name}-typed')
+                if persistence:
+                    saved_glyphs[name] = editor_glyphs(with_text, width, area, empty)
+                    echoed = len(saved_glyphs[name]) >= 20
+                    key('ctrl-s')
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        dialog = capture(f'{name}-save-dialog')
+                        changed = sum(before != after for before, after in zip(with_text[::12], dialog[::12]))
+                        if changed >= 3000:
+                            save_dialog_opened = True
+                            break
+                        time.sleep(.2)
+                    if save_dialog_opened:
+                        key('ctrl-a')
+                        text(saved_path)
+                        key('ret')
+                        time.sleep(1)
+                        capture(f'{name}-saved')
+                    else:
+                        for _ in typed:
+                            key('backspace')
+                else:
+                    for _ in typed:
+                        key('backspace')
+                    erased = capture(f'{name}-erased')
+                    echoed = edits(with_text, empty, area) >= 20 and edits(erased, empty, area) < 20
             close = close_button(opened, area)
             if close:
                 click(*close)
@@ -273,11 +330,17 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
         linked = has_guest_record(lines, running)
         normal_exit = has_guest_record(lines, f'{exited} 0')
         closed = close is not None and editor_disappeared(after, width, area)
-        records.append({'image': name, 'sha256': digest, 'zh_cn_mui_sha256': satellite_digests.get(name),
+        interaction = {'save': 'typing_visible', 'reopen': 'saved_text_visible'}.get(
+            persistence, 'typing_visible_and_reversible')
+        record = {'image': name, 'sha256': digest, 'zh_cn_mui_sha256': satellite_digests.get(name),
                         'linked': linked, 'window_opened': area is not None,
-                        'typing_visible_and_reversible': echoed, 'window_closed': closed,
+                        interaction: echoed, 'window_closed': closed,
                         'exit_status_zero': normal_exit, 'serial': lines,
-                        'passed': linked and area is not None and echoed and closed and normal_exit})
+                        'passed': linked and area is not None and echoed and closed and normal_exit}
+        if persistence == 'save':
+            record['save_dialog_opened'] = save_dialog_opened
+            record['passed'] &= save_dialog_opened
+        records.append(record)
     result = {'passed': all(record['passed'] for record in records), 'original_programs': records}
     if records:
         result['boot_image'] = project_image
@@ -292,6 +355,18 @@ def probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_dige
         (out / 'window-hit-test.json').write_text(json.dumps(window_result, indent=2) + '\n')
         result['passed'] &= window_result['passed']
         result['window_hit_test'] = window_result
+    if persistence == 'save' and result['passed']:
+        with (ROOT / 'docs/desktop/win7-metrics.toml').open('rb') as source:
+            metrics = tomllib.load(source)
+        menu = metrics['start_menu']
+        menu_width = min(menu['width'], width - 4)
+        left_width = menu_width * menu['left_pane_width'] // menu['width']
+        button_width = min(menu['power_button_width'],
+                           max(0, menu_width - left_width - 24 - menu['power_arrow_width']))
+        click(26, height - 20)
+        capture('shutdown-menu')
+        click(14 + left_width + button_width // 2,
+              height - metrics['screen']['taskbar_height'] - 36 + menu['power_button_height'] // 2)
     return result
 
 
@@ -312,8 +387,12 @@ def main():
     parser.add_argument('--images-dir', type=pathlib.Path, help='Directory containing the x86-64 NTFS project build output')
     parser.add_argument('--expected-image-sha256', help='Pin the SHA-256 of the project disk before fixture injection')
     parser.add_argument('--kvm', action='store_true', help='Run QEMU with KVM and the host CPU')
+    parser.add_argument('--check-persistence', action='store_true',
+                        help='Save distinct files, verify their disk bytes, and reopen them after booting again')
     parser.add_argument('--timeout', type=float, default=240)
     args = parser.parse_args()
+    if args.check_persistence and (args.mui_only or args.window_only):
+        parser.error('--check-persistence requires both original Notepad programs')
     if (args.sdk_mui_fixtures is None) != (args.sdk_mui_probe is None):
         parser.error('--sdk-mui-fixtures and --sdk-mui-probe must be supplied together')
     if args.expected_image_sha256 is not None and not re.fullmatch(r'[0-9a-fA-F]{64}', args.expected_image_sha256):
@@ -361,8 +440,28 @@ def main():
     spec.loader.exec_module(boot)
     base_command = boot.command_for
     base_interaction = boot.check_start_menu
+    persistence = 'save' if args.check_persistence else None
+    saved_glyphs = {}
+    saved_disk = None
+
+    def acceleration(command_line):
+        if args.kvm:
+            command_line[command_line.index('-machine') + 1] = 'q35,accel=kvm'
+            command_line[command_line.index('-cpu') + 1] = 'host'
+        return command_line
 
     def command(arch, out, qmp_path, cpus, gpu, disk_copy, image_format, images_dir):
+        if saved_disk is not None:
+            def copy_saved_disk(destination):
+                subprocess.run(['cp', '--reflink=auto', '--sparse=always', saved_disk, destination], check=True)
+                with destination.open('rb') as disk:
+                    copied_digest = hashlib.file_digest(disk, 'sha256').hexdigest()
+                if copied_digest != project_image['source_sha256']:
+                    raise RuntimeError('The reboot disk differs from the saved Notepad disk')
+                project_image.update(base_sha256=copied_digest, boot_disk_sha256=copied_digest)
+
+            return acceleration(base_command(arch, out, qmp_path, cpus, gpu, disk_copy,
+                                             image_format, images_dir, prepare_disk=copy_saved_disk))
         with project_disk.open('rb') as disk:
             project_image['source_sha256'] = hashlib.file_digest(disk, 'sha256').hexdigest()
         evidence = out / 'project-image.json'
@@ -371,10 +470,8 @@ def main():
             if project_image['source_sha256'] != project_image['expected_source_sha256']:
                 evidence.write_text(json.dumps(project_image, indent=2) + '\n')
                 raise RuntimeError('The source disk differs from the pinned project build output')
-        result = base_command(arch, out, qmp_path, cpus, gpu, disk_copy, image_format, images_dir)
-        if args.kvm:
-            result[result.index('-machine') + 1] = 'q35,accel=kvm'
-            result[result.index('-cpu') + 1] = 'host'
+        result = acceleration(base_command(arch, out, qmp_path, cpus, gpu, disk_copy,
+                                           image_format, images_dir))
         with disk_copy.open('rb') as disk:
             project_image['base_sha256'] = hashlib.file_digest(disk, 'sha256').hexdigest()
         evidence.write_text(json.dumps(project_image, indent=2) + '\n')
@@ -417,7 +514,8 @@ def main():
             return {'passed': False, 'error': 'Project Bootmgr, Winload, and kernel markers were not observed in order'}
         initial = base_interaction(qmp, out, screen, rounds)
         if initial['passed']:
-            result = probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_digests, project_image)
+            result = probe(qmp, out, screen, digests, satellite_digests, mui_digests, window_digests,
+                           project_image, persistence=persistence, saved_glyphs=saved_glyphs)
             initial.update(result)
         return initial
 
@@ -425,8 +523,50 @@ def main():
     boot.check_start_menu = interaction
     options = SimpleNamespace(output=args.output, timeout=args.timeout, cpus=4, gpu='ramfb',
                               format='ntfs', launcher='qemu', input_rounds=1,
-                              images_dir=images_dir)
-    return 0 if boot.run('x86_64', options) else 1
+                              images_dir=images_dir, keep_disk=args.check_persistence,
+                              wait_for_shutdown=args.check_persistence)
+    boot_passed = boot.run('x86_64', options)
+    if not args.check_persistence:
+        return 0 if boot_passed else 1
+
+    out = args.output.resolve() / 'x86_64'
+    saved_disk = out / 'disk.img'
+    files = {}
+    if saved_disk.is_file():
+        for name, payload in SAVE_PAYLOADS.items():
+            filename = f'{pathlib.Path(name).stem}.txt'
+            extracted = out / filename
+            result = subprocess.run([str(build_tool), '--cp', '--partition', '2',
+                                     '--src', f'{saved_disk}:/{filename}', '--dst', str(extracted)],
+                                    capture_output=True, text=True, timeout=60)
+            actual = extracted.read_bytes() if result.returncode == 0 and extracted.is_file() else b''
+            files[name] = {'filename': filename, 'passed': actual == payload.encode('ascii'),
+                           'size': len(actual), 'sha256': hashlib.sha256(actual).hexdigest()}
+            if result.returncode:
+                files[name]['error'] = result.stderr.strip() or result.stdout.strip()
+
+    save_report = json.loads((out / 'result.json').read_text())
+    shutdown_observed = (save_report.get('qemu_shutdown_returncode') == 0 and
+                         '[SESSION] shutting down' in (out / 'serial.log').read_text(errors='replace'))
+    reboot_passed = False
+    disk_digest = None
+    if boot_passed and shutdown_observed and len(files) == len(MACHINES) and all(record['passed'] for record in files.values()):
+        with saved_disk.open('rb') as disk:
+            disk_digest = hashlib.file_digest(disk, 'sha256').hexdigest()
+        project_image = {'path': str(saved_disk), 'source_sha256': disk_digest,
+                         'boot_chain_verified': False, 'boot_markers': PROJECT_BOOT_MARKERS}
+        persistence = 'reopen'
+        mui_digests = window_digests = {}
+        options.output = args.output / 'reboot'
+        options.keep_disk = False
+        options.wait_for_shutdown = False
+        reboot_passed = boot.run('x86_64', options)
+
+    evidence = {'passed': boot_passed and reboot_passed, 'save_session_passed': boot_passed,
+                'shutdown_observed': shutdown_observed, 'saved_disk_sha256': disk_digest,
+                'files': files, 'reboot_session_passed': reboot_passed}
+    (out / 'notepad-persistence.json').write_text(json.dumps(evidence, indent=2) + '\n')
+    return 0 if evidence['passed'] else 1
 
 
 if __name__ == '__main__':

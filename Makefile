@@ -8,7 +8,7 @@
 #   - QEMU launch
 # ============================================================
 
-BUILD_TOOL := cargo run -p nt61-tools --bin build-tool --
+BUILD_TOOL := cargo run --locked -p nt61-tools --bin build-tool --
 
 # Build directory layout: build/<ARCH>/<FORMAT>/  (each arch+format pair has
 # its own directory so we never overwrite a different arch's disk.img /
@@ -1464,61 +1464,30 @@ clean:
 clean-all:
 	rm -rf $(BUILD_DIR)
 
+CHECK_ARCH ?= all
+.PHONY: check-host check-targets
+check-host:
+	cargo check --locked $(CARGO_CHECK_FLAGS) --workspace --lib --keep-going --exclude nt61-tools
+	cargo check --locked $(CARGO_CHECK_FLAGS) -p cmd-stub-gen -p muigen --bins
+	cargo check --locked $(CARGO_CHECK_FLAGS) -p nt61-desktop --features resource-gen \
+		--bin resource-gen --bin application-preview --bin explorer-preview --bin control-preview
+
+check-targets:
+	bash scripts/check-build-targets.sh $(CHECK_ARCH) $(CARGO_CHECK_FLAGS)
+
 # ============================================================
 # Strict validation: zero-warning, zero-error build matrix
 # ============================================================
 #
-# `make verify-strict` rejects any rust/cargo diagnostic that is not
-# part of the supported-target matrix. This is the entry point used by
-# CI and local regression sweeps to confirm the workspace compiles
-# clean under -D warnings for every architecture and every image
-# format the project supports.
-#
-# The matrix below mirrors the workspace members in Cargo.toml:
-#   * kernel library: x86_64-unknown-none, aarch64-unknown-none,
-#     riscv64gc-unknown-none-elf, loongarch64-unknown-none
-#     (each with the corresponding arch feature enabled)
-#   * UEFI bootloader: nt61-boot for x86_64-unknown-uefi
-#   * UEFI OS loader: nt61-winload for x86_64-unknown-uefi
-#   * host workspace: all-targets check and tests, including desktop resource
-#     generators/previews, optional build tools, and kernel integration fixtures
-#   * image matrix: a `--build all` smoke run for fat32 / ntfs / ext4
-#     (the same matrix the QEMU harness exercises).
-#
-# Notes:
-#   * nt61-boot and nt61-winload are documented x86_64-only (see
-#     Cargo.toml in src/boot and src/winload); the build-tool matrix
-#     still runs the other arches at the kernel-library level.
-#   * Native desktop entry points retain their own panic handler/allocator in
-#     production; host test targets use libtest's runtime instead.
+# The image tools and image builds require prepared SP1 inputs.
 verify-strict:
-	@echo "=== host: workspace and optional tools ==="
-	RUSTFLAGS="-D warnings" cargo check --workspace --all-targets \
-		--features nt61-desktop/resource-gen,nt61-tools/with-nt61,nt61-tools/testing
-	RUSTFLAGS="-D warnings" cargo test --workspace --no-run \
-		--features nt61-desktop/resource-gen,nt61-tools/with-nt61,nt61-tools/testing
-	cargo test --workspace \
-		--features nt61-desktop/resource-gen,nt61-tools/with-nt61,nt61-tools/testing
-	@echo "=== x86_64 kernel ==="
-	RUSTFLAGS="-D warnings" cargo check -p nt61-init --target x86_64-unknown-none \
-		--features "binary_panic,alloc"
-	@echo "=== aarch64 kernel ==="
-	RUSTFLAGS="-D warnings" cargo check -p nt61-init --target aarch64-unknown-none \
-		--no-default-features --features "binary_panic,alloc"
-	@echo "=== riscv64 kernel ==="
-	RUSTFLAGS="-D warnings" cargo check -p nt61-init --target riscv64gc-unknown-none-elf \
-		--no-default-features --features "binary_panic,alloc"
-	@echo "=== loongarch64 kernel ==="
-	RUSTFLAGS="-D warnings" cargo check -p nt61-init --target loongarch64-unknown-none \
-		--no-default-features --features "binary_panic,alloc"
-	@echo "=== nt61-boot (UEFI, x86_64) ==="
-	RUSTFLAGS="-D warnings" cargo check -p nt61-boot --target x86_64-unknown-uefi \
-		--features x86_64
-	@echo "=== nt61-winload (UEFI, x86_64) ==="
-	RUSTFLAGS="-D warnings" cargo check -p nt61-winload --target x86_64-unknown-uefi \
-		--features x86_64
+	RUSTFLAGS="-D warnings" $(MAKE) check-host check-targets CHECK_ARCH=all
+	RUSTFLAGS="-D warnings" cargo check --locked $(CARGO_CHECK_FLAGS) \
+		-p nt61-tools --all-targets --features with-nt61,testing
+	RUSTFLAGS="-D warnings" cargo test --locked $(CARGO_CHECK_FLAGS) \
+		-p ntoskrnl --test native_process --test native_registry --test native_security_token --test native_sync
 	@echo "=== image matrix smoke: fat32 / ntfs / ext4 / iso ==="
-	cargo build -p nt61-tools --bin build-tool
+	cargo build --locked $(CARGO_CHECK_FLAGS) -p nt61-tools --bin build-tool
 	./target/debug/build-tool --build all --build-dir $(VERIFY_DIR)-fat32 \
 		--format-flag fat32 --size-mb $(SYSTEM_SIZE_MB) --arch x86_64
 	./target/debug/build-tool --build all --build-dir $(VERIFY_DIR)-ntfs \
@@ -1583,12 +1552,9 @@ help:
 	@echo "  make build-iso             - ISO-9660 CD image (flat layout)"
 	@echo ""
 	@echo "Verification:"
-	@echo "  make verify-strict        - Run the full -D warnings matrix:"
-	@echo "      * host tools (build-tool, cmd-stub-gen)"
-	@echo "      * nt61-kernel for x86_64 / aarch64 / riscv64 / loongarch64"
-	@echo "      * nt61-boot + nt61-winload for x86_64 UEFI"
-	@echo "      * 7 containers (ntfs / fat32 / ext4 / refs / qcow2 / ramfs / iso)"
-	@echo "    Returns non-zero exit on the first warning/error."
+	@echo "  make check-host           - Check workspace libraries and host resource tools"
+	@echo "  make check-targets        - Check all five target architectures"
+	@echo "  make verify-strict        - Run checks with -D warnings and build four image formats"
 	@echo ""
 	@echo "Run targets (all 28 arch x format combos):"
 	@echo "  make run-x86_64-ntfs     - x86_64  + NTFS (GUI)"

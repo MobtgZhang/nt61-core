@@ -843,6 +843,13 @@ def run(arch, options):
                     result["qemu_power_cut_returncode"] = process.wait(timeout=5)
                     if result["qemu_power_cut_returncode"] != -signal.SIGKILL:
                         raise RuntimeError("QEMU did not terminate by SIGKILL during the power cut")
+                elif result["passed"] and getattr(options, "wait_for_shutdown", False):
+                    try:
+                        result["qemu_shutdown_returncode"] = process.wait(timeout=30)
+                    except subprocess.TimeoutExpired as error:
+                        raise RuntimeError("Guest did not power off after the shutdown request") from error
+                    if result["qemu_shutdown_returncode"] != 0:
+                        raise RuntimeError("QEMU exited unsuccessfully during guest shutdown")
                 else:
                     qmp.call("stop")
                     (out / "registers.txt").write_text(qmp.call("human-monitor-command", **{"command-line": "info registers"}))

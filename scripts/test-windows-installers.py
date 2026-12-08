@@ -26,6 +26,8 @@ SYSTEM_DLLS = frozenset(('ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'advapi3
                         'ole32.dll', 'oleaut32.dll', 'ws2_32.dll', 'wsock32.dll', 'secur32.dll',
                         'rpcrt4.dll', 'comdlg32.dll', 'comctl32.dll', 'shlwapi.dll'))
 RUN_SUFFIX = re.compile(r' \[run=([0-9]+)\]$')
+SCHED_SWITCH = re.compile(r'\[SCHED-SWITCH\] n=0x[0-9a-fA-F]{16} cur=0x[0-9a-fA-F]{16} '
+                         r'next=0x[0-9a-fA-F]{16} nrsp=0x[0-9a-fA-F]{16}\r?\n')
 CHILD_LINK = re.compile(r'^\[PE\] Child run=([0-9]+) \[run=([0-9]+)\]$')
 PROGRESS = re.compile(
     r'^\[PE\] Progress .+: retired=(?P<retired>\d+) pc=0x(?P<pc>[0-9a-fA-F]+)'
@@ -36,10 +38,14 @@ TERMINAL_EVENTS = ('Cannot execute ', 'Guest execution fault in ', 'Guest exited
                    'Guest instruction budget exceeded in ')
 
 
+def pe_records(serial):
+    complete, _, _ = SCHED_SWITCH.sub('', serial).rpartition('\n')
+    return [line for line in complete.splitlines() if line.startswith('[PE] ')]
+
+
 def program_records(serial, guest):
     guest = guest.casefold()
-    complete, _, _ = serial.rpartition('\n')
-    records = [line for line in complete.splitlines() if line.startswith('[PE] ')]
+    records = pe_records(serial)
     started = next((line for line in records if RUN_SUFFIX.sub('', line).casefold() == f'[pe] loading {guest}'), None)
     run = RUN_SUFFIX.search(started) if started else None
     if run:
@@ -52,13 +58,13 @@ def child_records(serial, parent_records):
         return {}
     descendants = {root[1]}
     children = {}
-    records = serial.rpartition('\n')[0].splitlines()
+    records = pe_records(serial)
     for line in records:
         if (link := CHILD_LINK.fullmatch(line)) and link[2] in descendants:
             descendants.add(link[1])
             children[link[1]] = {'parent_run': int(link[2]), 'records': []}
     for line in records:
-        if line.startswith('[PE] ') and (run := RUN_SUFFIX.search(line)) and run[1] in children:
+        if (run := RUN_SUFFIX.search(line)) and run[1] in children:
             children[run[1]]['records'].append(line)
     return children
 
@@ -187,13 +193,18 @@ def main(probe_interaction=None):
             stage = pathlib.Path(directory)
             for tree in ('esp', 'system'):
                 subprocess.run(['cp', '-a', '--reflink=auto', str(source / tree), str(stage / tree)], check=True)
-            stage_installers(stage / 'system', out)
+            fixtures = stage / 'fixtures'
+            fixtures.mkdir()
+            stage_installers(fixtures, out)
             staged_bytes = sum(path.stat().st_size for path in stage.rglob('*') if path.is_file())
             size_mb = max(1024, ((staged_bytes * 5 // 4 // (1024 * 1024) + 255) // 128) * 128)
             with (out / 'fixture-build.log').open('w') as log:
                 subprocess.run([str(ROOT / 'target/debug/build-tool'), '--build', 'image', '--arch', args.arch,
                                 '--source-dir', str(stage), '--build-dir', str(stage), '--format-flag', 'ntfs',
                                 '--size-mb', str(size_mb)], cwd=ROOT, check=True, stdout=log, stderr=subprocess.STDOUT)
+                subprocess.run([str(ROOT / 'target/debug/build-tool'), '--cp', '--recursive', '--partition', '2',
+                                '--src', str(fixtures), '--dst', f'{stage / "images/disk.img"}:/'],
+                               cwd=ROOT, check=True, stdout=log, stderr=subprocess.STDOUT)
             # Transfer our disposable image instead of keeping two full copies
             # alive. Large complete application trees otherwise exhaust tmpfs
             # quotas before QEMU is even started.
@@ -253,6 +264,14 @@ def main(probe_interaction=None):
         time.sleep(.6)
         key('ret')
         time.sleep(1)
+        console = out / 'cmd-open.ppm'
+        qmp.call('screendump', filename=str(console))
+        width, height = screen['width'], screen['height']
+        focus = project.locate_console(console.read_bytes()[-width * height * 3:], width, height)
+        if focus is None:
+            return {'passed': False, 'error': 'Could not locate the project Command Prompt; see cmd-open.ppm'}
+        click(*focus)
+        key('ctrl-c')
         # These are supporting observations only. Do not infer installer API
         # compatibility from the built-in shell's own registry/network code.
         preflight = [
@@ -273,6 +292,8 @@ def main(probe_interaction=None):
             guest = 'C:' + command
             serial_path = out / 'serial.log'
             before = len(serial_path.read_text(errors='replace'))
+            click(*focus)
+            key('ctrl-c')
             text('cls')
             key('ret')
             time.sleep(1)

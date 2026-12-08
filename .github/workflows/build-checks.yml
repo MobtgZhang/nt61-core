@@ -1,0 +1,59 @@
+name: Build checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare desktop icons
+        run: |
+          python3 -m venv "$RUNNER_TEMP/nt61-icons"
+          "$RUNNER_TEMP/nt61-icons/bin/python" -m pip install Pillow==12.3.0
+          "$RUNNER_TEMP/nt61-icons/bin/python" scripts/generate-application-icons.py --missing-only
+      - name: Check host libraries and tools
+        run: make check-host
+      - name: Run process, registry, and security regressions
+        run: |
+          cargo test --locked -p ntoskrnl --test native_process --test native_registry \
+            --test native_security_token --test native_sync
+
+  targets:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            rust-targets: x86_64-unknown-none x86_64-unknown-uefi
+          - arch: aarch64
+            rust-targets: aarch64-unknown-none aarch64-unknown-uefi
+          - arch: riscv64
+            rust-targets: riscv64gc-unknown-none-elf
+          - arch: loongarch64
+            rust-targets: loongarch64-unknown-none
+          - arch: mips64el
+            rust-targets: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust targets
+        if: matrix.rust-targets != ''
+        run: rustup target add ${{ matrix.rust-targets }}
+      - name: Prepare desktop icons
+        run: |
+          python3 -m venv "$RUNNER_TEMP/nt61-icons"
+          "$RUNNER_TEMP/nt61-icons/bin/python" -m pip install Pillow==12.3.0
+          "$RUNNER_TEMP/nt61-icons/bin/python" scripts/generate-application-icons.py --missing-only
+      - name: Check architecture targets
+        run: make check-targets CHECK_ARCH=${{ matrix.arch }}

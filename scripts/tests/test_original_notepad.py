@@ -72,3 +72,24 @@ class ProjectAcceptance(unittest.TestCase):
             frame[start:start + 15 * 3] = bytes(15 * 3)
         self.assertFalse(probe.editor_disappeared(frame, width, area))
         self.assertTrue(probe.editor_disappeared(baseline, width, area))
+
+    def test_reopened_text_above_first_solid_white_editor_row(self):
+        width, height = 320, 240
+        left, top, right = 40, 60, 280
+        desktop = bytes(width * height * 3)
+        empty = bytearray(desktop)
+        for row in range(top, 135):
+            start = (row * width + left) * 3
+            empty[start:start + (right - left) * 3] = b'\xff' * ((right - left) * 3)
+        reopened = bytearray(empty)
+        for row in range(top + 2, top + 9):
+            start = (row * width + left + 6) * 3
+            reopened[start:start + 12] = bytes(12)
+
+        saved_area = probe.locate_editor(empty, desktop, width, height)
+        reopened_area = probe.locate_editor(reopened, desktop, width, height)
+        self.assertEqual(saved_area, (left, top, right))
+        self.assertEqual(reopened_area, (left, top + 9, right))
+        saved_glyphs = probe.editor_glyphs(reopened, width, saved_area, empty)
+        self.assertEqual(len(saved_glyphs), 28)
+        self.assertEqual(probe.editor_glyphs(reopened, width, reopened_area), saved_glyphs)

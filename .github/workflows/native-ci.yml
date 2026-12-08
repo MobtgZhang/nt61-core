@@ -29,6 +29,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nt61-native-${{ matrix.arch }}
-          path: ${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/*
+          path: |
+            ${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/*
+            !${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/original-notepad/x86_64/disk.img
           if-no-files-found: error
 

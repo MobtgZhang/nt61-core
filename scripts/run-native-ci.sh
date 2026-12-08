@@ -19,19 +19,18 @@ exec > >(tee "$output/reports/build.log") 2>&1
 
 wim=$(realpath -- "${SP1_WIM:?Set SP1_WIM to the audited Windows 7 SP1 install.wim}")
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-export RUSTUP_TOOLCHAIN=nightly
 
 python3 -m venv "$output/venv"
 source "$output/venv/bin/activate"
 python -m pip install pefile==2024.8.26 pycdlib==1.22.0 Pillow==12.3.0 unicorn==2.1.4
 python scripts/prepare-build-inputs.py --wim "$wim" --output "$output/reports/build-inputs.json"
 
-cargo build -p nt61-tools --bin build-tool --bin extract-native-pe
+cargo build --locked -p nt61-tools --bin build-tool --bin extract-native-pe
 size_mb=1024
 if [[ $arch == mips64el ]]; then
     size_mb=96
 fi
-cargo run -p nt61-tools --bin build-tool -- \
+cargo run --locked -p nt61-tools --bin build-tool -- \
     --build all --arch "$arch" --format-flag ntfs --size-mb "$size_mb" --build-dir "$output/stage"
 python scripts/verify-native-pe.py --arch "$arch" --stage "$output/stage" \
     --disk "$output/stage/images/disk.img" --ntfs-extractor "${CARGO_TARGET_DIR:-target}/debug/extract-native-pe" \
@@ -73,21 +72,21 @@ if [[ $arch == x86_64 ]]; then
     python scripts/diff-win7-api.py --reference "$reference/4/Windows/System32" \
         --candidate "$output/stage/system/Windows/System32" \
         --contracts scripts/win7-api-contracts.json --output "$output/reports/win7-api.json" --behavior
-    cargo test -p nt61-loader
-    cargo test -p nt61-loader --lib
-    cargo test -p nt61-boot-types boot_image::tests::static_tls
-    cargo test -p ntoskrnl --test virtual_memory --test user_mapping_range \
+    cargo test --locked -p nt61-loader
+    cargo test --locked -p nt61-loader --lib
+    cargo test --locked -p nt61-boot-types boot_image::tests::static_tls
+    cargo test --locked -p ntoskrnl --test virtual_memory --test user_mapping_range \
         --test user_page_protection --test native_user_protection \
         --test native_access_fault --test native_tlb_revocation --test native_process --test native_sync \
         --test native_strings --test private_driver_lifecycle
-    cargo test -p nt61-driver-package
+    cargo test --locked -p nt61-driver-package
     rustc --edition=2021 --test scripts/tests/system_volume_flush.rs -o "$output/system-volume-flush"
     "$output/system-volume-flush"
     NT61_SP1_RUNTIME_WINDOWS="$reference/4/Windows" \
         NT61_STAGED_RUNTIME_WINDOWS="$output/stage/system/Windows" \
-        cargo test -p nt61-tools --test native_pe_exports --test win32_dll_tests
-    cargo test -p nt61-tools --bin build-tool native_staging
-    cargo test -p nt61-tools --bin build-tool subsystem_images_have_
+        cargo test --locked -p nt61-tools --test native_pe_exports --test win32_dll_tests
+    cargo test --locked -p nt61-tools --bin build-tool native_staging
+    cargo test --locked -p nt61-tools --bin build-tool subsystem_images_have_
     python scripts/tests/test_native_pe_archive.py
     python scripts/tests/test_native_ci_reports.py
     python scripts/tests/test_native_fixture.py
@@ -128,7 +127,7 @@ if [[ $arch == x86_64 ]]; then
         --x64-mui "$reference/4/Windows/System32/zh-CN/notepad.exe.mui" \
         --x86-mui "$reference/4/Windows/SysWOW64/zh-CN/notepad.exe.mui" \
         --images-dir "$output/stage/images" --expected-image-sha256 "${disk_digest%% *}" \
-        --output "$output/reports/original-notepad" --timeout 360
+        --output "$output/reports/original-notepad" --timeout 360 --check-persistence
 else
     for mode in valid machine machine-i386 missing overlap tls; do
         fixture_args=()

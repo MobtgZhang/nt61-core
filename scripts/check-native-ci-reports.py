@@ -7,8 +7,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import zipfile
 
+from build_source import worktree_source
 from win7_tls import REFERENCE_METHOD, TLS_CASES, guest_observations, reference_hashes
 
 
@@ -50,6 +52,8 @@ NOTEPAD_IMAGES = {
 }
 NOTEPAD_CHECKS = ("passed", "linked", "window_opened", "typing_visible_and_reversible",
                   "window_closed", "exit_status_zero")
+NOTEPAD_SAVE_CHECKS = tuple(check for check in NOTEPAD_CHECKS if check != "typing_visible_and_reversible")
+NOTEPAD_DOCUMENTS = {"notepad64.exe": b"ntcompatx64", "notepad32.exe": b"ntcompatx86"}
 
 
 def read_json(path):
@@ -142,20 +146,48 @@ def verify_import_outcome(fixture, mode):
                 f"{mode} did not demonstrate bootstrap loader rejection")
 
 
-def verify_original_notepad(report, disk):
+def verify_original_notepad(report, disk, checks=NOTEPAD_CHECKS, *, fixtures_injected=True):
     interaction = report["interaction"]
     boot = interaction["boot_image"]
     require(report["architecture"] == "x86_64" and report["passed"] is True
             and interaction["passed"] is True and boot["boot_chain_verified"] is True
             and boot["source_sha256"] == boot["base_sha256"] == disk
-            and boot["boot_disk_sha256"] == report["disk_image_sha256"] != disk,
+            and boot["boot_disk_sha256"] == report["disk_image_sha256"]
+            and (report["disk_image_sha256"] != disk) == fixtures_injected,
             "original Notepad did not run successfully on a disposable copy of the audited disk")
     programs = interaction["original_programs"]
     require([program["image"] for program in programs] == list(NOTEPAD_IMAGES)
             and all((program["sha256"], program["zh_cn_mui_sha256"]) == NOTEPAD_IMAGES[program["image"]]
-                    and all(program[check] is True for check in NOTEPAD_CHECKS) for program in programs),
+                    and all(program[check] is True for check in checks) for program in programs),
             "original Notepad did not verify both SP1 binaries and their interactive lifecycle")
     return list(NOTEPAD_IMAGES)
+
+
+def verify_notepad_persistence(directory, disk):
+    run = directory / "x86_64"
+    save = read_json(run / "result.json")
+    verify_original_notepad(save, disk, NOTEPAD_SAVE_CHECKS + ("typing_visible", "save_dialog_opened"))
+    evidence = read_json(run / "notepad-persistence.json")
+    require(all(evidence[check] is True for check in (
+        "passed", "save_session_passed", "shutdown_observed", "reboot_session_passed"))
+        and save["qemu_shutdown_returncode"] == 0
+        and "[SESSION] shutting down" in (run / "serial.log").read_text(errors="replace"),
+        "Notepad save, guest shutdown, and restart must all pass")
+    with (run / "disk.img").open("rb") as image:
+        saved_disk = hashlib.file_digest(image, "sha256").hexdigest()
+    require(saved_disk == evidence["saved_disk_sha256"] != save["disk_image_sha256"],
+            "the saved Notepad disk does not match the writeback evidence")
+    require(evidence["files"].keys() == NOTEPAD_DOCUMENTS.keys(), "both Notepad documents are required")
+    for program, expected in NOTEPAD_DOCUMENTS.items():
+        filename = Path(program).with_suffix(".txt").name
+        require(evidence["files"][program] == {"filename": filename, "passed": True,
+                "size": len(expected), "sha256": hashlib.sha256(expected).hexdigest()}
+                and (run / filename).read_bytes() == expected,
+                f"Notepad's saved document differs from the typed text for {program}")
+    reboot = read_json(directory / "reboot" / "x86_64" / "result.json")
+    programs = verify_original_notepad(reboot, saved_disk, NOTEPAD_SAVE_CHECKS + ("saved_text_visible",),
+                                      fixtures_injected=False)
+    return {"programs": programs, "saved_disk_sha256": saved_disk}
 
 
 def verify(reports, arch):
@@ -196,8 +228,7 @@ def verify(reports, arch):
                "native_thread_checks": thread["checks"]}
     if arch == "x86_64":
         summary["native_vm_checks"] = verify_native_vm(reports, arch, kernel)
-        summary["original_notepad"] = verify_original_notepad(
-            read_json(reports / "original-notepad" / arch / "result.json"), disk)
+        summary["original_notepad"] = verify_notepad_persistence(reports / "original-notepad", disk)
         difference = read_json(reports / "win7-api.json")
         contracts = read_json(Path(__file__).with_name("win7-api-contracts.json"))
         require(difference["reference"] == WIN7_REFERENCE["reference"] and not difference["regressions"]
@@ -241,9 +272,20 @@ def main():
         summary_path.unlink(missing_ok=True)
         summary = verify(args.reports, args.arch)
         summary["native_archive_sha256"] = verify_archive(args.reports, args.arch)
+        build_inputs = (args.reports / "build-inputs.json").read_bytes()
+        summary["build_inputs_sha256"] = hashlib.sha256(build_inputs).hexdigest()
+        source = json.loads(build_inputs)["source"]
+        if "revision" in source:
+            current = worktree_source(Path(__file__).resolve().parents[1])
+            require(source.get("worktree_sha256") == current.get("worktree_sha256")
+                    and source["revision"] == current.get("revision"),
+                    "The Git worktree changed since build input preparation")
+            summary["source_revision"] = source["revision"]
+            summary["source_dirty"] = source["dirty"]
+            summary["source_worktree_sha256"] = source["worktree_sha256"]
         result = json.dumps(summary, indent=2) + "\n"
         summary_path.write_text(result, encoding="utf-8")
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile) as failure:
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as failure:
         parser.exit(1, f"{failure}\n")
     print(result, end="")
 
