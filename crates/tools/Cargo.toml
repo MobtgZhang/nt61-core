@@ -70,6 +70,8 @@ clap = { version = "4.4", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 uuid = { version = "1.12", default-features = false }
 tempfile = "3.8"
+getrandom = "0.2"
+sha2 = "0.10"
 
 [dev-dependencies]
 nt61-bootfs = { path = "../bootfs" }

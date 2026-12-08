@@ -34,6 +34,7 @@ pub mod current;
 pub mod current;
 
 /// Return the target architecture tag used by boot diagnostics.
+#[cfg(not(target_arch = "mips64"))]
 pub const fn architecture_name() -> &'static str {
     #[cfg(target_arch = "x86_64")]
     {
@@ -50,9 +51,5 @@ pub const fn architecture_name() -> &'static str {
     #[cfg(target_arch = "loongarch64")]
     {
         "loongarch64"
-    }
-    #[cfg(all(target_arch = "mips64", target_endian = "little"))]
-    {
-        "mips64el"
     }
 }

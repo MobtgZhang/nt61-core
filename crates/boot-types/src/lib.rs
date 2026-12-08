@@ -8,6 +8,7 @@ pub mod boot_image;
 pub mod image_cache;
 
 pub mod boot_options;
+pub mod boot_policy;
 
 /// Native kernel driver and legacy firmware payload contracts.
 pub mod boot_driver;
@@ -16,3 +17,5 @@ pub mod boot_driver;
 pub mod native_exports;
 
 pub mod memory_diagnostic;
+pub mod ntfs;
+pub mod unicode;

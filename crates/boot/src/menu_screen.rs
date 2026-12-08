@@ -28,6 +28,7 @@ pub fn get_boot_entry_descriptions(bcd: &BcdStore) -> Vec<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdvancedAction {
     Repair,
+    #[cfg(not(target_arch = "mips64"))]
     AutomaticRepair,
     SafeMode,
     SafeModeNetworking,

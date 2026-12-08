@@ -1,19 +1,20 @@
 //! NTFS boot reader shared by firmware loaders and host image validation.
 
 use alloc::vec::Vec;
+use nt61_boot_types::ntfs::{restore_file_record, MftStream};
 
 /// Minimal NTFS boot-sector data we need for MFT traversal.
 /// (Same struct as in boot/src/main.rs.)
 struct NtfsBoot {
     sectors_per_cluster: u8,
-    mft_start_lcn: u64,
+    mft: MftStream,
     mft_record_size: u32,
     index_record_size: u32,
 }
 
 impl NtfsBoot {
     /// Parse the NTFS boot sector (first 512 bytes of the partition).
-    fn parse(buf: &[u8; 512]) -> Option<Self> {
+    fn parse(buf: &[u8; 512], reader: &dyn crate::SectorReader) -> Option<Self> {
         if &buf[3..11] != b"NTFS    " {
             return None;
         }
@@ -47,9 +48,19 @@ impl NtfsBoot {
         if index_record_size < 512 || index_record_size > 64 * 1024 {
             return None;
         }
+        let sectors = u64::from(sectors_per_cluster);
+        let total = u64::from_le_bytes(buf[0x28..0x30].try_into().ok()?);
+        let first = mft_start_lcn.checked_mul(sectors)?;
+        let count = mft_record_size / 512;
+        if first.checked_add(u64::from(count))? > total {
+            return None;
+        }
+        let mut record = reader.read_sectors(first, count)?;
+        restore_file_record(&mut record)?;
+        let mft = MftStream::from_record(&record, sectors, mft_start_lcn, total / sectors)?;
         Some(NtfsBoot {
             sectors_per_cluster,
-            mft_start_lcn,
+            mft,
             mft_record_size,
             index_record_size,
         })
@@ -62,16 +73,22 @@ fn read_mft_record(
     ntfs: &NtfsBoot,
     record_num: u64,
 ) -> Option<Vec<u8>> {
-    let sectors_per_record = ((ntfs.mft_record_size + 511) / 512) as u32;
-    let lba = ntfs.mft_start_lcn * (ntfs.sectors_per_cluster as u64)
-        + record_num * (ntfs.mft_record_size as u64) / 512;
-    let mut buf = reader.read_sectors(lba, sectors_per_record)?;
-    if buf.len() < ntfs.mft_record_size as usize {
+    let sectors = ntfs.mft.record_sectors(
+        record_num, u64::from(ntfs.mft_record_size), u64::from(ntfs.sectors_per_cluster),
+    )?;
+    let mut buf = Vec::with_capacity(ntfs.mft_record_size as usize);
+    let mut sectors = sectors.peekable();
+    while let Some(start) = sectors.next() {
+        let mut count = 1;
+        while sectors.next_if_eq(&(start + u64::from(count))).is_some() {
+            count += 1;
+        }
+        buf.extend(reader.read_sectors(start, count)?);
+    }
+    if buf.len() != ntfs.mft_record_size as usize {
         return None;
     }
-    if !apply_mft_fixup(&mut buf) {
-        return None;
-    }
+    restore_file_record(&mut buf)?;
     Some(buf)
 }
 
@@ -747,7 +764,7 @@ pub fn read_file_with_limit(
     max_bytes: u64,
 ) -> Option<Vec<u8>> {
     let sector = reader.read_sectors(0, 1)?;
-    let ntfs = NtfsBoot::parse(sector.as_slice().try_into().ok()?)?;
+    let ntfs = NtfsBoot::parse(sector.as_slice().try_into().ok()?, reader)?;
     let record = resolve_mft_record(reader, &ntfs, path)?;
     read_data_stream(reader, &ntfs, record, max_bytes)
 }
@@ -785,11 +802,27 @@ mod tests {
         boot[3..11].copy_from_slice(b"NTFS    ");
         put16(boot, 11, 512);
         boot[13] = 8;
+        put64(boot, 0x28, 33 * 8);
         put64(boot, 0x30, 1);
         boot[0x40] = (-10i8) as u8;
         boot[0x44] = (-12i8) as u8;
-        // Root directory's nonresident INDEX_ALLOCATION is one 4 KiB cluster.
-        let root = &mut volume.0[4096+5*1024..4096+6*1024];
+        let mft = &mut volume.0[4096..5120];
+        mft[..4].copy_from_slice(b"FILE");
+        put16(mft, 4, 48);
+        put16(mft, 20, 56);
+        put32(mft, 24, 136);
+        put32(mft, 56, 0x80);
+        put32(mft, 60, 72);
+        mft[64] = 1;
+        put64(mft, 80, 4);
+        put16(mft, 88, 64);
+        for offset in [96, 104, 112] {
+            put64(mft, offset, 5 * 4096);
+        }
+        mft[120..127].copy_from_slice(&[0x11, 1, 1, 0x11, 4, 9, 0]);
+        put32(mft, 128, 0xffffffff);
+        protect(mft);
+        let root = &mut volume.0[10*4096+1024..10*4096+2048];
         root[..4].copy_from_slice(b"FILE");
         put16(root, 4, 48);
         put16(root, 20, 56);
@@ -801,7 +834,7 @@ mod tests {
         root[120..124].copy_from_slice(&[0x11, 1, 32, 0]);
         put32(root, 128, 0xffffffff);
         protect(root);
-        let file = &mut volume.0[4096+16*1024..4096+17*1024];
+        let file = &mut volume.0[13*4096..13*4096+1024];
         file[..4].copy_from_slice(b"FILE");
         put16(file, 4, 48);
         put16(file, 20, 56);

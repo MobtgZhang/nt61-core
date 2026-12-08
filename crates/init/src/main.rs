@@ -37,10 +37,8 @@ pub extern "C" fn _start() -> ! {
     kernel_entry(0)
 }
 
-/// UEFI/PE entry point used when the kernel itself is emitted as
-/// `ntoskrnl.exe`.  This is the same initialization path as the
-/// bare-metal ELF, so winload can load and run the image without a
-/// synthetic handoff trampoline.
+// UEFI/PE entry point used when the kernel itself is emitted as
+// `ntoskrnl.exe`. This is the same initialization path as the bare-metal ELF.
 ntoskrnl::define_firmware_entry!(|boot_info_ptr, _| kernel_entry(boot_info_ptr));
 
 // Re-export `kernel_main` so it appears in the symbol table of the

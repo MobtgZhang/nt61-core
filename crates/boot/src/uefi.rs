@@ -104,6 +104,7 @@ mod refs_boot;
 use alloc::string::String;
 use alloc::vec::Vec;
 use bcd::BcdStore;
+#[cfg(target_arch = "x86_64")]
 use bcd_parser::BCD_PATHS;
 use menu::BootMenu;
 use menu_screen::{

@@ -28,11 +28,9 @@ static LAST_AP_CPU: AtomicU32 = AtomicU32::new(0);
 pub fn dispatch_ap_irq(cpu: u32, irq: u64) {
     AP_IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
     LAST_AP_CPU.store(cpu, Ordering::Relaxed);
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "mips64"))]
     {
-        // The x86_64 AP path is driven by the IDT/APIC vector table;
-        // there is no line-numbered dispatch to forward here.
-        let _ = (cpu, irq);
+        let _ = irq;
     }
     #[cfg(target_arch = "aarch64")]
     {

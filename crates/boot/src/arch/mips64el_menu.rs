@@ -53,8 +53,6 @@ pub unsafe fn choose<'a>(
     ];
     let mut fb = Framebuffer::with_ptr(
         FramebufferInfo {
-            base: pixels.as_ptr() as u64,
-            size: (pixels.len() * 4) as u64,
             width: WIDTH,
             height: HEIGHT,
             stride: WIDTH * 4,

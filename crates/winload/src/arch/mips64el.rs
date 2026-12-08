@@ -1,9 +1,8 @@
-#[path = "../../../boot/src/boot_policy.rs"]
-mod boot_policy;
 #[path = "mips64el_volume.rs"]
 mod system_volume;
 
 use core::ptr;
+use nt61_boot_types::boot_policy;
 use nt61_arch::mips64el::boot::{
     bochs::{self, Display},
     efi::{

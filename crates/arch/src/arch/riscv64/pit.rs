@@ -1,6 +1,5 @@
 //! RISC-V 64 SBI timer + CLINT mtimecmp
 
-use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const CLINT_MTIMECMP: u64 = 0x0000_4000;

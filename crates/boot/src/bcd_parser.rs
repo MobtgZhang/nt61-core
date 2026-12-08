@@ -82,6 +82,7 @@ pub enum BcdError {
     InvalidVersion,
     Truncated,
     MissingObject,
+    #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
     UnsafeInPlaceUpdate,
 }
 

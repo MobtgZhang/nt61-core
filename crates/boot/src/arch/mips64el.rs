@@ -2,8 +2,6 @@
 
 #[path = "mips64el_menu.rs"]
 mod boot_menu;
-#[path = "../boot_policy.rs"]
-mod boot_policy;
 
 use alloc::{string::String, vec::Vec};
 use core::{fmt::Write, ptr};
@@ -11,7 +9,7 @@ use nt61_arch::mips64el::boot::{
     efi::{self, BootServices, Handle, LoadedImage, PartitionIo, Pool, SimpleFileSystem, Status, SystemTable},
     write_virt_uart,
 };
-use nt61_boot_types::{boot_image::Header, boot_options::BootOptions};
+use nt61_boot_types::{boot_image::Header, boot_options::BootOptions, boot_policy};
 
 use crate::{
     bcd::BootEntry,

@@ -55,6 +55,7 @@ pub mod mode {
 const PORT_B_SYS: u16 = 0x61;
 
 static PIT_HZ: AtomicU32 = AtomicU32::new(0);
+static PIT_RELOAD: AtomicU32 = AtomicU32::new(0);
 static PIT_TICKS: AtomicU64 = AtomicU64::new(0);
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 
@@ -106,27 +107,44 @@ pub fn tsc_frequency_hz() -> u64 {
 /// the guest TSC rate under KVM/QEMU. The PIT runs at a fixed 1.193182 MHz,
 /// so a single ~17 ms sample is sufficient for animation pacing.
 pub fn calibrate_tsc_from_pit(sample_counts: u16) -> bool {
-    let start_count = pit_counter();
-    let start_tsc = unsafe { core::arch::x86_64::_rdtsc() };
-
-    loop {
-        let elapsed_counts = start_count.wrapping_sub(pit_counter());
-        if elapsed_counts >= sample_counts {
-            break;
-        }
-        core::hint::spin_loop();
+    let reload = PIT_RELOAD.load(Ordering::Acquire);
+    if reload == 0 || sample_counts == 0 {
+        return false;
     }
+    let mut previous = u32::from(pit_counter());
+    if previous > reload {
+        return false;
+    }
+    let start_tsc = unsafe { core::arch::x86_64::_rdtsc() };
+    let mut elapsed_counts = 0;
+    let deadline_ticks = probe_tsc_frequency_hz() / 2;
+    let elapsed_tsc = loop {
+        let current = u32::from(pit_counter());
+        let elapsed = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(start_tsc);
+        if elapsed >= deadline_ticks || current > reload {
+            return false;
+        }
+        elapsed_counts += pit_elapsed_counts(previous, current, reload);
+        if elapsed_counts >= u32::from(sample_counts) {
+            break elapsed;
+        }
+        previous = current;
+        core::hint::spin_loop();
+    };
 
-    let elapsed_tsc = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(start_tsc);
     let frequency = elapsed_tsc
-        .saturating_mul(u64::from(PIT_FREQUENCY))
-        .saturating_div(u64::from(sample_counts));
+        .saturating_mul(PIT_FREQUENCY)
+        / u64::from(elapsed_counts);
     if (100_000_000..=10_000_000_000).contains(&frequency) {
         TSC_HZ.store(frequency, Ordering::Release);
         true
     } else {
         false
     }
+}
+
+fn pit_elapsed_counts(previous: u32, current: u32, reload: u32) -> u32 {
+    if previous >= current { previous - current } else { reload - current + previous }
 }
 
 /// Increment the PIT tick count (called from PIT interrupt handler)
@@ -163,8 +181,8 @@ pub fn init(hz: u32) -> bool {
     if hz == 0 {
         return false;
     }
-    let divisor = (PIT_FREQUENCY / hz as u64) as u16;
-    if divisor == 0 {
+    let divisor = PIT_FREQUENCY / u64::from(hz);
+    if !(1..=u64::from(u16::MAX)).contains(&divisor) {
         return false;
     }
 
@@ -172,6 +190,7 @@ pub fn init(hz: u32) -> bool {
     write_port_uchar(PIT_COMMAND, command);
     write_port_uchar(PIT_CHANNEL0, (divisor & 0xFF) as u8);
     write_port_uchar(PIT_CHANNEL0, ((divisor >> 8) & 0xFF) as u8);
+    PIT_RELOAD.store(divisor as u32, Ordering::Release);
     PIT_HZ.store(hz, Ordering::Release);
     true
 }
@@ -257,6 +276,17 @@ pub fn init_masked(hz: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_accumulates_mode_two_periods() {
+        let reload = 11_931;
+        let counts = [8000, 3000, 11_900, 7000, 1000, 11_000];
+        let deltas = [5000, 3031, 4900, 6000, 1931];
+        for (pair, expected) in counts.windows(2).zip(deltas) {
+            assert_eq!(pit_elapsed_counts(pair[0], pair[1], reload), expected);
+        }
+        assert_eq!(pit_elapsed_counts(1, reload, reload), 1);
+    }
 
     #[test]
     fn divisor_calculation() {

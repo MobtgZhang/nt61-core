@@ -264,7 +264,7 @@ pub fn commit_image_zero(va: u64) -> bool {
 pub fn unmap_page_in_root(root_pfn: u64, va: u64, user_only: bool) -> Option<u64> {
     let _guard = IrqGuard::new();
     let slot = leaf_slot(root_pfn, va, false)?;
-    let entry = slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |entry| {
+    let entry = slot.try_update(Ordering::AcqRel, Ordering::Acquire, |entry| {
         (entry == IMAGE_ZERO || entry & PRESENT != 0 && (!user_only || entry & USER != 0)).then_some(0)
     }).ok()?;
     if entry == IMAGE_ZERO {

@@ -118,10 +118,12 @@ pub struct Value {
     pub name: String,
     pub value_type: u32,
     pub data: Vec<u8>,
+    #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
     data_offset: Option<usize>,
 }
 
 impl Value {
+    #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
     pub fn data_offset(&self) -> Option<usize> {
         self.data_offset
     }
@@ -218,6 +220,7 @@ impl<'a> Hive<'a> {
         self.read_nk(self.root_offset)
     }
 
+    #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
     pub fn has_clean_header(&self) -> bool {
         self.data[4..8] == self.data[8..12]
     }
@@ -501,7 +504,7 @@ impl<'a> Hive<'a> {
         let inline = (data_size_raw & VK_DATA_INLINE_FLAG) != 0;
         let data_len = (data_size_raw & !VK_DATA_INLINE_FLAG) as usize;
 
-        let (data, data_offset) = if inline {
+        let (data, _data_offset) = if inline {
             if data_len > 4 {
                 return Err(HiveError::Truncated);
             }
@@ -529,7 +532,8 @@ impl<'a> Hive<'a> {
             name,
             value_type: data_type,
             data,
-            data_offset,
+            #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
+            data_offset: _data_offset,
         })
     }
 

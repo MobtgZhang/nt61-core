@@ -16,10 +16,12 @@ pub struct Framebuffer {
     backing: Option<alloc::vec::Vec<uefi::proto::console::gop::BltPixel>>,
     #[cfg(not(target_arch = "mips64"))]
     gop: Option<core::ptr::NonNull<uefi::proto::console::gop::GraphicsOutput>>,
+    #[cfg(not(target_arch = "mips64"))]
     dirty: bool,
 }
 
 impl Framebuffer {
+    #[cfg(not(target_arch = "mips64"))]
     pub fn text_console() -> Self {
         Self::with_ptr(
             FramebufferInfo {
@@ -32,6 +34,7 @@ impl Framebuffer {
             core::ptr::null_mut(),
         )
     }
+    #[cfg(not(target_arch = "mips64"))]
     pub fn is_text_console(&self) -> bool {
         self.ptr.is_null()
     }
@@ -43,6 +46,7 @@ impl Framebuffer {
             backing: None,
             #[cfg(not(target_arch = "mips64"))]
             gop: None,
+            #[cfg(not(target_arch = "mips64"))]
             dirty: false,
         }
     }
@@ -74,10 +78,12 @@ impl Framebuffer {
         }
     }
 
+    #[cfg(not(target_arch = "mips64"))]
     pub fn info(&self) -> FramebufferInfo {
         self.info
     }
 
+    #[cfg(not(target_arch = "mips64"))]
     pub fn present(&mut self) {
         if !self.dirty {
             return;
@@ -111,7 +117,8 @@ impl Framebuffer {
         if x >= self.info.width || y >= self.info.height || self.ptr.is_null() {
             return;
         }
-        self.dirty = true;
+        #[cfg(not(target_arch = "mips64"))]
+        { self.dirty = true; }
 
         let offset = (y as usize) * (self.info.stride as usize) + (x as usize) * 4;
 
@@ -149,7 +156,8 @@ impl Framebuffer {
         if self.ptr.is_null() || x >= self.info.width || y >= self.info.height || w == 0 || h == 0 {
             return;
         }
-        self.dirty = true;
+        #[cfg(not(target_arch = "mips64"))]
+        { self.dirty = true; }
 
         let x_end = x.saturating_add(w).min(self.info.width);
         let y_end = y.saturating_add(h).min(self.info.height);

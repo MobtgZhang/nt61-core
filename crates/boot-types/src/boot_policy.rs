@@ -1,4 +1,4 @@
-use nt61_boot_types::{boot_options::BootOptions, boot_types::BootMode};
+use crate::{boot_options::BootOptions, boot_types::BootMode};
 
 const MAGIC: [u8; 4] = *b"NT61";
 pub const SIZE: usize = 12;
