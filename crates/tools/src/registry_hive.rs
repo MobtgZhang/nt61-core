@@ -14,7 +14,7 @@ use std::{
 extern crate alloc;
 #[allow(dead_code)]
 #[path = "../../registry/src/registry/hive.rs"]
-mod reader;
+pub(crate) mod reader;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())

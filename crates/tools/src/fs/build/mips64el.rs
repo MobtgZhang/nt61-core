@@ -1,4 +1,4 @@
-use super::{build_boot, build_kernel, build_winload, get_build_dir, get_workspace_root};
+use super::{build_boot, build_kernel, build_winload, get_build_dir, get_workspace_root, locked_cargo};
 use crate::error::{BuildError, Result};
 use crate::fs::{
     elf_to_pe::{elf_to_native_dll, elf_to_native_pe, elf_to_pe, machine_ids_for},
@@ -96,15 +96,13 @@ pub(super) fn build_firmware(binary: &str) -> Result<PathBuf> {
     let directory = cargo_dir().join("efi");
     log::section(&format!("Building {binary}"));
     run(
-        Command::new("cargo")
+        locked_cargo("rustc")
             .current_dir(&workspace)
             .env("CARGO_TARGET_DIR", &directory)
             .env("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+soft-float")
             .env("CARGO_PROFILE_RELEASE_LTO", "false")
             .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s")
             .args([
-                "+nightly",
-                "rustc",
                 "-p",
                 binary,
                 "--features",
@@ -146,14 +144,12 @@ fn stage_desktop(destination: &Path) -> Result<()> {
     let directory = cargo_dir().join("user");
     log::section("Building native desktop applications");
     run(
-        Command::new("cargo")
+        locked_cargo("build")
             .current_dir(&workspace)
             .env("CARGO_TARGET_DIR", &directory)
             .env("CARGO_PROFILE_RELEASE_LTO", "false")
             .env("CARGO_TARGET_MIPS64EL_UNKNOWN_NONE_LINKER", linker())
             .args([
-                "+nightly",
-                "build",
                 "--release",
                 "-p",
                 "nt61-desktop",
@@ -320,6 +316,7 @@ pub(super) fn full_build(build_dir: &Path, format: &str, mut size_mb: u32) -> Re
         &hive_gen::build_bcd_for_partition(5, &device),
     )?;
 
+    hive_gen::validate_staged_sam(&staged.system)?;
     super::super::original_gate::validate_trees(&staged.esp, &staged.system)?;
     super::validate_native_images(&staged.esp, &staged.system, "mips64el", false)?;
     let staged_disk = staging.path().join("disk.img");

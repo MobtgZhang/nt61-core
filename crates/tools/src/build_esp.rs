@@ -265,7 +265,7 @@ pub fn generate_os_volume_files(paths: &EspPaths) -> std::io::Result<()> {
         config_dir.join("SOFTWARE"),
         crate::hive_gen::build_software(),
     )?;
-    fs::write(config_dir.join("SAM"), crate::hive_gen::build_sam())?;
+    fs::write(config_dir.join("SAM"), crate::hive_gen::configured_sam()?)?;
     fs::write(
         config_dir.join("SECURITY"),
         crate::hive_gen::build_security(),

@@ -4,6 +4,7 @@
 //! `C:\Windows\System32\config\` and the BCD on the ESP.
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 
 use crate::regf::{HiveBuilder, Node, Value};
@@ -27,7 +28,7 @@ pub fn generate_all(root: &Path) -> std::io::Result<()> {
 
     fs::write(config_dir.join("SYSTEM"), build_system())?;
     fs::write(config_dir.join("SOFTWARE"), build_software())?;
-    fs::write(config_dir.join("SAM"), build_sam())?;
+    fs::write(config_dir.join("SAM"), configured_sam()?)?;
     fs::write(config_dir.join("SECURITY"), build_security())?;
     fs::write(config_dir.join("DEFAULT"), build_default())?;
 
@@ -121,6 +122,7 @@ fn element_subkey_binary(type_id: &str, data: &[u8]) -> Node {
     n
 }
 
+#[cfg(test)]
 fn element_subkey_dword(type_id: &str, value: u32) -> Node {
     let mut n = Node::new(type_id);
     n.values.push(Value::dword("Element", value));
@@ -519,17 +521,100 @@ pub fn build_software() -> Vec<u8> {
 // SAM hive
 // =====================================================================
 
-pub fn build_sam() -> Vec<u8> {
+fn build_sam(release: Option<([u8; 16], [u8; 32])>) -> Vec<u8> {
     let mut root = node("$$$PROTO.Hiv").root();
 
+    let account = ensure_path(&mut root, "Domains\\Account");
+    account.values.push(Value::dword("AllowBlankInteractivePassword", u32::from(release.is_none())));
     let users = ensure_path(&mut root, "Domains\\Account\\Users");
     for rid in [0x1F4u32, 0x1F5u32] {
         let u = ensure_path(users, &format!("{:08X}", rid));
         u.values.push(Value::dword("F", 0));
         u.values.push(Value::dword("V", 0));
     }
+    if let Some((salt, digest)) = release {
+        let admin = ensure_path(users, "500");
+        admin.values.extend([
+            Value::sz("AccountName", "Administrator"),
+            Value::dword("Enabled", 1),
+            Value::dword("Administrator", 1),
+            Value::binary("Salt", &salt),
+            Value::binary("PasswordHash", &digest),
+        ]);
+    }
 
     HiveBuilder::new(root).with_name("sam").finish()
+}
+
+fn release_profile_requested() -> io::Result<bool> {
+    match std::env::var("NT61_ACCOUNT_PROFILE").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("development") => Ok(false),
+        Ok("release") => Ok(true),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput,
+            "NT61_ACCOUNT_PROFILE must be development or release")),
+    }
+}
+
+pub fn configured_sam() -> io::Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+
+    let source = std::env::var_os("NT61_ADMIN_PASSWORD_FILE");
+    if !release_profile_requested()? {
+        if source.is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                "NT61_ADMIN_PASSWORD_FILE requires NT61_ACCOUNT_PROFILE=release"));
+        }
+        return Ok(build_sam(None));
+    }
+    let source = source.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
+        "the release account profile requires NT61_ADMIN_PASSWORD_FILE"))?;
+    let mut password = Vec::new();
+    fs::File::open(source)?.take(35).read_to_end(&mut password)?;
+    let result = (|| {
+        let value = password.strip_suffix(b"\r\n")
+            .or_else(|| password.strip_suffix(b"\n")).unwrap_or(&password);
+        if !(12..=32).contains(&value.len()) || !value.iter().all(|byte| (0x21..=0x7e).contains(byte)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                "the release Administrator password must contain 12 to 32 printable non-space ASCII bytes"));
+        }
+        let mut salt = [0; 16];
+        getrandom::getrandom(&mut salt).map_err(|_| io::Error::other("cannot obtain an account salt"))?;
+        let mut digest = Sha256::new();
+        digest.update(salt);
+        digest.update(value);
+        Ok(build_sam(Some((salt, digest.finalize().into()))))
+    })();
+    password.fill(0);
+    result
+}
+
+pub fn validate_staged_sam(system: &Path) -> io::Result<()> {
+    use crate::registry_hive::reader::{Hive, ValueType};
+    use sha2::{Digest, Sha256};
+
+    if !release_profile_requested()? { return Ok(()); }
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData,
+        "staged SAM lacks a release account policy and non-empty Administrator credential");
+    let bytes = fs::read(system.join("Windows/System32/config/SAM"))?;
+    let hive = Hive::parse(&bytes).map_err(|_| invalid())?;
+    let key = |path: &[&str]| hive.open_path(path).map_err(|_| invalid())?.ok_or_else(invalid);
+    let account = key(&["Domains", "Account"])?;
+    let admin = key(&["Domains", "Account", "Users", "500"])?;
+    let read = |key, name| hive.find_value(key, name).map_err(|_| invalid())?.ok_or_else(invalid);
+    let blank = read(&account, "AllowBlankInteractivePassword")?.as_u32();
+    let enabled = read(&admin, "Enabled")?.as_u32();
+    let administrator = read(&admin, "Administrator")?.as_u32();
+    let name = read(&admin, "AccountName")?.as_utf16_string();
+    let salt = read(&admin, "Salt")?;
+    let digest = read(&admin, "PasswordHash")?;
+    if blank != Some(0) || enabled != Some(1) || administrator != Some(1)
+        || name.as_deref() != Some("Administrator") || salt.value_type != ValueType::Binary
+        || digest.value_type != ValueType::Binary || salt.data.len() != 16 || digest.data.len() != 32
+        || digest.data.as_slice() == Sha256::digest(&salt.data).as_slice()
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 // =====================================================================

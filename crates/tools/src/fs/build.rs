@@ -19,6 +19,12 @@ use std::sync::OnceLock;
 
 pub(crate) mod mips64el;
 
+fn locked_cargo(subcommand: &str) -> Command {
+    let mut command = Command::new("cargo");
+    command.args([subcommand, "--locked"]);
+    command
+}
+
 // =====================================================================
 // Build Paths
 // =====================================================================
@@ -194,12 +200,8 @@ fn compile_kernel_binary(target: &str, check: bool, binary: &str) -> Result<Path
     let manifest_dir = get_workspace_root();
     let arch = arch_for_kernel_target(target);
 
-    let mut cmd = Command::new("cargo");
+    let mut cmd = locked_cargo(if check { "check" } else if arch == "mips64el" { "rustc" } else { "build" });
     cmd.current_dir(&manifest_dir);
-    if arch == "mips64el" {
-        cmd.arg("+nightly");
-    }
-    cmd.arg(if check { "check" } else if arch == "mips64el" { "rustc" } else { "build" });
     if !check {
         cmd.arg("--release");
     }
@@ -2005,9 +2007,8 @@ pub fn build_boot(target: &str) -> Result<PathBuf> {
     // fall back to plain `rust-lld`, producing a bare ELF that EDK2
     // cannot dispatch.
     let boot_dir = workspace_root.join("crates").join("boot");
-    let mut cmd = Command::new("cargo");
+    let mut cmd = locked_cargo("build");
     cmd.current_dir(&boot_dir);
-    cmd.arg("build");
     cmd.arg("--release");
     cmd.arg("--target").arg(target);
     cmd.arg("-p").arg("nt61-boot");
@@ -2288,9 +2289,8 @@ pub fn build_winload(target: &str) -> Result<PathBuf> {
     // `src/winload/.cargo/config.toml` and are only honoured when
     // we point cargo at the `winload` package directory.
     let winload_dir = workspace_root.join("crates").join("winload");
-    let mut cmd = Command::new("cargo");
+    let mut cmd = locked_cargo("build");
     cmd.current_dir(&winload_dir);
-    cmd.arg("build");
     cmd.arg("--release");
     cmd.arg("--target").arg(target);
     cmd.arg("-p").arg("nt61-winload");
@@ -2629,6 +2629,7 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
     for path in [&source.esp, &source.system] {
         if !path.is_dir() { return Err(BuildError::MissingFile(path.display().to_string())); }
     }
+    crate::hive_gen::validate_staged_sam(&source.system)?;
     super::original_gate::validate_trees(&source.esp, &source.system)?;
     super::applications::clean_obsolete(&source.system.join("Windows/System32"))?;
     validate_native_images(&source.esp, &source.system, arch, with_btl)?;
@@ -2797,6 +2798,7 @@ pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str, with
 /// winload snapshots this filesystem before leaving boot services.
 pub fn package_boot_iso(esp: &Path, system: &Path, size_mb: u32) -> Result<Vec<u8>> {
     validate_boot_volume_size(size_mb)?;
+    crate::hive_gen::validate_staged_sam(system)?;
     super::original_gate::validate_trees(esp, system)?;
     let mut boot_volume = super::fat32::Fat32Image::new(size_mb.max(512));
     super::image::populate_fat32_image(&mut boot_volume, system)?;
@@ -2827,9 +2829,8 @@ pub fn build_userland_images(arch: &str) -> Result<()> {
     let workspace_root = get_workspace_root();
     log::section("Building nt61-cmd");
     log::info(&format!("Target: {target}"));
-    let status = Command::new("cargo")
+    let status = locked_cargo("build")
         .current_dir(&workspace_root)
-        .arg("build")
         .arg("--release")
         .arg("--target")
         .arg(target)
@@ -2850,9 +2851,8 @@ pub fn build_userland_images(arch: &str) -> Result<()> {
     let explorer_target = kernel_target_for(arch);
     log::section("Building explorer");
     log::info(&format!("Target: {explorer_target}"));
-    let status = Command::new("cargo")
+    let status = locked_cargo("build")
         .current_dir(&workspace_root)
-        .arg("build")
         .arg("--release")
         .arg("--target")
         .arg(explorer_target)
@@ -2875,9 +2875,8 @@ pub fn build_userland_images(arch: &str) -> Result<()> {
     let logonui_target = kernel_target_for(arch);
     log::section("Building logonui");
     log::info(&format!("Target: {logonui_target}"));
-    let status = Command::new("cargo")
+    let status = locked_cargo("build")
         .current_dir(&workspace_root)
-        .arg("build")
         .arg("--release")
         .arg("--target")
         .arg(logonui_target)
@@ -2894,17 +2893,16 @@ pub fn build_userland_images(arch: &str) -> Result<()> {
     }
 
     log::section("Building native desktop applications");
-    let status=Command::new("cargo").current_dir(&workspace_root)
-        .args(["build","--release","--target",explorer_target,"-p","nt61-desktop","--bin","application-host"])
+    let status = locked_cargo("build").current_dir(&workspace_root)
+        .args(["--release", "--target", explorer_target, "-p", "nt61-desktop", "--bin", "application-host"])
         .status().map_err(BuildError::Io)?;
     if !status.success() {return Err(BuildError::ImageCreateFailed(format!("application-host build failed: {status}")));}
 
     log::section("Building nt61-driver");
     log::info(&format!("Target: {target}"));
-    let mut driver_command = Command::new("cargo");
+    let mut driver_command = locked_cargo("build");
     driver_command
         .current_dir(&workspace_root)
-        .arg("build")
         .arg("--release")
         .arg("--target")
         .arg(target)
@@ -2981,14 +2979,12 @@ fn stage_native_boot_drivers(arch: &str, system32: &Path) -> Result<()> {
     let driver_dir = root.join("crates/boot-driver");
     let artifact_dir = root.join("target/nt61-boot-drivers");
     let binary = "nt61-driver-volmgr";
-    let mut command = Command::new("cargo");
+    let mut command = locked_cargo("rustc");
     command.current_dir(&root).env("CARGO_TARGET_DIR", &artifact_dir);
-    if arch == "mips64el" {
-        command.arg("+nightly");
-    } else {
+    if arch != "mips64el" {
         command.env_remove("CARGO_ENCODED_RUSTFLAGS").env("RUSTFLAGS", "");
     }
-    command.args(["rustc", "--release", "--target", target, "-p", "nt61-driver",
+    command.args(["--release", "--target", target, "-p", "nt61-driver",
         "--no-default-features", "--features", "native-boot-driver", "--bin", binary]);
     if arch == "mips64el" {
         command.env("CARGO_PROFILE_RELEASE_LTO", "false")
@@ -3200,8 +3196,6 @@ fn refresh_pe_checksum(mut bytes: Vec<u8>) -> Vec<u8> {
 /// The generator lives in `crates/desktop`. Resource libraries must be present
 /// in each guest ABI's library directory as well as native System32.
 fn generate_desktop_resources(system32_dir: &Path, with_btl: bool) -> Result<()> {
-    use std::process::Command;
-
     let legacy_directory = system32_dir.join("resources/desktop");
     if legacy_directory.is_dir() {
         std::fs::remove_dir_all(&legacy_directory).map_err(BuildError::Io)?;
@@ -3225,8 +3219,7 @@ fn generate_desktop_resources(system32_dir: &Path, with_btl: bool) -> Result<()>
         }
     }
     for (destination, resource_arch) in views {
-        let status = Command::new("cargo")
-            .arg("run")
+        let status = locked_cargo("run")
             .arg("--release")
             .arg("--features=resource-gen")
             .arg("-p")
@@ -3618,6 +3611,7 @@ pub fn build_system_images() -> Vec<SystemImage> {
     images
 }
 
+#[cfg(test)]
 const IMAGE_FILE_DLL: u16 = 0x2000;
 const SECTION_ALIGNMENT: u32 = 0x1000;
 const FILE_ALIGNMENT: u32 = 0x200;

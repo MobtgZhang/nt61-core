@@ -102,6 +102,10 @@ static SAM_RUNTIME_USERS: Spinlock<Vec<SamRuntimeUser>> = Spinlock::new(Vec::new
 
 const SAM_USERS_PATH: &str = "\\Registry\\Machine\\SAM\\Domains\\Account\\Users";
 
+pub fn allow_blank_interactive_password() -> bool {
+    query_dword("\\Registry\\Machine\\SAM\\Domains\\Account", "AllowBlankInteractivePassword") == Some(1)
+}
+
 /// Mount every hive listed in `BootInfo.hives`. Call this once
 /// from `kernel_main` after Phase 1 (memory manager) and before
 /// Phase 4 (I/O). Subsequent calls are no-ops.
@@ -350,6 +354,8 @@ pub fn query_string(path: &str, name: &str) -> Option<String> {
 fn export_key(hive: &Hive<'_>, node: &KeyNode) -> Option<HiveKey> {
     let mut key = HiveKey::new(&node.name);
     key.flags = node.flags;
+    key.last_write_time = hive.last_write_time(node).ok()?;
+    key.security = hive.key_security(node).ok()?.map(<[u8]>::to_vec);
 
     for value in hive.values(node).ok()? {
         key.values.push(HiveValue {
@@ -426,11 +432,11 @@ fn ensure_hive_key_mut<'a>(key: &'a mut HiveKey, path: &[&str]) -> &'a mut HiveK
     let index = match key
         .subkeys
         .iter()
-        .position(|child| child.name.eq_ignore_ascii_case(name))
+        .position(|child| nt61_boot_types::unicode::eq_ignore_case(&child.name, name))
     {
         Some(index) => index,
         None => {
-            key.subkeys.push(HiveKey::new(name));
+            key.subkeys.push(HiveKey { security: key.security.clone(), ..HiveKey::new(name) });
             key.subkeys.len() - 1
         }
     };

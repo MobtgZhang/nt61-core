@@ -1,3 +1,4 @@
+use nt61_boot_types::boot_image;
 use nt61_tools::fs::elf_to_pe::{append_base_relocations, elf_to_native_dll, elf_to_native_pe, elf_to_pe};
 use nt61_tools::fs::esp::EspBuilder;
 
@@ -208,10 +209,6 @@ fn relocation_append_rejects_duplicate_append_without_mutation() {
     assert!(append_base_relocations(&mut pe, &[0x1010]).is_none());
     assert_eq!(pe, before);
 }
-
-#[path = "../../boot-types/src/boot_image.rs"]
-#[allow(dead_code)]
-mod boot_image;
 
 #[test]
 fn converted_images_rebase_through_the_real_boot_loader_on_all_architectures() {

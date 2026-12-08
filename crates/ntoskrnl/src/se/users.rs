@@ -117,6 +117,7 @@ pub enum CreateUserError {
     InvalidName,
     OutOfMemory,
     PersistenceFailure,
+    PasswordRequired,
 }
 
 fn password_hash(password: &[u8], salt: &[u8; 16]) -> [u8; 32] {
@@ -196,6 +197,9 @@ pub fn create_user(
     enabled: bool,
 ) -> Result<AccountEntry, CreateUserError> {
     let _mutation=SAM_MUTATION.lock();
+    if password.is_empty() && !crate::registry::cm::allow_blank_interactive_password() {
+        return Err(CreateUserError::PasswordRequired);
+    }
     let name = name.trim().trim_end_matches('\0');
     if name.is_empty() {
         return Err(CreateUserError::EmptyName);
@@ -283,9 +287,19 @@ pub fn verify_runtime_password(name: &str, password: &[u8]) -> bool {
 /// Interactive credential verification; never accepts a built-in group as a
 /// login account. Blank Administrator passwords are local-interactive only.
 pub fn verify_interactive_password(name: &str, password: &[u8]) -> bool {
-    let Some(account) = lookup_by_name(name).filter(|entry|entry.enabled) else {return false;};
-    if account.rid == 500 && !RUNTIME_ACCOUNTS.lock().iter().any(|r|r.entry.rid==500) {return password.is_empty();}
-    verify_runtime_password(name,password)
+    verify_interactive_with_policy(name, password, crate::registry::cm::allow_blank_interactive_password())
+}
+
+fn verify_interactive_with_policy(name: &str, password: &[u8], allow_blank: bool) -> bool {
+    if password.is_empty() && !allow_blank { return false; }
+    let normalized = name.trim().trim_end_matches('\0');
+    let accounts = RUNTIME_ACCOUNTS.lock();
+    if let Some(record) = accounts.iter().find(|record| record.name.eq_ignore_ascii_case(normalized)) {
+        return record.entry.enabled && matches!(record.entry.rid, 500 | 501 | 1000..)
+            && constant_time_eq(&record.password_hash, &password_hash(password, &record.salt));
+    }
+    allow_blank && password.is_empty() && normalized.eq_ignore_ascii_case("Administrator")
+        && !accounts.iter().any(|record| record.entry.rid == 500)
 }
 
 fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
@@ -306,9 +320,10 @@ mod tests {
         let user=lookup_by_name("administrator").unwrap();
         assert_eq!(user.rid,500);assert!(user.enabled);
         assert_eq!(user.sid.sub_authority_count,5);
-        assert!(verify_interactive_password("Administrator",b""));
-        assert!(!verify_interactive_password("Administrator",b"wrong"));
-        assert!(!verify_interactive_password("Administrators",b""));
+        assert!(verify_interactive_with_policy("Administrator", b"", true));
+        assert!(!verify_interactive_with_policy("Administrator", b"", false));
+        assert!(!verify_interactive_with_policy("Administrator", b"wrong", true));
+        assert!(!verify_interactive_with_policy("Administrators", b"", true));
         assert!(!verify_runtime_password("Administrator",b""));
     }
 
@@ -366,7 +381,8 @@ pub fn account_name(identity:&sid)->Option<String>{
 /// only the salted digest; callers own and erase the plaintext input.
 pub fn change_interactive_password(name:&str,old:&[u8],new:&[u8])->bool{
     let _mutation=SAM_MUTATION.lock();
-    if new.len()>32{return false;}
+    let allow_blank = crate::registry::cm::allow_blank_interactive_password();
+    if new.len()>32 || (!allow_blank && (old.is_empty() || new.is_empty())) {return false;}
     let Some(entry)=lookup_by_name(name).filter(|a|a.enabled && a.kind!=AccountKind::System && a.rid!=544)else{return false;};
     let mut salt=[0u8;16];if !csprng::fill(&mut salt){return false;}
     let digest=password_hash(new,&salt);
@@ -377,7 +393,7 @@ pub fn change_interactive_password(name:&str,old:&[u8],new:&[u8])->bool{
         if !constant_time_eq(&record.password_hash,&password_hash(old,&record.salt)){return false;}
         record.salt=salt;record.password_hash=digest;
     }else{
-        if entry.rid!=500 || !old.is_empty(){return false;}
+        if entry.rid!=500 || !allow_blank || !old.is_empty(){return false;}
         records.push(UserRecord{name:String::from(name),entry,salt,password_hash:digest,picture:0});
     }
     let picture=records.iter().find(|r|r.entry.rid==entry.rid).map(|r|r.picture).unwrap_or(0);
@@ -412,6 +428,7 @@ pub fn configure_account(name:&str,administrator:Option<bool>,enabled:Option<boo
     let mut records=RUNTIME_ACCOUNTS.lock();
     let old_record=records.iter().find(|r|r.entry.rid==entry.rid).cloned();
     if !records.iter().any(|r|r.entry.rid==entry.rid) {
+        if !crate::registry::cm::allow_blank_interactive_password() { return false; }
         // Built-in credentials begin empty. Preserve the built-in SID.
         let mut salt=[0;16];if !csprng::fill(&mut salt){return false;}
         records.push(UserRecord{name:String::from(name),entry,salt,password_hash:password_hash(b"",&salt),picture:0});

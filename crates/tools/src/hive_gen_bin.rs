@@ -74,7 +74,7 @@ fn main() {
     // Other hives are written without padding (they will be padded elsewhere if needed)
     fs::write(config.join("SYSTEM"), hive_gen::build_system()).expect("write SYSTEM");
     fs::write(config.join("SOFTWARE"), hive_gen::build_software()).expect("write SOFTWARE");
-    fs::write(config.join("SAM"), hive_gen::build_sam()).expect("write SAM");
+    fs::write(config.join("SAM"), hive_gen::configured_sam().expect("configure SAM")).expect("write SAM");
     fs::write(config.join("SECURITY"), hive_gen::build_security()).expect("write SECURITY");
     fs::write(config.join("DEFAULT"), hive_gen::build_default()).expect("write DEFAULT");
 
