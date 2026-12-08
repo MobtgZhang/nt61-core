@@ -26,6 +26,7 @@
 
 use crate::error::{BuildError, Result};
 use crate::fs::backend::{DirEntry, FsBackend};
+use nt61_boot_types::ntfs::{restore_file_record, MftStream};
 
 #[path = "../../../fs/src/fs/ntfs/bootstrap_security.rs"]
 mod bootstrap_security;
@@ -98,6 +99,8 @@ pub const INDEX_ENTRY_FLAG_END: u16 = 0x0002;
 pub const RESIDENT_ATTRIBUTE_HEADER_SIZE: usize = 24;
 pub const FILE_NAME_MINIMUM_LENGTH: usize = 66;
 const STANDARD_INFORMATION_VALUE_LENGTH: usize = 72;
+const MFT_MIRROR_RECORD: usize = 1;
+const MFT_MIRROR_NAME: &str = "$MFTMirr";
 const BITMAP_RECORD: usize = 6;
 const BITMAP_NAME: &str = "$Bitmap";
 const SECURE_RECORD: usize = 9;
@@ -253,6 +256,7 @@ pub struct NtfsImage {
     original_record_numbers: std::collections::HashMap<String, u64>,
     original_security_ids: std::collections::HashMap<u64, u32>,
     original_sds_extent: Option<(u64, u64)>,
+    original_secure_record: Option<Vec<u8>>,
     unsupported_original_security: bool,
     /// Original bytes from which this image was parsed. Used to preserve
     /// existing file data when finalizing (rebuilding) a modified image.
@@ -443,25 +447,34 @@ impl NtfsImage {
         ]);
         let clusters_per_mft_raw = bs[64] as i8;
         let _clusters_per_index_raw = bs[0x44] as i8;
-        let mft_record_size: u32 = if clusters_per_mft_raw < 0 {
-            1u32 << (-clusters_per_mft_raw as u32)
+        let mft_record_size = if clusters_per_mft_raw < 0 {
+            1u32.checked_shl(u32::from(clusters_per_mft_raw.unsigned_abs())).unwrap_or(0)
         } else {
             (clusters_per_mft_raw as u32) * cluster_size
         };
         crate::debug!("[DEBUG NtfsImage] total_sectors={}, mft_cluster={}, clusters_per_mft_raw={}, mft_record_size={}, cluster_size={}",
             total_sectors, mft_cluster, clusters_per_mft_raw, mft_record_size, cluster_size);
-        let mft_byte_offset = (mft_cluster as u128 * cluster_size as u128) as usize;
+        let invalid_mft = || BuildError::NtfsError("Invalid $MFT data stream".into());
+        if !sectors_per_cluster.is_power_of_two() || !(512..=65536).contains(&mft_record_size)
+            || !mft_record_size.is_power_of_two() || total_sectors > (data.len() / 512) as u64
+        {
+            return Err(invalid_mft());
+        }
+        let mft_byte_offset = mft_cluster.checked_mul(u64::from(cluster_size))
+            .and_then(|offset| usize::try_from(offset).ok()).ok_or_else(invalid_mft)?;
         crate::debug!(
             "[DEBUG NtfsImage] mft_byte_offset={}, data.len()={}",
             mft_byte_offset,
             data.len()
         );
-        if mft_byte_offset + mft_record_size as usize > data.len() {
-            return Err(BuildError::NtfsError(
-                "MFT cluster lies past end of image".into(),
-            ));
-        }
-        let max_records = ((data.len() - mft_byte_offset) / mft_record_size as usize).min(2048);
+        let mut base_record = data.get(mft_byte_offset..
+            mft_byte_offset.checked_add(mft_record_size as usize).ok_or_else(invalid_mft)?)
+            .ok_or_else(invalid_mft)?.to_vec();
+        restore_file_record(&mut base_record).ok_or_else(invalid_mft)?;
+        let mft = MftStream::from_record(&base_record, u64::from(sectors_per_cluster), mft_cluster,
+            total_sectors / u64::from(sectors_per_cluster)).ok_or_else(invalid_mft)?;
+        let max_records = usize::try_from(mft.initialized / u64::from(mft_record_size))
+            .ok().filter(|count| *count <= u32::MAX as usize).ok_or_else(invalid_mft)?;
 
         // Record: per-MFT-index info.
         struct Rec {
@@ -488,16 +501,19 @@ impl NtfsImage {
         let mut file_records_found = 0;
         let mut original_security_ids = std::collections::HashMap::new();
         let mut original_sds_extent = None;
+        let mut original_secure_record = None;
         let mut unsupported_original_security = false;
         for rec_idx in 0..max_records {
             if rec_idx == BITMAP_RECORD {
                 continue;
             }
-            let rec_off = mft_byte_offset + rec_idx * mft_record_size as usize;
-            if rec_off + mft_record_size as usize > data.len() {
-                break; // Past end of data
+            let mut rec = Vec::with_capacity(mft_record_size as usize);
+            for sector in mft.record_sectors(rec_idx as u64, u64::from(mft_record_size),
+                u64::from(sectors_per_cluster)).ok_or_else(invalid_mft)?
+            {
+                let offset = sector as usize * 512;
+                rec.extend_from_slice(data.get(offset..offset + 512).ok_or_else(invalid_mft)?);
             }
-            let rec = &data[rec_off..rec_off + mft_record_size as usize];
             total_seen += 1;
             if rec.len() < 48 || &rec[0..4] != b"FILE" {
                 continue;
@@ -506,31 +522,9 @@ impl NtfsImage {
             if file_records_found <= 5 || rec_idx >= 24 {
                 crate::debug!("[DEBUG from_bytes] rec_idx={} has FILE sig", rec_idx);
             }
-            // Apply fixup array.
-            let record_offset = u16::from_le_bytes([rec[4], rec[5]]) as usize;
-            if record_offset + 4 > rec.len() {
+            let secure_record = (rec_idx == SECURE_RECORD).then(|| rec.clone());
+            if restore_file_record(&mut rec).is_none() {
                 continue;
-            }
-            let fixup_value = u16::from_le_bytes([rec[record_offset], rec[record_offset + 1]]);
-            let fixup_count = u16::from_le_bytes([rec[6], rec[7]]) as usize;
-            let mut rec = rec.to_vec();
-            if fixup_count == rec.len() / 512 + 1
-                && record_offset + fixup_count * 2 <= rec.len()
-            {
-                for i in 1..fixup_count {
-                    let pos = i * 512 - 2;
-                    if pos + 2 <= rec.len()
-                        && rec[pos] == fixup_value as u8
-                        && rec[pos + 1] == (fixup_value >> 8) as u8
-                    {
-                        let actual = u16::from_le_bytes([
-                            rec[record_offset + i * 2],
-                            rec[record_offset + i * 2 + 1],
-                        ]);
-                        rec[pos] = actual as u8;
-                        rec[pos + 1] = (actual >> 8) as u8;
-                    }
-                }
             }
             let first_attr_offset = u16::from_le_bytes([rec[20], rec[21]]) as usize;
             let flags = u16::from_le_bytes([rec[22], rec[23]]);
@@ -540,6 +534,7 @@ impl NtfsImage {
             if rec_idx == SECURE_RECORD {
                 original_sds_extent = Self::sds_extent(&rec, first_attr_offset, u64::from(cluster_size));
                 unsupported_original_security |= original_sds_extent.is_none();
+                original_secure_record = secure_record;
                 continue;
             }
             let mut attr_off = first_attr_offset;
@@ -690,7 +685,9 @@ impl NtfsImage {
             }
 
             if let Some(name) = file_name {
-                if name == "." || name == ".." {
+                if name == "." || name == ".."
+                    || (rec_idx == MFT_MIRROR_RECORD && name == MFT_MIRROR_NAME)
+                {
                     continue;
                 }
                 by_mft.insert(
@@ -807,6 +804,7 @@ impl NtfsImage {
             original_record_numbers,
             original_security_ids,
             original_sds_extent,
+            original_secure_record,
             unsupported_original_security,
             // Store original bytes so finalize() can preserve existing data.
             original_bytes: Some(input.into_owned()),
@@ -896,6 +894,7 @@ impl NtfsImage {
             original_record_numbers: std::collections::HashMap::new(),
             original_security_ids: std::collections::HashMap::new(),
             original_sds_extent: None,
+            original_secure_record: None,
             unsupported_original_security: false,
             // No original bytes for newly created images.
             original_bytes: None,
@@ -1069,7 +1068,7 @@ impl NtfsImage {
     }
 
     /// Build the boot sector
-    fn build_boot_sector(&self) -> NtfsBootSector {
+    fn build_boot_sector(&self, mirror_cluster: u64) -> NtfsBootSector {
         NtfsBootSector {
             jump: [0xEB, 0x52, 0x90], // Standard NTFS jump
             oem_id: *b"NTFS    ",
@@ -1086,7 +1085,7 @@ impl NtfsImage {
             not_used3: [0u8; 8],
             total_sectors: self.total_sectors,
             mft_cluster_location: self.mft_cluster,
-            mft_mirror_cluster_location: self.total_sectors / (self.sectors_per_cluster as u64) / 2,
+            mft_mirror_cluster_location: mirror_cluster,
             clusters_per_mft_record: {
                 // BPB encoding: a negative value means "2^n bytes
                 // per record", a non-negative value means
@@ -1527,8 +1526,10 @@ impl NtfsImage {
         {
             return Err(BuildError::NtfsError("Cannot preserve the input volume's security layout".into()));
         }
-        if self.entries.iter().any(|entry| entry.path.eq_ignore_ascii_case(BITMAP_NAME)) {
-            return Err(BuildError::NtfsError("The root name $Bitmap is reserved for NTFS metadata".into()));
+        if let Some(entry) = self.entries.iter().find(|entry| {
+            [BITMAP_NAME, MFT_MIRROR_NAME].iter().any(|name| entry.path.eq_ignore_ascii_case(name))
+        }) {
+            return Err(BuildError::NtfsError(format!("The root name {} is reserved for NTFS metadata", entry.path)));
         }
         let cluster_size = (self.sectors_per_cluster as u32) * self.sector_size;
         let image_size = (self.size_mb as usize) * 1024 * 1024;
@@ -1550,11 +1551,6 @@ impl NtfsImage {
             }
             None => vec![0u8; image_size],
         };
-
-        // Write boot sector (always update it with current values)
-        let boot_sector = self.build_boot_sector();
-        let boot_bytes = boot_sector.as_bytes();
-        image[..boot_bytes.len()].copy_from_slice(&boot_bytes);
 
         let mft_record_size = self.mft_record_size as usize;
 
@@ -1677,8 +1673,10 @@ impl NtfsImage {
         if mft_end >= total_clusters {
             return Err(BuildError::NtfsError("MFT reserve exceeds volume capacity".into()));
         }
+        image[mft_cluster_byte_offset..(mft_end * u64::from(cluster_size)) as usize].fill(0);
         self.data_cluster_assignments.insert("$MFT".into(), (self.mft_cluster, mft_clusters));
         self.data_cluster_cursor = self.data_cluster_cursor.max(mft_end);
+        let secure_offset = mft_cluster_byte_offset + SECURE_RECORD * mft_record_size;
         if let Some((start, count)) = self.original_sds_extent {
             let original_clusters = self.original_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64 / u64::from(cluster_size));
             let Some(end) = start.checked_add(count).filter(|end| {
@@ -1686,6 +1684,10 @@ impl NtfsImage {
             }) else {
                 return Err(BuildError::NtfsError("Cannot preserve the existing $SDS allocation".into()));
             };
+            let record = self.original_secure_record.as_ref().ok_or_else(|| {
+                BuildError::NtfsError("Missing original $Secure record".into())
+            })?;
+            image[secure_offset..secure_offset + mft_record_size].copy_from_slice(record);
             self.data_cluster_cursor = self.data_cluster_cursor.max(end);
         } else {
             let store_clusters = (SDS_CAPACITY as u64).div_ceil(u64::from(cluster_size));
@@ -1707,7 +1709,6 @@ impl NtfsImage {
             entry[16..20].copy_from_slice(&((20 + descriptor.len()) as u32).to_le_bytes());
             entry.extend_from_slice(&descriptor);
             let secure_record = self.build_secure_record(stream, &entry);
-            let secure_offset = mft_cluster_byte_offset + SECURE_RECORD * mft_record_size;
             image[secure_offset..secure_offset + mft_record_size].copy_from_slice(&secure_record);
             let primary = stream.0 as usize * cluster_size as usize;
             for offset in [primary, primary + SDS_MIRROR_OFFSET] {
@@ -1737,6 +1738,16 @@ impl NtfsImage {
 
         // Runtime file growth allocates clusters through metadata record 6.
         // Include the bitmap's own allocation before marking used clusters.
+        let mirror_bytes = (4 * mft_record_size).max(cluster_size as usize);
+        let mirror_extent = self.allocate_data_clusters(mirror_bytes)?;
+        let (mirror_cluster, _) = mirror_extent;
+        let bitmap_bytes = (total_clusters * u64::from(cluster_size) / mft_record_size as u64)
+            .div_ceil(8).next_multiple_of(8) as usize;
+        let record_bitmap_clusters = self.allocate_data_clusters(bitmap_bytes)?;
+        let boot_bytes = self.build_boot_sector(mirror_cluster).as_bytes();
+        image[..boot_bytes.len()].copy_from_slice(&boot_bytes);
+        let backup = (self.total_sectors as usize - 1) * 512;
+        image[backup..backup + boot_bytes.len()].copy_from_slice(&boot_bytes);
         let bitmap_len = (total_clusters.div_ceil(8) as usize).next_multiple_of(8);
         let bitmap_clusters = self.allocate_data_clusters(bitmap_len)?;
         self.data_cluster_assignments.insert(BITMAP_NAME.into(), bitmap_clusters);
@@ -1765,9 +1776,29 @@ impl NtfsImage {
 
         // --- Write all MFT records ---
         // Record 0: $MFT self-reference
-        let record_0 = self.build_mft_record(&mft_entry, 0, None, None);
+        let mft_bytes = mft_clusters * u64::from(cluster_size);
+        let mut record_bitmap = vec![0; bitmap_bytes];
+        for number in [0, MFT_MIRROR_RECORD as u64, 5, BITMAP_RECORD as u64, SECURE_RECORD as u64]
+            .into_iter().chain(record_assignment.values().copied())
+        {
+            record_bitmap[number as usize / 8] |= 1 << (number % 8);
+        }
+        let mut mft_attributes = self.build_non_resident_data_attr_sized(mft_bytes, (self.mft_cluster, mft_clusters));
+        let mut bitmap_attribute = self.build_non_resident_data_attr_sized(bitmap_bytes as u64, record_bitmap_clusters);
+        bitmap_attribute[..4].copy_from_slice(&0xb0u32.to_le_bytes());
+        mft_attributes.extend(bitmap_attribute);
+        let record_bitmap_offset = record_bitmap_clusters.0 as usize * cluster_size as usize;
+        image[record_bitmap_offset..record_bitmap_offset + bitmap_bytes].copy_from_slice(&record_bitmap);
+        let record_0 = self.build_mft_record_with_data(&mft_entry, 0, None, None, Some(&mft_attributes));
         image[mft_cluster_byte_offset..mft_cluster_byte_offset + mft_record_size]
             .copy_from_slice(&record_0);
+        let mirror_record = self.build_mft_record_with_data(
+            &NtfsEntry::new_file(MFT_MIRROR_NAME, Vec::new()),
+            MFT_MIRROR_RECORD as u64, Some(5), None,
+            Some(&self.build_non_resident_data_attr_sized(mirror_bytes as u64, mirror_extent)),
+        );
+        let mirror_record_offset = mft_cluster_byte_offset + MFT_MIRROR_RECORD * mft_record_size;
+        image[mirror_record_offset..mirror_record_offset + mft_record_size].copy_from_slice(&mirror_record);
 
         // Build a map: entry path -> record number for children lookup
         let mut entry_record_map: std::collections::HashMap<String, u64> =
@@ -1928,6 +1959,8 @@ impl NtfsImage {
             image[byte_offset..byte_offset + entry.data.len()].copy_from_slice(&entry.data);
         }
 
+        let mirror_offset = mirror_cluster as usize * cluster_size as usize;
+        image.copy_within(mft_cluster_byte_offset..mft_cluster_byte_offset + mirror_bytes, mirror_offset);
         Ok(image)
     }
 
@@ -2056,11 +2089,7 @@ impl NtfsImage {
         if let Some(attributes) = stream_attributes {
             record.extend_from_slice(attributes);
         } else if !entry.is_dir {
-            if record_num == 0 && entry.path == "$MFT" {
-                let clusters = self.data_cluster_assignments["$MFT"];
-                let bytes = clusters.1 * self.sectors_per_cluster as u64 * self.sector_size as u64;
-                record.extend_from_slice(&self.build_non_resident_data_attr_sized(bytes, clusters));
-            } else if let Some(&file_clusters) = self.data_cluster_assignments.get(&entry.path) {
+            if let Some(&file_clusters) = self.data_cluster_assignments.get(&entry.path) {
                 let data_attr = self.build_non_resident_data_attr(entry, file_clusters);
                 record.extend_from_slice(&data_attr);
             } else {
@@ -2534,6 +2563,47 @@ mod tests {
         for cluster in 0..=reopened.data_cluster_cursor as usize {
             assert_eq!(bitmap[cluster / 8] & (1 << (cluster % 8)) != 0,
                 cluster < reopened.data_cluster_cursor as usize, "cluster {cluster}");
+        }
+    }
+
+    #[test]
+    fn mft_mirror_metadata_and_contents_survive_repacking() {
+        let mut volume = NtfsImage::new(16, 4096).unwrap();
+        let attribute = |record: &[u8], wanted: u32| {
+            let mut offset = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
+            loop {
+                let kind = u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
+                if kind == wanted {
+                    return offset;
+                }
+                assert_ne!(kind, u32::MAX);
+                offset += u32::from_le_bytes(record[offset + 4..offset + 8].try_into().unwrap()) as usize;
+            }
+        };
+        for repack in [false, true] {
+            if repack {
+                volume.write_file("new.bin", b"new").unwrap();
+            }
+            let image = volume.finalize().unwrap();
+            let primary = u64::from_le_bytes(image[0x30..0x38].try_into().unwrap()) as usize * 4096;
+            let mirror = u64::from_le_bytes(image[0x38..0x40].try_into().unwrap()) as usize * 4096;
+            let record_size = volume.mft_record_size as usize;
+            let mft = &image[primary..primary + record_size];
+            let mirror_record = &image[primary + record_size..primary + 2 * record_size];
+            let mirrored = read_non_resident_data(mirror_record, attribute(mirror_record, ATTR_TYPE_DATA), &image, 4096);
+            assert_eq!(mirrored.len(), 4 * record_size);
+            assert_eq!(mirrored, image[mirror..mirror + mirrored.len()]);
+            assert_eq!(mirrored, image[primary..primary + mirrored.len()]);
+            let records = read_non_resident_data(mft, attribute(mft, ATTR_TYPE_BITMAP), &image, 4096);
+            assert_ne!(records[0] & (1 << MFT_MIRROR_RECORD), 0);
+            let bitmap_record = &image[primary + 6 * record_size..primary + 7 * record_size];
+            let clusters = read_non_resident_data(bitmap_record, attribute(bitmap_record, ATTR_TYPE_DATA), &image, 4096);
+            let mirror_lcn = mirror / 4096;
+            assert_ne!(clusters[mirror_lcn / 8] & (1 << (mirror_lcn % 8)), 0);
+            volume = NtfsImage::from_bytes(&image).unwrap();
+            if repack {
+                assert_eq!(volume.read_file_path("new.bin").unwrap(), b"new");
+            }
         }
     }
 

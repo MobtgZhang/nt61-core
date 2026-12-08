@@ -78,9 +78,20 @@ fn backing(boot: &[u8; SECTOR], size: usize) -> Result<(usize, u64), u32> {
 /// complete dirty set on a partial failure so the caller can retry. Holding
 /// SYS_RAMDISK keeps writers from publishing newer bytes during this flush.
 pub(super) fn flush() -> Result<(), u32> {
+    writeback(false)
+}
+
+pub(super) fn flush_pending() -> Result<(), u32> {
+    writeback(true)
+}
+
+fn writeback(pending_only: bool) -> Result<(), u32> {
     let guard = super::SYS_RAMDISK.lock();
-    let mirror = guard.as_ref().ok_or(UNSUPPORTED)?;
     let mut dirty = DIRTY.lock();
+    if pending_only && dirty.bits.iter().all(|word| *word == 0) {
+        return Ok(());
+    }
+    let mirror = guard.as_ref().ok_or(UNSUPPORTED)?;
     if mirror.size < SECTOR || mirror.block_size != SECTOR as u32 {
         return Err(UNSUPPORTED);
     }

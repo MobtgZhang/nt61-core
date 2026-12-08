@@ -123,7 +123,7 @@ impl<'a> RelativeDescriptor<'a> {
     }
 }
 
-pub(crate) fn capture(
+pub fn capture(
     address: u64,
     pointer_width: usize,
     mut read: impl FnMut(&mut [u8], u64) -> Result<(), i32>,

@@ -133,7 +133,7 @@ fn inherit_dacl(acl: &[u8], owner: &[u8], group: &[u8], directory: bool) -> Resu
             _ => trustee,
         };
         let mask = u32::from_le_bytes(ace[4..8].try_into().unwrap());
-        let effective_mask = crate::libs::ntdll::access_check::map_file_access(mask);
+        let effective_mask = crate::libs::ntdll::security::map_file_access(mask);
         if applies && propagates && effective_trustee == trustee && effective_mask == mask {
             inherited.push(ace[0], INHERITED | (flags & INHERITANCE), mask, trustee)?;
             continue;
@@ -156,7 +156,7 @@ fn inherit_dacl(acl: &[u8], owner: &[u8], group: &[u8], directory: bool) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::libs::ntdll::access_check::check_file_descriptor;
+    use crate::libs::ntdll::security::check_file_descriptor;
     use crate::se::sid::SID_EVERYONE;
 
     #[test]
