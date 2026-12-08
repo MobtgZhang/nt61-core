@@ -5,7 +5,7 @@
 use crate::arch::common::btl::{
     io::{guest_file_path, FileLockKey, IoHost, IoServices, OpenedFile},
     ir::DecodeMode,
-    nt61::{ChildProcess, ChildRequest, DcExtent, FileBasicInformation, SocketKind, VolumeAllocation},
+    nt61::{ChildProcess, ChildRequest, DcExtent, FileBasicInformation, FileHandleInformation, SocketKind, VolumeAllocation},
     pe::{GuestImage, ImageRunResult},
     runtime::StopReason,
 };
@@ -154,16 +154,6 @@ impl VolumeIo {
         Ok(identity.token.token())
     }
 
-    fn open_security_target(&self, path: &str, desired: u32) -> Result<(
-        crate::fs::ntfs::security_target::FileSecurityTarget,
-        crate::arch::common::btl::io::FileShareLease,
-    ), u32> {
-        use crate::libs::ntdll::status::STATUS_NOT_SUPPORTED;
-        let token = self.file_identity()?;
-        let (file, _, _, lease) = crate::fs::system_volume::open_native_file(path, 1, 0, token, desired, 7)?;
-        Ok((file.security_target.ok_or(STATUS_NOT_SUPPORTED as u32)?, lease))
-    }
-
     fn resolve_child(&self, request: &ChildRequest) -> Result<String, u32> {
         let line = request.command_line.as_deref().unwrap_or_default().trim_start();
         if let Some(name) = request.application.as_deref() {
@@ -293,6 +283,7 @@ impl IoHost for VolumeIo {
             ));
             file_launch_error(status)
         })?;
+        image.win32.set_process_error_mode(request.error_mode);
         image.assign_process_identity().map_err(|_| {
             attempt.log(format_args!("Cannot execute {path}: process identity allocation failed; NTSTATUS 0xC000009A."));
             89u32
@@ -414,6 +405,20 @@ impl IoHost for VolumeIo {
         crate::libs::win32k::dc::set_bk_mode(dc, mode)
     }
 
+    fn create_solid_brush(&mut self, color: u32) -> Option<u64> {
+        let brush = crate::libs::win32k::objects::gdi_create_solid_brush(color);
+        (brush != 0).then_some(brush)
+    }
+
+    fn delete_brush(&mut self, brush: u64) -> bool {
+        crate::libs::win32k::objects::gdi_delete_object(brush)
+    }
+
+    fn set_bk_color(&mut self, dc: u64, color: u32) -> Option<u32> {
+        let previous = crate::libs::win32k::dc::gre_set_bk_color(dc, color);
+        (previous != u32::MAX).then_some(previous)
+    }
+
     fn set_map_mode(&mut self, dc: u64, mode: i32) -> Option<i32> {
         Some(crate::libs::win32k::dc::gre_set_map_mode(dc, mode))
     }
@@ -482,11 +487,7 @@ impl IoHost for VolumeIo {
         crate::fs::system_volume::set_file_times(path, times)
     }
     fn directory_entries(&mut self, path: &str) -> Result<Vec<crate::arch::common::btl::nt61::DirectoryEntry>, u32> {
-        let token = self.file_identity()?;
-        let entries = crate::fs::system_volume::directory_metadata(path, |descriptor, access| {
-            crate::libs::ntdll::access_check::check_file_descriptor(descriptor, token, access)
-                .map_err(|status| status as u32)
-        })?;
+        let entries = crate::fs::system_volume::directory_metadata(path, self.file_identity()?)?;
         Ok(entries.into_iter().map(|entry| {
             crate::arch::common::btl::nt61::DirectoryEntry {
                 name: entry.name, attributes: entry.file_attributes,
@@ -628,45 +629,35 @@ impl IoHost for VolumeIo {
     fn commit_file_copy(&mut self, path: &str, overwrite: bool, contents: &[u8]) -> Result<(), u32> {
         crate::fs::system_volume::commit_guest_file_copy(path, overwrite, contents, self.file_identity()?)
     }
-    fn retain_open_file(&mut self, _path: &str, identity: Option<u64>, _writable: bool) -> Result<(), u32> {
-        identity.map_or(Ok(()), crate::fs::system_volume::retain_guest_file)
+    fn retain_open_file_mapping(&mut self, path: &str, identity: Option<u64>, _writable: bool) -> Result<u64, u32> {
+        match identity {
+            Some(record) => crate::fs::system_volume::retain_guest_file_mapping(record),
+            None => crate::fs::system_volume::file_size(path),
+        }
+    }
+    fn release_open_file_mapping(&mut self, identity: u64) {
+        crate::fs::system_volume::release_guest_file_mapping(identity);
     }
     fn open_file_size(&mut self, path: &str, identity: Option<u64>) -> Result<u64, u32> {
         crate::fs::system_volume::open_file_size(path, identity)
     }
+    fn file_handle_information(&mut self, identity: Option<u64>) -> Result<FileHandleInformation, u32> {
+        crate::fs::system_volume::open_file_information(identity)
+    }
     fn query_open_file_security(&mut self, record: u64, granted: u32, information: u32) -> Result<Vec<u8>, u32> {
-        use crate::libs::ntdll::security::file_object;
-
-        let required = file_object::query_access(information).map_err(|status| status as u32)?;
-        if granted & required != required { return Err(0xc000_0022); }
-        let target = crate::fs::system_volume::guest_file_security_target(record)?;
-        file_object::query(target, information).map_err(|status| status as u32)
+        crate::libs::ntdll::security::query_guest_open_file_security(record, granted, information)
     }
     fn check_set_open_file_security(&mut self, record: u64, granted: u32, information: u32) -> Result<(), u32> {
-        use crate::libs::ntdll::security::file_object;
-
-        let required = file_object::set_access(information).map_err(|status| status as u32)?;
-        if granted & required != required { return Err(0xc000_0022); }
-        crate::fs::system_volume::guest_file_security_target(record)?;
-        Ok(())
+        crate::libs::ntdll::security::check_set_guest_open_file_security(record, granted, information)
     }
-    fn set_open_file_security(&mut self, record: u64, information: u32, descriptor: &[u8]) -> Result<(), u32> {
-        let target = crate::fs::system_volume::guest_file_security_target(record)?;
-        crate::libs::ntdll::security::file_object::set(target, information, descriptor).map_err(|status| status as u32)
+    fn set_open_file_security(&mut self, record: u64, granted: u32, information: u32, descriptor: &[u8]) -> Result<(), u32> {
+        crate::libs::ntdll::security::set_guest_open_file_security(record, granted, information, descriptor)
     }
     fn query_file_security(&mut self, path: &str, information: u32) -> Result<Vec<u8>, u32> {
-        use crate::libs::ntdll::security::file_object;
-
-        let access = file_object::query_access(information).map_err(|status| status as u32)?;
-        let (target, _lease) = self.open_security_target(path, access)?;
-        file_object::query(target, information).map_err(|status| status as u32)
+        crate::libs::ntdll::security::query_guest_file_security(path, information, || self.file_identity())
     }
     fn set_file_security(&mut self, path: &str, information: u32, descriptor: &[u8]) -> Result<(), u32> {
-        use crate::libs::ntdll::security::file_object;
-
-        let access = file_object::set_access(information).map_err(|status| status as u32)?;
-        let (target, _lease) = self.open_security_target(path, access)?;
-        file_object::set(target, information, descriptor).map_err(|status| status as u32)
+        crate::libs::ntdll::security::set_guest_file_security(path, information, descriptor, || self.file_identity())
     }
     fn close_tracked_file(&mut self, identity: u64) {
         crate::fs::system_volume::close_guest_file(identity);
@@ -691,6 +682,9 @@ impl IoHost for VolumeIo {
     }
     fn flush_file_buffers(&mut self) -> Result<(), u32> {
         crate::fs::system_volume::flush()
+    }
+    fn resize_open_file(&mut self, path: &str, key: Option<FileLockKey>, size: u64) -> Result<(), u32> {
+        crate::fs::system_volume::resize_open_file(path, key.ok_or(0xc000_00bbu32)?, size)
     }
     fn volume_allocation(&mut self, directory: &str) -> Result<VolumeAllocation, u32> {
         let (bytes_per_sector, sectors_per_cluster, total_clusters, free_clusters) =
@@ -838,12 +832,11 @@ pub fn try_execute(
                 ImageRunResult::Exited(code) => {
                     attempt.log(format_args!("Guest exited {candidate}: {code}"));
                     if code != 0 {
-                        for (id, error, _) in &image.win32.failures {
+                        for (id, error, detail) in &image.win32.failures {
                             let name = crate::arch::common::btl::pe::win32::catalog::resolve(*id)
                                 .map_or("unknown", |api| api.name);
-                            attempt.log(format_args!(
-                                "Recent API failure {name} ({id}): {error}",
-                            ));
+                            let detail = detail.escape_debug().take(512).collect::<alloc::string::String>();
+                            attempt.log(format_args!("Recent API failure {name} ({id}): {error} {detail}"));
                         }
                     }
                     return Some(code);

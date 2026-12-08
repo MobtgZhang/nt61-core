@@ -159,7 +159,8 @@ pub fn load_translated_image_with_environment(
     let mut image = GuestImage::load_linked(&bytes, &mut resolver).map_err(GuestLoadError::Link)?;
     image.set_process_parameters_with_environment(image_path, command_line, directory, environment)
         .map_err(|error| GuestLoadError::Link(LinkError::Image(error)))?;
-    if let Ok(bytes) = crate::fs::system_volume::read_at("C:\\Windows\\NT61\\ui-language", 0, 65) {
+    let language_setting = crate::fs::system_volume::read_at("C:\\Windows\\NT61\\ui-language", 0, 65);
+    if let Ok(bytes) = language_setting {
         if bytes.len() <= 64 {
             if let Ok(language) = core::str::from_utf8(&bytes) {
                 image.win32.set_ui_language(language.trim());

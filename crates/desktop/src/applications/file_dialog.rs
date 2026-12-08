@@ -103,6 +103,8 @@ pub struct FileDialog {
     pub guest_filters: Vec<(String, String)>,
     pub guest_filter_index: usize,
     pub guest_extension: String,
+    pub guest_encodings: Vec<String>,
+    pub guest_encoding_index: usize,
     default_filter: Filter,
     pub entries: Vec<Entry>,
     list: ListView,
@@ -162,6 +164,8 @@ impl FileDialog {
             guest_filters: Vec::new(),
             guest_filter_index: 0,
             guest_extension: String::new(),
+            guest_encodings: Vec::new(),
+            guest_encoding_index: 0,
             default_filter: filter,
             entries: Vec::new(),
             list: ListView::new(1),
@@ -543,6 +547,12 @@ impl FileDialog {
                     layout.filter,
                 )
             }
+            PopupKind::Encoding if !self.guest_encodings.is_empty() => (
+                self.guest_encodings.iter().enumerate()
+                    .map(|(index, label)| PopupItem::new(index as u32, label)).collect(),
+                self.guest_encoding_index as u32,
+                layout.encoding,
+            ),
             PopupKind::Encoding => {
                 let values = self.encodings();
                 let selected = values.iter().position(|v| *v == self.encoding).unwrap_or(0) as u32;
@@ -591,6 +601,11 @@ impl FileDialog {
                             self.overwrite_path = None;
                         }
                     }
+                    Some(PopupKind::Encoding) if !self.guest_encodings.is_empty() => {
+                        if (id as usize) < self.guest_encodings.len() {
+                            self.guest_encoding_index = id as usize;
+                        }
+                    }
                     Some(PopupKind::Encoding) => {
                         if let Some(value) = self.encodings().get(id as usize) {
                             self.encoding = *value;
@@ -620,6 +635,10 @@ impl FileDialog {
         self.key(files, key)
     }
     pub fn cycle_encoding(&mut self) {
+        if !self.guest_encodings.is_empty() {
+            self.guest_encoding_index = (self.guest_encoding_index + 1) % self.guest_encodings.len();
+            return;
+        }
         self.encoding = match self.encoding {
             None => Some(Encoding::Ansi),
             Some(Encoding::Ansi) => Some(Encoding::Utf16Le),

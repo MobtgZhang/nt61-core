@@ -5,6 +5,112 @@ struct Search { handle: u64, entries: Vec<nt61::DirectoryEntry>, position: usize
 #[derive(Default)]
 pub(super) struct State { searches: Vec<Search>, next: u32 }
 
+pub(super) struct FileOpen {
+    pub access: u32,
+    pub share: u32,
+    pub disposition: u64,
+    pub options: u64,
+    pub attributes: u32,
+    pub object_attributes: u64,
+}
+
+pub(super) fn open_file(
+    image: &mut GuestImage, services: &mut dyn GuestServices, abi: GuestAbi,
+    path: &str, request: FileOpen,
+) -> Result<(u64, u64), u32> {
+    let length = path.encode_utf16().count() * 2;
+    if length > 32000 {
+        return Err(INVALID_PARAMETER);
+    }
+    let scratch = allocate(image, 0, (length + 130) as u64, READ | WRITE)?;
+    let width = if abi == GuestAbi::X86_32 { 4 } else { 8 };
+    let result = (|| {
+        let memory = &mut image.memory;
+        let iosb = scratch + 48;
+        let unicode_string = scratch + 64;
+        let output = scratch + 96;
+        let buffer = scratch + 128;
+        put(memory, scratch, (width * 6) as u64, 4)?;
+        put(memory, scratch + (width * 2) as u64, unicode_string, width)?;
+        put(memory, scratch + (width * 3) as u64, request.object_attributes, 4)?;
+        put(memory, unicode_string, length as u64, 2)?;
+        put(memory, unicode_string + 2, (length + 2) as u64, 2)?;
+        put(memory, unicode_string + width as u64, buffer, width)?;
+        write_string(memory, buffer, path, true)?;
+        let args = [output, u64::from(request.access), scratch, iosb, 0,
+            u64::from(request.attributes), u64::from(request.share), request.disposition,
+            request.options, 0, 0];
+        match services.call(abi, Service::CreateFile, &args, memory) {
+            ServiceResult::Return(0) => Ok((word(memory, output, width)?, word(memory, iosb + width as u64, width)?)),
+            ServiceResult::Return(0xc000_0035) if request.disposition == 2 => Err(80),
+            ServiceResult::Return(status) => Err(status_error(status)),
+            _ => Err(120),
+        }
+    })();
+    free(image, scratch)?;
+    result
+}
+
+pub(super) fn temp_file_name(
+    image: &mut GuestImage, services: &mut dyn GuestServices, abi: GuestAbi,
+    args: &[u64], wide: bool,
+) -> Result<u64, ApiError> {
+    let directory = input(image, args[0], wide)?;
+    if directory.is_empty() { return Err(3u32.into()); }
+    if directory.encode_utf16().count() > 246 { return Err(111u32.into()); }
+    let prefix: String = if args[1] == 0 { String::new() }
+        else { input(image, args[1], wide)?.chars().take(3).collect() };
+    if prefix.chars().any(|character| character < ' ' || "\\/:<>\"|?*".contains(character)) {
+        return Err(123u32.into());
+    }
+    let unique = args[2] as u32;
+    let mut number = unique as u16;
+    if unique == 0 {
+        let scratch = allocate(image, 0, 8, READ | WRITE)?;
+        let time = match services.call(abi, Service::QuerySystemTime, &[scratch], &mut image.memory) {
+            ServiceResult::Return(0) => word(&mut image.memory, scratch, 8),
+            ServiceResult::Return(status) => Err(status_error(status)),
+            _ => Err(120),
+        };
+        free(image, scratch)?;
+        number = ((time? / 10_000) as u16).max(1);
+    }
+    let separator = if directory.ends_with(['\\', '/']) { "" } else { "\\" };
+    let output = args[3];
+    for _ in 0..u16::MAX {
+        let name = alloc::format!("{directory}{separator}{prefix}{number:X}.TMP");
+        let bytes = if wide {
+            name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()
+        } else {
+            name.encode_utf16().map(|unit| nls::encode_ansi(unit).ok_or(1113u32))
+                .chain([Ok(0)]).collect::<Result<Vec<_>, _>>()?
+        };
+        if bytes.len() > if wide { 520 } else { 260 } { return Err(111u32.into()); }
+        if !image.memory.probe_write(output, bytes.len()) { return Err(NOACCESS.into()); }
+        if unique != 0 {
+            if !image.memory.write_virt(output, &bytes) { return Err(NOACCESS.into()); }
+            return Ok(u64::from(unique));
+        }
+        let full_path = path(image, &name)?;
+        match open_file(image, services, abi, &full_path, FileOpen {
+            access: 0x4000_0000, share: 0, disposition: 2, options: 0x60,
+            attributes: 0x80, object_attributes: 0x40,
+        }) {
+            Ok((handle, _)) => match services.call(abi, Service::Close, &[handle], &mut image.memory) {
+                ServiceResult::Return(0) => {
+                    if !image.memory.write_virt(output, &bytes) { return Err(NOACCESS.into()); }
+                    return Ok(u64::from(number));
+                }
+                ServiceResult::Return(status) => return Err(status_error(status).into()),
+                _ => return Err(120u32.into()),
+            },
+            Err(80) => number = number.wrapping_add(1).max(1),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(80u32.into())
+}
+
 pub(super) fn path(image: &mut GuestImage, input: &str) -> Result<String, ApiError> {
     let input = input.replace('/', "\\");
     if input.starts_with("\\\\") || input.starts_with("\\?\\") { return Err(120u32.into()); }
@@ -228,7 +334,7 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
         let input = input(image, a[0], wide)?;
         if input.is_empty() { return Err(123u32.into()); }
         let mut full = path(image, &input)?;
-        if remove && full.len() > 3 && full.ends_with('\\') { full.pop(); }
+        if full.len() > 3 && full.ends_with('\\') { full.pop(); }
         let tail = full.get(3..).filter(|_| full.as_bytes().get(1..3) == Some(b":\\")
             && full.as_bytes()[0].is_ascii_alphabetic()).ok_or(123u32)?;
         if remove && tail.is_empty() { return Err(5u32.into()); }

@@ -4,7 +4,7 @@
 //! notifications, transactions, remote access and persistence are unsupported.
 //! Requested handle access is enforced; this is not a Windows security boundary.
 //! A strings use the runtime's ASCII subset; W data preserves raw UTF-16 units.
-//! Names use Unicode lowercase comparison (not Windows' full ordinal upcase table).
+//! Name comparison uses one-to-one UTF-16 uppercase mappings.
 //! Last-write FILETIMEs are zero (unknown), not invented host timestamps.
 //!
 //! Microsoft contracts consulted 2026-11-14:
@@ -46,6 +46,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use nt61_boot_types::unicode::eq_ignore_case as equal;
 
 const INVALID: u32 = 87;
 const DENIED: u32 = 5;
@@ -147,6 +148,15 @@ impl State {
         self.keys
             .iter()
             .position(|k| k.live && k.root == root && k.view == v && equal(&k.path, path))
+    }
+    pub(super) fn class_id(&self, prog_id: &str, view: u8) -> Option<&[u8]> {
+        if prog_id.is_empty() || prog_id.contains('\\') {
+            return None;
+        }
+        let key = self.find(0, &alloc::format!("{prog_id}\\CLSID"), view)?;
+        self.keys[key].values.iter()
+            .find(|value| value.name.is_empty() && value.kind == 1)
+            .map(|value| value.data.as_slice())
     }
     fn locate(&self, h: u64, default: u8, need: u32) -> Result<Location, u32> {
         if let Some(root) = predefined(h) {
@@ -279,9 +289,6 @@ impl State {
         self.keys[id].values.clear();
         self.keys[id].live = false;
     }
-}
-fn equal(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
 }
 fn predefined(h: u64) -> Option<u8> {
     // A PE32+ HKEY pseudo-handle is sign extended. Accept the zero-extended
@@ -946,10 +953,9 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
             let s = &image.win32.advapi.registry;
             if source.root == destination.root
                 && (source.path.is_empty()
-                    || below(
-                        &destination.path.to_lowercase(),
-                        &source.path.to_lowercase(),
-                    ))
+                    || destination.path.split('\\').zip(source.path.split('\\'))
+                        .all(|(destination, source)| equal(destination, source))
+                        && destination.path.split('\\').count() > source.path.split('\\').count())
                 && s.find(source.root, &destination.path, source.view) == Some(destination.key)
             {
                 return Err(INVALID);

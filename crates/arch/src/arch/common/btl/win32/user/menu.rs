@@ -24,12 +24,12 @@ impl Resource {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Item {
     id: u32,
     state: u32,
     kind: u32,
     child: Option<usize>,
+    label: String,
 }
 
 struct Cursor<'a> {
@@ -82,9 +82,13 @@ impl Cursor<'_> {
                     flags & 0x80 != 0,
                 )
             };
-            let mut empty = true;
-            while self.word()? != 0 {
-                empty = false;
+            let mut label = Vec::new();
+            loop {
+                let unit = self.word()?;
+                if unit == 0 {
+                    break;
+                }
+                label.push(unit);
             }
             let child = if popup {
                 if self.extended {
@@ -95,7 +99,7 @@ impl Cursor<'_> {
             } else {
                 None
             };
-            let kind = if !self.extended && empty && id == 0 && !popup {
+            let kind = if !self.extended && label.is_empty() && id == 0 && !popup {
                 kind | SEPARATOR
             } else {
                 kind
@@ -105,6 +109,7 @@ impl Cursor<'_> {
                 state,
                 kind,
                 child,
+                label: String::from_utf16_lossy(&label),
             });
             if end {
                 return Some(index);
@@ -148,8 +153,65 @@ pub(super) struct Menus {
 }
 
 impl Menus {
+    pub(super) fn popup_packet(&self, handle: u64, packet: &mut super::w::Packet) -> Result<(), ApiError> {
+        use super::w;
+        let (tree, menu) = self.locate(handle).ok_or(1401u32)?;
+        let items = &self.trees[tree].menus[menu];
+        if items.len() > w::POPUP_MAX_ITEMS { return Err(120u32.into()); }
+        packet.values[9] = items.len() as u32;
+        for (index, item) in items.iter().enumerate() {
+            if item.child.is_some() || item.kind & !SEPARATOR != 0
+                || item.label.len() >= w::POPUP_ITEM_STRIDE || item.label.contains('\0') {
+                return Err(120u32.into());
+            }
+            packet.values[22 + index * 2] = item.id;
+            packet.values[23 + index * 2] = item.kind | item.state;
+            let offset = index % 4 * w::POPUP_ITEM_STRIDE;
+            packet.text[index / 4][offset..offset + item.label.len()].copy_from_slice(item.label.as_bytes());
+        }
+        Ok(())
+    }
+
     pub(super) fn load(&mut self, hwnd: u32, bytes: &[u8]) -> Result<u64, ApiError> {
         let menus = parse(bytes).ok_or(13u32)?;
+        self.insert(hwnd, menus)
+    }
+
+    pub(super) fn create_popup(&mut self) -> Result<u64, ApiError> {
+        self.insert(0, alloc::vec![Vec::new()])
+    }
+
+    pub(super) fn append(&mut self, handle: u64, flags: u32, id: u32, label: String) -> Result<(), ApiError> {
+        let (tree, menu) = self.locate(handle).ok_or(1401u32)?;
+        if flags & !(DISABLED | CHECKED | SEPARATOR | 0x60) != 0 {
+            return Err(120u32.into());
+        }
+        if label.encode_utf16().count() > 1024 {
+            return Err(87u32.into());
+        }
+        let process_items = self.trees.iter().flat_map(|tree| &tree.menus).map(Vec::len).sum::<usize>();
+        let entries = &mut self.trees[tree].menus[menu];
+        if entries.len() >= ITEM_LIMIT || process_items >= PROCESS_MENU_LIMIT {
+            return Err(8u32.into());
+        }
+        entries.push(Item {
+            id,
+            state: flags & (DISABLED | CHECKED),
+            kind: flags & (SEPARATOR | 0x60),
+            child: None,
+            label,
+        });
+        Ok(())
+    }
+
+    pub(super) fn destroy(&mut self, handle: u64) -> Result<(), ApiError> {
+        let (tree, _) = self.locate(handle).filter(|&(tree, menu)| menu == 0 && self.trees[tree].owner == 0)
+            .ok_or(1401u32)?;
+        self.trees.remove(tree);
+        Ok(())
+    }
+
+    fn insert(&mut self, hwnd: u32, menus: Vec<Vec<Item>>) -> Result<u64, ApiError> {
         if self
             .trees
             .iter()
@@ -203,6 +265,13 @@ impl Menus {
             .map_or(0, |child| tree.first + child as u64)
     }
 
+    pub(super) fn label(&self, handle: u64, item: u32, flags: u32) -> Result<&str, ApiError> {
+        let (tree, menu) = self.locate(handle).ok_or(1401u32)?;
+        let menus = &self.trees[tree].menus;
+        let (owner, position) = locate_item(menus, menu, item, flags)?;
+        Ok(&menus[owner][position].label)
+    }
+
     pub(super) fn update(
         &mut self,
         api: &str,
@@ -212,12 +281,8 @@ impl Menus {
     ) -> Result<u64, ApiError> {
         let (tree, menu) = self.locate(handle).ok_or(1401u32)?;
         let menus = &mut self.trees[tree].menus;
-        let (owner, position) = if flags & BY_POSITION != 0 {
-            (menu, item as usize)
-        } else {
-            find_command(menus, menu, item).ok_or(1456u32)?
-        };
-        let entry = *menus[owner].get(position).ok_or(1456u32)?;
+        let (owner, position) = locate_item(menus, menu, item, flags)?;
+        let entry = &menus[owner][position];
         let mask = match api {
             "GetMenuState" => {
                 let value = if let Some(child) = entry.child {
@@ -232,9 +297,17 @@ impl Menus {
             "EnableMenuItem" => DISABLED,
             _ => return Err(ApiError::Unsupported),
         };
+        let previous = entry.state & mask;
         menus[owner][position].state = (entry.state & !mask) | (flags & mask);
-        Ok(u64::from(entry.state & mask))
+        Ok(u64::from(previous))
     }
+}
+
+fn locate_item(menus: &[Vec<Item>], menu: usize, item: u32, flags: u32) -> Result<(usize, usize), ApiError> {
+    if flags & BY_POSITION != 0 {
+        return menus[menu].get(item as usize).map(|_| (menu, item as usize)).ok_or(1456u32.into());
+    }
+    find_command(menus, menu, item).ok_or(1456u32.into())
 }
 
 fn find_command(menus: &[Vec<Item>], menu: usize, id: u32) -> Option<(usize, usize)> {

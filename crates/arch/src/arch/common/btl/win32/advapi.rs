@@ -81,6 +81,10 @@ impl State {
             crypto: crypto::State::new(),
         }
     }
+
+    pub(super) fn class_id(&self, prog_id: &str, view: u8) -> Option<&[u8]> {
+        self.registry.class_id(prog_id, view)
+    }
 }
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u64, u32>> {

@@ -1,12 +1,15 @@
 //! Limited SP1 apartment initialization for interpreted guest threads.
-//! Context values are opaque guest tokens: activation, context interfaces,
-//! cross-apartment calls and message pumping are not implemented here.
 use super::*;
+
+#[path = "com/file_dialog.rs"]
+mod file_dialog;
+pub(super) use file_dialog::{dispatch_dialog, shell_item_from_path, DIALOG_BASE, DIALOG_END};
 
 #[derive(Default)]
 pub(super) struct State {
     mta: Option<Mta>,
     strings: Vec<u64>,
+    dialogs: file_dialog::State,
 }
 
 struct Mta {
@@ -106,6 +109,8 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u6
             Ok(0)
         }
         "IIDFromString" => iid_from_string(&mut image.memory, a[0], a[1]),
+        "CLSIDFromString" => clsid_from_string(image, a[0], a[1]),
+        "StringFromGUID2" => string_from_guid(&mut image.memory, a[0], a[1], a[2] as i32),
         "SysAllocString" => {
             if a[0] == 0 { return Ok(0); }
             let units = wide_z_bytes(&mut image.memory, a[0])?;
@@ -178,6 +183,63 @@ fn iid_from_string(memory: &mut dyn GuestMemory, input: u64, output: u64) -> Res
         return Err(ApiError::MemoryFault);
     }
     Ok(status)
+}
+
+fn clsid_from_string(image: &mut GuestImage, input: u64, output: u64) -> Result<u64, ApiError> {
+    const E_INVALIDARG: u64 = 0x8007_0057;
+    const CO_E_CLASSSTRING: u64 = 0x8004_01f3;
+    if output == 0 {
+        return Ok(E_INVALIDARG);
+    }
+    let mut guid = [0; 16];
+    if input != 0 {
+        let bytes = wide_z_bytes(&mut image.memory, input)?;
+        let encoded = if bytes.starts_with(&[b'{', 0]) {
+            bytes.as_slice()
+        } else {
+            let units: Vec<_> = bytes[..bytes.len() - 2].chunks_exact(2)
+                .map(|unit| u16::from_le_bytes([unit[0], unit[1]])).collect();
+            let Ok(prog_id) = alloc::string::String::from_utf16(&units) else {
+                return Ok(CO_E_CLASSSTRING);
+            };
+            let view = if image.thread.context.mode == DecodeMode::X86 { 32 } else { 64 };
+            let Some(value) = image.win32.advapi.class_id(&prog_id, view) else {
+                return Ok(CO_E_CLASSSTRING);
+            };
+            value
+        };
+        let encoded = encoded.strip_suffix(&[0, 0]).unwrap_or(encoded);
+        if encoded.len() != 76 {
+            return Ok(CO_E_CLASSSTRING);
+        }
+        let mut units = [0; 38];
+        for (unit, bytes) in units.iter_mut().zip(encoded.chunks_exact(2)) {
+            *unit = u16::from_le_bytes([bytes[0], bytes[1]]);
+        }
+        if units[0] != u16::from(b'{') || units[37] != u16::from(b'}')
+            || parse_iid_fields(&units, &mut guid) != guid.len()
+        {
+            return Ok(CO_E_CLASSSTRING);
+        }
+    }
+    if !image.memory.write_virt(output, &guid) {
+        return Err(ApiError::MemoryFault);
+    }
+    Ok(0)
+}
+
+fn string_from_guid(memory: &mut dyn GuestMemory, input: u64, output: u64, capacity: i32) -> Result<u64, ApiError> {
+    if capacity < 39 || output == 0 {
+        return Ok(0);
+    }
+    let guid = read(memory, input, 16).map_err(|_| ApiError::MemoryFault)?;
+    let first = u32::from_le_bytes([guid[0], guid[1], guid[2], guid[3]]);
+    let second = u16::from_le_bytes([guid[4], guid[5]]);
+    let third = u16::from_le_bytes([guid[6], guid[7]]);
+    let text = alloc::format!("{{{first:08X}-{second:04X}-{third:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        guid[8], guid[9], guid[10], guid[11], guid[12], guid[13], guid[14], guid[15]);
+    write_string(memory, output, &text, true)?;
+    Ok(39)
 }
 
 fn parse_iid_fields(text: &[u16; 38], iid: &mut [u8; 16]) -> usize {
@@ -284,7 +346,8 @@ pub(super) fn create_instance(image: &mut GuestImage, args: &[u64]) -> Result<u6
     if args[0] == 0 || args[3] == 0 {
         return Err(ApiError::Hresult(0x80004003, "invalid COM class or interface ID"));
     }
-    read(&mut image.memory, args[0], 16)?;
-    read(&mut image.memory, args[3], 16)?;
+    if let Some(result) = file_dialog::create_instance(image, args) {
+        return result;
+    }
     Err(ApiError::Hresult(0x80040154, "COM class not registered"))
 }

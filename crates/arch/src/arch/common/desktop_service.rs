@@ -168,7 +168,7 @@ fn execute(request:&mut Request)->Result<Vec<u8>,u32>{
                 unsafe {core::ptr::write_volatile(byte,0);}
             }
             let token=token.ok_or(STATUS_ACCESS_DENIED)?;
-            if !crate::ps::process::install_explorer_token(token) {
+            if !unsafe { crate::ps::process::install_explorer_token(token) } {
                 unsafe { crate::mm::pool::free(token.cast()) };
                 return Err(STATUS_NOT_FOUND);
             }

@@ -7,7 +7,7 @@ use super::dialogs::modal;
 
 #[path = "gui/bitmap.rs"]
 mod bitmap;
-pub(super) use bitmap::load_bitmap;
+pub(super) use bitmap::{load_bitmap, Bitmap};
 
 const CDERR_STRUCTSIZE: u32 = 1;
 const CDERR_INITIALIZATION: u32 = 2;
@@ -44,6 +44,10 @@ impl State {
 
     pub(super) fn delete_bitmap(&mut self, handle: u64) -> bool {
         self.bitmaps.delete(handle)
+    }
+
+    pub(super) fn bitmap(&self, handle: u64) -> Option<&Bitmap> {
+        self.bitmaps.get(handle)
     }
 }
 

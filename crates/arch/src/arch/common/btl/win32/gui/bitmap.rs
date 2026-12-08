@@ -15,10 +15,10 @@ const LR_CREATEDIBSECTION: u32 = 0x2000;
 const CLR_DEFAULT: u32 = 0xff00_0000;
 const ADD_FAILED: u64 = u32::MAX as u64;
 
-struct Bitmap {
-    width: usize,
-    height: usize,
-    colors: Vec<u32>,
+pub(in super::super) struct Bitmap {
+    pub(in super::super) width: usize,
+    pub(in super::super) height: usize,
+    pub(in super::super) colors: Vec<u32>,
 }
 
 pub(super) struct Bitmaps {
@@ -51,6 +51,10 @@ impl Bitmaps {
         };
         self.objects.swap_remove(index);
         true
+    }
+
+    pub(super) fn get(&self, handle: u64) -> Option<&Bitmap> {
+        self.objects.iter().find(|(id, _)| *id == handle).map(|(_, bitmap)| bitmap)
     }
 }
 
@@ -108,7 +112,7 @@ fn decode_bitmap(bytes: &[u8], file: bool) -> Option<Bitmap> {
     let height = signed_height.unsigned_abs() as usize;
     let planes_and_depth = field(dib + 12)?;
     let depth = (planes_and_depth >> 16) as usize;
-    if planes_and_depth as u16 != 1 || !matches!(depth, 1 | 4 | 8)
+    if planes_and_depth as u16 != 1 || !matches!(depth, 1 | 4 | 8 | 24)
         || !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height)
     {
         return None;
@@ -118,8 +122,9 @@ fn decode_bitmap(bytes: &[u8], file: bool) -> Option<Bitmap> {
         return None;
     }
     let palette_used = usize::try_from(field(dib + 32)?).ok()?;
-    let palette_size = if palette_used == 0 { 1 << depth } else { palette_used };
-    if palette_size > 1 << depth {
+    let indexed = depth <= 8;
+    let palette_size = if indexed && palette_used == 0 { 1 << depth } else { palette_used };
+    if (indexed && palette_size > 1 << depth) || palette_size > MAX_STORED_PIXELS {
         return None;
     }
     let palette_end = dib + header + palette_size * 4;
@@ -136,9 +141,13 @@ fn decode_bitmap(bytes: &[u8], file: bool) -> Option<Bitmap> {
         let source = if signed_height < 0 { row } else { height - row - 1 };
         let row_data = &rows[source * stride..(source + 1) * stride];
         for column in 0..width {
-            let bit = column * depth;
-            let index = (usize::from(row_data[bit / 8]) >> (8 - depth - bit % 8)) & ((1 << depth) - 1);
-            let color = palette.get(index * 4..index * 4 + 3)?;
+            let color = if indexed {
+                let bit = column * depth;
+                let index = (usize::from(row_data[bit / 8]) >> (8 - depth - bit % 8)) & ((1 << depth) - 1);
+                palette.get(index * 4..index * 4 + 3)?
+            } else {
+                &row_data[column * 3..column * 3 + 3]
+            };
             colors.push(u32::from_le_bytes([color[2], color[1], color[0], 0]));
         }
     }
@@ -160,12 +169,29 @@ pub(in super::super) fn load_bitmap(
         resources::template(image, services, args[0], 2, args[1], MAX_BUFFER)?
     };
     let bitmap = decode_bitmap(&bytes, from_file).ok_or(INVALID_BITMAP)?;
-    if (args[3] as u32 != 0 && args[3] as u32 as usize != bitmap.width)
-        || (args[4] as u32 != 0 && args[4] as u32 as usize != bitmap.height)
-    {
-        return Err(120u32.into());
+    let width = if args[3] == 0 { bitmap.width } else { args[3] as u32 as usize };
+    let height = if args[4] == 0 { bitmap.height } else { args[4] as u32 as usize };
+    image.win32.gui.bitmaps.insert(resize_bitmap(bitmap, width, height)?)
+}
+
+fn resize_bitmap(bitmap: Bitmap, width: usize, height: usize) -> Result<Bitmap, ApiError> {
+    if (width, height) == (bitmap.width, bitmap.height) {
+        return Ok(bitmap);
     }
-    image.win32.gui.bitmaps.insert(bitmap)
+    if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height)
+        || width * height > MAX_STORED_PIXELS
+    {
+        return Err(87u32.into());
+    }
+    let mut colors = Vec::new();
+    colors.try_reserve_exact(width * height).map_err(|_| 8u32)?;
+    for row in 0..height {
+        let source = row * bitmap.height / height * bitmap.width;
+        for column in 0..width {
+            colors.push(bitmap.colors[source + column * bitmap.width / width]);
+        }
+    }
+    Ok(Bitmap { width, height, colors })
 }
 
 pub(super) fn add_masked(state: &mut State, list: u64, bitmap: u64, key: u32) -> u64 {
@@ -263,5 +289,21 @@ mod tests {
         assert!(decode_bitmap(&file, true).is_none());
         file[10..14].copy_from_slice(&62u32.to_le_bytes());
         assert!(decode_bitmap(&file, true).is_some());
+    }
+
+    #[test]
+    fn bgr24_bitmap_decodes_padded_rows_and_signed_height() {
+        let mut file = [0; 62];
+        file[..2].copy_from_slice(b"BM");
+        file[10..14].copy_from_slice(&54u32.to_le_bytes());
+        file[14..18].copy_from_slice(&40u32.to_le_bytes());
+        file[18..22].copy_from_slice(&1u32.to_le_bytes());
+        file[22..26].copy_from_slice(&2i32.to_le_bytes());
+        file[26..30].copy_from_slice(&[1, 0, 24, 0]);
+        file[54..].copy_from_slice(&[0xff, 0, 0, 0xa5, 0, 0, 0xff, 0xa5]);
+        assert_eq!(decode_bitmap(&file, true).unwrap().colors, [0x0000ff, 0xff0000]);
+        file[22..26].copy_from_slice(&(-2i32).to_le_bytes());
+        assert_eq!(decode_bitmap(&file, true).unwrap().colors, [0xff0000, 0x0000ff]);
+        assert!(decode_bitmap(&file[..61], true).is_none());
     }
 }

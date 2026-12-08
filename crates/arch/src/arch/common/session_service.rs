@@ -75,7 +75,7 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
             let split=input.iter().position(|b|*b==0).ok_or(STATUS_INVALID_PARAMETER)?;
             let name=core::str::from_utf8(&input[..split]).map_err(|_|STATUS_INVALID_PARAMETER)?;
             let token=crate::se::logon::interactive_logon(name,&input[split+1..],1).ok_or(STATUS_ACCESS_DENIED)?;
-            if !crate::ps::process::install_explorer_token(token) {
+            if !unsafe { crate::ps::process::install_explorer_token(token) } {
                 unsafe { crate::mm::pool::free(token.cast()) };
                 return Err(STATUS_NOT_FOUND);
             }
@@ -89,8 +89,9 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
         "sleep"=>Err(STATUS_NOT_SUPPORTED), // Never call the unimplemented S3 save/restore path.
         "shutdown"|"restart"=>{
             if !logonui&&!admin(){return Err(STATUS_ACCESS_DENIED);}
-            crate::hal::serial::write_string_always(if action=="restart"{"[SESSION] restarting\r\n"}else{"[SESSION] shutting down\r\n"});
             let _=crate::registry::flush::flush_sam_hive();
+            crate::fs::system_volume::flush_pending()?;
+            crate::hal::serial::write_string_always(if action=="restart"{"[SESSION] restarting\r\n"}else{"[SESSION] shutting down\r\n"});
             // Let the real DMA drain before cutting power. A missing output
             // device must not prevent a shutdown.
             crate::drivers::audio::hda_pcm::stop();
@@ -254,14 +255,7 @@ pub fn account_control(name:&str,input:&[u8])->Result<Vec<u8>,u32>{
         b"create"=>{
             if !crate::se::users::valid_account_name(name)||value.len()>32{return Err(STATUS_INVALID_PARAMETER);}
             if crate::se::users::lookup_by_name(name).is_some(){return Err(STATUS_INVALID_PARAMETER);}
-            // A user profile has actual directories, shared by shell namespaces and desktop.
-            let profile = crate::fs::system_volume::interactive_profile_path(name)?;
-            if crate::fs::system_volume::list(&profile).is_err(){crate::fs::system_volume::mkdir(&profile)?;}
-            for folder in crate::fs::system_volume::PROFILE_FOLDERS {
-                let path=alloc::format!("{profile}\\{folder}");
-                if crate::fs::system_volume::list(&path).is_err(){crate::fs::system_volume::mkdir(&path)?;}
-            }
-            crate::fs::system_volume::flush()?;
+            crate::fs::system_volume::create_interactive_profile_directories(name)?;
             crate::se::users::create_user(name,value,true).map_err(|error| {
                 use crate::se::users::CreateUserError;
                 match error {

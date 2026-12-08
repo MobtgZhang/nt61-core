@@ -2,6 +2,9 @@ use super::{environment, nls, put, read, string, word, ApiError, DecodeMode, Gue
 use crate::arch::common::btl::{abi::GuestAbi, nt61::ChildRequest};
 use alloc::string::String;
 
+const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
+const CREATE_DEFAULT_ERROR_MODE: u32 = 0x0400_0000;
+
 pub(super) fn process_string(memory: &mut dyn GuestMemory, address: u64, wide: bool) -> Result<Option<String>, u32> {
     if address == 0 { return Ok(None); }
     if wide { return string(memory, address, true).map(Some); }
@@ -27,7 +30,8 @@ pub(super) fn create(
         return Err(87u32.into());
     }
     let flags = args[5] as u32;
-    if args[2..5].iter().any(|&argument| argument != 0) || flags & !0x400 != 0
+    if args[2..5].iter().any(|&argument| argument != 0)
+        || flags & !(CREATE_UNICODE_ENVIRONMENT | CREATE_DEFAULT_ERROR_MODE) != 0
         || startup[4..].iter().any(|&byte| byte != 0) {
         return Err(120u32.into());
     }
@@ -52,13 +56,14 @@ pub(super) fn create(
         environment::lookup(image, &name)?.map(|value| String::from_utf16_lossy(&value))
     } else { None };
     let environment = if args[6] != 0 {
-        Some(environment::capture(&mut image.memory, args[6], flags & 0x400 != 0)?)
+        Some(environment::capture(&mut image.memory, args[6], flags & CREATE_UNICODE_ENVIRONMENT != 0)?)
     } else if parameters != 0 {
         Some(environment::snapshot(image)?)
     } else { None };
     let abi = if x86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
+    let error_mode = if flags & CREATE_DEFAULT_ERROR_MODE == 0 { image.win32.error_mode } else { 0 };
     let information = services.create_process(ChildRequest {
-        application, command_line, directory, parent_directory, search_path, environment, abi,
+        application, command_line, directory, parent_directory, search_path, environment, error_mode, abi,
         redirect: !image.win32.local.fs_redirection_disabled,
     })?;
     let mut bytes = [0; 24];

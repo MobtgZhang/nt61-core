@@ -182,6 +182,13 @@ pub struct FileBasicInformation {
     pub times: [u64; 3],
     pub size: u64,
 }
+
+pub struct FileHandleInformation {
+    pub basic: FileBasicInformation,
+    pub volume_serial: u32,
+    pub links: u32,
+    pub index: u64,
+}
 /// Owned classic Application log data. UTF-16 insertion strings, full DWORD
 /// event identity, SID and binary payload survive the guest ABI boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +233,7 @@ pub struct ChildRequest {
     pub parent_directory: alloc::string::String,
     pub search_path: Option<alloc::string::String>,
     pub environment: Option<alloc::vec::Vec<u8>>,
+    pub error_mode: u32,
     pub abi: GuestAbi,
     pub redirect: bool,
 }
@@ -272,6 +280,10 @@ pub trait GuestServices {
     fn font_description_w(&self, _font: u64) -> Option<[u8; 92]> { None }
     fn select_font(&mut self, _dc: u64, _font: u64) -> Option<u64> { None }
     fn delete_font(&mut self, _font: u64) -> bool { false }
+    fn create_solid_brush(&mut self, _color: u32) -> Option<u64> { None }
+    fn brush_rgb(&self, _brush: u64) -> Option<u32> { None }
+    fn delete_brush(&mut self, _brush: u64) -> bool { false }
+    fn set_bk_color(&mut self, _dc: u64, _color: u32) -> Option<u32> { None }
     fn enumerate_fonts_w(&mut self, _dc: u64, _family: Option<&str>) -> Option<alloc::vec::Vec<FontEnumeration>> { None }
     fn text_metrics_w(&mut self, _handle: u64) -> Option<[u8; 60]> { None }
     fn text_face_w(&mut self, _handle: u64) -> Option<alloc::vec::Vec<u16>> { None }
@@ -335,7 +347,11 @@ pub trait GuestServices {
     fn cancel_file_io(&mut self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn validate_disk_file(&self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn file_size(&mut self, _handle: u64) -> Result<u64, u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    fn file_handle_information(&mut self, _handle: u64) -> Result<FileHandleInformation, u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
     fn flush_file_buffers(&mut self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    fn set_end_of_file(&mut self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn set_file_range_lock(&mut self, _handle: u64, _offset: u64, _length: u64, _lock: bool) -> Result<(), u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }

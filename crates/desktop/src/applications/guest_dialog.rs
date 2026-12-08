@@ -5,7 +5,7 @@ use super::{
     AppId, ApplicationSession,
 };
 use crate::{platform::services, shell::ShellModel};
-use alloc::{format, string::ToString, vec::Vec};
+use alloc::{format, string::{String, ToString}, vec::Vec};
 use nt61_abi::dialog_bridge as w;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -203,6 +203,18 @@ impl ShellModel {
                 .chunks_exact(2)
                 .map(|p| (p[0].into(), p[1].into()))
                 .collect();
+            let encodings = packet.values[w::FILE_ENCODING_COUNT] as usize;
+            if (1..=w::FILE_MAX_ENCODINGS).contains(&encodings) {
+                let filters_end = fields.iter().map(|field| field.len() + 1).sum::<usize>();
+                if let Some(labels) = packet.text[2].get(filters_end + 1..) {
+                    dialog.guest_encodings = labels.split(|byte| *byte == 0).take(encodings)
+                        .map_while(|label| core::str::from_utf8(label).ok().filter(|label| !label.is_empty()))
+                        .map(String::from).collect();
+                    dialog.text_encoding = dialog.guest_encodings.len() == encodings;
+                    dialog.guest_encoding_index = (packet.values[w::FILE_ENCODING_SELECTION] as usize)
+                        .min(dialog.guest_encodings.len().saturating_sub(1));
+                }
+            }
             dialog.guest_filter_index = packet.values[4].saturating_sub(1) as usize;
             if dialog.guest_filter_index >= dialog.guest_filters.len() {
                 dialog.guest_filter_index = 0;
@@ -308,6 +320,7 @@ impl ShellModel {
                 }
             }
             r.packet.values[4] = dialog.guest_filter_index as u32 + 1;
+            r.packet.values[w::FILE_ENCODING_SELECTION] = dialog.guest_encoding_index as u32;
         }
         true
     }

@@ -17,6 +17,10 @@ pub struct Api {
     pub cdecl: bool,
 }
 pub const APIS: &[Api] = &[
+    Api { id: 5200, dll: "user32.dll", name: "wsprintfA", arguments: 2, x86_arguments: 2, cdecl: true },
+    Api { id: 5201, dll: "user32.dll", name: "wsprintfW", arguments: 2, x86_arguments: 2, cdecl: true },
+    Api { id: 5202, dll: "user32.dll", name: "CharNextA", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 5203, dll: "user32.dll", name: "CharPrevW", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 3944, dll: "kernel32.dll", name: "SetThreadPriority", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 3945, dll: "kernel32.dll", name: "GetThreadPriority", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 3946, dll: "kernel32.dll", name: "GetHandleInformation", arguments: 2, x86_arguments: 2, cdecl: false },
@@ -137,6 +141,32 @@ pub const APIS: &[Api] = &[
     Api { id: 4063, dll: "user32.dll", name: "UnhookWinEvent", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 4064, dll: "user32.dll", name: "IsDialogMessageW", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 4065, dll: "user32.dll", name: "MessageBoxW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3735, dll: "user32.dll", name: "MessageBoxIndirectW", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3736, dll: "user32.dll", name: "MessageBoxA", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3737, dll: "user32.dll", name: "RegisterClassW", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3738, dll: "user32.dll", name: "FindWindowExW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3739, dll: "user32.dll", name: "CallWindowProcW", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 3740, dll: "user32.dll", name: "GetWindowRect", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3741, dll: "user32.dll", name: "IsWindowVisible", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3742, dll: "user32.dll", name: "FillRect", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 3743, dll: "gdi32.dll", name: "CreateBrushIndirect", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3744, dll: "gdi32.dll", name: "SetBkColor", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3745, dll: "user32.dll", name: "AppendMenuW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3746, dll: "user32.dll", name: "CreatePopupMenu", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 3747, dll: "user32.dll", name: "DestroyMenu", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3748, dll: "user32.dll", name: "GetMenuStringW", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 3749, dll: "user32.dll", name: "SendMessageTimeoutW", arguments: 7, x86_arguments: 7, cdecl: false },
+    Api { id: 3750, dll: "user32.dll", name: "GetMessagePos", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 3751, dll: "user32.dll", name: "SetTimer", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3752, dll: "user32.dll", name: "KillTimer", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3753, dll: "user32.dll", name: "GetClassInfoW", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 3754, dll: "user32.dll", name: "SetClassLongW", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 3755, dll: "user32.dll", name: "EmptyClipboard", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 3756, dll: "user32.dll", name: "SetClipboardData", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3757, dll: "user32.dll", name: "SystemParametersInfoW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3758, dll: "user32.dll", name: "TrackPopupMenu", arguments: 7, x86_arguments: 7, cdecl: false },
+    Api { id: 3759, dll: "user32.dll", name: "CheckDlgButton", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 3760, dll: "user32.dll", name: "ExitWindowsEx", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 4066, dll: "msvcrt.dll", name: "_wtol", arguments: 1, x86_arguments: 1, cdecl: true },
     Api { id: 4067, dll: "msvcrt.dll", name: "iswctype", arguments: 2, x86_arguments: 2, cdecl: true },
     Api { id: 4068, dll: "msvcrt.dll", name: "_ismbblead", arguments: 1, x86_arguments: 1, cdecl: true },
@@ -249,6 +279,12 @@ pub const APIS: &[Api] = &[
     Api { id: 4175, dll: "user32.dll", name: "EndPaint", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 4176, dll: "user32.dll", name: "DrawTextW", arguments: 5, x86_arguments: 5, cdecl: false },
     Api { id: 4177, dll: "user32.dll", name: "IsWindowEnabled", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 4178, dll: "kernel32.dll", name: "GetErrorMode", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 4179, dll: "kernel32.dll", name: "GetTempFileNameA", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 4180, dll: "kernel32.dll", name: "GlobalSize", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 4181, dll: "ole32.dll", name: "CLSIDFromString", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4182, dll: "ole32.dll", name: "StringFromGUID2", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4183, dll: "kernel32.dll", name: "GetPrivateProfileIntW", arguments: 4, x86_arguments: 4, cdecl: false },
     // Process/thread token gateway used by the SP1 Kernel32 API-set
     // processthreads contract. These entries define ABI only: token handling
     // remains explicitly unsupported until a guest-owned token backend exists.
@@ -4755,6 +4791,10 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
                 (L, "Per-thread OLE STA reference counting and balanced COM apartment initialization; clipboard, drag and drop and compound-document services are unsupported"),
             "IIDFromString" =>
                 (L, "Converts braced UTF-16 interface IDs to Windows GUID layout; distinguishes invalid lengths and syntax and preserves LastError"),
+            "CLSIDFromString" =>
+                (L, "Converts braced UTF-16 class IDs and ProgIDs registered in the guest classes tree; preserves LastError"),
+            "StringFromGUID2" =>
+                (L, "Formats Windows GUID layout as uppercase braced UTF-16 with a terminating null; preserves LastError"),
             "CoInitialize" | "CoInitializeEx" | "CoUninitialize" | "CoGetContextToken" =>
                 (L, "SP1 apartment initialization flags, per-thread mode/refcount and balanced cleanup; checked opaque context token shared by MTA participants and private to STA; preserves Win32 LastError; context interfaces, COM activation, RPC, marshalling and message pumping unsupported"),
             _ => (L, "Checked process-owned COM task allocator, including zero-length allocation and reallocation ownership/copy semantics; 1 MiB per allocation bound; preserves Win32 LastError; COM activation and interfaces unsupported"),
@@ -4835,9 +4875,10 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         }
     } else if dll.eq_ignore_ascii_case("user32.dll") {
         match name {
+            "wsprintfA" | "wsprintfW" => (L, "Bounded ANSI and UTF-16 formatting with checked guest varargs and integer, string and character conversions"),
             "SetProcessDPIAware" | "IsProcessDPIAware" => (L, "Process-owned DPI awareness for the current fixed 96-DPI session; initial aware state, repeated calls, cross-thread visibility and preserved LastError observed on native unmanifested SP1 EXEs; manifest activation, other DPI settings and coordinate virtualization unsupported"),
             "LoadStringW" => (H, "Checked UTF-16 RT_STRING resources and associated read-only en-US and zh-CN EXE/DLL satellites, with thread preferences and external fallback"),
-            "LoadImageW" => (H, "Validated icon and cursor resources, and uncompressed indexed bitmaps from PE resources or authorized guest files"),
+            "LoadImageW" => (H, "Validated icon and cursor resources, and uncompressed indexed or 24-bit bitmaps from PE resources or authorized guest files"),
             "LoadIconW" | "LoadCursorW" | "SetCursor" => (L, "Validated module icon/cursor resources and process-owned handles"),
             "LoadAcceleratorsW" | "TranslateAcceleratorW" => (L, "Validated module accelerator tables and synchronous command callbacks for matching guest messages; desktop modifier routing and menu-state integration are not connected"),
             "GetWindowLongW" | "SetWindowLongW" => (L, "Process-owned window metadata and class extra bytes; changes to visual styles and owner relationships are unsupported"),
@@ -4846,6 +4887,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "SetScrollPos" => (L, "Process-owned standard scrollbar position in the default range; thumb rendering is unsupported"),
             "InvalidateRect" => (L, "Coalesces clipped client update bounds and background erase requests for guest WM_PAINT delivery"),
             "CharNextW" => (L, "Advance one UTF-16 code unit or stay on the terminator"),
+            "CharNextA" => (L, "Advance one CP1252 byte or stay on the terminator"),
+            "CharPrevW" => (L, "Move back one UTF-16 code unit without passing the start pointer"),
             "GetSysColor" => (H, "Captured SP1 Basic default COLORREFs only; invalid indices return zero; guest theme changes and per-user color overrides are not connected"),
             "GetSystemMetrics" => (H, "Captured SP1 Basic 96 DPI metrics for the current single display and 40-pixel bottom taskbar; max-track limits retain session mode-change state; other DPI/themes and configurable work areas are not connected"),
             "GetDlgItemTextW" | "GetDlgCtrlID" | "SendDlgItemMessageW" => (H,"Direct child control lookup, text and synchronous guest messages"),
@@ -4874,7 +4917,22 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "CharUpperW" => (L, "Uppercase a UTF-16 unit or writable string using the installed NLS repertoire"),
             "WinHelpW" => (U, "Legacy Help viewer unavailable; return FALSE with ERROR_CALL_NOT_IMPLEMENTED"),
             "SetWinEventHook" | "UnhookWinEvent" => (U, "WinEvent hooks unavailable; returns an explicit failure"),
-            "MessageBoxW" => (U, "Message box UI unavailable; returns zero with ERROR_CALL_NOT_IMPLEMENTED"),
+            "MessageBoxA" | "MessageBoxW" | "MessageBoxIndirectW" => (L, "Modal desktop message boxes with standard button sets and keyboard dismissal"),
+            "RegisterClassW" => (L, "Registers a process-owned legacy WNDCLASSW using the same class table as RegisterClassExW"),
+            "FindWindowExW" => (L, "Find direct children and top-level windows owned by this guest process"),
+            "CallWindowProcW" => (L, "Invoke a guest window procedure with the calling thread's guest ABI"),
+            "GetWindowRect" | "IsWindowVisible" => (H, "Query an owned guest window's current screen geometry or visibility in the desktop scene"),
+            "FillRect" => (L, "Clipped solid or system-color fills on owned desktop window client contexts"),
+            "AppendMenuW" | "CreatePopupMenu" | "DestroyMenu" | "GetMenuStringW" => (L, "Process-owned popup menus with text commands and separators; popup display and nested insertion are unsupported"),
+            "SendMessageTimeoutW" => (L, "Synchronous same-thread window and control messages with an optional ABI-sized result; broadcast and cross-thread waits are unsupported"),
+            "GetMessagePos" => (L, "Returns the last retrieved message's packed screen position for the calling thread; broker events capture position at enqueue"),
+            "SetTimer" | "KillTimer" => (H, "Thread and window timers based on monotonic guest uptime, with low-priority WM_TIMER delivery and guest timer procedure dispatch"),
+            "GetClassInfoW" | "SetClassLongW" => (L, "Query registered guest classes and update their class styles, resources and extra bytes; system class queries are unsupported"),
+            "EmptyClipboard" | "SetClipboardData" => (H, "Desktop clipboard transactions with thread ownership and bounded text copying; delayed rendering and non-text formats are unsupported"),
+            "SystemParametersInfoW" => (H, "Queries the desktop work area; other settings are unsupported"),
+            "TrackPopupMenu" => (H, "Displays bounded flat text menus through the desktop broker and returns a selected command or queues WM_COMMAND"),
+            "CheckDlgButton" => (H, "Sets the check state of a dialog child button"),
+            "ExitWindowsEx" => (L, "Rejects privileged system power actions for the isolated guest token; logoff is not connected"),
             "IsDialogMessageW" => (U, "Rejects messages aimed at an owned dialog because dialog preprocessing is not implemented; other targets are not consumed"),
             _ if (3700..=3729).contains(&find(dll,name).unwrap().id) => (H,"Process-owned HWNDs, direct child controls and copied desktop messages; bounded queues and x86/x64 guest window procedures; unsupported messages fail explicitly"),
             _ => (U,"No runtime handler"),
@@ -4885,6 +4943,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         else if name == "GetTextFaceW" {(H,"UTF-16 face name of the realized font in an owned memory DC")}
         else if matches!(name, "CreateFontIndirectW" | "SelectObject" | "DeleteObject" | "EnumFontsW") {(L,"Owned memory DCs and logical fonts with installed TrueType family callbacks")}
         else if name == "SetBkMode" {(H,"Returns the previous background mode on an owned memory DC")}
+        else if name == "SetBkColor" {(H,"Returns the previous background color on an owned native DC")}
+        else if name == "CreateBrushIndirect" {(L,"Creates an owned solid brush from a checked LOGBRUSH")}
         else if name == "LPtoDP" {(H,"Transforms a checked guest POINT array using the owned native memory DC")}
         else if matches!(name, "SetMapMode" | "SetWindowExtEx" | "SetViewportExtEx") {(H,"Native page mapping and checked previous extents for owned memory DCs")}
         else if name == "SetAbortProc" {(L,"Registers or clears a guest callback on an owned printer DC; called before submitting the buffered PostScript job")}
@@ -4943,6 +5003,9 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             | "GetTickCount64" | "GetSystemTimeAsFileTime" => (H, "Time converted from GuestServices system-time or performance-counter results; no synthetic success on backend failure"),
             "GlobalMemoryStatus" | "GlobalMemoryStatusEx" => (L, "Memory structures combine checked host physical/paging statistics with a 128 MiB isolated guest allocation budget; unavailable host statistics return failure"),
             "GetProcessAffinityMask" => (H, "Current process pseudo-handle only; active processor mask supplied by GuestServices"),
+            "IsWow64Process" => (H, "Current process pseudo-handle only; a 32-bit guest queries the native processor backend; 64-bit guests report false"),
+            "GetPrivateProfileStringW" | "GetPrivateProfileIntW" | "WritePrivateProfileStringW" =>
+                (H, "Mounted INI files up to 1 MiB with CP1252 or BOM-marked UTF-16; registry mappings and profile cache are unsupported"),
             "GetProcessTimes" => (H, "Four FILETIME outputs copied from native ProcessTimes accounting; unavailable accounting fails, outputs validated before publishing"),
             "GetSystemTimeAdjustment" => (H, "Clock adjustment and increment copied from host clock discipline in 100-ns units; DWORD and BOOL outputs validated before publishing"),
             "QueryUnbiasedInterruptTime" => (H, "Unbiased running time from a dedicated host service in 100-ns units; validates the 64-bit output in both ABIs"),
@@ -4960,13 +5023,15 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "DeleteFileA" | "DeleteFileW" => (H, "Unlinks a closed, writable regular file on mounted NTFS; deletion while open and reparse points are unsupported"),
             "MoveFileA" | "MoveFileW" => (H, "Renames a closed regular file within its NTFS directory without replacing another file; cross-directory moves and reparse points are unsupported"),
             "SetFileTime" => (H, "Updates NTFS creation, access and write times on owned handles with FILE_WRITE_ATTRIBUTES; omitted and zero values preserve timestamps"),
-            "GetFileSizeEx" | "SetFilePointer" | "SetFilePointerEx" => (H, "64-bit size and cursor for synchronous owned disk handles via GuestServices"),
+            "GetFileSize" | "GetFileSizeEx" | "SetFilePointer" | "SetFilePointerEx" => (H, "64-bit size and cursor for synchronous owned disk handles via GuestServices"),
+            "GetFileInformationByHandle" => (H, "Basic metadata, volume serial, link count and file reference for an owned NTFS handle"),
             "ReadFile" => (H, "Regular disk reads stream in bounded 64 KiB requests; OVERLAPPED offsets and unnamed event completion are inline"),
             "WriteFile" => (H, "Disk writes up to 64 KiB; OVERLAPPED offsets and unnamed event completion are inline"),
             "GetOverlappedResult" => (H, "Reports actual inline regular-file status and byte count; queued requests and waiting for pending I/O are unsupported"),
             "CreateFileMappingA" | "CreateFileMappingW" | "MapViewOfFile" | "MapViewOfFileEx"
             | "FlushViewOfFile" | "UnmapViewOfFile" => (H, "Bounded unnamed non-executable guest views with checked file rights, private copy-on-write and dirty-page NTFS writeback; no growth, shared aliases, or device-cache flush"),
             "FlushFileBuffers" => (H, "Checks for a writable disk handle and persists the mounted NTFS mirror to its boot disk; does not flush dirty mapped views"),
+            "SetEndOfFile" => (H, "Resizes an open NTFS stream at its cursor, checks file rights and conflicting mappings and locks, and zero-fills extensions"),
             "LockFile" | "UnlockFile" => (H, "Nonblocking exclusive byte ranges shared across BTL NTFS opens; exact unlock and close cleanup; mapped views are exempt"),
             "GetDiskFreeSpaceA" | "GetDiskFreeSpaceW" | "GetDiskFreeSpaceExA" | "GetDiskFreeSpaceExW" =>
                 (H, "Mounted NTFS C: allocation geometry and live $Bitmap counts; no quotas, UNC paths, or other volumes"),
@@ -4993,6 +5058,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "CreateThread" => (L, "Bounded preemptible same-process guest threads with independent CPU, stack, TEB, static and dynamic TLS, and initial DLL thread callbacks; security/inheritance and dynamic DLL initialization remain unsupported"),
             "ResumeThread" | "SuspendThread" | "GetThreadId" | "GetProcessIdOfThread" | "GetExitCodeThread" => (L, "Owned guest thread handles, suspend counts, identity and STILL_ACTIVE/exit status; cross-process handles unsupported"),
             "GetLastError" | "SetLastError" => (L, "Last-error DWORD stored in the current guest TEB"),
+            "GetErrorMode" | "SetErrorMode" => (L, "Process-local error-mode flags with child inheritance; alignment flag ignored for translated x86"),
             "MulDiv" => (L, "SP1 I386 and AMD64 signed rounding and overflow behavior; preserves last error"),
             "FormatMessageW" => (L, "UTF-16 FROM_STRING and guest-width ARGUMENT_ARRAY string inserts in a caller buffer; no module/system message tables, allocated buffers, va_list, numeric inserts, IGNORE_INSERTS or finite-width wrapping"),
             "InterlockedExchange" | "InterlockedCompareExchange" | "InterlockedExchangeAdd"
@@ -5019,6 +5085,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetEnvironmentStrings" | "FreeEnvironmentStringsA" => (L, "Owned guest environment snapshots limited to ASCII, independent of OEM code page; exact pointer ownership on release"),
             "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => (L, "Reads current guest UTF-16 environment with required-size queries, empty/missing value distinction and checked outputs; A uses installed CP1252, unsupported best-fit tables stop explicitly; case folding uses installed NLS repertoire; no host environment or mutation APIs"),
             "GetTempPathA" | "GetTempPathW" => (L, "Selects current guest TMP, TEMP, USERPROFILE, then the installed Windows directory; returns a trailing backslash with checked size queries and output; A uses CP1252"),
+            "GetTempFileNameA" | "GetTempFileNameW" => (H, "Formats a numeric temporary name or exclusively creates and closes an empty file on the mounted volume; retries collisions; A uses CP1252"),
             "InitializeSRWLock" => (L, "Zero-initialize one guest pointer-sized SRWLOCK; uncontended acquire/release supported; contended acquisition yields to the bounded guest scheduler"),
             "AcquireSRWLockExclusive" | "AcquireSRWLockShared" | "ReleaseSRWLockExclusive" | "ReleaseSRWLockShared"
             | "TryAcquireSRWLockExclusive" | "TryAcquireSRWLockShared" =>
@@ -5031,7 +5098,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetProcAddress" => (L, "Checked readable guest PE code/data exports by name or ordinal; forward targets loaded through GuestServices with bounded depth"),
             "VirtualAlloc" | "VirtualFree" | "VirtualProtect" => (L, "Bounded guest private mappings, reserve/commit/decommit/release and page permissions; zero allocation sizes and mapped-view copy-on-write protections rejected; restricted flags and no host virtual-memory allocation"),
             "FlushInstructionCache" => (L, "Current-process guest decoded-code cache invalidation on all guest threads; SP1 empty non-null range bypass and LastError behavior; no cross-process cache backend"),
-            "GlobalAlloc" | "GlobalFree" | "GlobalLock" | "GlobalUnlock" => (L,"Process-private stable heap-backed global handles with checked ownership"),
+            "GlobalAlloc" | "GlobalFree" | "GlobalLock" | "GlobalUnlock" | "GlobalSize" => (L,"Process-private stable heap-backed global handles with checked ownership"),
             "LocalAlloc" | "LocalReAlloc" | "LocalFree" | "LocalSize" | "LocalLock" | "LocalUnlock" => (L, "Private-heap fixed blocks and movable handles with resizing, size queries and lock counts"),
             "HeapCreate" | "HeapDestroy" => (L, "Creates growable non-executable guest heaps and unmaps their owned blocks on destruction; fixed-size heaps unsupported"),
             "HeapSetInformation" => (L, "Enables the guest's process-wide termination policy on detected heap corruption; other information classes unsupported"),
@@ -5039,6 +5106,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "TlsAlloc" | "TlsFree" | "TlsSetValue" | "TlsGetValue" => (L, "Process-wide allocation of up to 1088 slots with per-thread values; direct TEB dynamic TLS slot access remains unsupported"),
             "EncodePointer" | "DecodePointer" => (L, "Identity mapping; no pointer obfuscation"),
             "lstrlenA" | "lstrlenW" | "lstrcmpA" | "lstrcmpW" | "lstrcmpiA" | "lstrcmpiW" => (L, "Bounded checked strings; ordinal or ASCII case-insensitive comparison rather than locale collation"),
+            "lstrcpyA" | "lstrcpyW" | "lstrcpynA" | "lstrcpynW" | "lstrcatA" | "lstrcatW" =>
+                (L, "Checked byte or UTF-16 code-unit copy and concatenation"),
             _ => (U, "No runtime handler; dispatch stops with UnsupportedApi"),
         }
     } else {

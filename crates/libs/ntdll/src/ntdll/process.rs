@@ -96,7 +96,7 @@ pub fn create_process_kernel(image_name: &str, access: u32) -> Result<(HANDLE, u
     create_process_with_output(image_name, access, |_| Ok(()))
 }
 
-pub(crate) fn create_process_with_output(
+pub fn create_process_with_output(
     image_name: &str,
     access: u32,
     write_output: impl FnOnce(HANDLE) -> Result<(), NTSTATUS>,

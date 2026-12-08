@@ -298,7 +298,8 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         );
     }
     if d.text_encoding && d.overwrite.is_none() {
-        let encoding = encoding_label(d.encoding);
+        let encoding = d.guest_encodings.get(d.guest_encoding_index)
+            .map_or_else(|| encoding_label(d.encoding), |label| label.as_str());
         border(
             frame,
             l.encoding,

@@ -774,6 +774,8 @@ pub struct ShellModel {
     pub display: crate::display_settings::Settings,
     pub control_browsers: Vec<crate::control_browser::Browser>,
     pub(crate) guest_clipboard_lock: Option<(u32, u32)>,
+    pub(crate) guest_clipboard_open_hwnd: u32,
+    pub(crate) guest_clipboard_write: bool,
 }
 
 impl ShellModel {
@@ -848,11 +850,16 @@ impl ShellModel {
             display: Default::default(),
             control_browsers: Vec::new(),
             guest_clipboard_lock: None,
+            guest_clipboard_open_hwnd: 0,
+            guest_clipboard_write: false,
         }
     }
 
     pub fn set_pointer_position(&mut self, x: i32, y: i32) {
         self.pointer_position = (x, y);
+        for scene in self.applications.iter_mut().filter_map(|app| app.guest_window.as_mut()) {
+            scene.pointer_position = (x, y);
+        }
     }
 
     /// Keep the tray and Sound properties on the same per-user output settings.

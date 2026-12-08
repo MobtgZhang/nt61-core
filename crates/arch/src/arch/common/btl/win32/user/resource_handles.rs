@@ -149,7 +149,8 @@ pub(super) fn invoke(
             let alt = message.lp & (1 << 29) != 0;
             let entry = table.iter().find(|entry| {
                 (entry.flags & 1 != 0) == virtual_key && alt == (entry.flags & 0x10 != 0)
-                    && entry.flags & 0x0c == 0 && message.wp == u64::from(entry.key)
+                    && u32::from(entry.flags & 0x0c) == message.modifiers
+                    && message.wp == u64::from(entry.key)
             });
             if let Some(entry) = entry {
                 image.win32.local.user.completion = Some(Completion::Fixed(1));

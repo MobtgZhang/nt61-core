@@ -11,10 +11,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 mod file_ranges;
 pub use file_ranges::{FileLockKey, FileRangeLocks};
 #[cfg(not(test))]
-use crate::fs::ntfs::relative_security_descriptor;
+use crate::fs::ntfs::capture_security_descriptor;
 #[cfg(test)]
 #[path = "../../../../../fs/src/fs/ntfs/relative_security_descriptor.rs"]
 mod relative_security_descriptor;
+#[cfg(test)]
+use relative_security_descriptor::capture as capture_security_descriptor;
 
 static NEXT_FILE_OWNER: AtomicU64 = AtomicU64::new(1);
 const INVALID_PARAMETER: u32 = 0xc000_000d;
@@ -83,6 +85,9 @@ pub trait IoHost {
     fn text_face_w(&mut self, _dc: u64) -> Option<Vec<u16>> { None }
     fn text_extent_w(&mut self, _dc: u64, _text: &[u16]) -> Option<[i32; 2]> { None }
     fn set_bk_mode(&mut self, _dc: u64, _mode: i32) -> Option<i32> { None }
+    fn create_solid_brush(&mut self, _color: u32) -> Option<u64> { None }
+    fn delete_brush(&mut self, _brush: u64) -> bool { false }
+    fn set_bk_color(&mut self, _dc: u64, _color: u32) -> Option<u32> { None }
     fn set_map_mode(&mut self, _dc: u64, _mode: i32) -> Option<i32> { None }
     fn set_dc_extent(&mut self, _dc: u64, _kind: nt61::DcExtent, _extent: [i32; 2]) -> Option<(bool, [i32; 2])> { None }
     fn logical_to_device(&mut self, _dc: u64, _points: &mut [u8]) -> bool { false }
@@ -172,13 +177,17 @@ pub trait IoHost {
         let (information, directory, identity) = self.open_tracked_file(path, disposition, write, options & 0x4040 == 0x4000)?;
         Ok(OpenedFile { information, directory, identity, granted, share: None })
     }
-    fn retain_open_file(&mut self, path: &str, identity: Option<u64>, writable: bool) -> Result<(), u32> {
+    fn retain_open_file_mapping(&mut self, path: &str, identity: Option<u64>, writable: bool) -> Result<u64, u32> {
+        let size = self.open_file_size(path, identity)?;
         let (_, directory, retained) = self.open_tracked_file(path, 1, writable, false)?;
         if directory || retained != identity {
             if let Some(record) = retained { self.close_tracked_file(record); }
             return Err(INVALID_HANDLE);
         }
-        Ok(())
+        Ok(size)
+    }
+    fn release_open_file_mapping(&mut self, identity: u64) {
+        self.close_tracked_file(identity);
     }
     fn query_open_file_security(&mut self, _record: u64, _granted: u32, _information: u32) -> Result<Vec<u8>, u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
@@ -186,7 +195,7 @@ pub trait IoHost {
     fn check_set_open_file_security(&mut self, _record: u64, _granted: u32, _information: u32) -> Result<(), u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
-    fn set_open_file_security(&mut self, _record: u64, _information: u32, _descriptor: &[u8]) -> Result<(), u32> {
+    fn set_open_file_security(&mut self, _record: u64, _granted: u32, _information: u32, _descriptor: &[u8]) -> Result<(), u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
     fn close_tracked_file(&mut self, _identity: u64) {}
@@ -195,7 +204,13 @@ pub trait IoHost {
     }
     fn release_file_range_locks(&mut self, _key: FileLockKey) {}
     fn file_size(&mut self, _path: &str) -> Result<u64, u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
+    fn file_handle_information(&mut self, _identity: Option<u64>) -> Result<nt61::FileHandleInformation, u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
     fn flush_file_buffers(&mut self) -> Result<(), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
+    fn resize_open_file(&mut self, _path: &str, _key: Option<FileLockKey>, _size: u64) -> Result<(), u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
     fn volume_allocation(&mut self, _directory: &str) -> Result<nt61::VolumeAllocation, u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
@@ -288,6 +303,7 @@ pub struct IoServices<H: IoHost> {
     sockets: Vec<GuestSocket>,
     memory_dcs: Vec<(u64, u64)>,
     fonts: Vec<GuestFont>,
+    brushes: Vec<(u64, u64, u32)>,
     stock_font: Option<(u64, u64)>,
     next_handle: u64,
     fs_redirection: bool,
@@ -303,6 +319,7 @@ impl<H: IoHost> IoServices<H> {
             sockets: Vec::new(),
             memory_dcs: Vec::new(),
             fonts: Vec::new(),
+            brushes: Vec::new(),
             stock_font: None,
             next_handle: 0x100,
             fs_redirection: true,
@@ -450,7 +467,7 @@ impl<H: IoHost> IoServices<H> {
                 } else {
                     self.host.check_set_open_file_security(record, file.granted, information)?;
                     if information != 0 {
-                        let descriptor = relative_security_descriptor::capture(
+                        let descriptor = capture_security_descriptor(
                             a[2], width,
                             |bytes, address| {
                                 if m.read_virt(address, bytes) == bytes.len() { Ok(()) }
@@ -459,7 +476,7 @@ impl<H: IoHost> IoServices<H> {
                             0xc000_0079u32 as i32,
                             0xc000_0017u32 as i32,
                         ).map_err(|status| status as u32)?;
-                        self.host.set_open_file_security(record, information, &descriptor)?;
+                        self.host.set_open_file_security(record, file.granted, information, &descriptor)?;
                     }
                 }
                 Ok(0)
@@ -590,11 +607,12 @@ impl<H: IoHost> Drop for IoServices<H> {
             close_open_file(&mut self.host, file);
         }
         for file in self.mapped_files.drain(..) {
-            if let Some(identity) = file.identity { self.host.close_tracked_file(identity); }
+            if let Some(identity) = file.identity { self.host.release_open_file_mapping(identity); }
         }
         for (_, event) in self.events.drain(..) { let _ = self.host.close_event(event); }
         for (_, dc) in self.memory_dcs.drain(..) { self.host.delete_memory_dc(dc); }
         for font in self.fonts.drain(..) { self.host.delete_font(font.native); }
+        for (_, brush, _) in self.brushes.drain(..) { self.host.delete_brush(brush); }
     }
 }
 impl<H: IoHost> GuestServices for IoServices<H> {
@@ -613,6 +631,17 @@ impl<H: IoHost> GuestServices for IoServices<H> {
         if file.directory || !file.allows(FILE_WRITE_DATA) { return Err(ACCESS_DENIED); }
         self.host.flush_file_buffers()
     }
+    fn set_end_of_file(&mut self, handle: u64) -> Result<(), u32> {
+        let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
+        if file.directory || !file.allows(FILE_WRITE_DATA) { return Err(ACCESS_DENIED); }
+        if self.mapped_files.iter().any(|mapping| {
+            (file.identity.is_some() && mapping.identity == file.identity)
+                || file.path.eq_ignore_ascii_case(&mapping.path)
+        }) {
+            return Err(0xc000_0243);
+        }
+        self.host.resize_open_file(&file.path, file.lock_key(), file.position)
+    }
     fn retain_file_mapping(&mut self, file: Option<u64>, writable: bool) -> Result<(u64, u64), u32> {
         let mapping = self.next_handle;
         let next = mapping.checked_add(4).filter(|next| *next <= u64::from(u32::MAX)).ok_or(0xc000_0017u32)?;
@@ -623,8 +652,7 @@ impl<H: IoHost> GuestServices for IoServices<H> {
                 && (file.path.eq_ignore_ascii_case(&other.path) || (file.identity.is_some() && file.identity == other.identity))) {
                 return Err(0xc000_0043);
             }
-            let size = self.host.open_file_size(&file.path, file.identity)?;
-            self.host.retain_open_file(&file.path, file.identity, writable)?;
+            let size = self.host.retain_open_file_mapping(&file.path, file.identity, writable)?;
             self.mapped_files.push(MappedFile { mapping, path: file.path.clone(), identity: file.identity, writable });
             size
         } else { 0 };
@@ -634,7 +662,7 @@ impl<H: IoHost> GuestServices for IoServices<H> {
     fn release_file_mapping(&mut self, mapping: u64) {
         if let Some(index) = self.mapped_files.iter().position(|file| file.mapping == mapping) {
             if let Some(identity) = self.mapped_files.swap_remove(index).identity {
-                self.host.close_tracked_file(identity);
+                self.host.release_open_file_mapping(identity);
             }
         }
     }
@@ -878,6 +906,35 @@ impl<H: IoHost> GuestServices for IoServices<H> {
         self.host.set_bk_mode(dc, mode)
     }
 
+    fn create_solid_brush(&mut self, color: u32) -> Option<u64> {
+        let guest = self.next_handle;
+        let next = guest.checked_add(4).filter(|value| *value <= u64::from(u32::MAX))?;
+        self.brushes.try_reserve(1).ok()?;
+        let brush = self.host.create_solid_brush(color)?;
+        let rgb = ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff);
+        self.brushes.push((guest, brush, rgb));
+        self.next_handle = next;
+        Some(guest)
+    }
+
+    fn brush_rgb(&self, handle: u64) -> Option<u32> {
+        self.brushes.iter().find(|(guest, _, _)| *guest == handle).map(|entry| entry.2)
+    }
+
+    fn delete_brush(&mut self, handle: u64) -> bool {
+        let Some(index) = self.brushes.iter().position(|(guest, _, _)| *guest == handle) else {
+            return false;
+        };
+        if !self.host.delete_brush(self.brushes[index].1) { return false; }
+        self.brushes.swap_remove(index);
+        true
+    }
+
+    fn set_bk_color(&mut self, handle: u64, color: u32) -> Option<u32> {
+        let dc = self.memory_dcs.iter().find(|(guest, _)| *guest == handle)?.1;
+        self.host.set_bk_color(dc, color)
+    }
+
     fn set_map_mode(&mut self, handle: u64, mode: i32) -> Option<i32> {
         let dc = self.memory_dcs.iter().find(|(guest, _)| *guest == handle)?.1;
         self.host.set_map_mode(dc, mode)
@@ -1013,6 +1070,10 @@ impl<H: IoHost> GuestServices for IoServices<H> {
     fn file_size(&mut self, handle: u64) -> Result<u64, u32> {
         let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
         self.host.open_file_size(&file.path, file.identity)
+    }
+    fn file_handle_information(&mut self, handle: u64) -> Result<nt61::FileHandleInformation, u32> {
+        let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
+        self.host.file_handle_information(file.identity)
     }
     fn seek_file(&mut self, handle: u64, distance: i64, origin: u32, limit: u64) -> Result<u64, nt61::FileSeekError> {
         use nt61::FileSeekError::{NegativePosition, PositionTooLarge, SetStatus, Status};

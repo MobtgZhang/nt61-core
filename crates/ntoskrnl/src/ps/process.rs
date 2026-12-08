@@ -1737,7 +1737,7 @@ pub fn create_user_process(
     create_user_process_with_publish(image, pid, user_entry_override, |_| true, || true)
 }
 
-pub(crate) fn create_user_process_with_publish(
+pub fn create_user_process_with_publish(
     image: &[u8],
     pid: u64,
     user_entry_override: Option<u64>,
@@ -2220,14 +2220,18 @@ pub fn process_exists(pid: u64) -> bool {
     PROCESS_LIST.lock().index_of(pid).is_some()
 }
 
-pub(crate) fn explorer_identity() -> Option<(crate::se::sid::sid, bool)> {
+pub fn explorer_identity() -> Option<(crate::se::sid::sid, bool)> {
     let list = PROCESS_LIST.lock();
     let index = list.index_of(crate::servers::smss::PID_EXPLORER)?;
     let token = unsafe { (*list.processes[index]).get_token().as_ref()? };
     Some((token.user, token.is_admin()))
 }
 
-pub(crate) fn install_explorer_token(token: *mut crate::se::token::Token) -> bool {
+/// Installs the authenticated session token. On failure the caller retains ownership.
+///
+/// # Safety
+/// `token` must point to a live kernel token whose ownership transfers on success.
+pub unsafe fn install_explorer_token(token: *mut crate::se::token::Token) -> bool {
     let list = PROCESS_LIST.lock();
     let Some(index) = list.index_of(crate::servers::smss::PID_EXPLORER) else {
         return false;
@@ -2548,6 +2552,7 @@ pub fn next_user_pid() -> Option<u64> {
 pub fn free_pid(pid: u64) {
     if pid > PID_SYSTEM {
         crate::libs::ntdll::file::retire_process_handles(pid);
+        crate::libs::ntdll::registry::retire_process_handles(pid);
     }
 }
 

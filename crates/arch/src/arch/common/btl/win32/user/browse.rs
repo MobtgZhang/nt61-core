@@ -646,6 +646,9 @@ pub(in super::super) fn send_message(
                 message,
                 wp: args[2],
                 lp: args[3],
+                modifiers: 0,
+                position: None,
+                time: 0,
             },
         )
         .map(|_| 0),
@@ -656,6 +659,9 @@ pub(in super::super) fn send_message(
                 message,
                 wp: args[2],
                 lp: args[3],
+                modifiers: 0,
+                position: super::cursor_position(services),
+                time: 0,
             },
         )
         .map(|_| 0),

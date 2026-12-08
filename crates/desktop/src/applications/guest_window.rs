@@ -7,7 +7,7 @@ use crate::{
     shell::ShellModel,
     widgets::{
         combo_box::ComboBox,
-        popup_menu::{PopupItem, PopupKey, PopupResult},
+        popup_menu::{PopupItem, PopupKey, PopupMenu, PopupResult},
         textbox::TextBox,
     },
 };
@@ -99,6 +99,40 @@ struct StatusPart {
     style: u32,
     text: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StaticBitmap {
+    width: u32,
+    height: u32,
+    colors: Vec<u32>,
+}
+
+impl StaticBitmap {
+    fn draw(&self, frame: &mut Surface, bounds: Rect, style: u32) {
+        let (width, height) = if style & w::SS_REALSIZECONTROL != 0 {
+            (bounds.width, bounds.height)
+        } else {
+            (self.width, self.height)
+        };
+        let (x, y) = if style & w::SS_CENTERIMAGE != 0 {
+            (bounds.x + (bounds.width as i32 - width as i32) / 2,
+             bounds.y + (bounds.height as i32 - height as i32) / 2)
+        } else {
+            (bounds.x, bounds.y)
+        };
+        let bitmap = Rect::new(x, y, width, height);
+        let Some(visible) = bitmap.intersection(&bounds)
+            .and_then(|rect| rect.intersection(&frame.drawing_bounds())) else { return; };
+        for row in visible.y..visible.y + visible.height as i32 {
+            let source_row = (row - y) as usize * self.height as usize / height as usize;
+            for column in visible.x..visible.x + visible.width as i32 {
+                let source_column = (column - x) as usize * self.width as usize / width as usize;
+                frame.set_pixel(column as u32, row as u32,
+                    self.colors[source_row * self.width as usize + source_column]);
+            }
+        }
+    }
+}
 impl StatusPart {
     fn new(text: String) -> Self {
         Self { right: -1, style: 0, text }
@@ -115,6 +149,12 @@ struct Control {
     enabled: bool,
     folder_tree: bool,
     previous:u64,
+    button_style: u32,
+    button_check: u32,
+    static_style: Option<u32>,
+    static_bitmap: Option<StaticBitmap>,
+    label_font: Option<EditFont>,
+    fills: Vec<(Rect, u32)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scene {
@@ -122,6 +162,7 @@ pub struct Scene {
     pub hwnd: u32,
     controls: Vec<Control>,
     events: Vec<w::Packet>,
+    pub(crate) pointer_position: (i32, i32),
     focus: Option<u32>,
     hidden_minimized: Option<bool>,
     minimized_position: [i32; 2],
@@ -134,6 +175,9 @@ pub struct Scene {
     capture:Option<u32>,
     folder_click: Option<(u32, u64, i32, i32)>,
     fonts: FontLibrary,
+    fills: Vec<(Rect, u32)>,
+    popup: Option<(u32, PopupMenu, PopupResult)>,
+    pending_static_bitmap: Option<(u32, u64, StaticBitmap)>,
 }
 fn scalar(p: &mut w::Packet, value: u64) {
     p.values[20] = value as u32;
@@ -172,7 +216,7 @@ impl Scene {
         }
     }
 
-    pub fn captures_pointer(&self)->bool{self.capture.is_some()||self.controls.iter().any(|c|matches!(&c.model,Model::Combo{combo,..}if combo.popup().is_open()))}
+    pub fn captures_pointer(&self)->bool{self.capture.is_some()||self.popup.as_ref().is_some_and(|(_, menu, _)| menu.is_open())||self.controls.iter().any(|c|matches!(&c.model,Model::Combo{combo,..}if combo.popup().is_open()))}
     fn contains(&self, hwnd: u32) -> bool {
         self.hwnd == hwnd || self.controls.iter().any(|c| c.hwnd == hwnd)
     }
@@ -187,6 +231,8 @@ impl Scene {
         p.values[10] = (wp >> 32) as u32;
         p.values[11] = lp as u32;
         p.values[12] = (lp >> 32) as u32;
+        p.values[w::WINDOW_EVENT_POSITION].copy_from_slice(&[self.pointer_position.0 as u32, self.pointer_position.1 as u32]);
+        p.values[w::WINDOW_EVENT_HAS_POSITION] = 1;
         self.events.push(p);
     }
     pub fn close_request(&mut self) {
@@ -273,6 +319,15 @@ impl Scene {
             control.rect.height,
         )
     }
+
+    fn draw_fills(frame: &mut Surface, bounds: Rect, fills: &[(Rect, u32)]) {
+        for (rect, color) in fills {
+            if let Some(rect) = rect.translate(bounds.x, bounds.y).intersection(&bounds) {
+                frame.fill_rect(rect.x, rect.y, rect.width, rect.height, *color);
+            }
+        }
+    }
+
     pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         &self,
         frame: &mut Surface,
@@ -283,8 +338,22 @@ impl Scene {
         let old = frame.drawing_bounds();
         let clip = old.intersection(&body).unwrap_or(Rect::new(0, 0, 0, 0));
         frame.set_draw_clip(Some(clip));
+        Self::draw_fills(frame, body, &self.fills);
         for c in self.controls.iter().filter(|c| c.visible) {
             let r = Self::bounds(c, body);
+            let label = |frame: &mut Surface, caption: &str, bounds: Rect, color| {
+                let Some((font, face, line_height)) = c.label_font.and_then(|font| {
+                    let (face, line_height) = font.resolve(&self.fonts)?;
+                    Some((font, face, line_height))
+                }) else { return text(frame, caption, bounds, color); };
+                let Some(text_clip) = clip.intersection(&bounds) else { return; };
+                frame.set_draw_clip(Some(text_clip));
+                for (row, line) in caption.lines().take(bounds.height.div_ceil(line_height) as usize).enumerate() {
+                    let y = bounds.y + (row as u32 * line_height) as i32;
+                    let _ = face.draw_text(frame, line, bounds.x, y, font.pixels, color);
+                }
+                frame.set_draw_clip(Some(clip));
+            };
             match &c.model {
                 Model::List(v) => v.draw(frame, r, text),
                 Model::Tree(v) if c.folder_tree => {
@@ -293,7 +362,12 @@ impl Scene {
                 Model::Tree(v) => v.draw(frame, r, text),
                 Model::Bar(v) => v.draw(frame, r, text),
                 Model::Combo { combo, .. } => combo.draw(frame, r, text),
-                Model::Text(s) => text(frame, s, r, 0xff000000),
+                Model::Text(_) if c.static_style.is_some() => {
+                    if let (Some(style), Some(bitmap)) = (c.static_style, &c.static_bitmap) {
+                        bitmap.draw(frame, r, style);
+                    }
+                }
+                Model::Text(s) => label(frame, s, r, 0xff000000),
                 Model::Status(parts) => {
                     frame.fill_rect(r.x, r.y, r.width, r.height, 0xfff0f0f0);
                     let mut left = 0;
@@ -355,16 +429,32 @@ impl Scene {
                     }
                 }
                 Model::Button(s) => {
+                    if matches!(c.button_style, 2..=6 | 9) {
+                        let glyph = match (matches!(c.button_style, 4 | 9), c.button_check) {
+                            (true, 0) => "○",
+                            (true, _) => "●",
+                            (false, 0) => "□",
+                            (false, 2) => "▣",
+                            (false, _) => "☑",
+                        };
+                        let color = if c.enabled { 0xff000000 } else { 0xff777777 };
+                        text(frame, glyph, Rect::new(r.x + 2, r.y, 16, r.height), color);
+                        label(frame, s, Rect::new(r.x + 20, r.y, r.width.saturating_sub(20), r.height), color);
+                        continue;
+                    }
                     if self.folder_picker {
-                        let default = c.enabled && (self.focus == Some(c.hwnd) || c.id == w::FOLDER_PICKER_OK);
+                        let default = c.enabled && (self.focus == Some(c.hwnd) || c.id == w::FOLDER_PICKER_OK || c.button_style == w::BS_DEFPUSHBUTTON);
                         frame.fill_rect(r.x + 1, r.y + 1, r.width - 2, r.height - 2, if c.enabled { 0xfff7fafc } else { 0xffeeeeee });
                         frame.stroke_rounded_rect(r, 3, if default { 2 } else { 1 }, if default { 0xff367eac } else { 0xffa5adb4 });
                         let inset = (r.width.saturating_sub(s.chars().count() as u32 * 8) / 2).max(4);
-                        text(frame, s, Rect::new(r.x + inset as i32, r.y + 3, r.width - inset, r.height - 3), if c.enabled { 0xff101820 } else { 0xff777777 });
+                        label(frame, s, Rect::new(r.x + inset as i32, r.y + 3, r.width - inset, r.height - 3), if c.enabled { 0xff101820 } else { 0xff777777 });
                         continue;
                     }
                     crate::compositor::aero::menu_item(frame, r, true);
-                    text(
+                    if c.enabled && c.button_style == w::BS_DEFPUSHBUTTON {
+                        frame.stroke_rounded_rect(r, 3, 2, 0xff367eac);
+                    }
+                    label(
                         frame,
                         s,
                         Rect::new(
@@ -377,6 +467,7 @@ impl Scene {
                     );
                 }
             }
+            Self::draw_fills(frame, r, &c.fills);
         }
         for c in &self.controls {
             if let Model::Combo { combo, .. } = &c.model {
@@ -384,8 +475,13 @@ impl Scene {
             }
         }
         frame.set_draw_clip(Some(old));
+        if let Some((_, menu, _)) = &self.popup { menu.draw(frame, text); }
     }
     pub fn pointer(&mut self, body: Rect, x: i32, y: i32, down: bool, held: bool, now: u64) {
+        if let Some((_, menu, result)) = self.popup.as_mut().filter(|(_, menu, _)| menu.is_open()) {
+            *result = menu.pointer(x, y, down);
+            return;
+        }
         if !self.enabled { return; }
         self.body=body;
         let release = !down && !held;
@@ -441,6 +537,12 @@ impl Scene {
             }
             Model::Button(_) => {
                 if (down && !self.folder_picker) || (self.folder_picker && release && capture.is_some() && r.contains(x, y)) {
+                    match c.button_style {
+                        3 => c.button_check = u32::from(c.button_check == 0),
+                        6 => c.button_check = (c.button_check + 1) % 3,
+                        9 => c.button_check = 1,
+                        _ => {}
+                    }
                     Some(CommonNotification::Command {
                         control: id,
                         command: id,
@@ -467,7 +569,32 @@ impl Scene {
     }
     pub fn key(&mut self, key: u8) {
         use super::explorer::input;
+        if let Some((_, menu, result)) = self.popup.as_mut().filter(|(_, menu, _)| menu.is_open()) {
+            let action = match key {
+                input::UP => PopupKey::Up,
+                input::DOWN => PopupKey::Down,
+                input::HOME => PopupKey::Home,
+                input::END => PopupKey::End,
+                input::PAGE_UP => PopupKey::PageUp,
+                input::PAGE_DOWN => PopupKey::PageDown,
+                13 => PopupKey::Enter,
+                27 => PopupKey::Escape,
+                9 => PopupKey::Tab,
+                b' ' => PopupKey::Space,
+                _ => return,
+            };
+            *result = menu.key(action);
+            return;
+        }
         if !self.enabled { return; }
+        if !self.dialog && matches!(key, 1..=7 | 11..=12 | 14..=26) {
+            let pending = self.events.len();
+            self.event(self.hwnd, 0x0100, u64::from(b'A' + key - 1), 1);
+            if let Some(event) = self.events.get_mut(pending) {
+                event.values[13] = w::WINDOW_KEY_CONTROL;
+            }
+            return;
+        }
         let common = match key {
             input::UP => Some(CommonKey::Up),
             input::DOWN => Some(CommonKey::Down),
@@ -612,6 +739,53 @@ impl Scene {
         self.event(self.hwnd, 0x102, key as u64, 1);
     }
 }
+fn set_static_bitmap(scene: &mut Scene, hwnd: u32, packet: &w::Packet) -> Result<(), u32> {
+    let index = scene.controls.iter().position(|control| control.hwnd == hwnd).ok_or(1400u32)?;
+    if scene.controls[index].static_style.is_none() {
+        return Err(87);
+    }
+    let width = packet.values[13];
+    let height = packet.values[14];
+    let offset = packet.values[15] as usize;
+    let count = packet.values[16] as usize;
+    let update = value(packet, 9);
+    if (width, height, offset, count) == (0, 0, 0, 0) {
+        if scene.pending_static_bitmap.as_ref().is_some_and(|(target, _, _)| *target == hwnd) {
+            scene.pending_static_bitmap = None;
+        }
+        scene.controls[index].static_bitmap = None;
+        return Ok(());
+    }
+    let pixels = (width as usize).checked_mul(height as usize).ok_or(87u32)?;
+    if update == 0 || pixels == 0 || pixels > w::STATIC_BITMAP_PIXELS || offset >= pixels
+        || count != (pixels - offset).min(w::STATIC_BITMAP_CHUNK)
+    {
+        return Err(87);
+    }
+    if offset == 0 {
+        let stored: usize = scene.controls.iter().enumerate().filter(|(entry, _)| *entry != index)
+            .filter_map(|(_, control)| control.static_bitmap.as_ref()).map(|bitmap| bitmap.colors.len()).sum();
+        if stored + pixels > w::STATIC_BITMAP_PIXELS {
+            return Err(8);
+        }
+        let mut colors = Vec::new();
+        colors.try_reserve_exact(pixels).map_err(|_| 8u32)?;
+        scene.pending_static_bitmap = Some((hwnd, update, StaticBitmap { width, height, colors }));
+    }
+    let (target, pending, bitmap) = scene.pending_static_bitmap.as_mut().ok_or(87u32)?;
+    if (*target, *pending) != (hwnd, update)
+        || (bitmap.width, bitmap.height, bitmap.colors.len()) != (width, height, offset)
+    {
+        return Err(87);
+    }
+    let colors = packet.text.iter().flat_map(|block| block.chunks_exact(4)).take(count);
+    bitmap.colors.extend(colors.map(|color| 0xff00_0000 | u32::from_le_bytes(color.try_into().unwrap())));
+    if bitmap.colors.len() == pixels {
+        scene.controls[index].static_bitmap = scene.pending_static_bitmap.take().map(|(_, _, bitmap)| bitmap);
+    }
+    Ok(())
+}
+
 pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
     p.values[1] = w::ACCEPTED;
     p.values[19] = 0;
@@ -642,6 +816,11 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         scalar(p, value as u32 as u64);
         return;
     }
+    if action == w::SYSTEM_WORK_AREA {
+        p.values[20..24].copy_from_slice(&[0, 0, shell.viewport.0.min(i32::MAX as u32),
+            shell.viewport.1.min(i32::MAX as u32).saturating_sub(crate::shell::TASKBAR_HEIGHT)]);
+        return;
+    }
     let hwnd = p.values[5];
     let parent = p.values[6];
     let client = p.values[63];
@@ -650,7 +829,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         scalar(p, u64::from(!text.is_empty() && matches!(p.values[6], 1 | 7 | 13 | 16)));
         return;
     }
-    if matches!(action, w::OPEN_CLIPBOARD | w::CLOSE_CLIPBOARD) {
+    if matches!(action, w::OPEN_CLIPBOARD | w::CLOSE_CLIPBOARD | w::EMPTY_CLIPBOARD | w::SET_CLIPBOARD_TEXT) {
         let owner = (client, p.values[6]);
         if action == w::OPEN_CLIPBOARD {
             if hwnd != 0 && !shell.applications.iter().any(|app| {
@@ -663,12 +842,34 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
                 p.values[19] = 5;
                 return;
             }
-            shell.guest_clipboard_lock = Some(owner);
-        } else if shell.guest_clipboard_lock == Some(owner) {
-            shell.guest_clipboard_lock = None;
-        } else {
+            if shell.guest_clipboard_lock.is_none() {
+                shell.guest_clipboard_open_hwnd = hwnd;
+                shell.guest_clipboard_write = false;
+                shell.guest_clipboard_lock = Some(owner);
+            }
+        } else if shell.guest_clipboard_lock != Some(owner) {
             p.values[19] = 1418;
             return;
+        } else {
+            match action {
+                w::CLOSE_CLIPBOARD => shell.guest_clipboard_lock = None,
+                w::EMPTY_CLIPBOARD => {
+                    shell.files.set_clipboard_text("");
+                    shell.guest_clipboard_write = shell.guest_clipboard_open_hwnd != 0;
+                }
+                w::SET_CLIPBOARD_TEXT => {
+                    if !shell.guest_clipboard_write {
+                        p.values[19] = 5;
+                        return;
+                    }
+                    let Some(text) = p.string(0) else {
+                        p.values[19] = 13;
+                        return;
+                    };
+                    shell.files.set_clipboard_text(text);
+                }
+                _ => unreachable!(),
+            }
         }
         scalar(p, 1);
         return;
@@ -714,6 +915,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         let id = shell.launch_application(super::AppId::Notepad);
         let dialog = p.values[23] != 0;
         let folder_picker = p.values[23] == w::FOLDER_PICKER_WINDOW;
+        let hidden = p.values[18] & 0x1000_0000 == 0;
         if let Some(win) = shell.taskbar.windows.iter_mut().find(|v| v.id == id) {
             win.title = p.string(0).unwrap_or("").into();
             if p.values[13] != 0x8000_0000 { win.x = p.values[13] as i32; }
@@ -727,7 +929,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
                 win.folder_picker_minimum = (p.values[18] & 0x0004_0000 != 0)
                     .then_some((win.width, win.height));
             }
-            if dialog && p.values[18] & 0x10000000 == 0 { win.minimized = true; }
+            if hidden { win.minimized = true; }
         }
         let body=shell.application_body(id).unwrap_or(Rect::new(0,0,640,480));
         shell
@@ -740,8 +942,9 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             hwnd,
             controls: Vec::new(),
             events: Vec::new(),
+            pointer_position: shell.pointer_position,
             focus: None,
-            hidden_minimized: (dialog && p.values[18] & 0x10000000 == 0).then_some(false),
+            hidden_minimized: hidden.then_some(false),
             minimized_position: [-1, -1],
             maximized_position: [-1, -1],
             enabled: p.values[18] & 0x08000000 == 0,
@@ -750,6 +953,9 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             folder_picker,
             body,capture:None,folder_click:None,
             fonts: shell.fonts.clone(),
+            fills: Vec::new(),
+            popup: None,
+            pending_static_bitmap: None,
         });
         scalar(p, hwnd as u64);
         return;
@@ -763,6 +969,54 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         return;
     };
     let id = shell.applications[index].window_id;
+    if matches!(action, w::TRACK_POPUP | w::POLL_POPUP) {
+        let scene = shell.applications[index].guest_window.as_mut().unwrap();
+        if action == w::POLL_POPUP {
+            let Some((_, _, result)) = scene.popup.as_ref().filter(|(owner, _, _)| *owner == hwnd) else {
+                p.values[20] = w::CANCELLED;
+                return;
+            };
+            match *result {
+                PopupResult::None => p.values[20] = w::PENDING,
+                PopupResult::Cancelled => p.values[20] = w::CANCELLED,
+                PopupResult::Selected(command) => {
+                    p.values[20] = w::ACCEPTED;
+                    p.values[21] = command;
+                }
+            }
+            if p.values[20] != w::PENDING { scene.popup = None; }
+            return;
+        }
+        let count = p.values[9] as usize;
+        if count > w::POPUP_MAX_ITEMS || scene.popup.is_some() {
+            p.values[19] = 87;
+            return;
+        }
+        let mut items = Vec::with_capacity(count);
+        let mut width = 120;
+        for index in 0..count {
+            let offset = index % 4 * w::POPUP_ITEM_STRIDE;
+            let field = &p.text[index / 4][offset..offset + w::POPUP_ITEM_STRIDE];
+            let Some(label) = field.iter().position(|byte| *byte == 0).and_then(|end| core::str::from_utf8(&field[..end]).ok()) else {
+                p.values[19] = 13;
+                return;
+            };
+            let flags = p.values[23 + index * 2];
+            let label = if flags & 8 != 0 { alloc::format!("✓ {label}") } else { label.into() };
+            width = width.max((label.chars().count() as u32 * 8 + 28).min(640));
+            items.push(PopupItem { id: p.values[22 + index * 2], text: label, enabled: flags & 3 == 0, separator: flags & 0x800 != 0 });
+        }
+        let mut menu = PopupMenu::new(items);
+        let x = (p.values[13] as i32).saturating_sub(match p.values[18] & 0x0c { 4 => width as i32 / 2, 8 => width as i32, _ => 0 });
+        let height = (count as i32 * 24) + 2;
+        let y = (p.values[14] as i32).saturating_sub(match p.values[18] & 0x30 { 0x10 => height / 2, 0x20 => height, _ => 0 });
+        menu.open(Rect::new(x, y, width, 0), Rect::new(0, 0, shell.viewport.0,
+            shell.viewport.1.saturating_sub(crate::shell::TASKBAR_HEIGHT)), None);
+        let result = if menu.is_open() { PopupResult::None } else { PopupResult::Cancelled };
+        scene.popup = Some((hwnd, menu, result));
+        if result == PopupResult::None { shell.select_window(id); }
+        return;
+    }
     if action == w::SET_SYSTEM_CLOSE_ENABLED {
         let scene = shell.applications[index].guest_window.as_mut().unwrap();
         if scene.hwnd != hwnd {
@@ -803,6 +1057,29 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         }
         p.values[20] = (p.values[9] as i32).wrapping_sub(bounds.x) as u32;
         p.values[21] = (p.values[10] as i32).wrapping_sub(bounds.y) as u32;
+        return;
+    }
+    if action == w::GET_WINDOW_RECT {
+        let scene = shell.applications[index].guest_window.as_ref().unwrap();
+        let bounds = if scene.hwnd == hwnd {
+            shell.taskbar.windows.iter().find(|window| window.id == id).map(|window| {
+                Rect::new(window.x, window.y, window.width as u32, window.height as u32)
+            })
+        } else {
+            shell.application_body(id).and_then(|body| {
+                scene.controls.iter().find(|control| control.hwnd == hwnd)
+                    .map(|control| Scene::bounds(control, body))
+            })
+        };
+        let Some(bounds) = bounds else {
+            p.values[19] = 1400;
+            return;
+        };
+        p.values[20..24].copy_from_slice(&[
+            bounds.x as u32, bounds.y as u32,
+            bounds.x.saturating_add_unsigned(bounds.width) as u32,
+            bounds.y.saturating_add_unsigned(bounds.height) as u32,
+        ]);
         return;
     }
     if matches!(action, w::GET_WINDOW_PLACEMENT | w::SET_WINDOW_PLACEMENT) {
@@ -870,11 +1147,18 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
     }
     if action == 7 && shell.applications[index].guest_window.as_ref().unwrap().hwnd == hwnd {
         if let Some(window) = shell.taskbar.windows.iter_mut().find(|window| window.id == id) {
-            window.restore_normal_placement();
-            window.x = p.values[13] as i32;
-            window.y = p.values[14] as i32;
-            window.width = p.values[15].clamp(160, 1920) as i32;
-            window.height = p.values[16].clamp(100, 1080) as i32;
+            let flags = p.values[9];
+            if flags & (w::SWP_NOMOVE | w::SWP_NOSIZE) == 0 {
+                window.restore_normal_placement();
+            }
+            if flags & w::SWP_NOMOVE == 0 {
+                window.x = p.values[13] as i32;
+                window.y = p.values[14] as i32;
+            }
+            if flags & w::SWP_NOSIZE == 0 {
+                window.width = p.values[15].clamp(160, 1920) as i32;
+                window.height = p.values[16].clamp(100, 1080) as i32;
+            }
             scalar(p, 1);
             return;
         }
@@ -951,7 +1235,41 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         scalar(p, 1);
         return;
     }
+    if action == w::FILL_CLIENT_RECT {
+        let body = shell.application_body(id);
+        let scene = shell.applications[index].guest_window.as_mut().unwrap();
+        let (width, height, fills) = if scene.hwnd == hwnd {
+            let body = body.unwrap_or(scene.body);
+            (body.width, body.height, &mut scene.fills)
+        } else if let Some(control) = scene.controls.iter_mut().find(|control| control.hwnd == hwnd) {
+            (control.rect.width, control.rect.height, &mut control.fills)
+        } else {
+            p.values[19] = 1400;
+            return;
+        };
+        let left = (p.values[20] as i32).max(0);
+        let top = (p.values[21] as i32).max(0);
+        let right = (p.values[22] as i32).min(width as i32);
+        let bottom = (p.values[23] as i32).min(height as i32);
+        if left < right && top < bottom {
+            let rect = Rect::new(left, top, (right - left) as u32, (bottom - top) as u32);
+            fills.retain(|(previous, _)| rect.intersection(previous) != Some(*previous));
+            if fills.len() >= 4096 || fills.try_reserve(1).is_err() {
+                p.values[19] = 8;
+                return;
+            }
+            fills.push((rect, 0xff00_0000 | (p.values[24] & 0x00ff_ffff)));
+        }
+        scalar(p, 1);
+        return;
+    }
     let scene = shell.applications[index].guest_window.as_mut().unwrap();
+    if action == w::IS_WINDOW_VISIBLE {
+        let visible = scene.hidden_minimized.is_none() && (scene.hwnd == hwnd
+            || scene.controls.iter().any(|control| control.hwnd == hwnd && control.visible));
+        scalar(p, u64::from(visible));
+        return;
+    }
     if action == w::IS_WINDOW_ENABLED {
         let enabled = if scene.hwnd == hwnd {
             scene.enabled
@@ -1058,6 +1376,13 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             enabled: p.values[18] & 0x8000000 == 0,
             folder_tree: p.values[7] == w::FOLDER_TREE_CONTROL,
             previous:0,
+            button_style: p.values[18] & w::BS_TYPEMASK,
+            button_check: 0,
+            static_style: (p.values[7] == w::STATIC_CONTROL && p.values[18] & w::SS_TYPEMASK == w::SS_BITMAP)
+                .then_some(p.values[18]),
+            static_bitmap: None,
+            label_font: None,
+            fills: Vec::new(),
         });
         scalar(p, hwnd as u64);
         return;
@@ -1066,10 +1391,22 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         scene
             .controls
             .retain(|c| c.hwnd != hwnd && c.parent != hwnd);
+        if scene.pending_static_bitmap.as_ref().is_some_and(|(target, _, _)| {
+            !scene.controls.iter().any(|control| control.hwnd == *target)
+        }) {
+            scene.pending_static_bitmap = None;
+        }
         if scene.focus.is_some_and(|focused| !scene.contains(focused)) {
             scene.focus = None;
         }
         scalar(p, 1);
+        return;
+    }
+    if action == w::SET_STATIC_BITMAP {
+        match set_static_bitmap(scene, hwnd, p) {
+            Ok(()) => scalar(p, 1),
+            Err(error) => p.values[19] = error,
+        }
         return;
     }
     let Some(control) = scene.controls.iter_mut().find(|c| c.hwnd == hwnd) else {
@@ -1083,14 +1420,41 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         p.values[19] = 120;
         return;
     };
+    if action == 3 && p.values[8] == w::WM_SETFONT && matches!(control.model, Model::Text(_) | Model::Button(_)) {
+        control.label_font = (p.values[24] != 0).then(|| EditFont::from_logfont(&p.text[1]));
+        scalar(p, 0);
+        return;
+    }
+    if action == 3 && matches!(control.model, Model::Button(_)) {
+        match p.values[8] {
+            w::BM_SETSTYLE => {
+                control.button_style = p.values[9] & w::BS_TYPEMASK;
+                scalar(p, 0);
+                return;
+            }
+            0x00f0 => { scalar(p, u64::from(control.button_check)); return; }
+            0x00f1 => {
+                control.button_check = match control.button_style {
+                    5 | 6 => p.values[9].min(2),
+                    2..=4 | 9 => p.values[9].min(1),
+                    _ => 0,
+                };
+                scalar(p, 0);
+                return;
+            }
+            _ => {}
+        }
+    }
     if action==5{let old=control.visible;control.visible=p.values[9]!=0;scalar(p,u64::from(old));return;}
     if action == 7 {
-        control.rect = Rect::new(
-            p.values[13] as i32,
-            p.values[14] as i32,
-            p.values[15].min(4096),
-            p.values[16].min(4096),
-        );
+        if p.values[9] & w::SWP_NOMOVE == 0 {
+            control.rect.x = p.values[13] as i32;
+            control.rect.y = p.values[14] as i32;
+        }
+        if p.values[9] & w::SWP_NOSIZE == 0 {
+            control.rect.width = p.values[15].min(4096);
+            control.rect.height = p.values[16].min(4096);
+        }
         scalar(p, 1);
         return;
     }
@@ -1339,6 +1703,27 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
                 viewport.scroll_to_caret(contents, control.rect, font.as_ref(), &scene.fonts);
                 0
             }
+            w::WM_VSCROLL => {
+                if *multiline {
+                    let height = font.as_ref().and_then(|font| font.resolve(&scene.fonts))
+                        .map_or(20, |(_, height)| height);
+                    let page = (control.rect.height.saturating_sub(3) / height).max(1) as usize;
+                    let lines = contents.text.split('\n').count();
+                    let bottom = lines.saturating_sub(page);
+                    let first = viewport.first_line;
+                    viewport.first_line = match wp as u16 {
+                        0 => first.saturating_sub(1),
+                        1 => first.saturating_add(1),
+                        2 => first.saturating_sub(page),
+                        3 => first.saturating_add(page),
+                        4 | 5 => usize::from((wp >> 16) as u16),
+                        6 => 0,
+                        7 => bottom,
+                        _ => first,
+                    }.min(bottom);
+                }
+                0
+            }
             0x00b8 => u64::from(*modified),
             0x00b9 => {
                 *modified = wp != 0;
@@ -1489,6 +1874,45 @@ mod tests {
     let mut p=w::EMPTY;p.values[0]=w::WINDOW;p.values[4]=action;p.values[5]=hwnd;p.values[6]=parent;p.values[7]=kind;p.values[8]=msg;p.values[9]=wp as u32;p.values[10]=(wp>>32)as u32;p.values[11]=lp as u32;p.values[12]=(lp>>32)as u32;p.values[63]=41;p.values[15]=640;p.values[16]=460;p.values[18]=0x10000000;p.set_string(0,text);execute(shell,&mut p);assert_eq!(p.values[19],0);p
  }
  #[test]
+ fn button_style_message_switches_default_button() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Wizard");
+    call(&mut shell, 1, 101, 100, 6, 0, 0, 0, "Next");
+
+    for button_type in [w::BS_DEFPUSHBUTTON, 0] {
+        let result = call(&mut shell, 3, 101, 0, 0, w::BM_SETSTYLE, u64::from(button_type), 1, "");
+        assert_eq!(result.values[20], 0);
+        let scene = shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap();
+        assert_eq!(scene.controls[0].button_style, button_type);
+    }
+ }
+ #[test]
+ fn window_position_flags_preserve_ignored_geometry() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Wizard");
+    call(&mut shell, 1, 101, 100, 6, 0, 0, 0, "Next");
+    let position = |shell: &mut ShellModel, hwnd, flags, bounds: [u32; 4]| {
+        let mut packet = w::EMPTY;
+        packet.values[4] = 7;
+        packet.values[5] = hwnd;
+        packet.values[9] = flags;
+        packet.values[13..17].copy_from_slice(&bounds);
+        packet.values[63] = 41;
+        execute(shell, &mut packet);
+        assert_eq!((packet.values[19], packet.values[20]), (0, 1));
+    };
+    for hwnd in [100, 101] {
+        position(&mut shell, hwnd, 0, [10, 20, 300, 200]);
+        position(&mut shell, hwnd, w::SWP_NOSIZE, [30, 40, 1, 1]);
+        position(&mut shell, hwnd, w::SWP_NOMOVE, [50, 60, 330, 220]);
+        position(&mut shell, hwnd, w::SWP_NOSIZE | w::SWP_NOMOVE, [70, 80, 1, 1]);
+    }
+    let scene = shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap();
+    assert_eq!(scene.controls[0].rect, Rect::new(30, 40, 330, 220));
+    let window = shell.taskbar.windows.last().unwrap();
+    assert_eq!((window.x, window.y, window.width, window.height), (30, 40, 330, 220));
+ }
+ #[test]
  fn metrics_query_needs_no_hwnd_and_follows_current_viewport() {
     let mut shell=ShellModel::new(Theme::aero());
     let before=shell.applications.len();
@@ -1513,6 +1937,98 @@ mod tests {
     let scene = shell.application(id).unwrap().guest_window.as_ref().unwrap();
     assert_eq!(scene.events.len(), 1);
     assert_eq!(scene.events[0].values[8], 0x10);
+ }
+ #[test]
+ fn static_bitmap_updates_atomically_and_draws_only_within_the_control() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Wizard");
+    let mut create = w::EMPTY;
+    create.values[4] = 1;
+    create.values[5..8].copy_from_slice(&[101, 100, w::STATIC_CONTROL]);
+    create.values[13..19].copy_from_slice(&[2, 3, 6, 4, 0, 0x5000_0000 | w::SS_BITMAP]);
+    create.values[63] = 41;
+    execute(&mut shell, &mut create);
+    assert_eq!(create.values[19], 0);
+
+    let send = |shell: &mut ShellModel, width, height, offset, count, color: u32| {
+        let mut packet = w::EMPTY;
+        packet.values[4] = w::SET_STATIC_BITMAP;
+        packet.values[5] = 101;
+        packet.values[9] = 1;
+        packet.values[13..17].copy_from_slice(&[width, height, offset, count]);
+        packet.values[63] = 41;
+        for bytes in packet.text.iter_mut().flat_map(|block| block.chunks_exact_mut(4)) {
+            bytes.copy_from_slice(&color.to_le_bytes());
+        }
+        execute(shell, &mut packet);
+        packet.values[19]
+    };
+    let draw = |shell: &ShellModel| {
+        let scene = shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap();
+        let mut frame = Surface::new(24, 24);
+        scene.draw(&mut frame, Rect::new(4, 4, 18, 18), &|_, _, _, _| {});
+        frame
+    };
+
+    assert_eq!(send(&mut shell, 2, 2, 0, 4, 0x00ff00), 0);
+    assert_eq!(send(&mut shell, 64, 17, 0, 1024, 0xff0000), 0);
+    assert_eq!(send(&mut shell, 64, 17, 1023, 65, 0xff0000), 87);
+    assert_eq!(draw(&shell).pixel(6, 7), Some(0xff00ff00));
+    assert_eq!(send(&mut shell, 64, 17, 1024, 64, 0xff0000), 0);
+    let frame = draw(&shell);
+    assert_eq!(frame.pixel(6, 7), Some(0xffff0000));
+    assert_eq!(frame.pixel(11, 10), Some(0xffff0000));
+    assert_eq!(frame.pixel(12, 10), Some(0xfff0f0f0));
+    assert_eq!(frame.pixel(11, 11), Some(0xfff0f0f0));
+    assert_eq!(send(&mut shell, 0, 0, 0, 0, 0), 0);
+    assert_eq!(draw(&shell).pixel(6, 7), Some(0xfff0f0f0));
+ }
+ #[test]
+ fn client_fill_clips_to_window_and_is_presented_in_the_scene() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Paint");
+    let mut request = w::EMPTY;
+    request.values[0] = w::WINDOW;
+    request.values[4] = w::FILL_CLIENT_RECT;
+    request.values[5] = 100;
+    request.values[63] = 41;
+    request.values[20..25].copy_from_slice(&[(-10i32) as u32, 2, 12, 8, 0x123456]);
+    execute(&mut shell, &mut request);
+    assert_eq!(request.values[19], 0);
+    assert_eq!(request.values[20], 1);
+    let scene = shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap();
+    let mut frame = Surface::new(24, 24);
+    scene.draw(&mut frame, Rect::new(4, 4, 18, 18), &|_, _, _, _| {});
+    assert_eq!(frame.pixels()[6 * 24 + 4], 0xff123456);
+    assert_eq!(frame.pixels()[11 * 24 + 15], 0xff123456);
+    assert_eq!(frame.pixels()[12 * 24 + 15], 0xfff0f0f0);
+    assert_eq!(frame.pixels()[6 * 24 + 3], 0);
+ }
+ #[test]
+ fn rectangle_and_visibility_follow_owned_windows_and_controls() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Parent");
+    call(&mut shell, 1, 101, 100, 7, 0, 0, 0, "Child");
+    let id = shell.selected_window.unwrap();
+    let window = shell.taskbar.windows.iter_mut().find(|window| window.id == id).unwrap();
+    window.x = -30;
+    window.y = 20;
+    let outer = [-30i32, 20, 610, 480].map(|value| value as u32);
+    let rectangle = call(&mut shell, w::GET_WINDOW_RECT, 100, 0, 0, 0, 0, 0, "");
+    assert_eq!(rectangle.values[20..24], outer);
+    let body = shell.application_body(id).unwrap();
+    let rectangle = call(&mut shell, w::GET_WINDOW_RECT, 101, 0, 0, 0, 0, 0, "");
+    assert_eq!(rectangle.values[20..22], [body.x as u32, body.y as u32]);
+    for (show, expected) in [(2, 1), (0, 0), (9, 1)] {
+        call(&mut shell, 5, 100, 0, 0, 0, show, 0, "");
+        for hwnd in [100, 101] {
+            let result = call(&mut shell, w::IS_WINDOW_VISIBLE, hwnd, 0, 0, 0, 0, 0, "");
+            assert_eq!(result.values[20], expected);
+        }
+    }
+    call(&mut shell, 5, 101, 0, 0, 0, 0, 0, "");
+    assert_eq!(call(&mut shell, w::IS_WINDOW_VISIBLE, 101, 0, 0, 0, 0, 0, "").values[20], 0);
+    assert_eq!(call(&mut shell, w::IS_WINDOW_VISIBLE, 100, 0, 0, 0, 0, 0, "").values[20], 1);
  }
  #[test]
  fn coordinate_queries_follow_pointer_and_owned_client_origins() {
@@ -1724,6 +2240,14 @@ mod tests {
     edit(&mut shell, w::EM_SCROLLCARET, 0, 0);
     assert_eq!(viewport(&shell), EditViewport::default());
     assert_eq!(edit(&mut shell, w::EM_GETSEL, 0, 0).values[22..24], [0, 14]);
+    let control = &mut shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap().controls[0];
+    let Model::Edit { multiline, .. } = &mut control.model else { panic!("expected Edit") };
+    *multiline = true;
+    for (command, first_line) in [(7, 1), (1, 1), (6, 0), (5 | (99 << 16), 1), (2, 0)] {
+        assert_eq!(value(&edit(&mut shell, w::WM_VSCROLL, command, 0), 20), 0);
+        assert_eq!(viewport(&shell), EditViewport { first_line, left: 0 });
+        assert_eq!(edit(&mut shell, w::EM_GETSEL, 0, 0).values[22..24], [0, 14]);
+    }
  }
  #[test]
  fn edit_line_index_counts_utf16_units_and_trailing_empty_line() {
