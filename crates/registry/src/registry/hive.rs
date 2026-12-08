@@ -46,10 +46,12 @@ const ID_LI: &[u8; 2] = b"li";
 const ID_RI: &[u8; 2] = b"ri";
 
 const NK_FLAGS: usize = 0x06;
+const NK_LAST_WRITE: usize = 0x08;
 const NK_NR_SUBKEYS: usize = 0x18;
 const NK_SUBKEY_LF: usize = 0x20;
 const NK_NR_VALUES: usize = 0x28;
 const NK_VALLIST: usize = 0x2C;
+const NK_SECURITY: usize = 0x30;
 const NK_NAME_LEN: usize = 0x4C;
 const NK_NAME: usize = 0x50;
 const NK_FLAG_ASCII_NAME: u16 = 0x0020;
@@ -282,6 +284,27 @@ impl<'a> Hive<'a> {
         self.read_nk(self.root_offset)
     }
 
+    pub fn last_write_time(&self, node: &KeyNode) -> Result<u64, HiveError> {
+        let start = node.offset as usize + NK_LAST_WRITE;
+        let bytes = self.data.get(start..start + 8).ok_or(HiveError::Truncated)?;
+        Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    pub fn key_security(&self, node: &KeyNode) -> Result<Option<&'a [u8]>, HiveError> {
+        let relative = offset_field(self.data, node.offset, NK_SECURITY)?;
+        if relative == NO_OFFSET || relative == 0 {
+            return Ok(None);
+        }
+        let cell = self.allocated_payload(relative)?;
+        if cell.get(..2) != Some(b"sk") {
+            return Err(HiveError::BadCellKind(b's'));
+        }
+        let length = read_u32(cell, 16).ok_or(HiveError::Truncated)? as usize;
+        let descriptor = cell.get(20..).and_then(|data| data.get(..length))
+            .filter(|data| data.len() >= 20).ok_or(HiveError::Truncated)?;
+        Ok(Some(descriptor))
+    }
+
     fn read_nk(&self, offset: usize) -> Result<KeyNode, HiveError> {
         if offset + NK_NAME > self.data.len() {
             return Err(HiveError::Truncated);
@@ -306,7 +329,7 @@ impl<'a> Hive<'a> {
         }
 
         let name = if flags & NK_FLAG_ASCII_NAME != 0 {
-            String::from_utf8_lossy(&self.data[name_start..name_start + name_len]).into_owned()
+            self.data[name_start..name_start + name_len].iter().copied().map(char::from).collect()
         } else {
             decode_hive_name(&self.data[name_start..name_start + name_len])
         };
@@ -468,7 +491,7 @@ impl<'a> Hive<'a> {
         }
 
         let name = if flags & VK_FLAG_ASCII_NAME != 0 {
-            String::from_utf8_lossy(&self.data[name_start..name_start + name_len]).into_owned()
+            self.data[name_start..name_start + name_len].iter().copied().map(char::from).collect()
         } else {
             decode_hive_name(&self.data[name_start..name_start + name_len])
         };
@@ -558,7 +581,7 @@ impl<'a> Hive<'a> {
 
     pub fn find_subkey(&self, node: &KeyNode, name: &str) -> Result<Option<KeyNode>, HiveError> {
         for k in self.subkeys(node)? {
-            if k.name.eq_ignore_ascii_case(name) {
+            if nt61_boot_types::unicode::eq_ignore_case(&k.name, name) {
                 return Ok(Some(k));
             }
         }
@@ -567,7 +590,7 @@ impl<'a> Hive<'a> {
 
     pub fn find_value(&self, node: &KeyNode, name: &str) -> Result<Option<Value>, HiveError> {
         for v in self.values(node)? {
-            if v.name.eq_ignore_ascii_case(name) {
+            if nt61_boot_types::unicode::eq_ignore_case(&v.name, name) {
                 return Ok(Some(v));
             }
         }

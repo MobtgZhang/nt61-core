@@ -1087,6 +1087,42 @@ pub(crate) enum WaitStart {
     Pending(QueuedWait),
 }
 
+pub(crate) struct EventReference {
+    object: usize,
+}
+
+impl EventReference {
+    pub(crate) fn from_handle(handle: HANDLE) -> Result<Self, NTSTATUS> {
+        use super::super::status::{STATUS_ACCESS_DENIED, STATUS_OBJECT_TYPE_MISMATCH};
+        let mut table = HANDLE_TABLE.lock();
+        let slot = table.slots.get(decode_handle(handle)).copied().flatten()
+            .filter(HandleSlot::visible).ok_or(STATUS_INVALID_HANDLE)?;
+        let object = table.objects[slot.object].as_mut().ok_or(STATUS_INVALID_HANDLE)?;
+        if object.entry.kind != HandleKind::Event {
+            return Err(STATUS_OBJECT_TYPE_MISMATCH);
+        }
+        if slot.access & 2 == 0 {
+            return Err(STATUS_ACCESS_DENIED);
+        }
+        object.waits += 1;
+        Ok(Self { object: slot.object })
+    }
+
+    pub(crate) fn signal(&self) {
+        let mut table = HANDLE_TABLE.lock();
+        if let Some(object) = &mut table.objects[self.object] {
+            object.entry.target |= 1;
+            table.satisfy_waiters();
+        }
+    }
+}
+
+impl Drop for EventReference {
+    fn drop(&mut self) {
+        HANDLE_TABLE.lock().release_wait_reference(self.object);
+    }
+}
+
 pub(crate) fn begin_wait(
     handles: &[HANDLE],
     all: bool,
@@ -1519,14 +1555,17 @@ impl HandleTable {
         self.pending_waits[slot / 64] &= !(1 << (slot % 64));
         if let Some(wait) = self.waits[slot].take() {
             for &index in &wait.objects[..wait.count] {
-                if let Some(object) = &mut self.objects[index] {
-                    object.waits -= 1;
-                    if object.waits == 0 && object.handles == 0 {
-                        // Only synchronization objects may be pinned by waits.
-                        self.objects[index] = None;
-                        self.timers[index / 64] &= !(1 << (index % 64));
-                    }
-                }
+                self.release_wait_reference(index);
+            }
+        }
+    }
+
+    fn release_wait_reference(&mut self, index: usize) {
+        if let Some(object) = &mut self.objects[index] {
+            object.waits -= 1;
+            if object.waits == 0 && object.handles == 0 && !object.permanent {
+                self.objects[index] = None;
+                self.timers[index / 64] &= !(1 << (index % 64));
             }
         }
     }

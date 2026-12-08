@@ -50,6 +50,7 @@ pub const STATUS_INVALID_SID: NTSTATUS = 0xc000_0078u32 as i32;
 // Warning severity: directory enumeration reached the end of the search.
 pub const STATUS_NO_MORE_FILES: NTSTATUS = 0x80000006_u32 as i32;
 pub const STATUS_PENDING: NTSTATUS = 0x00000103;
+pub const STATUS_NOTIFY_CLEANUP: NTSTATUS = 0x0000010B;
 pub const STATUS_TIMEOUT: NTSTATUS = 0x00000102;
 pub const STATUS_WAIT_0: NTSTATUS = 0x00000000;
 pub const STATUS_WAIT_1: NTSTATUS = 0x00000001;

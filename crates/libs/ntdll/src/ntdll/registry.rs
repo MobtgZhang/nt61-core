@@ -3,16 +3,20 @@
 //! Implements Windows NT registry functions for in-memory registry storage.
 
 use crate::kprintln;
+use crate::libs::ntdll::file::EventReference;
 use crate::libs::ntdll::status::{
     STATUS_ACCESS_DENIED, STATUS_ACCESS_VIOLATION, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_HANDLE,
-    STATUS_INVALID_PARAMETER, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
+    STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_PARAMETER, STATUS_NOTIFY_CLEANUP,
+    STATUS_NOT_SUPPORTED, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_PENDING, STATUS_SUCCESS,
 };
 use crate::libs::ntdll::types::{ObjectAttributes, UnicodeString, HANDLE, NTSTATUS, PVOID};
 use crate::mm::user_copy::{
     copy_from_user, probe_user_write, read_user_object, read_user_unicode_string, write_user_object,
 };
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicU32, Ordering};
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use nt61_boot_types::unicode::uppercase_unit;
 
 /// Backslash character in UTF-16 encoding (0x5C).
 const BACKSLASH_U16: u16 = 0x5C;
@@ -22,10 +26,17 @@ const KEY_QUERY_VALUE: u32 = 0x0001;
 const KEY_SET_VALUE: u32 = 0x0002;
 const KEY_CREATE_SUB_KEY: u32 = 0x0004;
 const KEY_ENUMERATE_SUB_KEYS: u32 = 0x0008;
+const KEY_NOTIFY: u32 = 0x0010;
 const DELETE_RIGHT: u32 = 0x0001_0000;
+const NOTIFY_NAME: u32 = 1;
+const NOTIFY_LAST_SET: u32 = 4;
+const NOTIFY_SECURITY: u32 = 8;
+const NOTIFY_VALID: u32 = 0x0f;
 
 /// Maximum number of simultaneously open key handles.
 const MAX_KEY_HANDLES: usize = 256;
+const KEY_HANDLE_BASE: usize = 0x1000_0000;
+const KEY_HANDLE_LIMIT: usize = 0x2000_0000;
 
 /// Maximum length of a registry value name (in UTF-16 characters).
 const MAX_VALUE_NAME_LEN: usize = 128;
@@ -144,6 +155,7 @@ pub struct RegistryKey {
     pub child_count: usize,
     pub parent: *mut RegistryKey,
     pub security: *const crate::se::seaccess::SecurityDescriptor,
+    security_override: Option<alloc::sync::Arc<key_security::KeyDacl>>,
 }
 
 impl RegistryKey {
@@ -159,6 +171,7 @@ impl RegistryKey {
             child_count: 0,
             parent: null_mut(),
             security: core::ptr::null(),
+            security_override: None,
         };
 
         let len = name.len().min(255);
@@ -176,9 +189,7 @@ static REGISTRY_OPERATIONS: spin::Spinlock<()> = spin::Spinlock::new(());
 /// Global registry state
 static REGISTRY_ROOT: spin::Spinlock<Option<*mut RegistryKey>> = spin::Spinlock::new(None);
 
-/// Key handle table — 256 slots, each holding an optional entry.
-/// handle = slot_index + 1 (1-based, so 0 is an invalid handle).
-/// Used by all Nt*Key functions to resolve HANDLE -> *mut RegistryKey.
+/// Registry handles use a disjoint range from native file and object handles.
 static KEY_HANDLE_TABLE: spin::Spinlock<[Option<KeyHandleEntry>; MAX_KEY_HANDLES]> =
     spin::Spinlock::new([const { None }; MAX_KEY_HANDLES]);
 
@@ -186,34 +197,60 @@ const MAX_KEY_NOTIFICATIONS: usize = 32;
 
 struct RegistryNotification {
     key_ptr: *mut RegistryKey,
-    event_handle: HANDLE,
+    key_handle: usize,
+    owner: Option<u64>,
+    completion: NotificationCompletion,
+    filter: u32,
     watch_tree: bool,
+}
+
+enum NotificationCompletion {
+    Event(EventReference),
+    Synchronous(Arc<AtomicI32>),
+}
+
+impl NotificationCompletion {
+    fn complete(&self, status: NTSTATUS) {
+        match self {
+            Self::Event(event) => event.signal(),
+            Self::Synchronous(result) => result.store(status, Ordering::Release),
+        }
+    }
 }
 
 static KEY_NOTIFICATIONS: spin::Spinlock<[Option<RegistryNotification>; MAX_KEY_NOTIFICATIONS]> =
     spin::Spinlock::new([const { None }; MAX_KEY_NOTIFICATIONS]);
 
-/// Round-robin pointer for handle allocation. After a full scan fails,
-/// the next allocation starts from this position to avoid always scanning
-/// from slot 0. Only the high 32 bits of the slot index are stored so
-/// this fits in AtomicU32 without separate LAST_SLOT.
-static LAST_HANDLE_SLOT: AtomicU32 = AtomicU32::new(0);
+static KEY_HANDLE_GENERATION: AtomicU32 = AtomicU32::new(0);
 
-pub struct KeyHandleEntry {
-    pub key_ptr: *mut RegistryKey,
-    pub ref_count: u32,
-    /// Access rights the handle was opened with. Zero means "no access".
-    pub desired_access: u32,
+#[derive(Clone, Copy)]
+struct KeyHandleEntry {
+    key_ptr: *mut RegistryKey,
+    value: usize,
+    owner: Option<u64>,
+    desired_access: u32,
 }
 
-impl KeyHandleEntry {
-    pub fn new(key: *mut RegistryKey) -> Self {
-        Self {
-            key_ptr: key,
-            ref_count: 1,
-            desired_access: 0,
-        }
+fn current_key_owner() -> Option<u64> {
+    unsafe { crate::arch::common::percpu::get_current_process().as_ref() }
+        .map(|process| process.unique_process_id_full)
+}
+
+pub(crate) fn is_key_handle(handle: HANDLE) -> bool {
+    (KEY_HANDLE_BASE..KEY_HANDLE_LIMIT).contains(&(handle as usize))
+}
+
+fn key_handle_slot(handle: HANDLE) -> usize {
+    (handle as usize) % MAX_KEY_HANDLES
+}
+
+fn key_handle_entry(handle: HANDLE) -> Result<KeyHandleEntry, NTSTATUS> {
+    if !is_key_handle(handle) {
+        return Err(STATUS_INVALID_HANDLE);
     }
+    KEY_HANDLE_TABLE.lock()[key_handle_slot(handle)]
+        .filter(|entry| entry.value == handle as usize && entry.owner == current_key_owner())
+        .ok_or(STATUS_INVALID_HANDLE)
 }
 
 mod spin {
@@ -278,37 +315,36 @@ mod spin {
     }
 }
 
-/// Allocate a handle in the key handle table using round-robin search.
-///
-/// Returns the slot index (0..255) if a free slot is found, or `None`
-/// if the table is full. This implements round-robin by starting the
-/// scan from `LAST_HANDLE_SLOT + 1` modulo 256.
-fn allocate_handle_slot(key: *mut RegistryKey, desired_access: u32) -> Option<usize> {
-    let start = LAST_HANDLE_SLOT.load(Ordering::Relaxed) as usize;
+fn allocate_key_handle(key: *mut RegistryKey, desired_access: u32) -> Option<HANDLE> {
     let mut handle_table = KEY_HANDLE_TABLE.lock();
-
-    // Round-robin: scan from (last_slot + 1) to (last_slot - 1), wrapping at 256.
-    // We do at most two passes to cover all 256 slots.
-    for offset in 0..MAX_KEY_HANDLES {
-        let idx = (start + offset + 1) % MAX_KEY_HANDLES;
-        if handle_table[idx].is_none() {
-            let mut entry = KeyHandleEntry::new(key);
-            entry.desired_access = desired_access;
-            handle_table[idx] = Some(entry);
-            // Update round-robin pointer to the slot we just used.
-            LAST_HANDLE_SLOT.store(idx as u32, Ordering::Relaxed);
-            return Some(idx);
-        }
+    let slot = handle_table.iter().position(Option::is_none)?;
+    let generation = KEY_HANDLE_GENERATION.load(Ordering::Relaxed);
+    let value = KEY_HANDLE_BASE + generation as usize * MAX_KEY_HANDLES + slot;
+    if value >= KEY_HANDLE_LIMIT {
+        return None;
     }
-
-    None
+    KEY_HANDLE_GENERATION.store(generation + 1, Ordering::Relaxed);
+    handle_table[slot] = Some(KeyHandleEntry {
+        key_ptr: key,
+        value,
+        owner: current_key_owner(),
+        desired_access,
+    });
+    Some(value as HANDLE)
 }
 
-/// Deallocate a handle slot. Called by nt_reg_close_key.
-pub fn deallocate_handle_slot(slot_index: usize) {
-    if slot_index < MAX_KEY_HANDLES {
-        let mut handle_table = KEY_HANDLE_TABLE.lock();
-        handle_table[slot_index] = None;
+pub(crate) fn retire_process_handles(pid: u64) {
+    let _operation = REGISTRY_OPERATIONS.lock();
+    for slot in KEY_HANDLE_TABLE.lock().iter_mut() {
+        if slot.is_some_and(|entry| entry.owner == Some(pid)) {
+            *slot = None;
+        }
+    }
+    for slot in KEY_NOTIFICATIONS.lock().iter_mut() {
+        if let Some(entry) = slot.as_ref().filter(|entry| entry.owner == Some(pid)) {
+            entry.completion.complete(STATUS_NOTIFY_CLEANUP);
+            *slot = None;
+        }
     }
 }
 
@@ -326,18 +362,15 @@ fn registry_key_is_descendant_or_same(key: *mut RegistryKey, ancestor: *mut Regi
     false
 }
 
-fn notify_registry_change(changed_key: *mut RegistryKey) {
+fn notify_registry_change(changed_key: *mut RegistryKey, filter: u32) {
     let mut notifications = KEY_NOTIFICATIONS.lock();
     for slot in notifications.iter_mut() {
         let Some(notification) = slot else { continue };
-        let matches = notification.watch_tree
-            && registry_key_is_descendant_or_same(changed_key, notification.key_ptr)
-            || (!notification.watch_tree && changed_key == notification.key_ptr);
-        if matches {
-            let event_handle = notification.event_handle;
-            unsafe {
-                let _ = crate::libs::ntdll::sync::nt_set_event(event_handle, core::ptr::null_mut());
-            }
+        if notification.filter & filter != 0
+            && (changed_key == notification.key_ptr || notification.watch_tree
+                && registry_key_is_descendant_or_same(changed_key, notification.key_ptr))
+        {
+            notification.completion.complete(STATUS_SUCCESS);
             *slot = None;
         }
     }
@@ -375,6 +408,7 @@ pub fn init() {
                 (*root_key).key_type = KeyType::Root;
                 (*root_key).parent = null_mut();
                 (*root_key).security = registry_default_security();
+                core::ptr::addr_of_mut!((*root_key).security_override).write(None);
             }
             *root = Some(root_key);
         }
@@ -421,6 +455,8 @@ pub unsafe fn create_subkey(parent: *mut RegistryKey, name: &[u16]) -> Option<*m
             } else {
                 (*parent).security
             };
+            let override_dacl = parent.as_ref().and_then(|key| key.security_override.clone());
+            core::ptr::addr_of_mut!((*key_ptr).security_override).write(override_dacl);
 
             // Initialize arrays
             for i in 0..64 {
@@ -504,7 +540,7 @@ fn registry_default_security() -> *const crate::se::seaccess::SecurityDescriptor
     }
 }
 
-/// Enforce the key object's DACL with the caller's process token.
+/// Enforce the key object's DACL with the caller's effective token.
 fn registry_access_allowed(key: *mut RegistryKey, desired_access: u32) -> bool {
     unsafe {
         use crate::se::seaccess::{se_access_check, AccessCheckResult, ObTypeIndex};
@@ -512,26 +548,17 @@ fn registry_access_allowed(key: *mut RegistryKey, desired_access: u32) -> bool {
         if key.is_null() {
             return false;
         }
-        let current_process = crate::arch::common::percpu::get_current_process();
-        if current_process.is_null() {
-            return false;
-        }
-        let token = { (*current_process).get_token() };
+        let subject = crate::se::subject_context::SecuritySubjectContext::capture();
+        let token = subject.effective_token();
         if token.is_null() {
             return false;
         }
 
-        let security = {
-            if (*key).security.is_null() {
-                (*key).security = registry_default_security();
-            }
-            (*key).security
-        };
-        if security.is_null() {
+        let Ok(security) = key_security::effective_descriptor(&mut *key) else {
             return false;
-        }
+        };
 
-        let (result, granted) = se_access_check(ObTypeIndex::Key, security, desired_access, token);
+        let (result, granted) = se_access_check(ObTypeIndex::Key, &security, desired_access, token);
         result == AccessCheckResult::Allowed && (granted & desired_access) == desired_access
     }
 }
@@ -768,6 +795,7 @@ pub unsafe extern "C" fn nt_create_key(
                     Some(k) => k,
                     None => return crate::libs::ntdll::status::STATUS_INSUFFICIENT_RESOURCES,
                 };
+                notify_registry_change(current, NOTIFY_NAME);
                 current = new_key;
                 created = true;
             }
@@ -782,8 +810,8 @@ pub unsafe extern "C" fn nt_create_key(
     }
 
     // Allocate handle using round-robin.
-    let slot_idx = match allocate_handle_slot(current, desired_access) {
-        Some(idx) => idx,
+    let handle = match allocate_key_handle(current, desired_access) {
+        Some(handle) => handle,
         None => {
             kprintln!(
                 subsystem: "REG",
@@ -793,7 +821,7 @@ pub unsafe extern "C" fn nt_create_key(
         }
     };
 
-    let handle = (slot_idx as u32 + 1) as HANDLE;
+    let slot_idx = key_handle_slot(handle);
     if let Err(status) = write_user_object(key_handle as u64, &handle) {
         KEY_HANDLE_TABLE.lock()[slot_idx] = None;
         return status;
@@ -886,15 +914,15 @@ pub unsafe extern "C" fn nt_open_key(
         return STATUS_ACCESS_DENIED;
     }
 
-    let slot_idx = match allocate_handle_slot(current, desired_access) {
-        Some(idx) => idx,
+    let handle = match allocate_key_handle(current, desired_access) {
+        Some(handle) => handle,
         None => {
             kprintln!(subsystem: "REG", "    [REG] NtOpenKey: handle table FULL");
             return STATUS_OBJECT_NAME_NOT_FOUND;
         }
     };
 
-    let handle = (slot_idx as u32 + 1) as HANDLE;
+    let slot_idx = key_handle_slot(handle);
     drop(root);
     if let Err(status) = write_user_object(key_handle as u64, &handle) {
         KEY_HANDLE_TABLE.lock()[slot_idx] = None;
@@ -927,18 +955,8 @@ pub unsafe extern "C" fn nt_set_value_key(
     let _operation = REGISTRY_OPERATIONS.lock();
     let _ = title_index;
 
-    // handle = slot_index + 1. Validate range first.
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
+    let Ok(entry) = key_handle_entry(key_handle) else {
         return STATUS_INVALID_HANDLE;
-    };
-    if handle_idx >= MAX_KEY_HANDLES {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    let handle_table = KEY_HANDLE_TABLE.lock();
-    let entry = match &handle_table[handle_idx] {
-        Some(e) => e,
-        None => return STATUS_INVALID_PARAMETER,
     };
 
     if entry.desired_access & KEY_SET_VALUE == 0 {
@@ -946,7 +964,6 @@ pub unsafe extern "C" fn nt_set_value_key(
     }
 
     let key = entry.key_ptr;
-    drop(handle_table);
 
     // Extract value name.
     let name = if !value_name.is_null() {
@@ -1002,7 +1019,7 @@ pub unsafe extern "C" fn nt_set_value_key(
 
     if set_value(key, &name, vtype, data_slice) {
         (*key).last_write_time = crate::ke::time::get_system_time() as i64;
-        notify_registry_change(key);
+        notify_registry_change(key, NOTIFY_LAST_SET);
         STATUS_SUCCESS
     } else {
         STATUS_INVALID_PARAMETER
@@ -1022,24 +1039,14 @@ pub unsafe extern "C" fn nt_query_value_key(
     result_length: *mut u32,
 ) -> NTSTATUS {
     let _operation = REGISTRY_OPERATIONS.lock();
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
+    let Ok(entry) = key_handle_entry(key_handle) else {
         return STATUS_INVALID_HANDLE;
-    };
-    if handle_idx >= MAX_KEY_HANDLES {
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    }
-
-    let handle_table = KEY_HANDLE_TABLE.lock();
-    let entry = match &handle_table[handle_idx] {
-        Some(e) => e,
-        None => return STATUS_OBJECT_NAME_NOT_FOUND,
     };
 
     if entry.desired_access & KEY_QUERY_VALUE == 0 {
         return STATUS_ACCESS_DENIED;
     }
     let key = entry.key_ptr;
-    drop(handle_table);
 
     let name = if !value_name.is_null() {
         match capture_value_name(value_name as u64) {
@@ -1107,47 +1114,14 @@ pub unsafe extern "C" fn nt_delete_key(key_handle: HANDLE) -> NTSTATUS {
     let _operation = REGISTRY_OPERATIONS.lock();
     const STATUS_CANNOT_DELETE: NTSTATUS = -1073741791;
 
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
+    let Ok(entry) = key_handle_entry(key_handle) else {
         return STATUS_INVALID_HANDLE;
     };
-    if handle_idx >= MAX_KEY_HANDLES {
-        kprintln!(
-            subsystem: "REG",
-            "    [REG] NtDeleteKey: handle 0x{:x} out of range",
-            key_handle as u64
-        );
-        return STATUS_INVALID_HANDLE;
+    if entry.desired_access & DELETE_RIGHT == 0 {
+        return STATUS_ACCESS_DENIED;
     }
-
-    let (key, parent) = {
-        let handle_table = KEY_HANDLE_TABLE.lock();
-        match &handle_table[handle_idx] {
-            Some(entry) => {
-                if entry.desired_access & DELETE_RIGHT == 0 {
-                    kprintln!(
-                        subsystem: "REG",
-                        "    [REG] NtDeleteKey: handle 0x{:x} lacks DELETE access",
-                        key_handle as u64
-                    );
-                    return STATUS_ACCESS_DENIED;
-                }
-                if entry.key_ptr.is_null() {
-                    return STATUS_INVALID_HANDLE;
-                }
-                let key = entry.key_ptr;
-                let parent = (*key).parent;
-                (key, parent)
-            }
-            None => {
-                kprintln!(
-                    subsystem: "REG",
-                    "    [REG] NtDeleteKey: handle 0x{:x} not found",
-                    key_handle as u64
-                );
-                return STATUS_INVALID_HANDLE;
-            }
-        }
-    };
+    let key = entry.key_ptr;
+    let parent = (*key).parent;
 
     if parent.is_null() {
         kprintln!(subsystem: "REG", "    [REG] NtDeleteKey: cannot delete a root key");
@@ -1189,19 +1163,20 @@ pub unsafe extern "C" fn nt_delete_key(key_handle: HANDLE) -> NTSTATUS {
         }
     }
 
-    // Drop pending notifications watching this key so they cannot touch
-    // freed memory.
+    notify_registry_change(parent, NOTIFY_NAME);
     {
         let mut notifications = KEY_NOTIFICATIONS.lock();
         for slot in notifications.iter_mut() {
             if let Some(notification) = slot {
                 if notification.key_ptr == key {
+                    notification.completion.complete(STATUS_NOTIFY_CLEANUP);
                     *slot = None;
                 }
             }
         }
     }
 
+    core::ptr::drop_in_place(core::ptr::addr_of_mut!((*key).security_override));
     crate::mm::pool::free(key as *mut u8);
     kprintln!(subsystem: "REG", "    [REG] NtDeleteKey: key deleted");
     STATUS_SUCCESS
@@ -1221,46 +1196,13 @@ pub unsafe extern "C" fn nt_delete_value_key(
         return STATUS_INVALID_PARAMETER;
     }
 
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
+    let Ok(entry) = key_handle_entry(key_handle) else {
         return STATUS_INVALID_HANDLE;
     };
-    if handle_idx >= MAX_KEY_HANDLES {
-        kprintln!(
-            subsystem: "REG",
-            "    [REG] NtDeleteValueKey: handle 0x{:x} out of range",
-            key_handle as u64
-        );
-        return STATUS_INVALID_HANDLE;
+    if entry.desired_access & KEY_SET_VALUE == 0 {
+        return STATUS_ACCESS_DENIED;
     }
-
-    let key = {
-        let handle_table = KEY_HANDLE_TABLE.lock();
-        match &handle_table[handle_idx] {
-            Some(entry) => {
-                if entry.desired_access & KEY_SET_VALUE == 0 {
-                    return STATUS_ACCESS_DENIED;
-                }
-                entry.key_ptr
-            }
-            None => {
-                kprintln!(
-                    subsystem: "REG",
-                    "    [REG] NtDeleteValueKey: handle 0x{:x} not found",
-                    key_handle as u64
-                );
-                return STATUS_INVALID_HANDLE;
-            }
-        }
-    };
-
-    if key.is_null() {
-        kprintln!(
-            subsystem: "REG",
-            "    [REG] NtDeleteValueKey: handle 0x{:x} resolves to null key",
-            key_handle as u64
-        );
-        return STATUS_INVALID_HANDLE;
-    }
+    let key = entry.key_ptr;
 
     // Extract ValueName UTF-16 string.
     let name_slice = match capture_value_name(value_name as u64) {
@@ -1310,7 +1252,7 @@ pub unsafe extern "C" fn nt_delete_value_key(
                 }
                 key_ref.value_count -= 1;
                 key_ref.last_write_time = crate::ke::time::get_system_time() as i64;
-                notify_registry_change(key);
+                notify_registry_change(key, NOTIFY_LAST_SET);
                 kprintln!(
                     subsystem: "REG",
                     "    [REG] NtDeleteValueKey: deleted value at idx={}, count={}",
@@ -1398,24 +1340,14 @@ pub unsafe extern "C" fn nt_query_key(
     let _operation = REGISTRY_OPERATIONS.lock();
     use crate::libs::ntdll::status::STATUS_INVALID_HANDLE;
 
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
+    let Ok(entry) = key_handle_entry(key_handle) else {
         return STATUS_INVALID_HANDLE;
-    };
-    if handle_idx >= MAX_KEY_HANDLES {
-        return STATUS_INVALID_HANDLE;
-    }
-
-    let handle_table = KEY_HANDLE_TABLE.lock();
-    let entry = match &handle_table[handle_idx] {
-        Some(e) => e,
-        None => return STATUS_INVALID_HANDLE,
     };
 
     if key_information_class != 3 && entry.desired_access & KEY_QUERY_VALUE == 0 {
         return STATUS_ACCESS_DENIED;
     }
     let key = entry.key_ptr;
-    drop(handle_table);
 
     // SAFETY: the operation lock excludes tree mutation and deletion.
     if key_information_class == 3 {
@@ -1452,24 +1384,14 @@ pub unsafe extern "C" fn nt_enumerate_key(
     use crate::libs::ntdll::status::STATUS_INVALID_HANDLE;
     use crate::libs::ntdll::status::STATUS_NO_MORE_ENTRIES;
 
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
+    let Ok(entry) = key_handle_entry(key_handle) else {
         return STATUS_INVALID_HANDLE;
-    };
-    if handle_idx >= MAX_KEY_HANDLES {
-        return STATUS_INVALID_HANDLE;
-    }
-
-    let handle_table = KEY_HANDLE_TABLE.lock();
-    let entry = match &handle_table[handle_idx] {
-        Some(e) => e,
-        None => return STATUS_INVALID_HANDLE,
     };
 
     if entry.desired_access & KEY_ENUMERATE_SUB_KEYS == 0 {
         return STATUS_ACCESS_DENIED;
     }
     let key = entry.key_ptr;
-    drop(handle_table);
 
     let child_count = unsafe { (*key).child_count };
 
@@ -1513,24 +1435,14 @@ pub unsafe extern "C" fn nt_enumerate_value_key(
     use crate::libs::ntdll::status::STATUS_INVALID_HANDLE;
     use crate::libs::ntdll::status::STATUS_NO_MORE_ENTRIES;
 
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
+    let Ok(entry) = key_handle_entry(key_handle) else {
         return STATUS_INVALID_HANDLE;
-    };
-    if handle_idx >= MAX_KEY_HANDLES {
-        return STATUS_INVALID_HANDLE;
-    }
-
-    let handle_table = KEY_HANDLE_TABLE.lock();
-    let entry = match &handle_table[handle_idx] {
-        Some(e) => e,
-        None => return STATUS_INVALID_HANDLE,
     };
 
     if entry.desired_access & KEY_QUERY_VALUE == 0 {
         return STATUS_ACCESS_DENIED;
     }
     let key = entry.key_ptr;
-    drop(handle_table);
 
     let value_count = unsafe { (*key).value_count };
 
@@ -1563,28 +1475,17 @@ pub unsafe extern "C" fn nt_enumerate_value_key(
 /// nt_reg_close_key — close a registry key handle.
 pub unsafe extern "C" fn nt_reg_close_key(key_handle: HANDLE) -> NTSTATUS {
     let _operation = REGISTRY_OPERATIONS.lock();
-    use crate::libs::ntdll::status::STATUS_INVALID_HANDLE;
-
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
-        return STATUS_INVALID_HANDLE;
-    };
-    if handle_idx >= MAX_KEY_HANDLES {
+    if key_handle_entry(key_handle).is_err() {
         return STATUS_INVALID_HANDLE;
     }
-
-    let mut handle_table = KEY_HANDLE_TABLE.lock();
-    if handle_table[handle_idx].is_some() {
-        handle_table[handle_idx] = None;
-        kprintln!(
-            subsystem: "REG",
-            "    [REG] Closed key handle 0x{:x} (slot={})",
-            key_handle as u32,
-            handle_idx
-        );
-        STATUS_SUCCESS
-    } else {
-        STATUS_INVALID_HANDLE
+    KEY_HANDLE_TABLE.lock()[key_handle_slot(key_handle)] = None;
+    for slot in KEY_NOTIFICATIONS.lock().iter_mut() {
+        if let Some(entry) = slot.as_ref().filter(|entry| entry.key_handle == key_handle as usize) {
+            entry.completion.complete(STATUS_NOTIFY_CLEANUP);
+            *slot = None;
+        }
     }
+    STATUS_SUCCESS
 }
 
 /// # Safety
@@ -1598,13 +1499,7 @@ pub unsafe extern "C" fn nt_reg_close_key(key_handle: HANDLE) -> NTSTATUS {
 /// error behaviour.
 pub unsafe extern "C" fn nt_flush_key(key_handle: HANDLE) -> NTSTATUS {
     let _operation = REGISTRY_OPERATIONS.lock();
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
-        return STATUS_INVALID_HANDLE;
-    };
-    if handle_idx >= MAX_KEY_HANDLES || KEY_HANDLE_TABLE.lock()[handle_idx].is_none() {
-        return STATUS_INVALID_HANDLE;
-    }
-    STATUS_SUCCESS
+    key_handle_entry(key_handle).map_or_else(|status| status, |_| STATUS_SUCCESS)
 }
 
 /// # Safety
@@ -1612,46 +1507,82 @@ pub unsafe extern "C" fn nt_flush_key(key_handle: HANDLE) -> NTSTATUS {
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
 /// nt_notify_change_key — register (or wait for) key change notifications.
 ///
-/// Synchronous requests report success. Asynchronous requests register the
-/// supplied event; value mutations signal it and remove the notification.
+/// A synchronous request waits for its one-shot registration to complete.
+/// An asynchronous event registration signals the referenced event once.
 pub unsafe extern "C" fn nt_notify_change_key(
     key_handle: HANDLE,
     event_handle: HANDLE,
-    _apc_routine: PVOID,
-    _apc_context: PVOID,
-    _completion_list: PVOID,
-    _completion_filter: u32,
+    apc_routine: PVOID,
+    apc_context: PVOID,
+    io_status_block: PVOID,
+    completion_filter: u32,
     watch_tree: u32,
-    _buffer: PVOID,
-    _buffer_size: u32,
+    buffer: PVOID,
+    buffer_size: u32,
     asynchronous: u32,
 ) -> NTSTATUS {
     let _operation = REGISTRY_OPERATIONS.lock();
-    let Some(handle_idx) = (key_handle as usize).checked_sub(1) else {
+    let Ok(entry) = key_handle_entry(key_handle) else {
         return STATUS_INVALID_HANDLE;
     };
-    if handle_idx >= MAX_KEY_HANDLES || KEY_HANDLE_TABLE.lock()[handle_idx].is_none() {
-        return STATUS_INVALID_HANDLE;
+    if entry.desired_access & KEY_NOTIFY == 0 {
+        return STATUS_ACCESS_DENIED;
+    }
+    if completion_filter == 0 || completion_filter & !NOTIFY_VALID != 0 {
+        return STATUS_INVALID_PARAMETER;
     }
 
-    if asynchronous == 0 {
-        return STATUS_SUCCESS;
+    if !apc_routine.is_null() || !apc_context.is_null() || !buffer.is_null() || buffer_size != 0
+        || (asynchronous != 0 && !io_status_block.is_null())
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+    if !io_status_block.is_null() {
+        if let Err(status) = probe_user_write(io_status_block as u64, 2 * core::mem::size_of::<usize>()) {
+            return status;
+        }
     }
 
     let mut notifications = KEY_NOTIFICATIONS.lock();
-    if let Some(free_slot) = notifications.iter().position(|slot| slot.is_none()) {
-        let key_ptr = KEY_HANDLE_TABLE.lock()[handle_idx]
-            .as_ref()
-            .map(|entry| entry.key_ptr)
-            .unwrap_or(core::ptr::null_mut());
-        notifications[free_slot] = Some(RegistryNotification {
-            key_ptr,
-            event_handle,
-            watch_tree: watch_tree != 0,
-        });
-        return 0x40000003_u32 as i32;
+    let Some(free_slot) = notifications.iter().position(Option::is_none) else {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    };
+    let (completion, result) = if asynchronous == 0 {
+        let result = Arc::new(AtomicI32::new(STATUS_PENDING));
+        (NotificationCompletion::Synchronous(result.clone()), Some(result))
+    } else {
+        match EventReference::from_handle(event_handle) {
+            Ok(event) => (NotificationCompletion::Event(event), None),
+            Err(status) => return status,
+        }
+    };
+    notifications[free_slot] = Some(RegistryNotification {
+        key_ptr: entry.key_ptr,
+        key_handle: entry.value,
+        owner: entry.owner,
+        completion,
+        filter: completion_filter,
+        watch_tree: watch_tree != 0,
+    });
+    drop(notifications);
+    drop(_operation);
+
+    let Some(result) = result else {
+        return STATUS_PENDING;
+    };
+    loop {
+        let status = result.load(Ordering::Acquire);
+        if status != STATUS_PENDING {
+            if !io_status_block.is_null() {
+                let completed = [status as u32 as usize, 0];
+                if let Err(error) = write_user_object(io_status_block as u64, &completed) {
+                    return error;
+                }
+            }
+            return status;
+        }
+        crate::ke::scheduler::yield_();
     }
-    STATUS_SUCCESS
 }
 
 /// Initialize default registry keys (SYSTEM, SOFTWARE, HARDWARE, SAM, SECURITY).
@@ -1765,8 +1696,7 @@ mod tests {
             assert!(!root.is_null());
 
             let child = create_subkey(root, &name_of("DeleteLeafTest")).unwrap();
-            let slot = allocate_handle_slot(child, DELETE_RIGHT).unwrap();
-            let handle = (slot + 1) as HANDLE;
+            let handle = allocate_key_handle(child, DELETE_RIGHT).unwrap();
 
             let status = nt_delete_key(handle);
             assert_eq!(status, STATUS_SUCCESS);
@@ -1777,7 +1707,7 @@ mod tests {
 
             // The handle slot was invalidated.
             let handle_table = KEY_HANDLE_TABLE.lock();
-            assert!(handle_table[slot].is_none());
+            assert!(handle_table[key_handle_slot(handle)].is_none());
             drop(handle_table);
 
             // Retrying through the now-dead handle must not succeed.
@@ -1792,13 +1722,12 @@ mod tests {
         unsafe {
             let root = root_key();
             let child = create_subkey(root, &name_of("DeleteNoAccess")).unwrap();
-            let slot = allocate_handle_slot(child, 0).unwrap();
-            let handle = (slot + 1) as HANDLE;
+            let handle = allocate_key_handle(child, 0).unwrap();
 
             assert_eq!(nt_delete_key(handle), STATUS_ACCESS_DENIED);
 
             // Clean up the slot so other tests can reuse the table.
-            deallocate_handle_slot(slot);
+            assert_eq!(nt_reg_close_key(handle), STATUS_SUCCESS);
         }
     }
 
@@ -1811,12 +1740,11 @@ mod tests {
             let parent = create_subkey(root, &name_of("DeleteParentTest")).unwrap();
             let _child = create_subkey(parent, &name_of("DeleteParentTestChild")).unwrap();
 
-            let slot = allocate_handle_slot(parent, DELETE_RIGHT).unwrap();
-            let handle = (slot + 1) as HANDLE;
+            let handle = allocate_key_handle(parent, DELETE_RIGHT).unwrap();
 
             assert_eq!(nt_delete_key(handle), STATUS_CANNOT_DELETE);
             assert_eq!((*parent).child_count, 1);
-            deallocate_handle_slot(slot);
+            assert_eq!(nt_reg_close_key(handle), STATUS_SUCCESS);
         }
     }
 
@@ -1826,11 +1754,10 @@ mod tests {
         ensure_test_heap();
         unsafe {
             let root = root_key();
-            let slot = allocate_handle_slot(root, DELETE_RIGHT).unwrap();
-            let handle = (slot + 1) as HANDLE;
+            let handle = allocate_key_handle(root, DELETE_RIGHT).unwrap();
 
             assert_eq!(nt_delete_key(handle), STATUS_CANNOT_DELETE);
-            deallocate_handle_slot(slot);
+            assert_eq!(nt_reg_close_key(handle), STATUS_SUCCESS);
         }
     }
 }
@@ -1843,6 +1770,9 @@ pub use queries::{nt_open_key_ex, nt_query_multiple_value_key, nt_query_open_sub
 #[path = "registry_mutation.rs"]
 pub mod mutation;
 pub use mutation::{nt_rename_key, nt_set_information_key};
+
+#[path = "registry_security.rs"]
+pub(crate) mod key_security;
 
 #[path = "registry_information.rs"]
 mod registry_information;
@@ -1862,15 +1792,7 @@ fn capture_value_name(address: u64) -> Result<alloc::vec::Vec<u16>, NTSTATUS> {
     read_user_unicode_string(address, MAX_VALUE_NAME_LEN * 2)
 }
 fn same_value_unit(left: u16, right: u16) -> bool {
-    // Full Win7 NLS upcase data remains a separate compatibility requirement.
-    let lower = |unit| {
-        if (65..=90).contains(&unit) {
-            unit + 32
-        } else {
-            unit
-        }
-    };
-    lower(left) == lower(right)
+    uppercase_unit(left) == uppercase_unit(right)
 }
 
 /// REGISTRY_ROOT is already the object named \\REGISTRY. Consume that prefix
@@ -1928,11 +1850,5 @@ fn registry_start(
     if attributes.root_directory.is_null() {
         return root.ok_or(STATUS_OBJECT_NAME_NOT_FOUND);
     }
-    let table = KEY_HANDLE_TABLE.lock();
-    (attributes.root_directory as usize)
-        .checked_sub(1)
-        .and_then(|slot| table.get(slot))
-        .and_then(Option::as_ref)
-        .map(|entry| entry.key_ptr)
-        .ok_or(STATUS_INVALID_HANDLE)
+    key_handle_entry(attributes.root_directory).map(|entry| entry.key_ptr)
 }

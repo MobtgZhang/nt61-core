@@ -6,6 +6,7 @@ extern crate alloc;
 use super::{status::*, types::NTSTATUS};
 use crate::{ke::sync::Spinlock, mm::user_copy};
 use alloc::vec::Vec;
+use nt61_boot_types::unicode::uppercase_unit;
 
 const FIRST: u16 = 0xc000;
 const MAX_NAME: usize = 255;
@@ -48,25 +49,13 @@ impl Name {
         Ok(Some(value))
     }
 }
-fn uppercase(unit: u16) -> u16 {
-    let Some(character) = char::from_u32(u32::from(unit)) else {
-        return unit;
-    };
-    let mut mapping = character.to_uppercase();
-    let first = mapping.next().unwrap_or(character);
-    if mapping.next().is_none() && u32::from(first) <= u16::MAX as u32 {
-        first as u16
-    } else {
-        unit
-    }
-}
 fn same_name(left: &Name, right: &Name) -> bool {
     left.length == right.length
         && left
             .slice()
             .iter()
             .zip(right.slice())
-            .all(|(&a, &b)| uppercase(a) == uppercase(b))
+            .all(|(&a, &b)| uppercase_unit(a) == uppercase_unit(b))
 }
 fn capture(pointer: *const u16, bytes: u32) -> Result<Name, NTSTATUS> {
     if bytes as usize > MAX_NAME * 2 || pointer.is_null() {

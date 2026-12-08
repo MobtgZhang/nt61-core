@@ -33,6 +33,8 @@ fn copy(hive: &Hive<'_>, node: &KeyNode, depth: usize, budget: &mut usize) -> Op
     *budget -= 1;
     let mut key = HiveKey::new(&node.name);
     key.flags = node.flags;
+    key.last_write_time = hive.last_write_time(node).ok()?;
+    key.security = hive.key_security(node).ok()?.map(<[u8]>::to_vec);
     for v in hive.values(node).ok()? {
         key.values.push(HiveValue {
             name: v.name,
@@ -50,19 +52,18 @@ fn child<'a>(key: &'a mut HiveKey, name: &str) -> &'a mut HiveKey {
     let index = match key
         .subkeys
         .iter()
-        .position(|k| k.name.eq_ignore_ascii_case(name))
+        .position(|k| nt61_boot_types::unicode::eq_ignore_case(&k.name, name))
     {
         Some(i) => i,
         None => {
-            key.subkeys.push(HiveKey::new(name));
+            key.subkeys.push(HiveKey { security: key.security.clone(), ..HiveKey::new(name) });
             key.subkeys.len() - 1
         }
     };
     &mut key.subkeys[index]
 }
 
-/// Preserve the existing key/value tree. Serialization shares the project's
-/// REGF writer; security cells and original key timestamps are not preserved.
+/// Preserve the existing key/value tree, key timestamps and security descriptors.
 pub fn update(previous: Option<&[u8]>, path: &str, style: &str, tile: &str) -> Option<Vec<u8>> {
     let mut root = if let Some(bytes) = previous {
         let hive = Hive::parse(bytes).ok()?;
@@ -78,7 +79,7 @@ pub fn update(previous: Option<&[u8]>, path: &str, style: &str, tile: &str) -> O
     ] {
         desktop
             .values
-            .retain(|v| !v.name.eq_ignore_ascii_case(name));
+            .retain(|v| !nt61_boot_types::unicode::eq_ignore_case(&v.name, name));
         desktop.values.push(HiveValue {
             name: name.into(),
             value_type: ValueType::String,
@@ -98,6 +99,9 @@ mod tests {
     #[test]
     fn desktop_values_roundtrip_without_removing_other_values() {
         let mut root = HiveKey::new("");
+        let descriptor = alloc::vec![1, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        root.security = Some(descriptor.clone());
+        child(&mut root, "Software").last_write_time = 123;
         child(&mut root, "Software").values.push(HiveValue {
             name: "ExistingBinary".into(), value_type: ValueType::Binary,
             data: alloc::vec![0, 255, 1, 128],
@@ -122,7 +126,10 @@ mod tests {
         );
         let hive = Hive::parse(&next).unwrap();
         let root = hive.root().unwrap();
+        assert_eq!(hive.key_security(&root).unwrap(), Some(descriptor.as_slice()));
         let software = hive.find_subkey(&root, "Software").unwrap().unwrap();
+        assert_eq!(hive.last_write_time(&software).unwrap(), 123);
+        assert_eq!(hive.key_security(&software).unwrap(), Some(descriptor.as_slice()));
         assert_eq!(hive.find_value(&software, "ExistingBinary").unwrap().unwrap().data, [0, 255, 1, 128]);
         let panel = hive.find_subkey(&root, "Control Panel").unwrap().unwrap();
         let desktop = hive.find_subkey(&panel, "Desktop").unwrap().unwrap();

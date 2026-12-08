@@ -1,6 +1,13 @@
 //! Run the production registry, ACL, token and access checker on bounded host memory.
 #![allow(dead_code, non_camel_case_types, unused_imports)]
 extern crate alloc;
+#[path = "../../fs/src/fs/ntfs/relative_security_descriptor.rs"]
+mod relative_security_descriptor;
+pub mod fs {
+    pub mod ntfs {
+        pub(crate) use crate::relative_security_descriptor;
+    }
+}
 #[macro_export]
 macro_rules! kprintln {
     ($($arg:tt)*) => {};
@@ -31,6 +38,39 @@ pub mod string {
 }
 pub mod se {
     pub use crate::{acl, descriptor, integrity, seaccess, sid, token, tokenmgmt};
+    pub mod subject_context {
+        use crate::{sid::SID_USERS, token::Token};
+        use core::cell::Cell;
+
+        std::thread_local! {
+            static CLIENT: Cell<*mut Token> = const { Cell::new(core::ptr::null_mut()) };
+        }
+
+        pub struct SecuritySubjectContext(*mut Token);
+
+        impl SecuritySubjectContext {
+            pub fn capture() -> Self {
+                let client = CLIENT.with(Cell::get);
+                Self(if client.is_null() { crate::ps::process::current().get_token() } else { client })
+            }
+
+            pub fn effective_token(&self) -> *mut Token {
+                self.0
+            }
+        }
+
+        pub fn with_impersonation<T>(operation: impl FnOnce() -> T) -> T {
+            struct Restore(*mut Token);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    CLIENT.with(|slot| slot.set(self.0));
+                }
+            }
+            let mut client = Token::new_primary(SID_USERS);
+            let _restore = Restore(CLIENT.with(|slot| slot.replace(&mut client)));
+            operation()
+        }
+    }
 }
 #[path = "../../libs/ntdll/src/ntdll/locale.rs"]
 pub mod locale;
@@ -49,16 +89,51 @@ pub mod types;
 pub mod libs {
     pub mod ntdll {
         pub use crate::{registry, status, types};
-        pub mod sync {
-            pub unsafe fn nt_set_event(_: crate::types::HANDLE, _: *mut u32) -> i32 {
-                0
+        pub mod file {
+            use crate::{status, types::{HANDLE, NTSTATUS}};
+            use core::sync::atomic::{AtomicUsize, Ordering};
+
+            pub static SIGNALED: AtomicUsize = AtomicUsize::new(0);
+            pub struct EventReference(usize);
+
+            impl EventReference {
+                pub fn from_handle(handle: HANDLE) -> Result<Self, NTSTATUS> {
+                    if handle.is_null() {
+                        return Err(status::STATUS_INVALID_HANDLE);
+                    }
+                    Ok(Self(handle as usize))
+                }
+
+                pub fn signal(&self) {
+                    SIGNALED.store(self.0, Ordering::Relaxed);
+                }
             }
         }
     }
 }
 pub mod ps {
     pub mod process {
-        pub struct Eprocess;
+        pub struct Eprocess {
+            pub unique_process_id_full: u64,
+        }
+        static FIRST: Eprocess = Eprocess { unique_process_id_full: 1025 };
+        static SECOND: Eprocess = Eprocess { unique_process_id_full: 1026 };
+        std::thread_local! {
+            static CURRENT: core::cell::Cell<&'static Eprocess> = const { core::cell::Cell::new(&FIRST) };
+        }
+        pub fn current() -> &'static Eprocess {
+            CURRENT.with(core::cell::Cell::get)
+        }
+        pub fn with_other_process<T>(operation: impl FnOnce() -> T) -> T {
+            struct Restore(&'static Eprocess);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    CURRENT.with(|current| current.set(self.0));
+                }
+            }
+            let _restore = Restore(CURRENT.with(|current| current.replace(&SECOND)));
+            operation()
+        }
         impl Eprocess {
             pub fn get_token(&self) -> *mut crate::token::Token {
                 TOKEN.with(|token| token.get())
@@ -92,12 +167,23 @@ pub mod arch {
     pub mod common {
         pub mod percpu {
             pub fn get_current_process() -> *mut crate::ps::process::Eprocess {
-                core::ptr::NonNull::dangling().as_ptr()
+                core::ptr::from_ref(crate::ps::process::current()).cast_mut()
             }
         }
     }
 }
 pub mod ke {
+    pub mod scheduler {
+        use core::cell::Cell;
+
+        std::thread_local! {
+            pub static ON_YIELD: Cell<Option<fn()>> = const { Cell::new(None) };
+        }
+
+        pub fn yield_() {
+            ON_YIELD.with(|hook| hook.take().expect("unexpected scheduler yield")());
+        }
+    }
     pub mod sync {
         pub use ::spin::Mutex as Spinlock;
     }
@@ -287,6 +373,105 @@ mod mutation_cases {
         handle
     }
     #[test]
+    fn key_handles_are_owned_by_process_and_retired_without_reusing_values() {
+        let _serial = REGISTRY_TEST_LOCK.lock();
+        let handle = create("ProcessOwnedKey", 1);
+        assert_eq!(unsafe { nt_flush_key(handle) }, STATUS_SUCCESS);
+        let foreign = crate::ps::process::with_other_process(|| {
+            assert_eq!(unsafe { nt_flush_key(handle) }, STATUS_INVALID_HANDLE);
+            assert_eq!(unsafe { nt_reg_close_key(handle) }, STATUS_INVALID_HANDLE);
+            create("ProcessOwnedKey", 1)
+        });
+        retire_process_handles(crate::ps::process::current().unique_process_id_full);
+        assert_eq!(unsafe { nt_flush_key(handle) }, STATUS_INVALID_HANDLE);
+        let replacement = create("ProcessOwnedKey", 1);
+        assert_ne!(replacement, handle);
+        assert_eq!(unsafe { nt_reg_close_key(handle) }, STATUS_INVALID_HANDLE);
+        assert_eq!(unsafe { nt_reg_close_key(replacement) }, STATUS_SUCCESS);
+        crate::ps::process::with_other_process(|| {
+            assert_eq!(unsafe { nt_reg_close_key(foreign) }, STATUS_SUCCESS);
+        });
+    }
+
+    #[test]
+    fn asynchronous_key_notification_observes_foreign_process_changes_once() {
+        use crate::libs::ntdll::file::SIGNALED;
+        use core::ptr::null_mut;
+        use core::sync::atomic::Ordering;
+
+        const KEY_NOTIFY: u32 = 0x10;
+        const REG_NOTIFY_CHANGE_NAME: u32 = 1;
+        let _serial = REGISTRY_TEST_LOCK.lock();
+        let watched = create("AsyncNotify", KEY_NOTIFY);
+        let event = 7usize as HANDLE;
+        SIGNALED.store(0, Ordering::Relaxed);
+        assert_eq!(unsafe {
+            nt_notify_change_key(
+                watched, event, null_mut(), null_mut(), null_mut(), REG_NOTIFY_CHANGE_NAME,
+                0, null_mut(), 0, 1,
+            )
+        }, STATUS_PENDING);
+        crate::ps::process::with_other_process(|| {
+            let child = create("AsyncNotify\\First", 0);
+            assert_eq!(unsafe { nt_reg_close_key(child) }, STATUS_SUCCESS);
+        });
+        assert_eq!(SIGNALED.swap(0, Ordering::Relaxed), event as usize);
+        let child = create("AsyncNotify\\Second", 0);
+        assert_eq!(SIGNALED.load(Ordering::Relaxed), 0);
+        assert_eq!(unsafe { nt_reg_close_key(child) }, STATUS_SUCCESS);
+        assert_eq!(unsafe { nt_reg_close_key(watched) }, STATUS_SUCCESS);
+    }
+
+    #[test]
+    fn synchronous_notification_waits_for_change_and_writes_completion() {
+        use crate::ke::scheduler::ON_YIELD;
+        use core::ptr::null_mut;
+
+        let _serial = REGISTRY_TEST_LOCK.lock();
+        let watched = create("SyncNotify", 0x10);
+        ON_YIELD.with(|hook| hook.set(Some(|| {
+            crate::ps::process::with_other_process(|| {
+                let child = create("SyncNotify\\Child", 0);
+                assert_eq!(unsafe { nt_reg_close_key(child) }, STATUS_SUCCESS);
+            });
+        })));
+        let mut completion = [usize::MAX; 2];
+        let output = pointer(&mut completion, true) as _;
+        assert_eq!(unsafe {
+            nt_notify_change_key(watched, null_mut(), null_mut(), null_mut(), output,
+                                 1, 0, null_mut(), 0, 0)
+        }, STATUS_SUCCESS);
+        ON_YIELD.with(|hook| assert!(hook.get().is_none()));
+        assert_eq!(completion, [0, 0]);
+        assert_eq!(unsafe { nt_reg_close_key(watched) }, STATUS_SUCCESS);
+    }
+
+    #[test]
+    fn closing_key_completes_synchronous_notification_with_cleanup_status() {
+        use crate::ke::scheduler::ON_YIELD;
+        use core::ptr::null_mut;
+
+        std::thread_local! {
+            static WATCHED: core::cell::Cell<HANDLE> = const { core::cell::Cell::new(null_mut()) };
+        }
+
+        let _serial = REGISTRY_TEST_LOCK.lock();
+        let watched = create("CloseNotify", 0x10);
+        WATCHED.with(|handle| handle.set(watched));
+        ON_YIELD.with(|hook| hook.set(Some(|| {
+            let handle = WATCHED.with(|handle| handle.replace(null_mut()));
+            assert_eq!(unsafe { nt_reg_close_key(handle) }, STATUS_SUCCESS);
+        })));
+        let mut completion = [usize::MAX; 2];
+        let output = pointer(&mut completion, true) as _;
+        assert_eq!(unsafe {
+            nt_notify_change_key(watched, null_mut(), null_mut(), null_mut(), output,
+                                 1, 0, null_mut(), 0, 0)
+        }, STATUS_NOTIFY_CLEANUP);
+        assert_eq!(completion, [STATUS_NOTIFY_CLEANUP as usize, 0]);
+    }
+
+    #[test]
     fn bootstrap_user_cannot_create_in_read_only_root_but_can_read_system_created_key() {
         let _serial = REGISTRY_TEST_LOCK.lock();
         init();
@@ -325,6 +510,70 @@ mod mutation_cases {
         });
         assert_eq!(unsafe { nt_delete_key(system_handle) }, STATUS_SUCCESS);
     }
+
+    #[test]
+    fn registry_open_checks_the_impersonating_identity() {
+        let _serial = REGISTRY_TEST_LOCK.lock();
+        init();
+        let name = Name::new("ImpersonationAccess");
+        let created = create("ImpersonationAccess", 0x1000f);
+        let mut attributes = ObjectAttributes::new();
+        attributes.object_name = name.address() as _;
+        let attr = pointer(&attributes, false) as *mut ObjectAttributes;
+        let mut opened: HANDLE = core::ptr::null_mut();
+        let output = writable(&mut opened);
+        crate::se::subject_context::with_impersonation(|| unsafe {
+            assert_eq!(nt_open_key(output, 0x1000f, attr), STATUS_ACCESS_DENIED);
+            assert!(opened.is_null());
+            assert_eq!(nt_open_key(output, 1, attr), STATUS_SUCCESS);
+            assert_eq!(nt_reg_close_key(opened), STATUS_SUCCESS);
+        });
+        assert_eq!(unsafe { nt_open_key(output, 0x1000f, attr) }, STATUS_SUCCESS);
+        assert_eq!(unsafe { nt_reg_close_key(opened) }, STATUS_SUCCESS);
+        assert_eq!(unsafe { nt_delete_key(created) }, STATUS_SUCCESS);
+    }
+
+    #[test]
+    fn registry_dacl_updates_require_granted_access_and_apply_to_future_opens() {
+        use crate::relative_security_descriptor::RelativeDescriptor;
+        use crate::se::descriptor::{SE_DACL_PRESENT, SE_DACL_PROTECTED};
+        use crate::se::seaccess::{ACCESS_READ_CONTROL, ACCESS_WRITE_DAC};
+
+        let _serial = REGISTRY_TEST_LOCK.lock();
+        let key = create("ObjectDacl", 0x000f_003f);
+        let reader = create("ObjectDacl", ACCESS_READ_CONTROL);
+        let name = Name::new("ObjectDacl");
+        let mut attributes = ObjectAttributes::new();
+        attributes.object_name = name.address() as _;
+        let attr = pointer(&attributes, false) as *mut ObjectAttributes;
+        let mut opened: HANDLE = core::ptr::null_mut();
+        let output = writable(&mut opened);
+        let original = key_security::query(reader, ACCESS_READ_CONTROL, 7).unwrap();
+        let descriptor = RelativeDescriptor::parse(&original).unwrap();
+        let empty_acl = [2, 0, 8, 0, 0, 0, 0, 0];
+        let replacement = RelativeDescriptor {
+            control: SE_DACL_PRESENT,
+            components: [None, None, None, Some(&empty_acl)],
+            resource_manager_control: 0,
+        }
+        .encode()
+        .unwrap();
+        assert_eq!(key_security::set(reader, ACCESS_WRITE_DAC, 4, &replacement), Err(STATUS_ACCESS_DENIED));
+        assert_eq!(key_security::set(key, ACCESS_WRITE_DAC, 0x8000_0004, &replacement), Ok(()));
+        let updated = key_security::query(reader, ACCESS_READ_CONTROL, 7).unwrap();
+        let updated = RelativeDescriptor::parse(&updated).unwrap();
+        assert_eq!(&updated.components[..2], &descriptor.components[..2]);
+        assert_eq!(updated.components[3], Some(empty_acl.as_slice()));
+        assert_eq!(updated.control & SE_DACL_PROTECTED, SE_DACL_PROTECTED);
+        assert_eq!(unsafe { nt_open_key(output, 1, attr) }, STATUS_ACCESS_DENIED);
+        assert_eq!(key_security::set(key, ACCESS_WRITE_DAC, 0x2000_0004, &original), Ok(()));
+        assert_eq!(key_security::query(reader, ACCESS_READ_CONTROL, 7).unwrap(), original);
+        assert_eq!(unsafe { nt_open_key(output, 1, attr) }, STATUS_SUCCESS);
+        assert_eq!(unsafe { nt_reg_close_key(opened) }, STATUS_SUCCESS);
+        assert_eq!(unsafe { nt_delete_key(key) }, STATUS_SUCCESS);
+        assert_eq!(key_security::query(reader, ACCESS_READ_CONTROL, 7), Err(STATUS_INVALID_HANDLE));
+    }
+
     fn query(handle: HANDLE) -> (i64, Vec<u16>) {
         let mut bytes = [0u64; 80];
         let mut length = 0;

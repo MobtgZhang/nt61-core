@@ -69,18 +69,11 @@ pub unsafe extern "C" fn nt_query_multiple_value_key(
         }
         let mut bytes = Vec::new();
         {
-            let table = KEY_HANDLE_TABLE.lock();
-            let slot = (handle as usize)
-                .checked_sub(1)
-                .ok_or(STATUS_INVALID_HANDLE)?;
-            let entry = table
-                .get(slot)
-                .and_then(Option::as_ref)
-                .ok_or(STATUS_INVALID_HANDLE)?;
+            let entry = key_handle_entry(handle)?;
             if entry.desired_access & 1 == 0 {
                 return Err(STATUS_ACCESS_DENIED);
             }
-            // The handle guard retains the key while values are captured.
+            // The operation lock retains the key while values are captured.
             let key = unsafe { entry.key_ptr.as_ref() }.ok_or(STATUS_INVALID_HANDLE)?;
             for (entry, name) in captured.iter_mut().zip(&names) {
                 let value = key
@@ -93,7 +86,7 @@ pub unsafe extern "C" fn nt_query_multiple_value_key(
                             && stored
                                 .iter()
                                 .zip(name)
-                                .all(|(a, b)| ascii_lower(*a) == ascii_lower(*b))
+                                .all(|(left, right)| same_value_unit(*left, *right))
                     })
                     .ok_or(STATUS_OBJECT_NAME_NOT_FOUND)?;
                 let aligned = bytes.len().checked_add(3).ok_or(STATUS_NO_MEMORY)? & !3;
@@ -185,12 +178,4 @@ pub unsafe extern "C" fn nt_query_open_sub_keys(
         Ok(STATUS_SUCCESS)
     })()
     .unwrap_or_else(|status| status)
-}
-
-fn ascii_lower(unit: u16) -> u16 {
-    if (65..=90).contains(&unit) {
-        unit + 32
-    } else {
-        unit
-    }
 }

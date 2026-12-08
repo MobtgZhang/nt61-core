@@ -58,7 +58,7 @@ pub use handles::handle_count;
 pub(crate) use handles::{alloc_access_handle, HANDLE_TEST_LOCK};
 pub(crate) use handles::namespace::{directory_entries, symbolic_link_target, set_object_permanent};
 pub(crate) use handles::{
-    FileHandleReference,
+    EventReference, FileHandleReference,
     create_named_handle, directory_root,
     create_object_handle, alloc_process_handle, alloc_thread_handle, alloc_token_handle, reference_process_with_access,
     reference_thread_with_access, retire_process_handles,
@@ -1161,6 +1161,9 @@ pub unsafe fn nt_set_information_file_kernel(
 pub unsafe extern "C" fn nt_close(handle: HANDLE) -> NTSTATUS {
     if handle.is_null() {
         return STATUS_INVALID_HANDLE;
+    }
+    if super::registry::is_key_handle(handle) {
+        return unsafe { super::registry::nt_reg_close_key(handle) };
     }
 
     let (entry, retired) = match close_handle(handle) {

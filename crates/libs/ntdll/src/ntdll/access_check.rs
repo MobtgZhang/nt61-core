@@ -80,11 +80,11 @@ pub(crate) const FILE_MAPPING: GenericMapping = GenericMapping {
     generic_all: 0x001f_01ff,
 };
 
-pub(crate) fn map_file_access(desired: u32) -> u32 {
+pub fn map_file_access(desired: u32) -> u32 {
     FILE_MAPPING.map(desired)
 }
 
-pub(crate) fn check_file_descriptor(
+pub fn check_file_descriptor(
     bytes: &[u8],
     token: &Token,
     desired: u32,

@@ -29,34 +29,20 @@ pub unsafe extern "C" fn nt_rename_key(handle: HANDLE, name: *const UnicodeStrin
         return STATUS_OBJECT_NAME_INVALID;
     }
     let _operation = REGISTRY_OPERATIONS.lock();
-    let table = KEY_HANDLE_TABLE.lock();
-    let Some(entry) = (handle as usize)
-        .checked_sub(1)
-        .and_then(|slot| table.get(slot))
-        .and_then(Option::as_ref)
-    else {
+    let Ok(entry) = key_handle_entry(handle) else {
         return STATUS_INVALID_HANDLE;
     };
     if entry.desired_access & DELETE_RIGHT == 0 {
         return STATUS_ACCESS_DENIED;
     }
-    // SAFETY: REGISTRY_OPERATIONS excludes deletion and tree mutation, and the
-    // handle-table guard pins this entry through collision checking and commit.
+    // SAFETY: REGISTRY_OPERATIONS excludes deletion and tree mutation.
     let Some(key) = (unsafe { entry.key_ptr.as_mut() }) else {
         return STATUS_INVALID_HANDLE;
     };
-    let key_pointer = entry.key_ptr;
     // SAFETY: the operation lock retains the parent as well as the key.
     // A root has no parent namespace in which it could be renamed.
     let Some(parent) = (unsafe { key.parent.as_ref() }) else {
         return 0xc0000121u32 as i32;
-    };
-    let fold = |unit: u16| {
-        if (65..=90).contains(&unit) {
-            unit + 32
-        } else {
-            unit
-        }
     };
     for child in parent.children.iter().flatten() {
         if *child == entry.key_ptr {
@@ -68,7 +54,7 @@ pub unsafe extern "C" fn nt_rename_key(handle: HANDLE, name: *const UnicodeStrin
             && sibling.name[..name.len()]
                 .iter()
                 .zip(&name)
-                .all(|(a, b)| fold(*a) == fold(*b))
+                .all(|(left, right)| same_value_unit(*left, *right))
         {
             return STATUS_OBJECT_NAME_COLLISION;
         }
@@ -77,8 +63,7 @@ pub unsafe extern "C" fn nt_rename_key(handle: HANDLE, name: *const UnicodeStrin
     key.name[..name.len()].copy_from_slice(&name);
     key.name_len = name.len() as u16;
     key.last_write_time = crate::ke::time::get_system_time() as i64;
-    drop(table);
-    notify_registry_change(key_pointer);
+    notify_registry_change(key.parent, NOTIFY_NAME);
     STATUS_SUCCESS
 }
 
@@ -107,12 +92,7 @@ pub unsafe extern "C" fn nt_set_information_key(
         Err(status) => return status,
     };
     let _operation = REGISTRY_OPERATIONS.lock();
-    let table = KEY_HANDLE_TABLE.lock();
-    let Some(entry) = (handle as usize)
-        .checked_sub(1)
-        .and_then(|slot| table.get(slot))
-        .and_then(Option::as_ref)
-    else {
+    let Ok(entry) = key_handle_entry(handle) else {
         return STATUS_INVALID_HANDLE;
     };
     if entry.desired_access & KEY_SET_VALUE == 0 {

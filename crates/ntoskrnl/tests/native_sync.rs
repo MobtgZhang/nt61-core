@@ -1075,6 +1075,22 @@ fn queued_waits_pin_object_identity_across_handle_close_and_reuse() {
 }
 
 #[test]
+fn notification_event_reference_signals_original_object_after_handle_reuse() {
+    let _guard = state_guard();
+    let event = create_event_kernel(1, false).unwrap();
+    let reference = ntdll::file::EventReference::from_handle(event).unwrap();
+    let wait = pending(&[event], false, 810, None);
+    assert!(ntdll::file::free_handle(event));
+    let replacement = create_event_kernel(1, false).unwrap();
+    assert_eq!(replacement, event);
+    reference.signal();
+    assert_eq!(wait.poll(), Some(STATUS_SUCCESS));
+    assert_eq!(nt_wait_for_single_object_kernel(replacement, 0, Some(0)), STATUS_TIMEOUT);
+    drop((wait, reference));
+    assert!(ntdll::file::free_handle(replacement));
+}
+
+#[test]
 fn queued_deadlines_use_wall_or_interrupt_time_and_timers_wake_waiters() {
     let _guard = state_guard();
     let event = create_event_kernel(0, false).unwrap();

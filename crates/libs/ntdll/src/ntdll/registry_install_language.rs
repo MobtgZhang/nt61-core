@@ -119,7 +119,7 @@ unsafe fn write_string(key: *mut RegistryKey, name: &[u16], bytes: &[u8]) -> NTS
     if unsafe { set_value(key, name, ValueType::String, bytes) } {
         // SAFETY: successful set_value required and retained a valid key.
         unsafe { (*key).last_write_time = crate::ke::time::get_system_time() as i64 };
-        notify_registry_change(key);
+        notify_registry_change(key, NOTIFY_LAST_SET);
         STATUS_SUCCESS
     } else {
         // Preserve the live registry provider's NtSetValueKey failure mapping.

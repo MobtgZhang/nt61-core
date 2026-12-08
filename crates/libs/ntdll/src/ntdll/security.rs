@@ -19,10 +19,13 @@ use super::status::{
     STATUS_INVALID_PARAMETER, STATUS_NO_TOKEN, STATUS_SUCCESS,
 };
 use super::types::{HANDLE, NTSTATUS};
+use alloc::vec::Vec;
 
+use crate::fs::system_volume;
 use crate::mm::user_copy::{
     copy_from_user, copy_to_user, probe_user_read, probe_user_write, write_user_object,
 };
+use crate::se::token::Token;
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +128,70 @@ pub fn nt_open_thread_token_kernel(
 
 #[path = "security/file_object.rs"]
 pub(crate) mod file_object;
+pub use super::access_check::{check_file_descriptor, map_file_access};
 pub use super::token_duplicate::{nt_duplicate_token, nt_duplicate_token_kernel, SecurityQualityOfService};
+
+pub fn query_guest_open_file_security(
+    record: u64,
+    granted: u32,
+    information: u32,
+) -> Result<Vec<u8>, u32> {
+    let required = file_object::query_access(information).map_err(|status| status as u32)?;
+    if granted & required != required {
+        return Err(super::status::STATUS_ACCESS_DENIED as u32);
+    }
+    let target = system_volume::guest_file_security_target(record)?;
+    file_object::query(target, information).map_err(|status| status as u32)
+}
+
+fn guest_open_file_security_for_set(
+    record: u64,
+    granted: u32,
+    information: u32,
+) -> Result<crate::fs::ntfs::security_target::FileSecurityTarget, u32> {
+    let required = file_object::set_access(information).map_err(|status| status as u32)?;
+    if granted & required != required {
+        return Err(super::status::STATUS_ACCESS_DENIED as u32);
+    }
+    system_volume::guest_file_security_target(record)
+}
+
+pub fn check_set_guest_open_file_security(record: u64, granted: u32, information: u32) -> Result<(), u32> {
+    guest_open_file_security_for_set(record, granted, information).map(|_| ())
+}
+
+pub fn set_guest_open_file_security(
+    record: u64,
+    granted: u32,
+    information: u32,
+    descriptor: &[u8],
+) -> Result<(), u32> {
+    let target = guest_open_file_security_for_set(record, granted, information)?;
+    file_object::set(target, information, descriptor).map_err(|status| status as u32)
+}
+
+pub fn query_guest_file_security<'a>(
+    path: &str,
+    information: u32,
+    token: impl FnOnce() -> Result<&'a Token, u32>,
+) -> Result<Vec<u8>, u32> {
+    let access = file_object::query_access(information).map_err(|status| status as u32)?;
+    let (file, _, _, _lease) = system_volume::open_native_file(path, 1, 0, token()?, access, 7)?;
+    let target = file.security_target.ok_or(super::status::STATUS_NOT_SUPPORTED as u32)?;
+    file_object::query(target, information).map_err(|status| status as u32)
+}
+
+pub fn set_guest_file_security<'a>(
+    path: &str,
+    information: u32,
+    descriptor: &[u8],
+    token: impl FnOnce() -> Result<&'a Token, u32>,
+) -> Result<(), u32> {
+    let access = file_object::set_access(information).map_err(|status| status as u32)?;
+    let (file, _, _, _lease) = system_volume::open_native_file(path, 1, 0, token()?, access, 7)?;
+    let target = file.security_target.ok_or(super::status::STATUS_NOT_SUPPORTED as u32)?;
+    file_object::set(target, information, descriptor).map_err(|status| status as u32)
+}
 
 /// # Safety
 ///
@@ -153,7 +219,11 @@ pub unsafe extern "C" fn nt_query_security_object(
 }
 
 pub fn nt_query_security_object_kernel(handle: HANDLE, information: u32) -> Result<alloc::vec::Vec<u8>, NTSTATUS> {
-    let reference = super::file::reference_file_with_access(handle, file_object::query_access(information)?)?;
+    let access = file_object::query_access(information)?;
+    if super::registry::is_key_handle(handle) {
+        return super::registry::key_security::query(handle, access, information);
+    }
+    let reference = super::file::reference_file_with_access(handle, access)?;
     let target = super::file::pinned_ntfs_security_target(&reference)?;
     file_object::query(target, information)
 }
@@ -167,11 +237,18 @@ pub unsafe extern "C" fn nt_set_security_object(
     security_descriptor: *const SecurityDescriptor,
 ) -> NTSTATUS {
     let result = (|| {
-        let reference = super::file::reference_file_with_access(handle, file_object::set_access(information)?)?;
+        let access = file_object::set_access(information)?;
+        let key = super::registry::is_key_handle(handle);
+        let reference = if key {
+            super::registry::key_security::check_access(handle, access)?;
+            None
+        } else {
+            Some(super::file::reference_file_with_access(handle, access)?)
+        };
         if information == 0 {
             return Ok(());
         }
-        let target = super::file::pinned_ntfs_security_target(&reference)?;
+        let target = reference.as_ref().map(super::file::pinned_ntfs_security_target).transpose()?;
         let descriptor = crate::fs::ntfs::relative_security_descriptor::capture(
             security_descriptor as u64,
             core::mem::size_of::<usize>(),
@@ -179,14 +256,22 @@ pub unsafe extern "C" fn nt_set_security_object(
             file_object::STATUS_INVALID_SECURITY_DESCR,
             super::status::STATUS_NO_MEMORY,
         )?;
-        file_object::set(target, information, &descriptor)
+        if let Some(target) = target {
+            file_object::set(target, information, &descriptor)
+        } else {
+            super::registry::key_security::set(handle, access, information, &descriptor)
+        }
     })();
     result.err().unwrap_or(STATUS_SUCCESS)
 }
 
 pub fn nt_set_security_object_kernel(handle: HANDLE, information: u32, descriptor: &[u8]) -> NTSTATUS {
     let result = (|| {
-        let reference = super::file::reference_file_with_access(handle, file_object::set_access(information)?)?;
+        let access = file_object::set_access(information)?;
+        if super::registry::is_key_handle(handle) {
+            return super::registry::key_security::set(handle, access, information, descriptor);
+        }
+        let reference = super::file::reference_file_with_access(handle, access)?;
         if information == 0 {
             return Ok(());
         }

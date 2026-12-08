@@ -18,16 +18,19 @@ use super::hive::{
 const ID_NK: &[u8; 2] = b"nk";
 const ID_VK: &[u8; 2] = b"vk";
 const ID_LH: &[u8; 2] = b"lh";
+const ID_SK: &[u8; 2] = b"sk";
 
 const LH_ENTRY_SIZE: usize = 8;
 
 // nk field offsets (relative to cell start)
 const NK_FLAGS: usize = 0x06;
+const NK_LAST_WRITE: usize = 0x08;
 const NK_PARENT: usize = 0x14;
 const NK_NR_SUBKEYS: usize = 0x18;
 const NK_SUBKEY_LF: usize = 0x20;
 const NK_NR_VALUES: usize = 0x28;
 const NK_VALLIST: usize = 0x2C;
+const NK_SECURITY: usize = 0x30;
 const NK_NAME_LEN: usize = 0x4C;
 const NK_NAME: usize = 0x50;
 const NK_FLAG_ASCII_NAME: u16 = 0x0020;
@@ -54,6 +57,8 @@ pub struct HiveValue {
 pub struct HiveKey {
     pub name: String,
     pub flags: u16,
+    pub last_write_time: u64,
+    pub security: Option<Vec<u8>>,
     pub subkeys: Vec<HiveKey>,
     pub values: Vec<HiveValue>,
 }
@@ -63,6 +68,8 @@ impl HiveKey {
         Self {
             name: String::from(name),
             flags: 0,
+            last_write_time: 0,
+            security: None,
             subkeys: Vec::new(),
             values: Vec::new(),
         }
@@ -75,6 +82,7 @@ pub struct HiveWriter {
     body: Vec<u8>,
     /// Body offsets where each HBIN header starts.
     hbin_headers: Vec<usize>,
+    security_cells: Vec<(u32, usize)>,
 }
 
 impl HiveWriter {
@@ -82,6 +90,7 @@ impl HiveWriter {
         Self {
             body: Vec::with_capacity(HBIN_SIZE),
             hbin_headers: Vec::new(),
+            security_cells: Vec::new(),
         }
     }
 
@@ -269,7 +278,42 @@ impl HiveWriter {
             name_is_ascii,
         );
 
+        if let Some(descriptor) = &key.security {
+            let security = self.write_security(descriptor)?;
+            let position = (nk_off as usize - HBIN_BASE) + NK_SECURITY;
+            self.body[position..position + 4].copy_from_slice(&security.to_le_bytes());
+        }
         Ok(nk_off)
+    }
+
+    fn write_security(&mut self, descriptor: &[u8]) -> Result<u32, &'static str> {
+        if descriptor.len() < 20 {
+            return Err("invalid key security descriptor");
+        }
+        for &(offset, length) in &self.security_cells {
+            let position = offset as usize;
+            if descriptor.len() == length && self.body[position + 24..position + 24 + length] == *descriptor {
+                let count = &mut self.body[position + 16..position + 20];
+                let references = u32::from_le_bytes(count.try_into().unwrap());
+                count.copy_from_slice(&references.checked_add(1).ok_or("too many security references")?.to_le_bytes());
+                return Ok(offset);
+            }
+        }
+        let mut payload = Vec::with_capacity(16 + descriptor.len());
+        payload.extend_from_slice(&[0; 8]);
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        payload.extend_from_slice(&(descriptor.len() as u32).to_le_bytes());
+        payload.extend_from_slice(descriptor);
+        let offset = Self::to_hbin_rel(self.append_cell(ID_SK, &payload)?);
+        let first = self.security_cells.first().map_or(offset, |&(first, _)| first);
+        let last = self.security_cells.last().map_or(offset, |&(last, _)| last);
+        let position = offset as usize;
+        self.body[position + 8..position + 12].copy_from_slice(&first.to_le_bytes());
+        self.body[position + 12..position + 16].copy_from_slice(&last.to_le_bytes());
+        self.body[last as usize + 8..last as usize + 12].copy_from_slice(&offset.to_le_bytes());
+        self.body[first as usize + 12..first as usize + 16].copy_from_slice(&offset.to_le_bytes());
+        self.security_cells.push((offset, descriptor.len()));
+        Ok(offset)
     }
 
     fn patch_nk_cell(
@@ -289,6 +333,10 @@ impl HiveWriter {
         let nk_flags: u16 = if name_is_ascii { NK_FLAG_ASCII_NAME } else { 0 };
         self.body[nk_body + NK_FLAGS..nk_body + NK_FLAGS + 2]
             .copy_from_slice(&nk_flags.to_le_bytes());
+        self.body[nk_body + NK_LAST_WRITE..nk_body + NK_LAST_WRITE + 8]
+            .copy_from_slice(&key.last_write_time.to_le_bytes());
+        self.body[nk_body + NK_SECURITY..nk_body + NK_SECURITY + 4]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
 
         // parent (u32 at 0x14): HBIN-relative
         let parent_rel = Self::to_hbin_rel(parent_off);
@@ -385,6 +433,7 @@ impl HiveWriter {
     pub fn serialise(&mut self, root: &HiveKey, timestamp: u64) -> Result<Vec<u8>, &'static str> {
         self.body.clear();
         self.hbin_headers.clear();
+        self.security_cells.clear();
         // Reserve the first HBIN header; magic and size are stamped in
         // below once the final HBIN count is known.
         self.hbin_headers.push(0);
@@ -468,12 +517,7 @@ mod tests {
     #[test]
     fn empty_root_round_trips() {
         let mut w = HiveWriter::new();
-        let root = HiveKey {
-            name: String::new(),
-            flags: 0,
-            subkeys: vec![],
-            values: vec![],
-        };
+        let root = HiveKey::new("");
         let bytes = w.serialise(&root, 0xDEAD_BEEF_CAFE_BABE).unwrap();
         assert_eq!(bytes.len(), REGF_HEADER_SIZE + HBIN_SIZE);
 
@@ -487,9 +531,6 @@ mod tests {
     fn value_round_trips() {
         let mut w = HiveWriter::new();
         let root = HiveKey {
-            name: String::new(),
-            flags: 0,
-            subkeys: vec![],
             values: vec![HiveValue {
                 name: "FriendlyName".into(),
                 value_type: ValueType::String,
@@ -502,6 +543,7 @@ mod tests {
                     b
                 },
             }],
+            ..HiveKey::new("")
         };
         let bytes = w.serialise(&root, 0).unwrap();
         let parsed = super::super::hive::Hive::parse(&bytes).unwrap();
@@ -517,19 +559,15 @@ mod tests {
         // Non-ASCII names must be written as UTF-16LE with the ASCII
         // flag clear, and survive a serialise/parse round trip.
         let root = HiveKey {
-            name: String::new(),
-            flags: 0,
             subkeys: vec![HiveKey {
-                name: "\u{7cfb}\u{7edf}".into(),
-                flags: 0,
-                subkeys: vec![],
                 values: vec![HiveValue {
                     name: "Cl\u{00e9}".into(),
                     value_type: ValueType::Binary,
                     data: vec![1u8, 2, 3],
                 }],
+                ..HiveKey::new("\u{7cfb}\u{7edf}")
             }],
-            values: vec![],
+            ..HiveKey::new("")
         };
 
         let mut w = HiveWriter::new();
@@ -561,21 +599,17 @@ mod tests {
         let mut subkeys = Vec::new();
         for i in 0..count {
             subkeys.push(HiveKey {
-                name: alloc::format!("Key{:03}", i),
-                flags: 0,
-                subkeys: vec![],
                 values: vec![HiveValue {
                     name: alloc::format!("Val{:03}", i),
                     value_type: ValueType::Binary,
                     data: vec![0xABu8; 64],
                 }],
+                ..HiveKey::new(&alloc::format!("Key{:03}", i))
             });
         }
         let root = HiveKey {
-            name: String::new(),
-            flags: 0,
             subkeys,
-            values: vec![],
+            ..HiveKey::new("")
         };
 
         let mut w = HiveWriter::new();
@@ -615,23 +649,8 @@ mod tests {
     fn subkeys_round_trip() {
         let mut w = HiveWriter::new();
         let root = HiveKey {
-            name: String::new(),
-            flags: 0,
-            subkeys: vec![
-                HiveKey {
-                    name: "A".into(),
-                    flags: 0,
-                    subkeys: vec![],
-                    values: vec![],
-                },
-                HiveKey {
-                    name: "B".into(),
-                    flags: 0,
-                    subkeys: vec![],
-                    values: vec![],
-                },
-            ],
-            values: vec![],
+            subkeys: vec![HiveKey::new("A"), HiveKey::new("B")],
+            ..HiveKey::new("")
         };
         let bytes = w.serialise(&root, 0).unwrap();
         let parsed = super::super::hive::Hive::parse(&bytes).unwrap();
