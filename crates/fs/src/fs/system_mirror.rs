@@ -5,6 +5,7 @@
 //! is synchronous writeback, not NTFS journal/crash recovery.
 use crate::{drivers::storage::disk, ke::sync::Spinlock};
 use alloc::{vec, vec::Vec};
+use nt61_boot_types::ntfs::{clean_writeback_pair, writeback_dirty_flag, writeback_volume_records};
 
 const IO_ERROR: u32 = 0xc0000001;
 const UNSUPPORTED: u32 = 0xc00000bb;
@@ -13,11 +14,13 @@ const SECTOR: usize = 512;
 struct DirtySectors {
     bits: Vec<u64>,
     sectors: usize,
+    armed: bool,
 }
 
 static DIRTY: Spinlock<DirtySectors> = Spinlock::new(DirtySectors {
     bits: Vec::new(),
     sectors: 0,
+    armed: false,
 });
 
 pub(super) fn reset(size: usize) {
@@ -25,6 +28,7 @@ pub(super) fn reset(size: usize) {
     *DIRTY.lock() = DirtySectors {
         bits: vec![0; sectors.div_ceil(64)],
         sectors,
+        armed: false,
     };
 }
 
@@ -88,7 +92,8 @@ pub(super) fn flush_pending() -> Result<(), u32> {
 fn writeback(pending_only: bool) -> Result<(), u32> {
     let guard = super::SYS_RAMDISK.lock();
     let mut dirty = DIRTY.lock();
-    if pending_only && dirty.bits.iter().all(|word| *word == 0) {
+    let pending = dirty.bits.iter().any(|word| *word != 0);
+    if pending_only && !pending {
         return Ok(());
     }
     let mirror = guard.as_ref().ok_or(UNSUPPORTED)?;
@@ -106,6 +111,60 @@ fn writeback(pending_only: bool) -> Result<(), u32> {
     let (device, offset) = backing(&buffer, mirror.size)?;
     if !disk::flush(device) {
         return Err(UNSUPPORTED);
+    }
+    if !pending {
+        return Ok(());
+    }
+    let backup_sector = mirror.size / SECTOR - 1;
+    if dirty.bits[0] & 1 != 0 || dirty.bits[backup_sector / 64] & (1 << (backup_sector % 64)) != 0 {
+        return Err(UNSUPPORTED);
+    }
+    let (records, record_bytes) = writeback_volume_records(&buffer, mirror.size).ok_or(UNSUPPORTED)?;
+    let mut backup = [0; SECTOR];
+    if disk::disk_read(device, offset + (backup_sector * SECTOR) as u64, SECTOR, &mut backup) != SECTOR {
+        return Err(IO_ERROR);
+    }
+    if backup != buffer {
+        return Err(UNSUPPORTED);
+    }
+    let mut clean = [vec![0; record_bytes], vec![0; record_bytes]];
+    let mut actual = vec![0; record_bytes];
+    let mut flags = [0; 2];
+    for (index, &at) in records.iter().enumerate() {
+        for sector in at / SECTOR..(at + record_bytes) / SECTOR {
+            if dirty.bits[sector / 64] & (1 << (sector % 64)) != 0 {
+                return Err(UNSUPPORTED);
+            }
+        }
+        for (byte_index, byte) in clean[index].iter_mut().enumerate() {
+            *byte = unsafe { core::ptr::read_volatile(mirror.base.add(at + byte_index)) };
+        }
+        let flag = writeback_dirty_flag(&clean[index]).ok_or(UNSUPPORTED)?;
+        if clean[index][flag] != 0 {
+            return Err(UNSUPPORTED);
+        }
+        flags[index] = flag;
+        for (sector, chunk) in actual.chunks_exact_mut(SECTOR).enumerate() {
+            let address = offset + (at + sector * SECTOR) as u64;
+            if disk::disk_read(device, address, SECTOR, chunk) != SECTOR {
+                return Err(IO_ERROR);
+            }
+        }
+        if dirty.armed && actual[flag] == 1 {
+            actual[flag] = 0;
+        }
+        if actual != clean[index] {
+            return Err(UNSUPPORTED);
+        }
+    }
+    if clean_writeback_pair(&clean[0], &clean[1]).is_none() {
+        return Err(UNSUPPORTED);
+    }
+    dirty.armed = true;
+    for (index, &at) in records.iter().enumerate() {
+        clean[index][flags[index]] = 1;
+        write_volume_state(device, offset + at as u64, &clean[index])?;
+        clean[index][flags[index]] = 0;
     }
     for (word_index, word) in dirty.bits.iter().enumerate() {
         let mut bits = *word;
@@ -129,6 +188,20 @@ fn writeback(pending_only: bool) -> Result<(), u32> {
     if !disk::flush(device) {
         return Err(IO_ERROR);
     }
+    for (index, &at) in records.iter().enumerate().rev() {
+        write_volume_state(device, offset + at as u64, &clean[index])?;
+    }
     dirty.bits.fill(0);
+    dirty.armed = false;
+    Ok(())
+}
+
+fn write_volume_state(device: usize, address: u64, record: &[u8]) -> Result<(), u32> {
+    if disk::disk_write(device, address, SECTOR, &record[..SECTOR]) != SECTOR {
+        return Err(IO_ERROR);
+    }
+    if !disk::flush(device) {
+        return Err(IO_ERROR);
+    }
     Ok(())
 }

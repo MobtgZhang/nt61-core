@@ -23,14 +23,14 @@ mod tests {
         // A null device with no AHCI controller and no RAM disk has no
         // backing store, so `write_sector` must report failure rather than
         // silently pretend the sector landed on disk.
-        let result = write_sector(core::ptr::null_mut(), 0, &buffer);
+        let result = crate::fs::sys_ramdisk_write_sector(0, &buffer);
         assert!(
             result.is_err(),
             "Write sector must fail without a backing store"
         );
 
         // A short buffer is rejected before any device is touched.
-        assert!(write_sector(core::ptr::null_mut(), 0, &buffer[..511]).is_err());
+        assert!(crate::fs::sys_ramdisk_write_sector(0, &buffer[..511]).is_err());
     }
 
     #[test]

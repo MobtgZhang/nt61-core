@@ -4,6 +4,142 @@ use alloc::vec::Vec;
 
 pub const SECTOR_BYTES: u64 = 512;
 
+pub const VOLUME_INFORMATION_ATTRIBUTE: u32 = 0x70;
+pub const CLEAN_VOLUME_INFORMATION: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0];
+pub const SYSTEM_MIRROR_PROFILE: [u8; 16] = *b"NT61-MIRROR-V001";
+pub const SYSTEM_MIRROR_PROFILE_OFFSET: usize = 0x54;
+
+pub fn has_system_mirror_profile(boot: &[u8]) -> bool {
+    boot.get(SYSTEM_MIRROR_PROFILE_OFFSET..SYSTEM_MIRROR_PROFILE_OFFSET + SYSTEM_MIRROR_PROFILE.len())
+        == Some(SYSTEM_MIRROR_PROFILE.as_slice())
+}
+
+fn volume_information_offset(record: &[u8]) -> Option<usize> {
+        if record.get(..4)? != b"FILE" || record.get(22..24)? != [1, 0]
+            || record.get(32..40)? != [0; 8]
+        {
+            return None;
+        }
+        let used = u32::from_le_bytes(record.get(24..28)?.try_into().ok()?) as usize;
+        let mut offset = u16::from_le_bytes(record.get(20..22)?.try_into().ok()?) as usize;
+        let record = record.get(..used)?;
+        if offset < 48 || offset % 8 != 0 {
+            return None;
+        }
+        let mut value = None;
+        loop {
+            let kind = u32::from_le_bytes(record.get(offset..offset + 4)?.try_into().ok()?);
+            if kind == u32::MAX {
+                return value;
+            }
+            if kind == 0x20 {
+                return None;
+            }
+            let length = u32::from_le_bytes(record.get(offset + 4..offset + 8)?.try_into().ok()?) as usize;
+            if length < 24 || length % 8 != 0 {
+                return None;
+            }
+            let attribute_offset = offset;
+            offset = offset.checked_add(length)?;
+            let attribute = record.get(attribute_offset..offset)?;
+            if kind != VOLUME_INFORMATION_ATTRIBUTE {
+                continue;
+            }
+            if value.is_some() || attribute[8..10] != [0, 0] || attribute[12..14] != [0, 0]
+                || attribute[16..20] != [12, 0, 0, 0]
+            {
+                return None;
+            }
+            let start = u16::from_le_bytes(attribute[20..22].try_into().ok()?) as usize;
+            if start < 24 {
+                return None;
+            }
+            attribute.get(start..start + 12)?;
+            value = Some(attribute_offset + start);
+        }
+}
+
+pub fn volume_allows_writes(record: &[u8]) -> bool {
+    volume_information_offset(record)
+        .is_some_and(|offset| record[offset + 8..offset + 12] == CLEAN_VOLUME_INFORMATION[8..])
+}
+
+pub fn writeback_volume_records(boot: &[u8; 512], volume_bytes: usize) -> Option<([usize; 2], usize)> {
+    let cluster_bytes = usize::from(boot[13]).checked_mul(512)?;
+    let declared_bytes = usize::try_from(u64::from_le_bytes(boot[40..48].try_into().ok()?)).ok()?
+        .checked_mul(512)?;
+    if &boot[3..11] != b"NTFS    " || boot[11..13] != [0, 2] || !cluster_bytes.is_power_of_two()
+        || boot[510..] != [0x55, 0xaa] || declared_bytes != volume_bytes || !has_system_mirror_profile(boot)
+    {
+        return None;
+    }
+    let record_bytes = match boot[64] as i8 {
+        size @ -12..=-9 => 1usize << size.unsigned_abs(),
+        size @ 1..=8 => (size as usize).checked_mul(cluster_bytes)?,
+        _ => return None,
+    };
+    if record_bytes > 4096 || !record_bytes.is_power_of_two() {
+        return None;
+    }
+    let start = |field: usize| {
+        let cluster = usize::try_from(u64::from_le_bytes(boot[field..field + 8].try_into().ok()?)).ok()?;
+        let offset = cluster.checked_mul(cluster_bytes)?.checked_add(3 * record_bytes)?;
+        (cluster != 0 && offset.checked_add(record_bytes)? <= volume_bytes).then_some(offset)
+    };
+    let primary = start(0x30)?;
+    let mirror = start(0x38)?;
+    (primary.abs_diff(mirror) >= 4 * record_bytes).then_some(([primary, mirror], record_bytes))
+}
+
+pub fn clean_writeback_pair(primary: &[u8], mirror: &[u8]) -> Option<usize> {
+    let flag = writeback_dirty_flag(primary)?;
+    (primary == mirror && primary[flag] == 0).then_some(flag)
+}
+
+pub fn writeback_dirty_flag(record: &[u8]) -> Option<usize> {
+    if !matches!(record.len(), 512 | 1024 | 2048 | 4096) {
+        return None;
+    }
+    let usa = u16::from_le_bytes([record[4], record[5]]) as usize;
+    let attributes = u16::from_le_bytes([record[20], record[21]]) as usize;
+    let entries = record.len() / 512 + 1;
+    if record[6..8] != (entries as u16).to_le_bytes() || usa < 42 || usa % 2 != 0
+        || usa + entries * 2 > attributes || usa + entries * 2 > 510
+    {
+        return None;
+    }
+    let sequence = &record[usa..usa + 2];
+    if sequence == [0, 0] || !record.chunks_exact(512).all(|sector| sector[510..] == *sequence) {
+        return None;
+    }
+    let flag = volume_information_offset(&record[..510])?.checked_add(10)?;
+    (record[flag - 2..flag] == [3, 1] && record[flag] <= 1 && record[flag + 1] == 0)
+        .then_some(flag)
+}
+
+#[cfg(test)]
+#[test]
+fn volume_writes_require_one_supported_clean_resident_attribute() {
+    let mut record = [0; 128];
+    record[..4].copy_from_slice(b"FILE");
+    record[20] = 48;
+    record[22] = 1;
+    record[24] = 92;
+    record[48] = 0x70;
+    record[52] = 40;
+    record[64] = 12;
+    record[68] = 24;
+    record[72..84].copy_from_slice(&CLEAN_VOLUME_INFORMATION);
+    record[88..92].fill(0xff);
+    assert!(volume_allows_writes(&record));
+    for (offset, byte) in [(82, 1), (83, 0x80), (81, 2), (56, 1), (68, 32), (48, 0x60),
+                           (24, 84), (88, 0x70), (22, 0), (48, 0x20)] {
+        let mut damaged = record;
+        damaged[offset] = byte;
+        assert!(!volume_allows_writes(&damaged));
+    }
+}
+
 #[derive(Debug)]
 pub struct MftStream {
     pub runs: Vec<(u64, u64)>,

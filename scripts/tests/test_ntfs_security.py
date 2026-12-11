@@ -31,6 +31,7 @@ impl<T> Lock<T> { fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock()
 
 type NTSTATUS = u32;
 const STATUS_UNSUCCESSFUL: u32 = 0xc0000001;
+const STATUS_MEDIA_WRITE_PROTECTED: u32 = 0xc00000a2;
 mod system_records { pub const SECURE: u64 = 9; pub const FIRST_USER_RECORD: u64 = 32; }
 mod fs { pub mod ntfs { pub use crate::NtfsData; } }
 mod hal { pub mod serial { pub fn write_string(_: &str) {} } }
@@ -38,7 +39,8 @@ mod hal { pub mod serial { pub fn write_string(_: &str) {} } }
 
 pub struct NtfsData {
     file: RefCell<File>, cluster_size: u32, hidden_sectors: u64, mft_start: u64,
-    mft_record_size: u32, volume_serial: u64, writes: RefCell<WriteFault>, mft: Lock<Option<MftStream>>,
+    mft_record_size: u32, volume_serial: u64, writable: bool, writes: RefCell<WriteFault>,
+    mft: Lock<Option<MftStream>>,
 }
 #[derive(Default)]
 struct WriteFault { fail_at: Option<usize>, sectors: Vec<u64> }
@@ -81,7 +83,7 @@ fn stores_new_id_and_preserves_shared_records() {
         ntfs_data: NtfsData { file: RefCell::new(file), cluster_size, hidden_sectors: 0,
             mft_start, mft_record_size: 1 << -(boot[64] as i8),
             volume_serial: u64::from_le_bytes(boot[72..80].try_into().unwrap()),
-            writes: RefCell::default(), mft: Lock(Mutex::new(None)) },
+            writable: true, writes: RefCell::default(), mft: Lock(Mutex::new(None)) },
         base: Base { total_clusters: total_sectors / u64::from(boot[13]) },
     };
     let ntfs = &fs.ntfs_data;

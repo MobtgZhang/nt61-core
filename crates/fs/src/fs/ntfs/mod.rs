@@ -18,7 +18,7 @@
 //!   - $FILE_NAME - filename, parent directory reference
 //!   - $DATA - file data or attribute list
 //!   - $INDEX_ROOT/$INDEX_ALLOCATION - for directories
-use crate::libs::ntdll::{status::STATUS_UNSUCCESSFUL, types::NTSTATUS};
+use crate::libs::ntdll::{status::{STATUS_NOT_IMPLEMENTED, STATUS_UNSUCCESSFUL}, types::NTSTATUS};
 
 extern crate alloc;
 
@@ -30,7 +30,9 @@ use alloc::vec::Vec;
 use core::alloc::GlobalAlloc;
 use core::ptr::null_mut;
 use core::ptr::NonNull;
-use nt61_boot_types::ntfs::MftStream;
+use nt61_boot_types::ntfs::{clean_writeback_pair, writeback_volume_records, MftStream};
+
+const STATUS_MEDIA_WRITE_PROTECTED: NTSTATUS = 0xc00000a2u32 as NTSTATUS;
 
 /// NTFS MFT system record numbers (NTFS 3.1 on-disk layout, Windows NT 6.1).
 ///
@@ -288,6 +290,7 @@ pub struct NtfsData {
     pub index_record_size: u32,
     pub volume_serial: u64,
     pub mounted: bool,
+    writable: bool,
     /// Device ID for block device layer (if available)
     pub device_id: Option<usize>,
     /// Hidden sectors (partition start LBA). Used as the base for
@@ -310,6 +313,7 @@ impl NtfsData {
             index_record_size: 4096,
             volume_serial: 0,
             mounted: false,
+            writable: false,
             device_id: None,
             hidden_sectors: 0,
             total_clusters: 0,
@@ -448,13 +452,10 @@ pub fn read_sector_from_block(device_id: usize, sector: u64, buffer: &mut [u8]) 
 }
 
 fn write_mounted_sector(ntfs: &NtfsData, sector: u64, buffer: &[u8]) -> bool {
-    if let Some(device_id) = ntfs.device_id {
-        return crate::drivers::storage::block::write_block(device_id, sector, buffer);
+    if !ntfs.writable {
+        return false;
     }
-    if crate::fs::sys_ramdisk_is_mounted() {
-        return crate::fs::sys_ramdisk_write_sector(sector, buffer).is_ok();
-    }
-    write_sector(core::ptr::null_mut(), sector, buffer).is_ok()
+    ntfs.device_id.is_none() && crate::fs::sys_ramdisk_write_sector(sector, buffer).is_ok()
 }
 
 fn read_mounted_sector(ntfs: &NtfsData, sector: u64, buffer: &mut [u8]) -> bool {
@@ -466,46 +467,6 @@ fn read_mounted_sector(ntfs: &NtfsData, sector: u64, buffer: &mut [u8]) -> bool 
             return crate::fs::sys_ramdisk_read_sector(sector, buffer).is_ok();
         }
         read_sector(core::ptr::null_mut(), sector, buffer).is_ok()
-    }
-}
-
-/// write sector to device
-/// Routes to the appropriate storage device based on device context
-pub fn write_sector(device: *mut (), sector: u64, buffer: &[u8]) -> Result<(), NTSTATUS> {
-    if buffer.len() < 512 {
-        return Err(STATUS_UNSUCCESSFUL);
-    }
-
-    // The active in-memory partition mirror takes precedence during
-    // early boot. It is the authoritative view of the system volume,
-    // and writing through it keeps subsequent reads coherent.
-    if let Some(base) = crate::fs::active_partition_ramdisk() {
-        if Some(base) == crate::fs::sys_mirror_address()
-            && crate::fs::sys_ramdisk_write_sector(sector, buffer).is_ok()
-        {
-            return Ok(());
-        }
-    }
-
-    // If a valid device is provided, try block layer first
-    if !device.is_null() {
-        let device_id = device as usize;
-        if crate::drivers::storage::block::write_block(device_id, sector, buffer) {
-            return Ok(());
-        }
-    }
-
-    // Fall back to AHCI
-    if crate::drivers::storage::ahci::write_sector(0, 0, sector as u32, buffer) {
-        return Ok(());
-    }
-
-    // Last resort: RAM disk (for bootstrap operations)
-    let sector_num = sector as usize;
-    if crate::drivers::storage::ramdisk::write(sector_num, buffer) {
-        Ok(())
-    } else {
-        Err(STATUS_UNSUCCESSFUL)
     }
 }
 
@@ -892,6 +853,9 @@ pub fn read_mft_record(ntfs: &NtfsData, record_num: u64) -> Option<MftRecordBuff
 /// A partial write is reported as an error so callers never treat a torn
 /// MFT update as successful.
 pub fn write_mft_record(ntfs: &NtfsData, record_num: u64, record: &[u8]) -> Result<(), NTSTATUS> {
+    if !ntfs.writable {
+        return Err(STATUS_MEDIA_WRITE_PROTECTED);
+    }
     let raw_record_size = ntfs.mft_record_size as usize;
     if raw_record_size == 0 || raw_record_size > 4096 || record.len() != raw_record_size {
         use alloc::format;
@@ -5089,6 +5053,41 @@ pub fn mount(
                     return None;
                 }
                 *data.mft.lock() = mft;
+                (*ntfs).ntfs_data.writable = crate::fs::mount_context_from_device(device)
+                    .filter(|context| Some(context.base) == crate::fs::sys_mirror_address())
+                    .and_then(|context| writeback_volume_records(&buffer, context.size))
+                    .is_some_and(|(records, record_bytes)| {
+                        let mut backup = [0; 512];
+                        if !read_mounted_sector(data, total_sectors_64 - 1, &mut backup) || backup != buffer {
+                            return false;
+                        }
+                        let Some((log_sectors, log_count)) = mft_record_sectors(data, system_records::LOG_FILE) else {
+                            return false;
+                        };
+                        let mut log_slot = [0; 512];
+                        if !log_sectors[..log_count].iter().all(|&sector| {
+                            read_mounted_sector(data, sector, &mut log_slot) && log_slot == [0; 512]
+                        }) {
+                            return false;
+                        }
+                        let Some((mapped, count)) = mft_record_sectors(data, system_records::VOLUME) else {
+                            return false;
+                        };
+                        if count != record_bytes / 512 || mapped[..count].iter().enumerate().any(|(index, &sector)| {
+                            sector != (records[0] / 512 + index) as u64
+                        }) {
+                            return false;
+                        }
+                        let mut pair = [vec![0; record_bytes], vec![0; record_bytes]];
+                        records.into_iter().zip(&mut pair).all(|(offset, record)| {
+                            record.chunks_exact_mut(512).enumerate().all(|(index, chunk)| {
+                                read_mounted_sector(data, (offset / 512 + index) as u64, chunk)
+                            })
+                        }) && clean_writeback_pair(&pair[0], &pair[1]).is_some()
+                    });
+                if !(*ntfs).ntfs_data.writable {
+                    crate::boot_println!("[NTFS] volume dirty, unsupported or missing volume information; mounted read-only");
+                }
                 fill_volume_metadata(&mut *ntfs, total_sectors_64, sectors_per_cluster as u32);
                 crate::boot_println!("[NTFS] mount: mft_start={} (mft_lcn={}*spc={}) mft_record_size={} index_record_size={} hidden_sectors=FORCED-0 vol_serial=0x{:x}",
                 (*ntfs).ntfs_data.mft_start, mft_lcn, sectors_per_cluster, (*ntfs).ntfs_data.mft_record_size,
@@ -5557,155 +5556,26 @@ pub fn read_journal_records(
     records
 }
 
-/// Replay journal to recover from an unclean shutdown.
+/// Replay `$LogFile` after an unclean shutdown.
 ///
-/// On-disk `$LogFile` page parsing is not implemented: neither the
-/// current LSN nor any pending record can be determined, and no disk
-/// modification can be replayed. Reporting success would claim a
-/// recovery that never happened, so every call fails explicitly until
-/// real log-page parsing exists.
-pub fn replay_journal(ntfs: &mut NtfsFileSystem) -> Result<usize, NTSTATUS> {
-    let records = read_journal_records(ntfs, 0, u64::MAX);
-    for header in &records {
-        if header.record_length == 0 || header.transaction_commit_lsn < header.this_lsn {
-            return Err(STATUS_UNSUCCESSFUL);
-        }
-    }
-    Ok(records.len())
+/// The current page scanner does not validate USA fixups, restart LSNs,
+/// record CRCs, transaction chains or NTFS redo/undo payloads. Until those
+/// checks and on-disk replay are implemented, never report recovery success.
+pub fn replay_journal(_ntfs: &mut NtfsFileSystem) -> Result<usize, NTSTATUS> {
+    Err(STATUS_NOT_IMPLEMENTED)
 }
 
-/// write a log record to the journal.
-///
-/// The on-disk `$LogFile` write path is not implemented. The in-memory
-/// ring buffer in `super::logfile` is volatile and not this function's
-/// concern; returning `true` would claim stable persistence that never
-/// happened, so the call fails explicitly.
+/// On-disk $LogFile writes require an implemented NTFS transaction protocol.
 pub fn write_journal_record(
-    ntfs: &mut NtfsFileSystem,
-    record_type: LogRecordType,
-    data: &[u8],
+    _ntfs: &mut NtfsFileSystem,
+    _record_type: LogRecordType,
+    _data: &[u8],
 ) -> bool {
-    if data.len() > LOG_PAGE_SIZE - LOG_RECORD_HEADER_SIZE {
-        return false;
-    }
-    for page_index in LOG_FIRST_DATA_PAGE..LOG_FIRST_DATA_PAGE + 16 {
-        let offset = page_index * LOG_PAGE_SIZE;
-        let page = match read_nonresident_stream(
-            &ntfs.ntfs_data,
-            system_records::LOG_FILE,
-            AttributeHeader::TYPE_DATA,
-            offset + LOG_PAGE_SIZE,
-        ) {
-            Some(stream) if stream.len() >= offset + LOG_PAGE_SIZE => {
-                stream[offset..offset + LOG_PAGE_SIZE].to_vec()
-            }
-            _ => break,
-        };
-        if page[0..4] != LOG_PAGE_MAGIC {
-            continue;
-        }
-        let page_seq = u64::from_le_bytes(page[8..16].try_into().unwrap_or_default());
-        let mut record_offset =
-            u32::from_le_bytes([page[16], page[17], page[18], page[19]]) as usize;
-        while record_offset + LOG_RECORD_HEADER_SIZE <= LOG_PAGE_SIZE {
-            let record_length =
-                u16::from_le_bytes([page[record_offset + 36], page[record_offset + 37]]) as usize;
-            let total_size = LOG_RECORD_HEADER_SIZE + record_length;
-            if record_offset + total_size > LOG_PAGE_SIZE {
-                break;
-            }
-            record_offset += total_size;
-        }
-        let total_size = LOG_RECORD_HEADER_SIZE + data.len();
-        if record_offset + total_size > LOG_PAGE_SIZE {
-            continue;
-        }
-        let mut record_bytes = [0u8; LOG_RECORD_HEADER_SIZE];
-        record_bytes[0..8].copy_from_slice(&page_seq.to_le_bytes());
-        record_bytes[8..16].copy_from_slice(&page_seq.to_le_bytes());
-        record_bytes[16..24].copy_from_slice(&page_seq.to_le_bytes());
-        record_bytes[24..28].copy_from_slice(&1u32.to_le_bytes());
-        record_bytes[28..30].copy_from_slice(&(record_type as u16).to_le_bytes());
-        record_bytes[30..34].copy_from_slice(&1u32.to_le_bytes());
-        record_bytes[34..36].copy_from_slice(&1u16.to_le_bytes());
-        record_bytes[36..38].copy_from_slice(&(data.len() as u16).to_le_bytes());
-        record_bytes[38..42].copy_from_slice(&0u32.to_le_bytes());
-        record_bytes[42..50].copy_from_slice(&page_seq.to_le_bytes());
-        let mut payload = alloc::vec![0u8; LOG_RECORD_HEADER_SIZE + data.len()];
-        payload[..LOG_RECORD_HEADER_SIZE].copy_from_slice(&record_bytes);
-        payload[LOG_RECORD_HEADER_SIZE..].copy_from_slice(data);
-        if write_log_bytes(ntfs, offset + record_offset, &payload).is_none() {
-            return false;
-        }
-        let mut header = page;
-        header[16..20].copy_from_slice(&((record_offset + total_size) as u32).to_le_bytes());
-        if write_log_bytes(ntfs, offset, &header).is_none() {
-            return false;
-        }
-        return true;
-    }
     false
 }
 
-/// Flush the journal to disk.
-///
-/// No on-disk log records exist to flush (see `write_journal_record`);
-/// reporting success would imply stable-storage guarantees the current
-/// implementation cannot provide.
-pub fn flush_journal(ntfs: &mut NtfsFileSystem) -> bool {
-    read_nonresident_stream(
-        &ntfs.ntfs_data,
-        system_records::LOG_FILE,
-        AttributeHeader::TYPE_DATA,
-        LOG_PAGE_SIZE * 2,
-    )
-    .is_some()
-}
-
-fn write_log_bytes(ntfs: &NtfsFileSystem, stream_offset: usize, bytes: &[u8]) -> Option<()> {
-    let cluster_size = ntfs.ntfs_data.cluster_size as usize;
-    if cluster_size == 0 {
-        return None;
-    }
-    let record = read_mft_record(&ntfs.ntfs_data, system_records::LOG_FILE)?;
-    let attr_offset = find_attribute_in_record(&record, AttributeHeader::TYPE_DATA)?;
-    if attr_offset + 0x40 > record.len() {
-        return None;
-    }
-    let runs_offset =
-        u16::from_le_bytes([record[attr_offset + 0x20], record[attr_offset + 0x21]]) as usize;
-    let mut runs = [(0u64, 0u64); 64];
-    let run_count = parse_run_list(&record[attr_offset + runs_offset..], &mut runs);
-    if run_count == 0 {
-        return None;
-    }
-    let end = stream_offset.checked_add(bytes.len())?;
-    for sector_offset in (stream_offset..end).step_by(512) {
-        let sector_start = (sector_offset / 512) * 512;
-        let sector_end = sector_start + 512;
-        let copy_start = stream_offset.max(sector_start);
-        let copy_end = end.min(sector_end);
-        if copy_start >= copy_end {
-            return None;
-        }
-        let cluster_index = (sector_start / cluster_size) as u64;
-        let cluster = vcn_to_lcn(&runs[..run_count], cluster_index)?;
-        let sector = ntfs.ntfs_data.hidden_sectors
-            + cluster_to_sector(cluster, ntfs.ntfs_data.cluster_size)
-            + ((sector_start % cluster_size) / 512) as u64;
-        let mut sector_buf = [0u8; 512];
-        if copy_start != sector_start || copy_end != sector_end {
-            if !read_mounted_sector(&ntfs.ntfs_data, sector, &mut sector_buf) {
-                return None;
-            }
-        }
-        sector_buf[copy_start - sector_start..copy_end - sector_start]
-            .copy_from_slice(&bytes[copy_start - stream_offset..copy_end - stream_offset]);
-        if !write_mounted_sector(&ntfs.ntfs_data, sector, &sector_buf) {
-            return None;
-        }
-    }
-    Some(())
+pub fn flush_journal(_ntfs: &mut NtfsFileSystem) -> bool {
+    false
 }
 
 // =============================================================================

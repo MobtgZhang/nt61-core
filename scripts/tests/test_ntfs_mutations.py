@@ -28,7 +28,7 @@ class NtfsMutationChecks(unittest.TestCase):
                'index_node_entry','index_end','persist_directory_entries','rename','delete_file','delete_directory',
                'ntfs_path_components','parent_and_leaf','directory_record_for_components','create_directory_in_parent',
                'create_directory','create_file_in_parent','create_file','insert_directory_entry',
-               'set_file_times','file_basic_information',
+               'set_file_times','file_basic_information','basic_information_from_record',
                'replace_file_contents','replace_data_stream','publish_data_stream','resize_file',
                'read_file','read_cluster','read_file_via_runlist',
                'build_nonresident_data_attribute','rebuild_record_replacing_data','find_file_in_directory','search_index_entries','find_in_index_allocation','write_mft_record','verify_record',
@@ -54,6 +54,7 @@ impl<T> Lock<T> { fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock()
 #[macro_export]macro_rules! boot_println{($($a:tt)*)=>{};}
 #[macro_export]macro_rules! boot_debug_println{($($a:tt)*)=>{};}
 type NTSTATUS=u32;const STATUS_UNSUCCESSFUL:u32=0xc0000001;
+const STATUS_MEDIA_WRITE_PROTECTED:u32=0xc00000a2;
 const STANDARD_INFORMATION_VALUE_SIZE:usize=72;const SECTOR_SIZE:usize=512;const FIXUP_ENTRY_SIZE:usize=2;const NEXT_ATTRIBUTE_ID_AFTER_CREATE:u16=4;
 static DISK:Mutex<Vec<u8>>=Mutex::new(Vec::new());
 static FAIL_WRITE: Mutex<Option<u64>> = Mutex::new(None);
@@ -78,7 +79,7 @@ mod system_records{pub const BITMAP:u64=6; pub const FIRST_USER_RECORD:u64=32;}
 mod security_target { #[derive(Clone, Copy, Debug)] pub struct FileSecurityTarget; }
 #[derive(Clone)]STRUCTS
 pub struct NtfsData{cluster_size:u32,hidden_sectors:u64,index_record_size:u32,mft_record_size:u32,mft_start:u64,
-    mft_mirror_start:u64,total_sectors:u64,total_clusters:u64,device_id:Option<usize>,
+    mft_mirror_start:u64,total_sectors:u64,total_clusters:u64,device_id:Option<usize>,writable:bool,
     mft:Lock<Option<MftStream>>,record_mutations:Lock<()>,cluster_bitmap_mutations:Lock<()>}
 struct Base{total_clusters:u64}
 pub struct NtfsFileSystem{ntfs_data:NtfsData,base:Base}
@@ -120,7 +121,7 @@ fn setup()->NtfsFileSystem{
     let fs=NtfsFileSystem{ntfs_data:NtfsData{cluster_size,hidden_sectors:0,index_record_size:size(68),mft_record_size:size(64),
         mft_start:u64::from_le_bytes(disk[48..56].try_into().unwrap())*u64::from(cluster_size/512),
         mft_mirror_start:u64::from_le_bytes(disk[56..64].try_into().unwrap())*u64::from(cluster_size/512),
-        total_sectors:total_clusters*u64::from(cluster_size/512),total_clusters,device_id:None,mft:Lock(Mutex::new(None)),
+        total_sectors:total_clusters*u64::from(cluster_size/512),total_clusters,device_id:None,writable:true,mft:Lock(Mutex::new(None)),
         record_mutations:Lock(Mutex::new(())),cluster_bitmap_mutations:Lock(Mutex::new(()))},base:Base{total_clusters}};
     *DISK.lock().unwrap()=disk;
     *fs.ntfs_data.mft.lock()=parse_mft_layout(&fs,&read_mft_record(&fs.ntfs_data,0).unwrap());
@@ -133,6 +134,10 @@ fn setup()->NtfsFileSystem{
     assert!(free>0&&free<total);
     println!("Volume: {total} bytes, {free} bytes free");
     let initial = read_mft_slot(&fs.ntfs_data, 0).unwrap();
+    fs.ntfs_data.writable = false;
+    assert_eq!(write_mft_record(&fs.ntfs_data, 0, &initial), Err(STATUS_MEDIA_WRITE_PROTECTED));
+    assert_eq!(read_mft_slot(&fs.ntfs_data, 0).unwrap(), initial);
+    fs.ntfs_data.writable = true;
     let layout = parse_mft_layout(&fs, &read_mft_record(&fs.ntfs_data, 0).unwrap())
         .expect("$MFT must declare writable capacity");
     let capacity=layout.initialized/u64::from(fs.ntfs_data.mft_record_size);
