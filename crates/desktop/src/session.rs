@@ -107,6 +107,9 @@ impl Session {
         }
     }
     pub fn dialog(w:u32,h:u32)->Rect {Rect::new(w.saturating_sub(440) as i32/2,h.saturating_sub(294) as i32/2,440.min(w),294.min(h))}
+    fn shutdown_button(dialog: Rect, index: i32) -> Rect {
+        Rect::new(dialog.x + 165 + index * 86, dialog.y + 250, 78, 25)
+    }
     pub fn hit(&mut self,x:i32,y:i32,w:u32,h:u32)->Intent {
         if matches!(self.screen,Screen::Security|Screen::Users|Screen::Credentials) {
             let (main,anchor)=crate::logon_power::LogonPowerButtons::bounds(w,h as i32-54);
@@ -127,7 +130,7 @@ impl Session {
                 for i in 0..5 {if Rect::new(b.x+36,b.y+155+i*25,360,25).contains(x,y){self.selected=i as usize;self.expanded=false;return Intent::None;}}
             }
             if Rect::new(b.x+36,b.y+128,360,27).contains(x,y){self.expanded=!self.expanded;return Intent::None;}
-            for i in 0..3 {if Rect::new(b.x+165+i*86,b.y+250,78,25).contains(x,y){return match i {0=>Intent::Action(ACTIONS[self.selected]),1=>Intent::Cancel,_=>{self.message="Choose an action, then click OK.".into();Intent::None}};}}
+            for i in 0..3 {if Self::shutdown_button(b, i).contains(x,y){return match i {0=>Intent::Action(ACTIONS[self.selected]),1=>Intent::Cancel,_=>{self.message="Choose an action, then click OK.".into();Intent::None}};}}
         } else if self.screen==Screen::Security {
             let left=w as i32/2-140;let top=h as i32/2-150;
             for i in 0..6 {if Rect::new(left,top+i*49,280,40).contains(x,y){return match i {0=>Intent::Action(PowerAction::Lock),1=>Intent::Action(PowerAction::SwitchUser),2=>Intent::Action(PowerAction::LogOff),3=>{self.show(Screen::ChangePassword);Intent::None},4=>Intent::TaskManager,_=>Intent::Cancel};}}
@@ -143,7 +146,24 @@ impl Session {
     }
 }
 pub fn draw(session:&Session, frame:&mut Surface, text:impl Fn(&mut Surface,&str,Rect,u32)) { draw_with_background(session,frame,None,text); }
-pub fn draw_with_background(session:&Session, frame:&mut Surface,background:Option<&Surface>, text:impl Fn(&mut Surface,&str,Rect,u32)) {
+pub fn draw_with_background(
+    session: &Session,
+    frame: &mut Surface,
+    background: Option<&Surface>,
+    text: impl Fn(&mut Surface, &str, Rect, u32),
+) {
+    draw_with_button_text(session, frame, background, &text, |frame, label, bounds, color| {
+        text(frame, label, Rect::new(bounds.x + 12, bounds.y + 5, 65, 20), color);
+    });
+}
+
+pub fn draw_with_button_text(
+    session: &Session,
+    frame: &mut Surface,
+    background: Option<&Surface>,
+    text: impl Fn(&mut Surface, &str, Rect, u32),
+    button_text: impl Fn(&mut Surface, &str, Rect, u32),
+) {
     let w=frame.width();let h=frame.height();
     if session.screen==Screen::Desktop{return;}
     if session.screen==Screen::ShutDown {
@@ -160,7 +180,13 @@ pub fn draw_with_background(session:&Session, frame:&mut Surface,background:Opti
         let desc=match ACTIONS[session.selected]{PowerAction::ShutDown=>"Closes all programs and turns off the computer.",PowerAction::Restart=>"Closes all programs and restarts the computer.",PowerAction::LogOff=>"Closes your programs and logs you off.",PowerAction::SwitchUser=>"Keeps your programs open and switches users.",_=>"Puts the computer into a low-power state."};
         text(frame,desc,Rect::new(b.x+36,b.y+170,370,40),0xFF111111);
         text(frame,&session.message,Rect::new(b.x+36,b.y+211,370,32),0xFF9C2424);
-        for (i,label) in ["OK","Cancel","Help"].iter().enumerate(){let r=Rect::new(b.x+165+i as i32*86,b.y+250,78,25);aero::blend_rounded_rect(frame,r,3,0xFF8796A3);aero::blend_rounded_rect(frame,Rect::new(r.x+1,r.y+1,r.width-2,r.height-2),2,0xFFF5F5F5);text(frame,label,Rect::new(r.x+12,r.y+5,65,20),0xFF111111);}
+        for (index, label) in ["OK", "Cancel", "Help"].into_iter().enumerate() {
+            let bounds = Session::shutdown_button(b, index as i32);
+            aero::blend_rounded_rect(frame, bounds, 3, 0xFF8796A3);
+            let inset = Rect::new(bounds.x + 1, bounds.y + 1, bounds.width - 2, bounds.height - 2);
+            aero::blend_rounded_rect(frame, inset, 2, 0xFFF5F5F5);
+            button_text(frame, label, bounds, 0xFF111111);
+        }
         if session.expanded {let r=Rect::new(b.x+36,b.y+155,360,125);aero::menu_surface(frame,r);for(i,a)in ACTIONS.iter().enumerate(){let r=Rect::new(r.x+1,r.y+i as i32*25,358,25);if i==session.selected{frame.fill_rect(r.x,r.y,r.width,r.height,0xFF3399FF);}text(frame,title(*a),Rect::new(r.x+5,r.y+4,345,20),if i==session.selected{0xFFFFFFFF}else{0xFF111111});}}
         return;
     }
@@ -230,6 +256,37 @@ pub fn draw_with_background(session:&Session, frame:&mut Surface,background:Opti
         }
     }
     #[test] fn shutdown_cancel_and_selection_do_not_commit_early(){let mut s=Session::default();s.show(Screen::ShutDown);assert_eq!(s.key(27),Intent::Cancel);s.expanded=true;assert_eq!(s.key(13),Intent::None);assert!(!s.expanded);assert_eq!(s.key(13),Intent::Action(PowerAction::ShutDown));}
+    #[test]
+    fn shutdown_button_labels_are_centered_in_their_hit_targets() {
+        use crate::graphics::font::{FontLibrary, UI_FONT};
+
+        let mut session = Session::default();
+        session.show(Screen::ShutDown);
+        let mut frame = Surface::new(640, 480);
+        let font = FontLibrary::default().get(UI_FONT).unwrap();
+        draw_with_button_text(&session, &mut frame, None, |_, _, _, _| {},
+            |frame, label, bounds, color| font.draw_centered_line(frame, label, bounds, 12, color));
+        let dialog = Session::dialog(frame.width(), frame.height());
+        for index in 0..3 {
+            let bounds = Session::shutdown_button(dialog, index);
+            let mut ink_x = Vec::new();
+            let mut ink_y = Vec::new();
+            for y in bounds.y..bounds.y + bounds.height as i32 {
+                for x in bounds.x..bounds.x + bounds.width as i32 {
+                    if frame.pixels()[y as usize * frame.width() as usize + x as usize] & 0xff < 0x55 {
+                        ink_x.push(x);
+                        ink_y.push(y);
+                    }
+                }
+            }
+            let center_x = 2 * bounds.x + bounds.width as i32 - 1;
+            let center_y = 2 * bounds.y + bounds.height as i32 - 1;
+            assert!((ink_x.iter().min().unwrap() + ink_x.iter().max().unwrap() - center_x).abs() <= 2);
+            assert!((ink_y.iter().min().unwrap() + ink_y.iter().max().unwrap() - center_y).abs() <= 2);
+        }
+        let cancel = Session::shutdown_button(dialog, 1);
+        assert_eq!(session.hit(cancel.x + 39, cancel.y + 12, frame.width(), frame.height()), Intent::Cancel);
+    }
     #[test] fn lock_does_not_escape_to_logged_off_desktop(){let mut s=Session::default();s.show(Screen::Credentials);s.logged_off=true;assert_eq!(s.key(27),Intent::None);s.password.append(b'x');s.show(Screen::Security);assert!(s.password.is_empty());}
     #[test] fn popup_rows_use_same_geometry_as_render(){let mut s=Session::default();s.show(Screen::ShutDown);s.expanded=true;let b=Session::dialog(1024,768);assert_eq!(s.hit(b.x+50,b.y+160,1024,768),Intent::None);assert_eq!(s.selected,0);assert_eq!(s.key(13),Intent::Action(PowerAction::SwitchUser));}
 }

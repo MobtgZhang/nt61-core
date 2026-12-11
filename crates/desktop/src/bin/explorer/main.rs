@@ -1157,7 +1157,17 @@ impl Shell {
             let b=nt61_desktop::graphics::Rect::new(0,0,frame.width(),frame.height());
             nt61_desktop::applications::view::draw(app,frame,b,&self.model.application_environment(),|f,t,r,c|self.fonts.draw_fit(f,t,r.x,r.y,r.width,c));
         }
-        nt61_desktop::session::draw_with_background(&self.model.session,frame,Some(&self.session_background),|frame,text,b,color|{if matches!(self.model.session.screen,nt61_desktop::session::Screen::Users|nt61_desktop::session::Screen::Credentials){self.centered(frame,text,b,color);}else{self.label(frame,text,b,color);}});
+        nt61_desktop::session::draw_with_button_text(
+            &self.model.session, frame, Some(&self.session_background),
+            |frame, text, bounds, color| {
+                if matches!(self.model.session.screen, nt61_desktop::session::Screen::Users | nt61_desktop::session::Screen::Credentials) {
+                    self.centered(frame, text, bounds, color);
+                } else {
+                    self.label(frame, text, bounds, color);
+                }
+            },
+            |frame, text, bounds, color| self.fonts.draw_centered(frame, text, bounds, color),
+        );
     }
 
     fn draw_desktop_editor(&self, frame: &mut nt61_desktop::graphics::Surface) {

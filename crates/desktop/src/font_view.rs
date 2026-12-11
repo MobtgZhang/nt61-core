@@ -1,7 +1,7 @@
 use alloc::{rc::Rc, vec::Vec};
 
 use nt61_desktop::graphics::font::{FontLib, FontLibrary, UI_FONT};
-use nt61_desktop::graphics::Surface;
+use nt61_desktop::graphics::{Rect, Surface};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ink {
@@ -83,6 +83,10 @@ impl FontPack {
 
     pub fn draw_color(&self, surface: &mut Surface, text: &str, x: i32, y: i32, color: u32) {
         let _ = self.font.draw_text(surface, text, x, y, self.size, color);
+    }
+
+    pub fn draw_centered(&self, surface: &mut Surface, text: &str, bounds: Rect, color: u32) {
+        self.font.draw_centered_line(surface, text, bounds, self.size, color);
     }
 
     pub fn draw_fit(

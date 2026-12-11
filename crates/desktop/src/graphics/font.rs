@@ -254,7 +254,7 @@ impl FontLib {
         Ok(())
     }
 
-    pub(crate) fn draw_centered_line(
+    pub fn draw_centered_line(
         &self,
         target: &mut Surface,
         text: &str,

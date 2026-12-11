@@ -483,7 +483,14 @@ fn build_login_controls(width: u32, _height: u32, layout: &Layout) -> ControlTre
 }
 
 fn draw_account_picker(assets:&LogonAssets,session:&nt61_desktop::session::Session,frame:&mut Surface) {
-    nt61_desktop::session::draw_with_background(session,frame,Some(&assets.wallpaper),|f,t,r,c|{let x=r.x+(r.width.saturating_sub(assets.fonts.measure(t))/2)as i32;assets.fonts.draw_color(f,t,x,r.y,c);});
+    nt61_desktop::session::draw_with_button_text(
+        session, frame, Some(&assets.wallpaper),
+        |frame, text, bounds, color| {
+            let x = bounds.x + (bounds.width.saturating_sub(assets.fonts.measure(text)) / 2) as i32;
+            assets.fonts.draw_color(frame, text, x, bounds.y, color);
+        },
+        |frame, text, bounds, color| assets.fonts.draw_centered(frame, text, bounds, color),
+    );
 }
 impl LogonAssets {
     fn set_account(&mut self,account:&nt61_desktop::accounts::Account,width:u32,height:u32){
