@@ -103,22 +103,24 @@ class QmpCleanup(unittest.TestCase):
         monitor.socket, guest = socket.socketpair()
         with guest:
             monitor.socket.settimeout(.01)
-            monitor.stream = monitor.socket.makefile("rwb")
+            stream = monitor.stream = monitor.socket.makefile("rwb")
             with self.assertRaisesRegex(RuntimeError, "QMP command screendump timed out"):
                 monitor.call("screendump", filename="unused.ppm")
             self.assertTrue(monitor.socket._closed)
-            self.assertTrue(monitor.stream.closed)
+            self.assertTrue(stream.closed)
+            with self.assertRaisesRegex(RuntimeError, "QMP is disconnected before stop"):
+                monitor.call("stop")
 
     def test_disconnected_guest_with_buffered_output_still_closes_socket(self):
         monitor = BOOT.Qmp.__new__(BOOT.Qmp)
         monitor.socket, guest = socket.socketpair()
-        monitor.stream = monitor.socket.makefile("rwb")
+        stream = monitor.stream = monitor.socket.makefile("rwb")
         try:
             monitor.stream.write(b'{"execute":"screendump"}\n')
             guest.close()
             monitor.close()
             self.assertTrue(monitor.socket._closed)
-            self.assertTrue(monitor.stream.closed)
+            self.assertTrue(stream.closed)
         finally:
             guest.close()
             monitor.socket.close()

@@ -513,6 +513,8 @@ class Qmp:
             raise
 
     def call(self, command, **arguments):
+        if self.stream is None:
+            raise RuntimeError(f"QMP is disconnected before {command}")
         try:
             self.stream.write(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
             self.stream.flush()
@@ -530,9 +532,10 @@ class Qmp:
             raise RuntimeError(f"QMP command {command} timed out") from error
 
     def close(self):
+        stream, self.stream = self.stream, None
         try:
-            if self.stream is not None:
-                self.stream.close()
+            if stream is not None:
+                stream.close()
         except OSError:
             # A disconnected guest may leave buffered output. Cleanup must not
             # hide the original failure or prevent result.json from being saved.
