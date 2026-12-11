@@ -137,6 +137,7 @@ pub struct ServiceEntry {
     pub status: ServiceStatus,
     /// Hosting process id (0 while the service has not been started).
     pub process_id: u32,
+    control_generation: u64,
 }
 
 impl ServiceEntry {
@@ -159,6 +160,7 @@ impl ServiceEntry {
             service_start_name: [0; 256],
             status: ServiceStatus::new(),
             process_id: 0,
+            control_generation: 0,
         }
     }
 }
@@ -763,7 +765,7 @@ pub fn stop_service_result(name: &str) -> Result<(), u32> {
     control_index(idx, ServiceControl::Stop)
 }
 fn control_index(idx: usize, control: ServiceControl) -> Result<(), u32> {
-    let (name, old, pending, target) = {
+    let (name, old, pending, target, generation) = {
         let mut state = SCM_STATE.lock();
         if idx >= state.service_count {
             return Err(1060);
@@ -828,11 +830,12 @@ fn control_index(idx: usize, control: ServiceControl) -> Result<(), u32> {
             return Err(1051);
         }
         let svc = &mut state.services[idx];
+        svc.control_generation = svc.control_generation.wrapping_add(1);
         svc.status.current_state = pending;
         svc.status.controls_accepted = 0;
         svc.status.checkpoint = 1;
         svc.status.wait_hint = 30000;
-        (name, old, pending, target)
+        (name, old, pending, target, svc.control_generation)
     };
     let result = if let Some(b) = backend(&name) {
         (b.control)(control)
@@ -859,19 +862,21 @@ fn control_index(idx: usize, control: ServiceControl) -> Result<(), u32> {
     };
     let mut state = SCM_STATE.lock();
     let svc = &mut state.services[idx];
+    // The handler may report progress or finish the transition before returning.
+    if svc.control_generation != generation || svc.status.current_state != pending {
+        return result;
+    }
     if let Err(error) = result {
         svc.status = old;
         return Err(error);
     }
-    if svc.status.current_state == pending {
-        svc.status = old;
-        svc.status.current_state = target;
-        svc.status.checkpoint = 0;
-        svc.status.wait_hint = 0;
-        if target == ServiceState::Stopped {
-            svc.status.controls_accepted = 0;
-            svc.process_id = 0;
-        }
+    svc.status = old;
+    svc.status.current_state = target;
+    svc.status.checkpoint = 0;
+    svc.status.wait_hint = 0;
+    if target == ServiceState::Stopped {
+        svc.status.controls_accepted = 0;
+        svc.process_id = 0;
     }
     Ok(())
 }
@@ -1081,9 +1086,11 @@ pub fn set_service_status(idx: usize, status: ServiceStatus) -> bool {
     };
     let mut state = SCM_STATE.lock();
     if let Some(service) = find_service(&state, &name) {
-        state.services[service].status = status;
+        let service = &mut state.services[service];
+        service.control_generation = service.control_generation.wrapping_add(1);
+        service.status = status;
         if status.current_state == ServiceState::Stopped {
-            state.services[service].process_id = 0;
+            service.process_id = 0;
         }
     }
     true

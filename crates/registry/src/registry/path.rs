@@ -131,60 +131,23 @@ impl ParsedPath {
         //   System\CurrentControlSet\Services (bare path, defaults to System hive)
         //   SOFTWARE\Microsoft (bare path, defaults to Software hive)
 
-        // Track whether the path went through \Registry\User\ so
-        // SID-shaped profile hives get their own error semantics.
-        let mut is_user_path = false;
-
-        let (hive_name, subkey_str) = if trimmed.to_ascii_uppercase().starts_with("REGISTRY") {
-            // Full path: \Registry\Machine\System\...
-            let remainder = &trimmed[8..]; // skip "Registry"
-            if let Some(after_backslash) = remainder.strip_prefix('\\') {
-                // skip the backslash
-
-                // Check for Machine or User prefix and skip it
-                // Track whether the path went through \Registry\User\ so
-                // SID-shaped profile hives get their own error semantics.
-                let after_prefix = if after_backslash
-                    .to_ascii_uppercase()
-                    .starts_with("MACHINE\\")
-                {
-                    &after_backslash[8..] // skip "Machine\"
-                } else if after_backslash.to_ascii_uppercase().starts_with("USER\\") {
-                    is_user_path = true;
-                    &after_backslash[5..] // skip "User\"
-                } else {
-                    after_backslash
-                };
-
-                // Find the next backslash to separate hive name from subkeys
-                if let Some(pos) = after_prefix.find('\\') {
-                    (Some(&after_prefix[..pos]), &after_prefix[pos + 1..])
-                } else {
-                    (Some(after_prefix), "")
-                }
-            } else {
-                (None, "")
-            }
-        } else {
-            // Bare path without \Registry\ prefix
-            if let Some(pos) = trimmed.find('\\') {
-                (Some(&trimmed[..pos]), &trimmed[pos + 1..])
-            } else {
-                (Some(trimmed), "")
-            }
-        };
-
-        // Step 4: 确定 Hive 枚举值
-        let hive = match hive_name {
-            Some(name) => {
-                // Remove trailing backslash if present
-                let name = name.trim_end_matches('\\');
-                if is_user_path && is_user_sid_hive(name) {
+        let (first, rest) = trimmed.split_once('\\').unwrap_or((trimmed, ""));
+        let (hive, subkey_str) = if first.eq_ignore_ascii_case("Registry") {
+            let (namespace, rest) = rest.split_once('\\').ok_or(PathError::BadPrefix)?;
+            let (name, subkeys) = rest.split_once('\\').unwrap_or((rest, ""));
+            let hive = if namespace.eq_ignore_ascii_case("User") {
+                if is_user_sid_hive(name) {
                     return Err(PathError::UserHiveNotMounted(String::from(name)));
                 }
-                Hive::from_name(name).ok_or_else(|| PathError::UnknownHive(String::from(name)))?
-            }
-            None => Hive::System, // Default to System hive if not specified
+                Hive::from_name(name).filter(|hive| *hive == Hive::Default)
+            } else if namespace.eq_ignore_ascii_case("Machine") {
+                Hive::from_name(name).filter(|hive| *hive != Hive::Default)
+            } else {
+                return Err(PathError::BadPrefix);
+            };
+            (hive.ok_or_else(|| PathError::UnknownHive(String::from(name)))?, subkeys)
+        } else {
+            (Hive::from_name(first).ok_or_else(|| PathError::UnknownHive(String::from(first)))?, rest)
         };
 
         // Step 5: 解析子键数组
@@ -201,7 +164,11 @@ impl ParsedPath {
 /// Convert a `ParsedPath` back to its NT-style string form.
 impl core::fmt::Display for ParsedPath {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "\\Registry\\Machine\\{}", self.hive.name())?;
+        if self.hive == Hive::Default {
+            write!(f, "\\Registry\\User\\.DEFAULT")?;
+        } else {
+            write!(f, "\\Registry\\Machine\\{}", self.hive.name())?;
+        }
         for s in &self.subkeys {
             write!(f, "\\{}", s)?;
         }
@@ -228,6 +195,7 @@ mod tests {
     fn user_default_maps_to_default_hive() {
         let parsed = ParsedPath::parse("\\Registry\\User\\.DEFAULT\\Volatile Environment").unwrap();
         assert_eq!(parsed.hive, Hive::Default);
+        assert_eq!(alloc::format!("{parsed}"), "\\Registry\\User\\.DEFAULT\\Volatile Environment");
         assert_eq!(
             parsed.subkeys,
             alloc::vec![String::from("Volatile Environment")]
@@ -263,5 +231,18 @@ mod tests {
             assert_eq!(parsed.subkeys, alloc::vec![String::from("Microsoft")]);
         }
         assert!(ParsedPath::parse("HKLMother\\Software").is_err());
+    }
+
+    #[test]
+    fn malformed_namespaces_do_not_route_into_existing_hives() {
+        for path in [
+            "\\Registry\\User\\System",
+            "\\Registry\\Machine\\.DEFAULT",
+            "\\Registry\\System\\Services",
+            "\\RegistryElsewhere\\System",
+            "\\Registry",
+        ] {
+            assert!(ParsedPath::parse(path).is_err(), "{path}");
+        }
     }
 }

@@ -53,6 +53,27 @@ fn control(_:ServiceControl)->Result<(),u32>{assert!(query_service_status("base"
 fn group_control(_:ServiceControl)->Result<(),u32>{assert!(query_service_status("group-host").is_some());Ok(())}
 fn reject(_:u32)->u32{5}
 fn reregister(_:u32)->u32{register_control_handler(reject);0}
+
+static STOP_REPORTER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+fn report_control(control: u32) -> u32 {
+    let reporter = *STOP_REPORTER.get().unwrap();
+    let mut status = ServiceStatus::new();
+    let current = query_service_status("handler-reported-stop").unwrap();
+    if control == ServiceControl::Pause as u32 {
+        assert_eq!(current.current_state, ServiceState::PausePending);
+        status.current_state = ServiceState::PausePending;
+        status.checkpoint = 4;
+        status.wait_hint = 800;
+        assert!(set_service_status(reporter, status));
+        return 0;
+    }
+    assert_eq!(control, ServiceControl::Stop as u32);
+    assert_eq!(current.current_state, ServiceState::StopPending);
+    status.win32_exit_code = 1067;
+    assert!(set_service_status(reporter, status));
+    5
+}
 #[test]
 fn production_lifecycle_dependencies_callbacks_and_errors(){
     init();start();
@@ -127,6 +148,24 @@ fn production_lifecycle_dependencies_callbacks_and_errors(){
     let mut status=ServiceStatus::new();status.current_state=ServiceState::Running;status.controls_accepted=1;
     assert!(set_service_status(handler,status));assert_eq!(query_service_status("handler-failure").unwrap().current_state,ServiceState::Running);
     assert_eq!(stop_service_result("handler-failure"),Err(5));assert_eq!(query_service_status("handler-failure").unwrap().current_state,ServiceState::Running);
+    let reported = entry("handler-reported-stop", &[], ServiceStartType::DemandStart);
+    let name = "handler-reported-stop".encode_utf16().collect::<Vec<_>>();
+    let reporter = register_service_ctrl_handler(&name, report_control).unwrap();
+    STOP_REPORTER.set(reporter).unwrap();
+    status.controls_accepted = 3;
+    assert!(set_service_status(reporter, status));
+    SCM_STATE.lock().services[reported].process_id = 87;
+    assert!(control_service(reported, ServiceControl::Pause));
+    let pause = query_service_status("handler-reported-stop").unwrap();
+    assert_eq!(pause.current_state, ServiceState::PausePending);
+    assert_eq!((pause.checkpoint, pause.wait_hint), (4, 800));
+    status.current_state = ServiceState::Paused;
+    assert!(set_service_status(reporter, status));
+    assert_eq!(stop_service_result("handler-reported-stop"), Err(5));
+    let reported_status = query_service_status("handler-reported-stop").unwrap();
+    assert_eq!(reported_status.current_state, ServiceState::Stopped);
+    assert_eq!(reported_status.win32_exit_code, 1067);
+    assert_eq!(query_service_info("handler-reported-stop").unwrap().process_id, 0);
     assert!(!control_service(idx,ServiceControl::Pause));assert!(!control_service(999,ServiceControl::Interrogate));
     registry::cm::OVERLAY.store(true,std::sync::atomic::Ordering::SeqCst);
     start();
