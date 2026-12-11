@@ -270,6 +270,17 @@ impl GuestImage {
         Some((name, rva))
     }
 
+    pub fn instruction_mapping(&self) -> Option<(u64, bool, &[u8])> {
+        let pc = self.thread.context.rip;
+        let (region, range) = self.memory.regions.iter().find_map(|region| {
+            region.range(pc, 1, 0).map(|range| (region, range))
+        })?;
+        let count = 8.min(PAGE - range.start % PAGE).min(region.bytes.len() - range.start);
+        let code = region.range(pc, count, EXECUTE)
+            .map_or(&[][..], |range| &region.bytes[range]);
+        Some((region.base, region.image, code))
+    }
+
     pub fn assign_process_identity(&mut self) -> Result<(), LoadError> {
         use core::sync::atomic::{AtomicU32, Ordering};
         static NEXT_PROCESS_ID: AtomicU32 = AtomicU32::new(2);
@@ -546,22 +557,23 @@ impl GuestImage {
         let width = if x86 { 4 } else { 8 };
         let mut params = Region::new(base, length, READ | WRITE)?;
         let mut cursor = 0x1000;
-        for (offset, text) in [
-            (if x86 { 0x24 } else { 0x38 }, directory),
-            (if x86 { 0x38 } else { 0x60 }, image_path),
-            (if x86 { 0x40 } else { 0x70 }, command_line),
+        for (offset, text, minimum_capacity) in [
+            (if x86 { 0x24 } else { 0x38 }, directory, 522),
+            (if x86 { 0x38 } else { 0x60 }, image_path, 0),
+            (if x86 { 0x40 } else { 0x70 }, command_line, 0),
         ] {
             if text.contains('\0') {
                 return Err(LoadError::InvalidImage);
             }
             let utf16: Vec<u16> = text.encode_utf16().collect();
             let bytes = utf16.len().checked_mul(2).ok_or(LoadError::InvalidImage)?;
-            if bytes > 32764 || cursor + bytes + 2 > length {
+            let capacity = (bytes + 2).max(minimum_capacity);
+            if bytes > 32764 || cursor + capacity > length {
                 return Err(LoadError::InvalidImage);
             }
             params.bytes[offset..offset + 2].copy_from_slice(&(bytes as u16).to_le_bytes());
             params.bytes[offset + 2..offset + 4]
-                .copy_from_slice(&((bytes + 2) as u16).to_le_bytes());
+                .copy_from_slice(&(capacity as u16).to_le_bytes());
             let ptr = offset + width;
             params.bytes[ptr..ptr + width]
                 .copy_from_slice(&(base + cursor as u64).to_le_bytes()[..width]);
@@ -569,7 +581,7 @@ impl GuestImage {
                 params.bytes[cursor..cursor + 2].copy_from_slice(&value.to_le_bytes());
                 cursor += 2;
             }
-            cursor += 2;
+            cursor += capacity - bytes;
         }
         // The installed mounted-volume image currently provisions this one
         // account (fs/system.rs), also used by CMD. Keep guest profile paths

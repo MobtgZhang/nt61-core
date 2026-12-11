@@ -94,6 +94,7 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Re
     let scalars: u32 = match name {
         "RegCreateKeyExA" | "RegCreateKeyExW" => (1 << 2) | (1 << 4) | (1 << 5),
         "RegOpenKeyExA" | "RegOpenKeyExW" => (1 << 2) | (1 << 3),
+        "RegOpenCurrentUser" => 1,
         "RegDeleteKeyExA" | "RegDeleteKeyExW" => (1 << 2) | (1 << 3),
         "RegSetValueExA" | "RegSetValueExW" => (1 << 2) | (1 << 3) | (1 << 5),
         "RegSetKeyValueA" | "RegSetKeyValueW" => (1 << 3) | (1 << 5),

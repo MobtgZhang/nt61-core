@@ -1,7 +1,7 @@
 //! Bounded HWND ownership, copied control messages and guest window procedures.
 use super::*;
 use alloc::boxed::Box;
-use crate::arch::common::btl::{dialog_wire as w, ir::X86Reg};
+use crate::arch::common::btl::{dialog_wire as w, exec::GuestState, ir::X86Reg};
 
 #[path = "user/dialog.rs"]
 mod dialog;
@@ -71,6 +71,14 @@ impl Window {
         }
     }
 }
+
+fn window_contains(windows: &[Window], ancestor: u32, mut hwnd: u32) -> bool {
+    while hwnd != 0 {
+        if ancestor == hwnd { return true; }
+        hwnd = windows.iter().find(|window| window.hwnd == hwnd).map_or(0, |window| window.parent);
+    }
+    false
+}
 #[derive(Clone, Copy)]
 struct UpdateRegion {
     bounds: [i32; 4],
@@ -86,6 +94,7 @@ pub(super) struct ClientDc {
     clip: Option<[i32; 4]>,
 }
 
+const WM_NULL: u32 = 0x0000;
 const WM_PAINT: u32 = 0x000f;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_TIMER: u32 = 0x0113;
@@ -109,9 +118,30 @@ struct Message {
     position: Option<[i32; 2]>,
     time: u32,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SentMessageKey {
+    sender: u32,
+    stack: u64,
+}
+
+enum SentMessageState {
+    Queued,
+    Dispatched,
+    Complete(Result<u64, u32>),
+}
+
+struct SentMessage {
+    key: SentMessageKey,
+    receiver: u32,
+    args: [u64; 4],
+    state: SentMessageState,
+}
+
 pub(super) enum Completion {
     Value, FreeValue(u64), Fixed(u64),
     SendMessageResult { output: u64 },
+    SentMessage { key: SentMessageKey, interrupted: Box<GuestState> },
     Create { hwnd: u32, data: u64, procedure: u64, phase: u8 },
     PaintErase { dc: ClientDc, erase_field: u64 },
     DialogInit { hwnd: u32, focus: u32, show: bool, modal: bool },
@@ -134,6 +164,7 @@ pub(super) struct State {
     next_bitmap_update: u64,
     next_system_menu: u32,
     messages: Vec<(u32, Message)>,
+    sent_messages: Vec<SentMessage>,
     trampoline: Option<u64>,
     dialog_trampoline: Option<u64>,
     browse_trampoline: Option<u64>,
@@ -175,6 +206,7 @@ impl State {
             next_bitmap_update: 1,
             next_system_menu: 0x6000_0000,
             messages: Vec::new(),
+            sent_messages: Vec::new(),
             trampoline: None,
             dialog_trampoline: None,
             browse_trampoline: None,
@@ -212,20 +244,28 @@ impl State {
     }
 
     fn remove_windows(&mut self, hwnd: u32, services: &mut dyn GuestServices) {
-        self.timers.retain(|timer| !self.windows.iter().any(|window| {
-            u64::from(window.hwnd) == timer.hwnd && (window.hwnd == hwnd || window.parent == hwnd)
-        }));
+        let removed = |target: u64| u32::try_from(target).is_ok_and(|target| window_contains(&self.windows, hwnd, target));
+        self.timers.retain(|timer| !removed(timer.hwnd));
+        self.messages.retain(|(_, message)| !removed(message.hwnd));
+        for message in &mut self.sent_messages {
+            if matches!(message.state, SentMessageState::Queued) && removed(message.args[0]) {
+                message.state = SentMessageState::Complete(Err(1400));
+            }
+        }
         self.client_dcs.retain(|dc| {
-            if dc.paint && self.windows.iter().any(|window| {
-                (window.hwnd == hwnd || window.parent == hwnd) && u64::from(window.hwnd) == dc.hwnd
-            }) {
+            if dc.paint && removed(dc.hwnd) {
                 services.delete_memory_dc(dc.handle);
                 false
             } else {
                 true
             }
         });
-        self.windows.retain(|window| window.hwnd != hwnd && window.parent != hwnd);
+        // Descendants have higher handles and still need their parents for lookup.
+        for index in (0..self.windows.len()).rev() {
+            if window_contains(&self.windows, hwnd, self.windows[index].hwnd) {
+                self.windows.remove(index);
+            }
+        }
         self.menus.release_window(hwnd);
     }
 }
@@ -233,6 +273,74 @@ impl State {
 pub(super) fn cleanup_thread(image: &mut GuestImage) {
     let owner = image.thread_id();
     image.win32.user.timers.retain(|timer| timer.owner != owner);
+    let sent = &mut image.win32.user.sent_messages;
+    sent.retain(|message| message.key.sender != owner);
+    for message in sent.iter_mut().filter(|message| message.receiver == owner) {
+        if !matches!(message.state, SentMessageState::Complete(_)) {
+            message.state = SentMessageState::Complete(Err(1400));
+        }
+    }
+}
+
+fn sent_message_key(image: &GuestImage) -> SentMessageKey {
+    SentMessageKey {
+        sender: image.thread_id(),
+        stack: image.thread.context.reg(X86Reg::Rsp),
+    }
+}
+
+fn pending_send(image: &mut GuestImage) -> Option<Result<u64, ApiError>> {
+    let key = sent_message_key(image);
+    let sent = &mut image.win32.user.sent_messages;
+    let index = sent.iter().position(|message| message.key == key)?;
+    Some(match sent[index].state {
+        SentMessageState::Complete(result) => {
+            sent.remove(index);
+            result.map_err(ApiError::Windows)
+        }
+        _ => Err(ApiError::Retry),
+    })
+}
+
+fn send_wm_null(image: &mut GuestImage, window: &Window, args: &[u64]) -> Result<u64, ApiError> {
+    if !image.has_live_thread(window.thread_id) {
+        return Err(1400u32.into());
+    }
+    let key = sent_message_key(image);
+    let sent = &mut image.win32.user.sent_messages;
+    if sent.len() >= 256 || sent.try_reserve(1).is_err() {
+        return Err(1816u32.into());
+    }
+    sent.push(SentMessage {
+        key,
+        receiver: window.thread_id,
+        args: [args[0], u64::from(WM_NULL), args[2], args[3]],
+        state: SentMessageState::Queued,
+    });
+    Err(ApiError::Retry)
+}
+
+pub(super) fn dispatch_sent_message(image: &mut GuestImage) -> Result<bool, StopReason> {
+    let receiver = image.thread_id();
+    let state = &mut image.win32.user;
+    while let Some(message) = state.sent_messages.iter_mut().find(|message| {
+        message.receiver == receiver && matches!(message.state, SentMessageState::Queued)
+    }) {
+        let procedure = state.windows.iter()
+            .find(|window| u64::from(window.hwnd) == message.args[0])
+            .map_or(0, |window| window.procedure);
+        if procedure == 0 {
+            message.state = SentMessageState::Complete(Err(1400));
+            continue;
+        }
+        message.state = SentMessageState::Dispatched;
+        let (key, args) = (message.key, message.args);
+        let interrupted = Box::new(image.thread.context);
+        image.win32.local.user.completion = Some(Completion::SentMessage { key, interrupted });
+        enter_callback(image, procedure, args).map_err(|_| StopReason::DataFault { pc: image.thread.context.rip })?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn timer_clock(services: &mut dyn GuestServices) -> Result<u64, ApiError> {
@@ -361,7 +469,7 @@ pub(super) fn edit_text(services: &mut dyn GuestServices, hwnd: u32) -> Result<S
 
 fn remove_windows(image: &mut GuestImage, hwnd: u32, services: &mut dyn GuestServices) {
     while let Some(edit) = image.win32.user.windows.iter().find_map(|window| {
-        ((window.hwnd == hwnd || window.parent == hwnd)
+        (window_contains(&image.win32.user.windows, hwnd, window.hwnd)
             && image.win32.local_memory.edit_handle(window.hwnd).is_some()).then_some(window.hwnd)
     }) {
         local_memory::remove_edit(image, edit);
@@ -491,6 +599,13 @@ pub(super) fn callback_return(image:&mut GuestImage,services:&mut dyn GuestServi
                 1
             }
         }
+        Completion::SentMessage { key, interrupted } => {
+            if let Some(message) = image.win32.user.sent_messages.iter_mut().find(|message| message.key == key) {
+                message.state = SentMessageState::Complete(Ok(result));
+            }
+            image.thread.context = *interrupted;
+            return Ok(Outcome::Retry);
+        }
         Completion::Print { handle, job } => super::printing::complete(image, handle, job, result as u32 != 0, services),
         Completion::EnumFont(enumeration) => {
             return font_enum::resume(image, enumeration, result as u32).map_err(|_| failure());
@@ -563,6 +678,9 @@ fn receive_message(
     let x86 = image.thread.context.mode == DecodeMode::X86;
     let width = if x86 { 4 } else { 8 };
     let in_range = |message| (a[2] == 0 && a[3] == 0) || (a[2] as u32..=a[3] as u32).contains(&message);
+    let matches_window = |windows: &[Window], hwnd: u64| {
+        a[1] == 0 || hwnd == a[1] || window_contains(windows, a[1] as u32, hwnd as u32)
+    };
     if !image.memory.probe_write(a[0], if x86 { 28 } else { 48 }) {
         return Err(87u32.into());
     }
@@ -574,7 +692,7 @@ fn receive_message(
             .messages
             .iter()
             .position(|(owner, m)| *owner == image.thread_id()
-                && (m.message == 0x12 || ((a[1] == 0 || m.hwnd == a[1]) && in_range(m.message))))
+                && (m.message == 0x12 || (matches_window(&image.win32.user.windows, m.hwnd) && in_range(m.message))))
         {
             let message = image.win32.user.messages[index].1;
             if !peek || a[4] & 1 != 0 {
@@ -592,7 +710,7 @@ fn receive_message(
             let thread = image.thread_id();
             if let Some(window) = image.win32.user.windows.iter().find(|window| {
                 window.thread_id == thread && window.procedure != 0 && window.redraw_enabled && window.update_region.is_some()
-                    && (a[1] == 0 || a[1] == u64::from(window.hwnd)) && in_range(WM_PAINT)
+                    && matches_window(&image.win32.user.windows, u64::from(window.hwnd)) && in_range(WM_PAINT)
             }) {
                 let message = Message { hwnd: u64::from(window.hwnd), message: WM_PAINT, wp: 0, lp: 0,
                     modifiers: 0, position: cursor_position(services), time: 0 };
@@ -601,11 +719,12 @@ fn receive_message(
                 return Ok(1);
             }
             if in_range(WM_TIMER) && image.win32.user.timers.iter().any(|timer| {
-                timer.owner == thread && (a[1] == 0 || a[1] == timer.hwnd)
+                timer.owner == thread && matches_window(&image.win32.user.windows, timer.hwnd)
             }) {
                 let now = timer_clock(services)?;
+                let windows = &image.win32.user.windows;
                 if let Some(timer) = image.win32.user.timers.iter_mut().filter(|timer| {
-                    timer.owner == thread && (a[1] == 0 || a[1] == timer.hwnd) && timer.deadline <= now
+                    timer.owner == thread && matches_window(windows, timer.hwnd) && timer.deadline <= now
                 }).min_by_key(|timer| timer.deadline) {
                     let message = Message { hwnd: timer.hwnd, message: WM_TIMER, wp: timer.id, lp: timer.procedure,
                         modifiers: 0, position: cursor_position(services), time: now as u32 };
@@ -623,7 +742,8 @@ fn receive_message(
             .user
             .windows
             .iter()
-            .filter(|w| w.parent == 0 && w.thread_id == image.thread_id() && (a[1] == 0 || a[1] == u64::from(w.hwnd)))
+            .filter(|w| w.parent == 0 && w.thread_id == image.thread_id()
+                && (a[1] == 0 || window_contains(&image.win32.user.windows, w.hwnd, a[1] as u32)))
             .map(|w| w.hwnd)
             .collect();
         for root in roots {
@@ -701,6 +821,11 @@ pub(super) fn invoke(
     let x86 = image.thread.context.mode == DecodeMode::X86;
     let width = if x86 { 4 } else { 8 };
     let wide = name.ends_with('W');
+    if matches!(name, "SendMessageA" | "SendMessageW") && a[1] as u32 == WM_NULL {
+        if let Some(result) = pending_send(image) {
+            return result;
+        }
+    }
     match name {
         "OpenClipboard" | "CloseClipboard" | "EmptyClipboard" | "IsClipboardFormatAvailable" => {
             let mut request = match name {
@@ -880,7 +1005,7 @@ pub(super) fn invoke(
         "MessageBeep" => Ok(u64::from(services.message_beep(a[0] as u32))),
         "SetWinEventHook" => Err(120u32.into()),
         "UnhookWinEvent" => Err(1404u32.into()),
-        "MessageBoxA" | "MessageBoxW" | "MessageBoxIndirectW" => {
+        name if super::catalog::is_message_box(name) => {
             dialog::message_box(image, services, name, a)
         }
         "IsDialogMessageW" => {
@@ -1020,10 +1145,16 @@ pub(super) fn invoke(
             let root = if target == 0 {
                 previous_root
             } else {
-                let window = image.win32.user.windows.iter().find(|window| {
+                let windows = &image.win32.user.windows;
+                let mut window = windows.iter().find(|window| {
                     u64::from(window.hwnd) == target && window.thread_id == thread
                 }).ok_or(ApiError::Windows(1400))?;
-                if window.parent == 0 { window.hwnd } else { window.parent }
+                while window.parent != 0 {
+                    let parent = window.parent;
+                    window = windows.iter().find(|window| window.hwnd == parent)
+                        .ok_or(ApiError::Windows(1400))?;
+                }
+                window.hwnd
             };
             if root == 0 { return Ok(0); }
             let mut request = packet(w::FOCUS, root);
@@ -1309,6 +1440,7 @@ pub(super) fn invoke(
                 "button" => 6,
                 "edit" => w::EDIT_CONTROL,
                 STATUS_CLASS => w::STATUS_CONTROL,
+                "msctls_progress32" => w::PROGRESS_CONTROL,
                 _ => 0,
             };
             let (procedure, extra_size, class_menu) = image
@@ -1326,6 +1458,7 @@ pub(super) fn invoke(
                 2 => 2,
                 3 => 4,
                 w::STATUS_CONTROL => STATUS_CLASS_FLAG,
+                w::PROGRESS_CONTROL => 0x20,
                 _ => 0,
             };
             if class_flag != 0 && image.win32.user.common_classes & class_flag == 0 {
@@ -1775,7 +1908,7 @@ pub(super) fn invoke(
                     let width = (a[index + 2] as i32).max(0) as u32;
                     let height = (a[index + 3] as i32).max(0) as u32;
                     let mut p = packet(7, window.hwnd);
-                    p.values[9] = flags & (w::SWP_NOSIZE | w::SWP_NOMOVE);
+                    p.values[9] = flags & (w::SWP_NOSIZE | w::SWP_NOMOVE | w::SWP_SHOWWINDOW | w::SWP_HIDEWINDOW);
                     p.values[13] = a[index] as u32;
                     p.values[14] = a[index + 1] as u32;
                     p.values[15] = width;
@@ -1791,11 +1924,17 @@ pub(super) fn invoke(
                 }
                 "SendMessageW" | "SendMessageA" => {
                     if window.procedure != 0 && window.thread_id != image.thread_id() {
+                        if a[1] as u32 == WM_NULL {
+                            return send_wm_null(image, &window, a);
+                        }
                         return Err(ApiError::Unsupported);
                     }
                     if window.procedure != 0 {
                         image.win32.local.user.callback =
                             Some((window.procedure, [a[0], a[1], a[2], a[3]]));
+                        return Ok(0);
+                    }
+                    if a[1] as u32 == WM_NULL {
                         return Ok(0);
                     }
                     if a[1] as u32 == 0x000b {
@@ -1903,7 +2042,7 @@ fn control_message(
                 let font = a[2];
                 if font != 0 {
                     let Some(description) = services.font_description_w(font) else { return Ok(0); };
-                    p.values[24] = 1;
+                    p.values[w::CONTROL_HAS_LOGFONT] = 1;
                     p.text[1][..description.len()].copy_from_slice(&description);
                 }
                 p.values[9..13].fill(0);
@@ -1933,6 +2072,27 @@ fn control_message(
         6 if matches!(msg, 0x00f0 | 0x00f1) => {
             if msg == 0x00f1 && a[2] > 2 { return Err(87u32.into()); }
         }
+        6 if matches!(msg, w::BM_GETSTATE | w::BM_SETSTATE) => {
+            p.values[9..13].fill(0);
+            p.values[9] = u32::from(msg == w::BM_SETSTATE && a[2] != 0);
+        }
+        w::PROGRESS_CONTROL => match msg {
+            w::PBM_GETRANGE => {
+                let range = a[3];
+                if range != 0 && !m.probe_write(range, 8) { return Err(NOACCESS.into()); }
+                p.values[11..13].fill(0);
+                let reply = send(services, &p)?;
+                if range != 0 {
+                    let mut bounds = [0; 8];
+                    bounds[..4].copy_from_slice(&reply.values[22].to_le_bytes());
+                    bounds[4..].copy_from_slice(&reply.values[23].to_le_bytes());
+                    if !m.write_virt(range, &bounds) { return Err(NOACCESS.into()); }
+                }
+                return Ok(scalar(&reply));
+            }
+            w::PBM_SETRANGE..=w::PBM_SETRANGE32 | w::PBM_GETPOS => {}
+            _ => return Err(ApiError::Unsupported),
+        },
         w::STATUS_CONTROL => match msg {
             0x0005 => {
                 let parent = image.win32.user.windows.iter().find(|entry| entry.hwnd == window.parent)
@@ -2105,7 +2265,8 @@ fn control_message(
                     copied_text(&mut p, &string(m, text, msg == 0x1061)?)?;
                 }
             }
-            0x1004 | 0x1008 | 0x1009 | 0x1032 | 0x1013 => {}
+            0x1004 | 0x1008 | 0x1009 | 0x1032 | 0x1013
+            | w::LVM_SETEXTENDEDLISTVIEWSTYLE | w::LVM_GETEXTENDEDLISTVIEWSTYLE => {}
             _ => return Err(ApiError::Unsupported),
         },
         2 => match msg {

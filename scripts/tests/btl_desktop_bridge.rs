@@ -70,6 +70,11 @@ impl arch::common::btl::io::IoHost for DesktopBridgeHost {
                         None => 0,
                     },
                     dialog_wire::ENABLE_WINDOW => 0,
+                    1 if p.values[23] == dialog_wire::RESOURCE_DIALOG_WINDOW && p.values[6] == 0 => {
+                        p.values[15] += 12;
+                        p.values[16] += 36;
+                        p.values[5]
+                    }
                     3 if p.values[8] == 0x00b0 => {
                         assert_eq!(p.values[9..13], [0; 4]);
                         p.values[22] = 5;
@@ -77,6 +82,13 @@ impl arch::common::btl::io::IoHost for DesktopBridgeHost {
                         0
                     }
                     3 if p.values[8] == dialog_wire::WM_VSCROLL => 0,
+                    3 if p.values[8] == dialog_wire::BM_SETSTATE => 0,
+                    3 if p.values[8] == dialog_wire::BM_GETSTATE => dialog_wire::BST_PUSHED,
+                    3 if p.values[8] == dialog_wire::PBM_GETRANGE => {
+                        p.values[22] = (-10i32) as u32;
+                        p.values[23] = 90;
+                        if p.values[9] == 1 { p.values[22] } else { p.values[23] }
+                    }
                     dialog_wire::GET_WINDOW_PLACEMENT => {
                         p.values[21..30].copy_from_slice(&[1, u32::MAX, u32::MAX, u32::MAX, u32::MAX,
                             (-10i32) as u32, 20, 390, 320]);
@@ -222,7 +234,8 @@ fn child_window_from_point_passes_the_win32_point_by_value() {
     }
 }
 
-fn dialog_resource_fixture(x64: bool, extended: bool, truncated: bool) -> Vec<u8> {
+fn dialog_resource_fixture(x64: bool, extended: bool, truncated: bool, child: bool) -> Vec<u8> {
+    let style = 0x1000_0040u32 | if child { 0x4000_0000 } else { 0 };
     let mut fixture = string_resource_fixture(x64);
     put32(&mut fixture, 0x310, 5);
     put16(&mut fixture, 0x328, 1);
@@ -230,12 +243,12 @@ fn dialog_resource_fixture(x64: bool, extended: bool, truncated: bool) -> Vec<u8
     if extended {
         template.extend_from_slice(&[1, 0, 0xff, 0xff, 0, 0, 0, 0]);
         template.extend_from_slice(&0u32.to_le_bytes());
-        template.extend_from_slice(&0x1000_0040u32.to_le_bytes());
+        template.extend_from_slice(&style.to_le_bytes());
     } else {
-        template.extend_from_slice(&0x1000_0040u32.to_le_bytes());
+        template.extend_from_slice(&style.to_le_bytes());
         template.extend_from_slice(&0u32.to_le_bytes());
     }
-    for field in [1u16, 4, 8, 128, 64, 0, 0] {
+    for field in [if child { 3u16 } else { 1 }, 4, 8, 128, 64, 0, 0] {
         template.extend_from_slice(&field.to_le_bytes());
     }
     for unit in "选项\0".encode_utf16() { template.extend_from_slice(&unit.to_le_bytes()); }
@@ -249,7 +262,29 @@ fn dialog_resource_fixture(x64: bool, extended: bool, truncated: bool) -> Vec<u8
     for field in [7u16, 8, 76, 14, 100] { template.extend_from_slice(&field.to_le_bytes()); }
     if extended { template.extend_from_slice(&[0; 2]); }
     for field in [0xffffu16, 0x81, 0, 0] { template.extend_from_slice(&field.to_le_bytes()); }
+    if child {
+        for (id, class) in [(1004u16, "msctls_progress32"), (1016, "SysListView32")] {
+            template.resize(template.len().next_multiple_of(4), 0);
+            if extended { template.extend_from_slice(&[0; 8]); }
+            template.extend_from_slice(&0x5000_0000u32.to_le_bytes());
+            if !extended { template.extend_from_slice(&[0; 4]); }
+            for unit in [7u16, 24, 76, 14, id] {
+                template.extend_from_slice(&unit.to_le_bytes());
+            }
+            if extended { template.extend_from_slice(&[0; 2]); }
+            for unit in class.encode_utf16().chain([0, 0, 0]) {
+                template.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+    }
     if truncated { template.pop(); }
+    if child {
+        fixture.resize(0x600, 0);
+        let section = 0x98 + if x64 { 240 } else { 224 };
+        put32(&mut fixture, section + 8, 0x400);
+        put32(&mut fixture, section + 16, 0x400);
+        put32(&mut fixture, 0x98 + if x64 { 112 } else { 96 } + 20, 0x300);
+    }
     put32(&mut fixture, 0x34c, template.len() as u32);
     fixture[0x360..0x360 + template.len()].copy_from_slice(&template);
     fixture
@@ -259,7 +294,7 @@ fn dialog_resource_fixture(x64: bool, extended: bool, truncated: bool) -> Vec<u8
 fn dialog_templates_create_controls_and_end_through_guest_callbacks() {
     for x64 in [false, true] {
         for extended in [false, true] {
-            let mut image = GuestImage::load(&dialog_resource_fixture(x64, extended, false)).unwrap();
+            let mut image = GuestImage::load(&dialog_resource_fixture(x64, extended, false, false)).unwrap();
             let mut services = IoServices::new(DesktopBridgeHost::new());
             let output = image.thread.context.reg(X86Reg::Rsp) - 0x800;
             let procedure = win32_value(&mut image, "kernel32.dll", "VirtualAlloc", &[0, 4096, 0x3000, 0x40]);
@@ -283,9 +318,23 @@ fn dialog_templates_create_controls_and_end_through_guest_callbacks() {
             let owner = bridge_value(&mut image, "user32.dll", "CreateDialogParamW", &args, &mut services);
             assert_ne!(owner, 0);
             assert_eq!(win32_u32(&mut image, output), owner as u32);
+            let request = services.host.requests.iter().find(|request|
+                request.values[4] == 1 && u64::from(request.values[5]) == owner).unwrap();
+            assert_eq!(request.values[23], dialog_wire::RESOURCE_DIALOG_WINDOW);
+            let client = [request.values[15], request.values[16]];
+            assert_eq!(bridge_value(&mut image, "user32.dll", "GetClientRect", &[owner, output + 512], &mut services), 1);
+            assert_eq!(win32_u32(&mut image, output + 520), client[0]);
+            assert_eq!(win32_u32(&mut image, output + 524), client[1]);
             let edit = bridge_value(&mut image, "user32.dll", "GetDlgItem", &[owner, 100], &mut services);
             assert_ne!(edit, 0);
             assert_eq!(win32_u32(&mut image, output + 4), edit as u32);
+            let creation = services.host.requests.iter().find(|request|
+                request.values[4] == 1 && u64::from(request.values[5]) == edit).unwrap();
+            assert_eq!(creation.values[dialog_wire::CONTROL_HAS_LOGFONT], 1);
+            assert_eq!(&creation.text[1][..4], &(-12i32).to_le_bytes());
+            assert_eq!(&creation.text[1][16..20], &400i32.to_le_bytes());
+            let family = "Segoe UI\0".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+            assert_eq!(&creation.text[1][28..28 + family.len()], family);
             bridge_text(&mut image, output + 16, "新文本", true);
             assert_eq!(bridge_value(&mut image, "user32.dll", "SetDlgItemTextW", &[owner, 100, output + 16], &mut services), 1);
             assert_eq!(services.host.requests.last().unwrap().string(0), Some("新文本"));
@@ -308,7 +357,7 @@ fn dialog_templates_create_controls_and_end_through_guest_callbacks() {
                 .map(|request| request.values[9]).collect();
             assert_eq!(owner_updates, [0, 1]);
 
-            let mut malformed = GuestImage::load(&dialog_resource_fixture(x64, extended, true)).unwrap();
+            let mut malformed = GuestImage::load(&dialog_resource_fixture(x64, extended, true, false)).unwrap();
             let previous = services.host.requests.len();
             let failure = if x64 { u64::MAX } else { u32::MAX as u64 };
             assert_eq!(bridge_value(&mut malformed, "user32.dll", "DialogBoxParamW", &[0, 1, 0, procedure, 0], &mut services), failure);
@@ -317,6 +366,112 @@ fn dialog_templates_create_controls_and_end_through_guest_callbacks() {
         }
     }
 }
+#[test]
+fn child_dialog_resources_create_common_controls_and_receive_filtered_messages() {
+    for x64 in [false, true] {
+        let mut image = GuestImage::load(&dialog_resource_fixture(x64, true, false, true)).unwrap();
+        let mut services = IoServices::new(DesktopBridgeHost::new());
+        let stack = image.thread.context.reg(X86Reg::Rsp) - 0x200;
+        image.thread.context.set_reg(X86Reg::Rsp, stack);
+        let output = stack - 0x800;
+        let procedure = win32_value(&mut image, "kernel32.dll", "VirtualAlloc", &[0, 4096, 0x3000, 0x40]);
+        let code: &[u8] = if x64 { &[0x31, 0xc0, 0xc3] } else { &[0x31, 0xc0, 0xc2, 16, 0] };
+        assert!(image.memory.write_virt(procedure, code));
+        bridge_text(&mut image, output + 0x100, "Button", true);
+        let owner = bridge_value(&mut image, "user32.dll", "CreateWindowExW",
+            &[0, output + 0x100, 0, 0x1000_0000, 0, 0, 320, 240, 0, 0, 0, 0], &mut services);
+        assert_ne!(owner, 0);
+        let child = bridge_value(&mut image, "user32.dll", "CreateDialogParamW",
+            &[0, 1, owner, procedure, 0], &mut services);
+        assert_ne!(child, 0);
+        let progress = bridge_value(&mut image, "user32.dll", "GetDlgItem", &[child, 1004], &mut services);
+        let list = bridge_value(&mut image, "user32.dll", "GetDlgItem", &[child, 1016], &mut services);
+        for (handle, parent, kind) in [(child, owner, 0), (progress, child, dialog_wire::PROGRESS_CONTROL), (list, child, 1)] {
+            assert_ne!(handle, 0);
+            let request = services.host.requests.iter().find(|request|
+                request.values[4] == 1 && u64::from(request.values[5]) == handle).unwrap();
+            assert_eq!(&request.values[6..8], &[parent as u32, kind]);
+        }
+        for (message, wparam, lparam) in [
+            (dialog_wire::PBM_SETRANGE, 0, 0x7530_0000),
+            (dialog_wire::PBM_SETPOS, 42, 0),
+            (dialog_wire::PBM_DELTAPOS, u32::MAX, 0),
+            (dialog_wire::PBM_SETSTEP, 6, 0),
+            (dialog_wire::PBM_STEPIT, 0, 0),
+            (dialog_wire::PBM_SETRANGE32, 0, 90_000),
+            (dialog_wire::PBM_GETPOS, 0, 0),
+        ] {
+            bridge_value(&mut image, "user32.dll", "SendMessageW",
+                &[progress, u64::from(message), u64::from(wparam), u64::from(lparam)], &mut services);
+            let request = services.host.requests.last().unwrap();
+            assert_eq!(request.values[4..13],
+                [3, progress as u32, 0, 0, message, wparam, 0, lparam, 0]);
+        }
+        let range = output + 0x300;
+        let lower = bridge_value(&mut image, "user32.dll", "SendMessageW",
+            &[progress, u64::from(dialog_wire::PBM_GETRANGE), 1, range], &mut services);
+        assert_eq!(lower as u32 as i32, -10);
+        assert_eq!(bridge_word(&mut image, range, 4) as u32 as i32, -10);
+        assert_eq!(bridge_word(&mut image, range + 4, 4), 90);
+        let upper = bridge_value(&mut image, "user32.dll", "SendMessageW",
+            &[progress, u64::from(dialog_wire::PBM_GETRANGE), 0, 0], &mut services);
+        assert_eq!(upper, 90);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "PostMessageW", &[list, 0x405, 17, 0], &mut services), 1);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "PeekMessageW", &[output, child, 0, 0, 1], &mut services), 1);
+        assert_eq!(win32_u32(&mut image, output), list as u32);
+        services.host.window_event = Some((progress as u32, 0x409, 0));
+        assert_eq!(bridge_value(&mut image, "user32.dll", "PeekMessageW", &[output, progress, 0, 0, 1], &mut services), 1);
+        assert_eq!(win32_u32(&mut image, output), progress as u32);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "DestroyWindow", &[child], &mut services), 1);
+        for handle in [child, progress, list] {
+            assert_eq!(win32_value(&mut image, "user32.dll", "IsWindow", &[handle]), 0);
+        }
+        assert_eq!(win32_value(&mut image, "user32.dll", "IsWindow", &[owner]), 1);
+    }
+}
+#[test]
+fn cross_thread_wm_null_returns_from_the_receiving_window_procedure() {
+    for x64 in [false, true] {
+        let mut image = GuestImage::load(&dialog_resource_fixture(x64, true, false, true)).unwrap();
+        let mut services = IoServices::new(DesktopBridgeHost::new());
+        let stack = image.thread.context.reg(X86Reg::Rsp) - 0x200;
+        image.thread.context.set_reg(X86Reg::Rsp, stack);
+        let output = stack - 0x1000;
+        let code = win32_value(&mut image, "kernel32.dll", "VirtualAlloc", &[0, 4096, 0x3000, 0x40]);
+        // Return the sent lParam for WM_NULL, and zero for WM_INITDIALOG.
+        let procedure: &[u8] = if x64 {
+            &[0x31, 0xc0, 0x85, 0xd2, 0x41, 0x0f, 0x44, 0xc1, 0xc3]
+        } else {
+            &[0x31, 0xc0, 0x83, 0x7c, 0x24, 8, 0, 0x0f, 0x44, 0x44, 0x24, 16, 0xc2, 16, 0]
+        };
+        assert!(image.memory.write_virt(code, procedure));
+        bridge_text(&mut image, output + 0x200, "Button", true);
+        let owner = bridge_value(&mut image, "user32.dll", "CreateWindowExW",
+            &[0, output + 0x200, 0, 0x1000_0000, 0, 0, 320, 240, 0, 0, 0, 0], &mut services);
+        assert_ne!(owner, 0);
+        let hwnd = bridge_value(&mut image, "user32.dll", "CreateDialogParamW",
+            &[0, 1, owner, code, 0], &mut services);
+        assert_ne!(hwnd, 0);
+        let mut worker = if x64 { vec![0x48, 0x89, 0xcb] } else { vec![0x8b, 0x5c, 0x24, 4] };
+        thread_inline_api(&mut worker, x64, "SendMessageW", &[hwnd, 0, 0, 0x1234]);
+        worker.extend_from_slice(if x64 { &[0x89, 0x03, 0xc3] } else { &[0x89, 0x03, 0xc2, 4, 0] });
+        assert!(image.memory.write_virt(code + 0x100, &worker));
+        assert_ne!(win32_value(&mut image, "kernel32.dll", "CreateThread",
+            &[0, 0, code + 0x100, output, 0, 0]), 0);
+        let mut pump = Vec::new();
+        // Sent messages are delivered independently of posted-message filters.
+        thread_inline_api(&mut pump, x64, "PeekMessageW", &[output + 0x100, hwnd, 0x100, 0x100]);
+        pump.extend_from_slice(&[0xeb, 0u8.wrapping_sub(pump.len() as u8 + 2)]);
+        assert!(image.memory.write_virt(code + 0x200, &pump));
+        image.thread.context.rip = code + 0x200;
+        for _ in 0..10 {
+            assert_eq!(image.run(10_000, &mut services), ImageRunResult::Yielded);
+            if win32_u32(&mut image, output) == 0x1234 { break; }
+        }
+        assert_eq!(win32_u32(&mut image, output), 0x1234);
+    }
+}
+
 #[test]
 fn foreground_window_returns_the_desktop_selection_in_both_guest_abis() {
     for x64 in [false, true] {
@@ -516,6 +671,14 @@ fn button_style_message_updates_only_type_bits_in_both_abis() {
             assert_eq!(bridge_value(&mut image, "user32.dll", "GetWindowLongW",
                 &[hwnd, (-16i32) as u32 as u64], &mut services), style | u64::from(button_type));
         }
+
+        let true_value = if x64 { 1u64 << 32 } else { 1u64 << 31 };
+        assert_eq!(bridge_value(&mut image, "user32.dll", "SendMessageW",
+            &[hwnd, u64::from(wire::BM_SETSTATE), true_value, 0x1234], &mut services), 0);
+        let request = services.host.requests.last().unwrap();
+        assert_eq!(request.values[8..13], [wire::BM_SETSTATE, 1, 0, 0, 0]);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "SendMessageA",
+            &[hwnd, u64::from(wire::BM_GETSTATE), 0, 0], &mut services), u64::from(wire::BST_PUSHED));
     }
 }
 

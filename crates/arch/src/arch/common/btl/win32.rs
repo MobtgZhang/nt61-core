@@ -29,6 +29,8 @@ mod user;
 mod local_memory;
 #[path = "win32/rpc.rs"]
 mod rpc;
+#[path = "win32/bcrypt.rs"]
+mod bcrypt;
 #[path = "win32/multimedia.rs"]
 mod multimedia;
 #[path = "win32/sync.rs"]
@@ -49,6 +51,8 @@ mod function_table;
 mod rtl_integer;
 #[path = "../../../../../libs/ntdll/src/ntdll/rtl_epoch.rs"]
 mod rtl_epoch;
+#[path = "../../../../../libs/kernel32/src/kernel32/system_time.rs"]
+mod system_time;
 #[path = "win32/unwind.rs"]
 mod unwind;
 #[path = "win32/nls.rs"]
@@ -115,6 +119,7 @@ pub struct Runtime {
     clipboard_handles: [Option<u64>; 2],
     local_memory: local_memory::State,
     rpc: rpc::State,
+    bcrypt: bcrypt::State,
     private_heaps: Vec<PrivateHeap>,
     virtual_allocations: Vec<VirtualAllocation>,
     mappings: mapping::State,
@@ -178,6 +183,7 @@ impl Runtime {
             clipboard_handles: [None; 2],
             local_memory: local_memory::State::default(),
             rpc: rpc::State::default(),
+            bcrypt: bcrypt::State::default(),
             private_heaps: Vec::new(),
             virtual_allocations: Vec::new(),
             mappings: mapping::State::default(),
@@ -232,6 +238,7 @@ impl Runtime {
 pub(super) struct ThreadLocal {
     pub(super) tls: Vec<u64>,
     pub(super) fs_redirection_disabled: bool,
+    pub(super) last_api: Option<u32>,
     ui_languages: Vec<u16>,
     user: user::ThreadState,
     com: com::ThreadState,
@@ -884,13 +891,28 @@ pub fn dispatch(
 ) -> Result<Outcome, StopReason> {
     let id = number & 0xffff;
     if id==user::CALLBACK_RETURN{return user::callback_return(image,services);}
-    if id == user::DIALOG_GATEWAY { return user::poll_dialog(image, services); }
-    if id == user::browse::GATEWAY { return user::browse::poll(image, services); }
+    if id == user::DIALOG_GATEWAY || id == user::browse::GATEWAY {
+        if user::dispatch_sent_message(image)? {
+            return Ok(Outcome::Continue);
+        }
+        return if id == user::DIALOG_GATEWAY {
+            user::poll_dialog(image, services)
+        } else {
+            user::browse::poll(image, services)
+        };
+    }
     if (com::DIALOG_BASE..com::DIALOG_END).contains(&id) {
         return com::dispatch_dialog(image, id, services);
     }
     let api = catalog::resolve(id).ok_or(StopReason::UnsupportedApi { id })?;
     image.win32.last_api = Some(id);
+    image.win32.local.last_api = Some(id);
+    if api.dll == "user32.dll"
+        && matches!(api.name, "GetMessageA" | "GetMessageW" | "PeekMessageA" | "PeekMessageW" | "SendMessageA" | "SendMessageW")
+        && user::dispatch_sent_message(image)?
+    {
+        return Ok(Outcome::Continue);
+    }
     let abi = if image.thread.context.mode == DecodeMode::X86 {
         GuestAbi::X86_32
     } else {
@@ -961,7 +983,7 @@ pub fn dispatch(
     };
     match folder_message.unwrap_or_else(|| invoke(image, api, &a, services)) {
         Ok(v) => {
-            if api.dll == "user32.dll" && matches!(api.name, "MessageBoxA" | "MessageBoxW" | "MessageBoxIndirectW") {
+            if api.dll == "user32.dll" && catalog::is_message_box(api.name) {
                 return user::resume_dialog(image).map_err(|_| StopReason::DataFault { pc: image.thread.context.rip });
             }
             if let Some((procedure,args))=image.win32.local.user.callback.take(){
@@ -1000,7 +1022,7 @@ pub fn dispatch(
                 alloc::format!("{} access={:#x} share={:#x} security=[{}] disposition={} flags={:#x} template={:#x}",
                     string(&mut image.memory, a[0], api.name.ends_with('W')).unwrap_or_default(),
                     a[1] as u32, a[2] as u32, security, a[4] as u32, a[5] as u32, a[6])
-            } else if matches!(api.name, "CreateDirectoryW" | "RemoveDirectoryW" | "FindFirstFileW" | "FindFirstFileExW" | "GetFileAttributesW" | "SetFileAttributesW") {
+            } else if matches!(api.name, "CreateDirectoryW" | "RemoveDirectoryW" | "FindFirstFileW" | "FindFirstFileExW" | "GetFileAttributesW" | "SetFileAttributesW" | "SetCurrentDirectoryW") {
                 string(&mut image.memory, a[0], true).unwrap_or_default()
             } else if matches!(api.name, "ReadFile" | "WriteFile") {
                 alloc::format!("length={} overlapped={}", a[2] as u32, a[4] != 0)
@@ -1032,7 +1054,7 @@ pub fn dispatch(
                 "TlsAlloc" | "ResumeThread" | "SuspendThread" | "WaitForSingleObject" | "WaitForSingleObjectEx"
                 | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" | "FindNLSString" => u32::MAX as u64,
                 "GlobalFree" | "LocalFree" | "FreeSid" => a[0],
-                "CreateFileA" | "CreateFileW" | "HeapSize" | "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" => {
+                "CreateFileA" | "CreateFileW" | "CreateTransaction" | "HeapSize" | "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" => {
                     if abi == GuestAbi::X86_32 {
                         u32::MAX as u64
                     } else {
@@ -1106,6 +1128,8 @@ fn invoke(
 ) -> Result<u64, ApiError> {
     match (api.dll, api.name) {
         ("rpcrt4.dll", _) => return rpc::invoke(image, services, api.name, a),
+        ("ktmw32.dll", "CreateTransaction") => return Err(nt61_abi::error::ERROR_NOT_SUPPORTED.into()),
+        ("ktmw32.dll", "CommitTransaction") => return Err(nt61_abi::error::ERROR_INVALID_HANDLE.into()),
         ("winmm.dll", _) => return multimedia::invoke(image, services, api.name, a),
         ("kernel32.dll", "GetPrivateProfileStringW" | "GetPrivateProfileIntW" | "WritePrivateProfileStringW") => {
             return profile::invoke(image, services, api.name, a);
@@ -1250,6 +1274,11 @@ fn invoke(
             if !image.memory.write_virt(a[1], &bytes) { return Ok(0xc0000005); }
         }
         return Ok(0);
+    }
+    if api.dll == "bcrypt.dll" && matches!(api.name,
+        "BCryptOpenAlgorithmProvider" | "BCryptCloseAlgorithmProvider" | "BCryptCreateHash"
+        | "BCryptHashData" | "BCryptFinishHash" | "BCryptDestroyHash") {
+        return Ok(u64::from(bcrypt::invoke(image, api.name, a)));
     }
     if api.dll == "comdlg32.dll" || api.dll == "comctl32.dll" {
         return gui::invoke(image, api.dll, api.name, a, services);
@@ -1605,28 +1634,49 @@ fn invoke(
         "LocalAlloc" | "LocalReAlloc" | "LocalLock" | "LocalUnlock" | "LocalFree" | "LocalSize" => {
             local_memory::invoke(image, services, abi, name, a)?
         }
+        "GetSystemTimeAsFileTime" | "GetSystemTime" | "GetLocalTime" => {
+            let file_time = name == "GetSystemTimeAsFileTime";
+            let size = if file_time { 8 } else { 16 };
+            if !image.memory.probe_write(a[0], size) {
+                return Err(ApiError::MemoryFault);
+            }
+            let scratch = allocate(image, 0, 8, READ | WRITE)?;
+            let result = match services.call(
+                abi, Service::QuerySystemTime, &[scratch], &mut image.memory,
+            ) {
+                ServiceResult::Return(0) => word(&mut image.memory, scratch, 8).map_err(ApiError::from),
+                ServiceResult::Return(status) => Err(status_error(status).into()),
+                _ => Err(ApiError::Unsupported),
+            };
+            free(image, scratch)?;
+            let value = result?;
+            if file_time {
+                put(&mut image.memory, a[0], value, 8)?;
+            } else {
+                // The guest's configured local time zone is UTC.
+                let time = system_time::system_time_from_filetime(value);
+                let fields = [
+                    time.year, time.month, time.day_of_week, time.day,
+                    time.hour, time.minute, time.second, time.milliseconds,
+                ];
+                let mut bytes = [0; 16];
+                for (field, output) in fields.into_iter().zip(bytes.chunks_exact_mut(2)) {
+                    output.copy_from_slice(&field.to_le_bytes());
+                }
+                if !image.memory.write_virt(a[0], &bytes) {
+                    return Err(ApiError::MemoryFault);
+                }
+            }
+            0
+        }
         "QueryPerformanceCounter" | "RtlQueryPerformanceCounter"
         | "QueryPerformanceFrequency"
         | "GetTickCount"
-        | "GetTickCount64"
-        | "GetSystemTimeAsFileTime" => {
+        | "GetTickCount64" => {
             let scratch = allocate(image, 0, 16, READ | WRITE)?;
             let result = (|| -> Result<u64, ApiError> {
-                let system = name == "GetSystemTimeAsFileTime";
-                let args = if system {
-                    [scratch, 0]
-                } else {
-                    [scratch, scratch + 8]
-                };
                 let status = services.call(
-                    abi,
-                    if system {
-                        Service::QuerySystemTime
-                    } else {
-                        Service::QueryPerformanceCounter
-                    },
-                    &args[..if system { 1 } else { 2 }],
-                    &mut image.memory,
+                    abi, Service::QueryPerformanceCounter, &[scratch, scratch + 8], &mut image.memory,
                 );
                 match status {
                     ServiceResult::Return(0) => {}
@@ -1656,7 +1706,7 @@ fn invoke(
                     },
                     8,
                 )?;
-                Ok(if system { 0 } else { 1 })
+                Ok(1)
             })();
             free(image, scratch)?;
             result?
@@ -1772,10 +1822,8 @@ fn invoke(
         "GetCurrentThreadId" => u64::from(image.thread_id()),
         "IsProcessorFeaturePresent" => {
             // Report the isolated interpreter's guarantees, never host CPUID.
-            // Instruction fetch checks EXECUTE permissions (PF_NX_ENABLED=12).
-            // SIMD, FPU and atomic instruction families are only partial; do
-            // not advertise a family until its complete contract is supported.
-            u64::from(a[0] as u32 == 12)
+            // SSE and SSE2 are the explicitly virtualized guest capabilities.
+            u64::from(matches!(a[0] as u32, 6 | 10 | 12))
         }
         "IsDebuggerPresent" => 0,
         "GetVersion" => 0x1db10106,
@@ -1932,6 +1980,9 @@ fn invoke(
         "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => environment::variable(image, a, name.ends_with('W'))?,
         "GetTempPathA" | "GetTempPathW" => environment::temp_path(image, a, name.ends_with('W'))?,
         "GetTempFileNameA" | "GetTempFileNameW" => directory::temp_file_name(image, services, abi, a, name.ends_with('W'))?,
+        "GetCurrentDirectoryA" | "GetCurrentDirectoryW" => directory::get_current_directory(image, a, name.ends_with('W'))?,
+        "SetCurrentDirectoryA" | "SetCurrentDirectoryW" =>
+            directory::set_current_directory(image, services, abi, a[0], name.ends_with('W'))?,
         "GetCommandLineA" | "GetCommandLineW" => {
             let p = word(
                 &mut image.memory,

@@ -341,6 +341,25 @@ fn firefox_allocator_packed_integer_comparisons_and_qword_add_wrap_per_lane() {
 }
 
 #[test]
+fn sse3_alternating_add_subtract_does_not_decode_as_sse2_qword_add() {
+    for mode in [DecodeMode::X86, DecodeMode::X64] {
+        for prefix in [0x66, 0xf2] {
+            let mut memory = Memory::new(&[prefix, 0x0f, 0xd0, 0xc1]);
+            let mut guest = thread(mode);
+            guest.context.xmm[0] = [0xa5; 16];
+            guest.context.xmm[1] = [0x19; 16];
+            let before = guest.context;
+
+            let result = guest.run(&mut memory, 1);
+            assert_eq!(result.retired, 0);
+            assert_eq!(result.reason, StopReason::IllegalInstruction { pc: 0x100 });
+            assert_eq!(guest.context.rip, before.rip);
+            assert_eq!(guest.context.xmm, before.xmm);
+        }
+    }
+}
+
+#[test]
 fn firefox_allocator_simd_integer_extraction_zero_extends_and_masks_word_index() {
  for (mode,code,dst,width,offset) in [
   (DecodeMode::X86,vec![0x66,0x0f,0x7e,0xed],X86Reg::Rbp,4,0),
@@ -404,6 +423,115 @@ fn simd_moves_enforce_alignment_only_for_aligned_memory_forms() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn sse2_double_to_single_uses_normal_precision_to_detect_tiny_results() {
+    let smallest_normal = 0x3810_0000_0000_0000u64;
+    for mode in [DecodeMode::X86, DecodeMode::X64] {
+        for negative in [false, true] {
+            let sign64 = u64::from(negative) << 63;
+            let sign32 = u32::from(negative) << 31;
+            let away_from_zero = if negative { 0x2000 } else { 0x4000 };
+            for (delta, rounding, result, flags) in [
+                (0x4000_0000, 0, 0x007f_ffff, 0),
+                (0x2000_0001, 0, 0x007f_ffff, 0x30),
+                (0x2000_0000, 0, 0x0080_0000, 0x30),
+                (0x1000_0001, 0, 0x0080_0000, 0x30),
+                (0x1000_0000, 0, 0x0080_0000, 0x20),
+                (1, 0, 0x0080_0000, 0x20),
+                (0x2000_0000, away_from_zero, 0x0080_0000, 0x30),
+                (0x1fff_ffff, away_from_zero, 0x0080_0000, 0x20),
+                (1, away_from_zero ^ 0x6000, 0x007f_ffff, 0x30),
+                (0, 0, 0x0080_0000, 0),
+            ] {
+                for flush in [false, true] {
+                    let control = 0x1f80 | rounding | if flush { 0x8000 } else { 0 };
+                    let (result, flags) = if flush && (result < 0x0080_0000 || flags & 16 != 0) {
+                        (0, 0x30)
+                    } else {
+                        (result, flags)
+                    };
+                    let mut memory = Memory::new(&[0xf2, 0x0f, 0x5a, 0xc1]); // CVTSD2SS xmm0, xmm1
+                    let mut guest = thread(mode);
+                    guest.context.mxcsr = control;
+                    guest.context.xmm[0] = [0xa5; 16];
+                    guest.context.xmm[1][..8].copy_from_slice(&((smallest_normal - delta) | sign64).to_le_bytes());
+
+                    assert_eq!(guest.run(&mut memory, 1).retired, 1);
+                    let mut expected = [0xa5; 16];
+                    expected[..4].copy_from_slice(&(sign32 | result).to_le_bytes());
+                    assert_eq!(guest.context.xmm[0], expected, "delta={delta:x}, MXCSR={control:x}");
+                    assert_eq!(guest.context.mxcsr, control | flags, "delta={delta:x}, MXCSR={control:x}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sse2_movdqa_accepts_16_bit_modrm_and_32_bit_eip_relative_addresses() {
+    let mut guest = thread(DecodeMode::X86);
+    // movdqa xmm0, fs:[bx+si+0x20]; movdqa fs:[di-0x10], xmm0
+    let code = [0x67, 0x64, 0x66, 0x0f, 0x6f, 0x40, 0x20,
+                0x67, 0x64, 0x66, 0x0f, 0x7f, 0x45, 0xf0];
+    let mut memory = Memory::new(&code);
+    let payload = core::array::from_fn::<_, 16, _>(|index| 0xef - index as u8);
+    guest.context.fs_base = 0x600;
+    guest.context.set_reg(X86Reg::Rbx, 0xbeef_fff0);
+    guest.context.set_reg(X86Reg::Rsi, 0xface_01f0);
+    guest.context.set_reg(X86Reg::Rdi, 0xdead_0310);
+    assert!(memory.write_virt(0x800, &payload));
+    assert!(memory.write_virt(0x8ff, &[0xa5; 18]));
+    assert_eq!(guest.run(&mut memory, 2).retired, 2);
+    assert_eq!(guest.context.rip, 0x10e);
+    assert_eq!(guest.context.xmm[X86Xmm::Xmm0 as usize], payload);
+    assert_eq!(&memory.bytes[0x900..0x910], &payload);
+    assert_eq!((memory.bytes[0x8ff], memory.bytes[0x910]), (0xa5, 0xa5));
+
+    // addr32 movdqa xmm0, [eip+0x6f7], where the next EIP is 0x109.
+    let mut memory = Memory::new(&[0x67, 0x66, 0x0f, 0x6f, 0x05, 0xf7, 0x06, 0, 0]);
+    let mut guest = thread(DecodeMode::X64);
+    assert!(memory.write_virt(0x800, &payload));
+    assert_eq!(guest.run(&mut memory, 1).retired, 1);
+    assert_eq!(guest.context.rip, 0x109);
+    assert_eq!(guest.context.xmm[X86Xmm::Xmm0 as usize], payload);
+}
+
+#[test]
+fn sse2_movnti_and_prefetch_hints_follow_guest_memory_contracts() {
+    for mode in [DecodeMode::X86, DecodeMode::X64] {
+        for (code, width) in [
+            (vec![0x0f, 0xc3, 0x0b], 4usize),
+            (vec![0x48, 0x0f, 0xc3, 0x0b], 8usize),
+        ] {
+            if mode == DecodeMode::X86 && width == 8 {
+                continue;
+            }
+            let mut memory = Memory::new(&code);
+            let mut guest = thread(mode);
+            guest.context.set_reg(X86Reg::Rbx, 0x800);
+            guest.context.set_reg(X86Reg::Rcx, 0x8877665544332211);
+            guest.context.rflags = 0x8d7;
+            assert_eq!(guest.run(&mut memory, 1).retired, 1, "{code:x?}");
+            assert_eq!(&memory.bytes[0x800..0x800 + width], &0x8877665544332211u64.to_le_bytes()[..width]);
+            assert_eq!(guest.context.rflags, 0x8d7);
+        }
+
+        for group in 0..=3 {
+            let mut memory = Memory::new(&[0x0f, 0x18, (group << 3) | 0x03]);
+            let mut guest = thread(mode);
+            guest.context.set_reg(X86Reg::Rbx, 0x2000);
+            assert_eq!(guest.run(&mut memory, 1).retired, 1);
+            assert_eq!(guest.context.rip, 0x103);
+        }
+    }
+
+    for code in [&[0x0f, 0xc3, 0xc1][..], &[0x0f, 0x18, 0x23][..]] {
+        let mut memory = Memory::new(code);
+        let mut guest = thread(DecodeMode::X64);
+        assert_eq!(guest.run(&mut memory, 1).reason, StopReason::IllegalInstruction { pc: 0x100 });
     }
 }
 
@@ -618,6 +746,7 @@ impl arch::common::btl::io::IoHost for HostIo {
  use arch::common::btl::io::*;
  for (input,expected) in [
   ("C:\\Windows\\System32\\ntdll.dll","C:\\Windows\\SysWOW64\\ntdll.dll"),
+  ("C:/Windows/System32/ntdll.dll","C:\\Windows\\SysWOW64\\ntdll.dll"),
   ("C:\\Windows\\System32\\..\\System32\\ntdll.dll","C:\\Windows\\SysWOW64\\ntdll.dll"),
   ("C:\\Windows\\System32x\\x.dll","C:\\Windows\\System32x\\x.dll"),
   ("C:\\Windows\\Sysnative\\ntdll.dll","C:\\Windows\\System32\\ntdll.dll"),
@@ -1067,6 +1196,80 @@ fn firefox_subpd_startup_subtracts_both_double_lanes_in_both_modes() {
         assert_eq!(t.run(&mut m, 1).retired, 1);
         assert_eq!(&t.context.xmm[0][..8], &3.75f64.to_bits().to_le_bytes());
         assert_eq!(&t.context.xmm[0][8..], &(-5.0f64).to_bits().to_le_bytes());
+    }
+}
+
+#[test]
+fn sse2_fxsave_fxrstor_round_trip_and_reject_reserved_mxcsr_bits() {
+    use arch::common::btl::exec::Extended;
+
+    for (mode, save, restore, xmm_count, pointer) in [
+        (DecodeMode::X86, &[0x0f, 0xae, 0x03][..], &[0x0f, 0xae, 0x0b][..], 8, 0x1234),
+        (DecodeMode::X64, &[0x48, 0x0f, 0xae, 0x03][..], &[0x48, 0x0f, 0xae, 0x0b][..], 16, 0x1234567887654321),
+    ] {
+        let mut code = save.to_vec();
+        code.extend_from_slice(restore);
+        code.extend_from_slice(&[0x0f, 0xae, 0x13]); // ldmxcsr [ebx/rbx]
+        let mut memory = Memory::new(&code);
+        let mut guest = thread(mode);
+        let address = 0x800;
+        guest.context.set_reg(X86Reg::Rbx, address);
+        guest.context.mxcsr = 0xdfc0;
+        guest.context.x87_status = 3 << 11;
+        guest.context.x87_empty = 0xf7;
+        guest.context.x87_instruction_pointer = pointer;
+        guest.context.x87_registers[3] = Extended { significand: 1 << 63, sign_exponent: 0x3fff };
+        for (index, register) in guest.context.xmm.iter_mut().take(xmm_count).enumerate() {
+            *register = [index as u8 + 1; 16];
+        }
+        let saved = guest.context;
+
+        assert_eq!(guest.run(&mut memory, 1).retired, 1);
+        assert_eq!(&memory.bytes[0x818..0x81c], &saved.mxcsr.to_le_bytes());
+        assert_eq!(&memory.bytes[0x81c..0x820], &0xffffu32.to_le_bytes());
+        assert_eq!(memory.bytes[0x804], 1 << 3);
+        assert_eq!(&memory.bytes[0x820..0x828], &(1u64 << 63).to_le_bytes());
+        assert!(memory.write_virt(address + 28, &[0; 4]));
+
+        guest.context.mxcsr = 0x1f80;
+        guest.context.x87_status = 0;
+        guest.context.x87_empty = 0xff;
+        guest.context.x87_instruction_pointer = 0;
+        guest.context.x87_registers = [Extended::ZERO; 8];
+        guest.context.xmm = [[0xa5; 16]; 32];
+        assert_eq!(guest.run(&mut memory, 1).retired, 1);
+        assert_eq!(guest.context.mxcsr, saved.mxcsr);
+        assert_eq!(guest.context.x87_status, saved.x87_status);
+        assert_eq!(guest.context.x87_empty, saved.x87_empty);
+        assert_eq!(guest.context.x87_instruction_pointer, pointer);
+        assert_eq!(guest.context.x87_registers, saved.x87_registers);
+        assert_eq!(guest.context.xmm[..xmm_count], saved.xmm[..xmm_count]);
+        assert!(guest.context.xmm[xmm_count..].iter().all(|register| *register == [0xa5; 16]));
+
+        let restore_pc = 0x100 + save.len() as u64;
+        assert!(memory.write_virt(address, &[0; 24]));
+        assert!(memory.write_virt(address + 24, &0x1_0000u32.to_le_bytes()));
+        assert!(memory.write_virt(address + 28, &u32::MAX.to_le_bytes()));
+        let before_fault = guest.context;
+        for (pc, operand) in [
+            (restore_pc, address),
+            (restore_pc, address + 1),
+            (restore_pc, 0x1ff0),
+            (restore_pc + restore.len() as u64, address + 24),
+        ] {
+            guest.context.rip = pc;
+            guest.context.set_reg(X86Reg::Rbx, operand);
+            assert_eq!(guest.run(&mut memory, 1).reason, StopReason::DataFault { pc });
+            assert_eq!(guest.context.rip, pc);
+            assert_eq!(guest.context.rflags, before_fault.rflags);
+            assert_eq!(guest.context.mxcsr, before_fault.mxcsr);
+            assert_eq!(guest.context.xmm, before_fault.xmm);
+            assert_eq!(guest.context.x87_status, before_fault.x87_status);
+            assert_eq!(guest.context.x87_control, before_fault.x87_control);
+            assert_eq!(guest.context.x87_empty, before_fault.x87_empty);
+            assert_eq!(guest.context.x87_instruction_pointer, before_fault.x87_instruction_pointer);
+            assert_eq!(guest.context.x87_registers, before_fault.x87_registers);
+        }
     }
 }
 

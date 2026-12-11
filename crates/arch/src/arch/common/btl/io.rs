@@ -1209,7 +1209,8 @@ pub fn guest_file_path(abi: GuestAbi, path: &str, enabled: bool) -> Result<Strin
     let bytes = path.as_bytes();
     if bytes.len() < 3
         || !bytes[0].is_ascii_alphabetic()
-        || &bytes[1..3] != b":\\"
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'\\' | b'/')
         || path.contains('\0')
     {
         return Err(INVALID_PARAMETER);
@@ -1259,7 +1260,8 @@ pub fn guest_file_path(abi: GuestAbi, path: &str, enabled: bool) -> Result<Strin
             parts.insert(1, "SysWOW64");
         }
     }
-    let mut result = String::from(&path[..3]);
+    let mut result = String::from(&path[..2]);
+    result.push('\\');
     result.push_str(&parts.join("\\"));
     Ok(result)
 }

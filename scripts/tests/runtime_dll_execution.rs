@@ -542,6 +542,32 @@ fn run_to_end(image: &mut GuestImage) -> ImageRunResult {
 }
 
 #[test]
+fn ktm_imports_link_and_report_missing_transaction_backend() {
+    use Arg::{Slot, Value};
+    for x64 in [false, true] {
+        let dll = win32_dlls::build_runtime_dll("ktmw32.dll", x64).unwrap();
+        let pe = fs::pe_read::parse(&dll).unwrap();
+        for (name, ordinal) in [("CommitTransaction", 3), ("CreateTransaction", 7)] {
+            assert_eq!(pe.exports_by_name[name], pe.exports_by_ordinal[&ordinal]);
+        }
+        let mut program = Program::new(x64);
+        program.call("ktmw32.dll", "CreateTransaction", &[Value(0); 7], Some(0x100));
+        program.call("kernel32.dll", "GetLastError", &[], None);
+        program.require_result(50);
+        program.call("ktmw32.dll", "CommitTransaction", &[Slot(0x100)], None);
+        program.require_result(0);
+        program.call("kernel32.dll", "GetLastError", &[], None);
+        program.require_result(6);
+        program.call("kernel32.dll", "ExitProcess", &[Value(37)], None);
+        let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37));
+        let width = if x64 { 8 } else { 4 };
+        let invalid_handle = if x64 { u64::MAX } else { u32::MAX as u64 };
+        assert_eq!(result_word(&mut image, 0x100, width), invalid_handle);
+    }
+}
+
+#[test]
 fn object_ace_matches_native_sp1_acl_bytes_return_and_last_error() {
     replay_object_ace("AddAccessAllowedObjectAce", include_str!("SP1_OBJECT_ACE_FIXTURE"));
 }
@@ -814,7 +840,6 @@ fn sleep_stops_when_the_backend_cannot_perform_the_delay() {
 fn processor_feature_query_reports_guest_capabilities_and_preserves_last_error() {
     use Arg::Value as V;
     for x64 in [false, true] {
-        // Partial SIMD decoding does not justify advertising complete SSE/AVX.
         // Query the actual generated DLL through each ABI, including unknown IDs.
         let features = [0, 1, 2, 3, 6, 10, 12, 17, 23, 40, u32::MAX as u64];
         let mut p = Program::new(x64);
@@ -844,7 +869,7 @@ fn processor_feature_query_reports_guest_capabilities_and_preserves_last_error()
         for (i, feature) in features.iter().enumerate() {
             assert_eq!(
                 result_word(&mut image, i as u64 * 8, 4),
-                u64::from(*feature == 12),
+                u64::from(matches!(*feature as u32, 6 | 10 | 12)),
                 "feature={feature} x64={x64}"
             );
         }
@@ -1093,24 +1118,40 @@ fn runtime_dll_memory_failures_preserve_private_mapping_and_last_error_contract(
 }
 
 #[test]
-fn unsupported_certificate_api_stops_instead_of_reporting_security_success() {
+fn security_imports_link_but_stop_at_unsupported_operations() {
     for x64 in [false, true] {
-        let mut p = Program::new(x64);
-        p.call(
-            "crypt32.dll",
-            "CertCloseStore",
-            &[Arg::Value(0), Arg::Value(0)],
-            None,
-        );
-        let mut image =
-            GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64 }).unwrap();
-        let id = win32_dlls::catalog::find("crypt32.dll", "CertCloseStore")
-            .unwrap()
-            .id;
-        assert_eq!(
-            run_to_end(&mut image),
-            ImageRunResult::Fault(StopReason::UnsupportedApi { id })
-        );
+        for (library, name, count) in [
+            ("crypt32.dll", "CertCloseStore", 2),
+            ("crypt32.dll", "CertFreeCertificateChain", 1),
+            ("crypt32.dll", "CertGetCertificateChain", 8),
+            ("crypt32.dll", "CertOpenStore", 5),
+        ] {
+            let mut program = Program::new(x64);
+            program.call(library, name, &vec![Arg::Value(0); count], None);
+            let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+            let id = win32_dlls::catalog::find(library, name).unwrap().id;
+            assert_eq!(run_to_end(&mut image), ImageRunResult::Fault(StopReason::UnsupportedApi { id }));
+        }
+    }
+}
+
+#[test]
+fn unwind_callback_export_matches_the_original_machine_and_ordinal() {
+    let library = "ntdll.dll";
+    let name = "RtlInstallFunctionTableCallback";
+    for x64 in [false, true] {
+        let dll = win32_dlls::build_runtime_dll(library, x64).unwrap();
+        let pe = fs::pe_read::parse(&dll).unwrap();
+        if !x64 {
+            assert!(!pe.exports_by_name.contains_key(name));
+            continue;
+        }
+        assert_eq!(pe.exports_by_name[name], pe.exports_by_ordinal[&965]);
+        let mut program = Program::new(x64);
+        program.call(library, name, &[Arg::Value(0); 6], None);
+        let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        let id = win32_dlls::catalog::find(library, name).unwrap().id;
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Fault(StopReason::UnsupportedApi { id }));
     }
 }
 
@@ -2243,6 +2284,9 @@ fn runtime_support_database_is_conservative_and_matches_unsupported_dispatch() {
                     continue;
                 }
                 let fallback = match (api.dll, api.name) {
+                    ("ktmw32.dll", "CreateTransaction") =>
+                        Some((if x64 { u64::MAX } else { u32::MAX.into() }, Some(50))),
+                    ("ktmw32.dll", "CommitTransaction") => Some((0, Some(6))),
                     ("comctl32.dll", "TaskDialogIndirect") => Some((0x80004001, None)),
                     ("winspool.drv", "OpenPrinterW") => Some((0, Some(1801))),
                     ("winspool.drv", "ClosePrinter" | "GetPrinterDriverW") => Some((0, Some(6))),
@@ -2872,6 +2916,62 @@ fn critical_sections_execute_recursive_lifecycle_through_both_runtime_dlls() {
         p.call("kernel32.dll", "ExitProcess", &[V(37)], None);
         let mut image = GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64 }).unwrap();
         assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37), "x64={x64}");
+    }
+}
+
+#[test]
+fn bcrypt_hash_handles_produce_incremental_digests_in_both_guest_machines() {
+    use Arg::{Slot, Value};
+    let library = "bcrypt.dll";
+    for x64 in [false, true] {
+        let mut program = Program::new(x64);
+        let (provider, hash, name, input, output) = (0x100, 0x108, 0x110, 0x130, 0x140);
+        program.text(name as usize, "SHA256", true);
+        program.data[input as usize..input as usize + 3].copy_from_slice(b"abc");
+        program.data[output as usize..output as usize + 33].fill(0xa5);
+        program.call("kernel32.dll", "SetLastError", &[Value(0x1234)], None);
+        program.call(library, "BCryptOpenAlgorithmProvider", &[
+            Value(program.address(provider)), Value(program.address(name)), Value(0), Value(0),
+        ], None);
+        program.require_result(0);
+        program.call(library, "BCryptCreateHash", &[
+            Slot(provider), Value(program.address(hash)), Value(0), Value(0), Value(0), Value(0), Value(0),
+        ], None);
+        program.require_result(0);
+        program.call(library, "BCryptCloseAlgorithmProvider", &[Slot(provider), Value(0)], None);
+        program.require_result(0);
+        program.call(library, "BCryptCloseAlgorithmProvider", &[Slot(provider), Value(0)], None);
+        program.require_result(0xc000_0008);
+        for (offset, count) in [(input, 1), (input + 1, 2)] {
+            program.call(library, "BCryptHashData", &[Slot(hash), Value(program.address(offset)), Value(count), Value(0)], None);
+            program.require_result(0);
+        }
+        for (address, size, expected) in [
+            (program.address(output), 31, 0xc000_000d),
+            (1, 32, 0xc000_0005),
+            (program.address(output), 32, 0),
+            (program.address(output), 32, 0xc000_000d),
+        ] {
+            program.call(library, "BCryptFinishHash", &[Slot(hash), Value(address), Value(size), Value(0)], None);
+            program.require_result(expected);
+        }
+        program.call(library, "BCryptDestroyHash", &[Slot(hash)], None);
+        program.require_result(0);
+        program.call(library, "BCryptDestroyHash", &[Slot(hash)], None);
+        program.require_result(0xc000_0008);
+        program.call("kernel32.dll", "GetLastError", &[], None);
+        program.require_result(0x1234);
+        program.call("kernel32.dll", "ExitProcess", &[Value(37)], None);
+        let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37));
+        let known_sha256 = [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+            0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad, 0xa5,
+        ];
+        let mut bytes = [0; 33];
+        let address = image.image_base + 0x3000 + output as u64;
+        assert_eq!(image.memory.read_virt(address, &mut bytes), bytes.len());
+        assert_eq!(bytes, known_sha256);
     }
 }
 

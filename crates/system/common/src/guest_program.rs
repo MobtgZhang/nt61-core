@@ -6,7 +6,7 @@ use crate::arch::common::btl::{
     io::{guest_file_path, FileLockKey, IoHost, IoServices, OpenedFile},
     ir::DecodeMode,
     nt61::{ChildProcess, ChildRequest, DcExtent, FileBasicInformation, FileHandleInformation, SocketKind, VolumeAllocation},
-    pe::{GuestImage, ImageRunResult},
+    pe::{win32::catalog, GuestImage, ImageRunResult},
     runtime::StopReason,
 };
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
@@ -21,6 +21,8 @@ struct VolumeIo {
     desktop_client: u32,
     desktop_windows:bool,
     application_directory: String,
+    write_diagnostics_remaining: u8,
+    library_diagnostics_remaining: u8,
 }
 
 struct ChildJob {
@@ -56,9 +58,10 @@ fn report_progress_periodically(
     attempt: GuestAttempt,
     path: &str,
     image: &GuestImage,
+    first_completed_batch: bool,
 ) {
     let now = crate::ke::time::get_interrupt_time();
-    if now.saturating_sub(*last) >= 20_000_000 {
+    if first_completed_batch || now.saturating_sub(*last) >= 20_000_000 {
         *last = now;
         report_guest_progress(attempt, path, image);
     }
@@ -86,14 +89,17 @@ extern "C" fn run_child(context: u64) -> ! {
     let attempt = job.attempt;
     report_guest_context(attempt, &job.path, &job.image);
     attempt.log(format_args!("Running {}", job.path));
+    report_guest_progress(attempt, &job.path, &job.image);
     let mut publisher = crate::mm::jit_code::KernelPublisher;
     let mut jit = crate::arch::common::btl::runtime::jit::Jit::new(&mut publisher);
     let mut status = 0xc000_0044;
     let mut finished = false;
     let mut last_progress = crate::ke::time::get_interrupt_time();
-    for _ in 0..16384 {
-        report_progress_periodically(&mut last_progress, attempt, &job.path, &job.image);
+    for quantum in 0..16384 {
         let result = job.image.run_with_jit(8192, &mut job.services, &mut jit);
+        if matches!(result, ImageRunResult::Yielded) {
+            report_progress_periodically(&mut last_progress, attempt, &job.path, &job.image, quantum == 0);
+        }
         if let Some(code) = job.image.primary_thread_exit_code() {
             job.thread_exit.store(u64::from(code), Ordering::Release);
         }
@@ -140,6 +146,8 @@ impl VolumeIo {
             desktop_client: NEXT_DESKTOP_CLIENT.fetch_add(1, Ordering::Relaxed),
             desktop_windows: false,
             application_directory: path.rsplit_once('\\').map_or(directory, |(parent, _)| parent).into(),
+            write_diagnostics_remaining: 16,
+            library_diagnostics_remaining: 32,
         }
     }
 
@@ -611,8 +619,26 @@ impl IoHost for VolumeIo {
         let mut libraries = crate::userspace::loader::VolumeLibraries {
             application_directory: &self.application_directory,
         };
-        if system { libraries.resolve_system_library(name, mode) }
-        else { libraries.resolve_library(name, mode) }
+        let traced = self.library_diagnostics_remaining != 0;
+        let started = crate::ke::time::get_interrupt_time();
+        if traced {
+            self.library_diagnostics_remaining -= 1;
+            self.attempt.log(format_args!("Resolving library {name:?} mode={mode:?} system={system}"));
+        }
+        let result = if system { libraries.resolve_system_library(name, mode) }
+                     else { libraries.resolve_library(name, mode) };
+        if traced {
+            let elapsed_ms = crate::ke::time::get_interrupt_time().saturating_sub(started) / 10_000;
+            match &result {
+                Ok(library) => self.attempt.log(format_args!(
+                    "Resolved library {name:?} bytes={} elapsed_ms={elapsed_ms}", library.bytes.len(),
+                )),
+                Err(status) => self.attempt.log(format_args!(
+                    "Library {name:?} failed status={status:#010X} elapsed_ms={elapsed_ms}",
+                )),
+            }
+        }
+        result
     }
     fn open_read(&mut self, path: &str) -> Result<(), u32> {
         // This read validates file existence through the mounted FS without
@@ -701,7 +727,17 @@ impl IoHost for VolumeIo {
         crate::fs::system_volume::read_open_file(path, key, offset, length)
     }
     fn write_open_file(&mut self, path: &str, key: Option<FileLockKey>, offset: u64, bytes: &[u8]) -> Result<usize, u32> {
-        crate::fs::system_volume::write_open_file(path, key, offset, bytes)
+        let start = crate::ke::time::get_interrupt_time();
+        let result = crate::fs::system_volume::write_open_file(path, key, offset, bytes);
+        let elapsed_ms = crate::ke::time::get_interrupt_time().saturating_sub(start) / 10_000;
+        if self.write_diagnostics_remaining > 0 && (result.is_err() || elapsed_ms >= 100) {
+            self.write_diagnostics_remaining -= 1;
+            self.attempt.log(format_args!(
+                "File write {path:?} offset={offset} bytes={} elapsed_ms={elapsed_ms} result={result:#x?}",
+                bytes.len(),
+            ));
+        }
+        result
     }
     fn read_mapped_file(&mut self, path: &str, record: Option<u64>, offset: u64, length: usize) -> Result<Vec<u8>, u32> {
         match record {
@@ -798,6 +834,7 @@ pub fn try_execute(
         }
         report_guest_context(attempt, &candidate, &image);
         attempt.log(format_args!("Running {candidate}"));
+        report_guest_progress(attempt, &candidate, &image);
         let identity = crate::ps::process::get_current_thread_token().snapshot_for_worker().ok();
         let mut services = IoServices::new(VolumeIo::new(attempt, &candidate, directory, output, identity));
         // Bounded maintenance/desktop console execution. Every quantum lets
@@ -811,11 +848,13 @@ pub fn try_execute(
         let mut publisher = crate::mm::jit_code::KernelPublisher;
         let mut jit = crate::arch::common::btl::runtime::jit::Jit::new(&mut publisher);
         for quantum in 0..16384 {
-            report_progress_periodically(&mut last_progress, attempt, &candidate, &image);
             let run_started = crate::ke::time::get_interrupt_time();
             let result = image.run_with_jit(8192, &mut services, &mut jit);
             run_elapsed = run_elapsed.saturating_add(
                 crate::ke::time::get_interrupt_time().saturating_sub(run_started));
+            if matches!(result, ImageRunResult::Yielded) {
+                report_progress_periodically(&mut last_progress, attempt, &candidate, &image, quantum == 0);
+            }
             if !matches!(result, ImageRunResult::Yielded) {
                 attempt.log(format_args!(
                     "Translation {candidate}: native={} interpreted={}",
@@ -939,10 +978,34 @@ fn report_guest_progress(attempt: GuestAttempt, path: &str, image: &GuestImage) 
     let location = image.mapped_instruction_location()
         .map(|(module, rva)| format!(" module={module} rva=0x{rva:X}"))
         .unwrap_or_default();
+    let mut evidence = String::new();
+    use core::fmt::Write;
+    if let Some((base, is_image, code)) = image.instruction_mapping() {
+        let kind = if is_image { "image" } else { "private" };
+        let _ = write!(evidence, " mapping={kind} allocation_base=0x{base:X}");
+        if !code.is_empty() {
+            evidence.push_str(" code=");
+            for byte in code {
+                let _ = write!(evidence, "{byte:02X}");
+            }
+        }
+    }
+    if let Some(api) = image.win32.last_api.and_then(catalog::resolve) {
+        let _ = write!(evidence, " last_api={}!{}", api.dll, api.name);
+    }
     attempt.log(format_args!(
-        "Progress {path}: retired={} pc=0x{:X} runnable={runnable} waiting={waiting} suspended={suspended} tid={}{location}",
+        "Progress {path}: retired={} pc=0x{:X} runnable={runnable} waiting={waiting} suspended={suspended} tid={}{location}{evidence}",
         image.retired(), image.thread.context.rip, image.thread_id(),
     ));
+    if runnable + waiting + suspended > 1 {
+        for thread in image.thread_progress().take(8) {
+            let api = thread.last_api.and_then(catalog::resolve).map(|api| api.name).unwrap_or("-");
+            attempt.log(format_args!(
+                "Thread {}: retired={} pc={:#X} priority={} state={} last_api={api}",
+                thread.id, thread.retired, thread.pc, thread.priority, thread.state,
+            ));
+        }
+    }
 }
 
 fn host_arch() -> &'static str {

@@ -58,7 +58,12 @@ fn load_image(
     let cursor = kind == 2;
     let stock_id = if module == 0 { Some(stock_image(item, cursor).ok_or(1814u32)?) } else { None };
     let frame = if stock_id.is_none() {
-        Some(resources::image_frame(image, services, module, item, cursor, desired)?)
+        let text = if item > u16::MAX.into() {
+            string(&mut image.memory, item, true)?
+        } else {
+            String::new()
+        };
+        Some(resources::image_frame(image, services, module, (item, &text), cursor, desired)?)
     } else {
         None
     };

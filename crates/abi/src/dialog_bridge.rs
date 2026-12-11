@@ -95,6 +95,12 @@ pub const SYSTEM_WORK_AREA: u32 = 32;
 pub const TRACK_POPUP: u32 = 33;
 pub const POLL_POPUP: u32 = 34;
 pub const SET_STATIC_BITMAP: u32 = 35;
+/// Append UTF-8 message-box body bytes. Values 9 and 10 carry offset and length.
+/// A zero length cancels the pending transfer for the client and window.
+pub const MESSAGE_BOX_TEXT_CHUNK: u32 = 36;
+/// Append a single PNG or DIB icon resource with the same offset/length fields.
+pub const MESSAGE_BOX_ICON_CHUNK: u32 = 37;
+pub const MESSAGE_BOX_MAX_ICON_BYTES: usize = 256 * 1024 + 4096;
 pub const STATIC_CONTROL: u32 = 5;
 pub const SS_TYPEMASK: u32 = 0x1f;
 pub const SS_BITMAP: u32 = 0x0e;
@@ -102,11 +108,17 @@ pub const SS_REALSIZECONTROL: u32 = 0x40;
 pub const SS_CENTERIMAGE: u32 = 0x200;
 pub const STM_SETIMAGE: u32 = 0x0172;
 pub const STM_GETIMAGE: u32 = 0x0173;
+pub const BM_GETSTATE: u32 = 0x00f2;
+pub const BM_SETSTATE: u32 = 0x00f3;
 pub const BM_SETSTYLE: u32 = 0x00f4;
+pub const BST_PUSHED: u32 = 0x0004;
+pub const BST_FOCUS: u32 = 0x0008;
 pub const BS_TYPEMASK: u32 = 0x0f;
 pub const BS_DEFPUSHBUTTON: u32 = 0x01;
 pub const SWP_NOSIZE: u32 = 0x0001;
 pub const SWP_NOMOVE: u32 = 0x0002;
+pub const SWP_SHOWWINDOW: u32 = 0x0040;
+pub const SWP_HIDEWINDOW: u32 = 0x0080;
 pub const STATIC_BITMAP_PIXELS: usize = 2 * 1024 * 1024;
 pub const STATIC_BITMAP_CHUNK: usize = 1024;
 pub const POPUP_MAX_ITEMS: usize = 12;
@@ -115,6 +127,8 @@ pub const WINDOW_PLACEMENT_FIELDS: core::ops::Range<usize> = 20..30;
 pub const EDIT_CONTROL: u32 = 7;
 pub const STATUS_CONTROL: u32 = 8;
 pub const WM_SETFONT: u32 = 0x0030;
+/// Presence of a serialized LOGFONTW in text[1] on child creation or WM_SETFONT.
+pub const CONTROL_HAS_LOGFONT: usize = 24;
 pub const WM_GETFONT: u32 = 0x0031;
 pub const EM_GETSEL: u32 = 0x00b0;
 pub const EM_SETSEL: u32 = 0x00b1;
@@ -125,7 +139,32 @@ pub const EM_SETLIMITTEXT: u32 = 0x00c5;
 pub const EM_GETLIMITTEXT: u32 = 0x00d5;
 pub const WM_VSCROLL: u32 = 0x0115;
 pub const FOLDER_TREE_CONTROL: u32 = 9;
+pub const PROGRESS_CONTROL: u32 = 10;
+pub const PBM_SETRANGE: u32 = 0x0401;
+pub const PBM_SETPOS: u32 = 0x0402;
+pub const PBM_DELTAPOS: u32 = 0x0403;
+pub const PBM_SETSTEP: u32 = 0x0404;
+pub const PBM_STEPIT: u32 = 0x0405;
+pub const PBM_SETRANGE32: u32 = 0x0406;
+/// The reply contains the full signed low and high bounds in values 22 and 23.
+pub const PBM_GETRANGE: u32 = 0x0407;
+pub const PBM_GETPOS: u32 = 0x0408;
+pub const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
+pub const LVM_GETEXTENDEDLISTVIEWSTYLE: u32 = 0x1037;
+/// Resource dialog creation sends client dimensions in values 15 and 16.
+/// For a top-level dialog the reply contains the corresponding frame dimensions.
+pub const RESOURCE_DIALOG_WINDOW: u32 = 1;
 pub const FOLDER_PICKER_WINDOW: u32 = 2;
+/// Title in string 0, UTF-8 body split across strings 1–3.
+pub const MESSAGE_BOX_WINDOW: u32 = 3;
+pub const MESSAGE_BOX_ICON: usize = 24;
+pub const MESSAGE_BOX_BUTTONS: usize = 25;
+pub const MESSAGE_BOX_OWNER: usize = 26;
+pub const MESSAGE_BOX_CAN_CLOSE: usize = 27;
+/// A nonzero byte count selects the staged body instead of strings 1–3.
+pub const MESSAGE_BOX_TEXT_LENGTH: usize = 28;
+pub const MESSAGE_BOX_ICON_LENGTH: usize = 29;
+pub const MESSAGE_BOX_MAX_TEXT: usize = 3 * 32767;
 pub const FOLDER_PICKER_OK: u32 = 1;
 pub const FOLDER_PICKER_CANCEL: u32 = 2;
 pub const FOLDER_PICKER_PATH_LABEL: u32 = 102;

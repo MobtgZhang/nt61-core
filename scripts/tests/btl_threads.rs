@@ -334,7 +334,11 @@ fn thread_inline_api(code: &mut Vec<u8>, x64: bool, name: &str, args: &[u64]) {
         code.extend_from_slice(&[0x89,0xe2]);
     }
     code.push(0xb8);
-    code.extend_from_slice(&(win32_catalog::GATEWAY_BASE|win32_test_api_id(if name == "PostQuitMessage" {"user32.dll"} else {"kernel32.dll"},name)).to_le_bytes());
+    let dll = match name {
+        "PostQuitMessage" | "PeekMessageW" | "SendMessageW" => "user32.dll",
+        _ => "kernel32.dll",
+    };
+    code.extend_from_slice(&(win32_catalog::GATEWAY_BASE | win32_test_api_id(dll, name)).to_le_bytes());
     code.extend_from_slice(if x64 {&[0x0f,0x05]} else {&[0xcd,0x2e]});
     if !x64 && !args.is_empty() { code.extend_from_slice(&[0x83,0xc4,(args.len()*4) as u8]); }
 }

@@ -1,0 +1,62 @@
+{
+  "wim_index": 4,
+  "version": "6.1.7601.17514",
+  "images": {
+    "x64": {
+      "comctl32.dll": {
+        "path": "4/Windows/winsxs/amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.7601.17514_none_fa396087175ac9ac/comctl32.dll",
+        "sha256": "7b63f6aa2cd6d4d07ea3c595b868b1a0749bb11620027a2bd9b935e3055481e4",
+        "ordinals": {"TaskDialogIndirect": 345}
+      },
+      "ktmw32.dll": {
+        "path": "4/Windows/System32/ktmw32.dll",
+        "sha256": "5973654aa3e90e6b699b0a43f645b893d95baa803129b6967d746c8239ab26e3",
+        "ordinals": {"CommitTransaction": 3, "CreateTransaction": 7}
+      },
+      "propsys.dll": {
+        "path": "4/Windows/System32/propsys.dll",
+        "sha256": "be43ec62548e9ff89a9495a1722e22dbb76eec3764f86e64057b636f27d15765",
+        "ordinals": {"PSCreateMemoryPropertyStore": 48, "PropVariantToString": 150}
+      },
+      "winspool.drv": {
+        "path": "4/Windows/System32/winspool.drv",
+        "sha256": "e1ff243ad2cf959fab81efe701592414991c03416ff296adc93906e76b707c4d",
+        "ordinals": {"ClosePrinter": 146, "GetPrinterDriverW": 283, "OpenPrinterW": 293}
+      },
+      "wsock32.dll": {
+        "path": "4/Windows/System32/wsock32.dll",
+        "sha256": "52795b2e6ecce751eef5074af52fde376a382d0a1c43b90dd4f77a397c00fbc5",
+        "named_export_count": 75,
+        "named_ordinals_sha256": "b45dc1ccb5679f50acf74aa05dc3d2208e1bd3689bddc9907d6d2b6dea0880b1"
+      }
+    },
+    "x86": {
+      "comctl32.dll": {
+        "path": "4/Windows/winsxs/x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.7601.17514_none_41e6975e2bd6f2b2/comctl32.dll",
+        "sha256": "393b24e0d6007c74aee2fb2ee2c18623d37df64e279b6767952dcfee0eacbb10",
+        "ordinals": {"TaskDialogIndirect": 345}
+      },
+      "ktmw32.dll": {
+        "path": "4/Windows/SysWOW64/ktmw32.dll",
+        "sha256": "c289c65af3fb689ad6b770ab0e815860d9ea36fb2a8de9f1818c63ad0fe47cbd",
+        "ordinals": {"CommitTransaction": 3, "CreateTransaction": 7}
+      },
+      "propsys.dll": {
+        "path": "4/Windows/SysWOW64/propsys.dll",
+        "sha256": "9dfd9c58b90257c34d52b7156c1d2566be32ee7bd4699dde164a5f190ec4d44a",
+        "ordinals": {"PSCreateMemoryPropertyStore": 48, "PropVariantToString": 150}
+      },
+      "winspool.drv": {
+        "path": "4/Windows/SysWOW64/winspool.drv",
+        "sha256": "b1a9b2ef000917214c0198958cbd239d1d91b1720ec40df041262a34d302ad74",
+        "ordinals": {"ClosePrinter": 146, "GetPrinterDriverW": 283, "OpenPrinterW": 293}
+      },
+      "wsock32.dll": {
+        "path": "4/Windows/SysWOW64/wsock32.dll",
+        "sha256": "dfd503aebcaa056b2b0e669aca52f6d26f4e6892f2dcfccd902752c23a621653",
+        "named_export_count": 75,
+        "named_ordinals_sha256": "b45dc1ccb5679f50acf74aa05dc3d2208e1bd3689bddc9907d6d2b6dea0880b1"
+      }
+    }
+  }
+}

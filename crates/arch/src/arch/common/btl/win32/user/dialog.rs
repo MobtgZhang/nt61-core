@@ -1,6 +1,7 @@
 use super::*;
 
 const RT_DIALOG: u16 = 5;
+const WS_CHILD: u32 = 0x4000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
 const WS_DISABLED: u32 = 0x0800_0000;
@@ -92,6 +93,8 @@ impl Field {
             "edit" => w::EDIT_CONTROL,
             "static" => w::STATIC_CONTROL,
             "combobox" => 4,
+            "syslistview32" => 1,
+            "msctls_progress32" => w::PROGRESS_CONTROL,
             _ => return Err(ERROR_NOT_SUPPORTED.into()),
         })
     }
@@ -109,6 +112,7 @@ struct Template {
     style: u32,
     rect: [i16; 4],
     title: String,
+    logfont: Option<[u8; 92]>,
     controls: Vec<Control>,
 }
 
@@ -135,10 +139,32 @@ impl Template {
             return Err(ERROR_NOT_SUPPORTED.into());
         }
         let title = reader.field()?.text()?;
-        if style & DS_SETFONT != 0 {
-            reader.skip(if extended { 6 } else { 2 })?;
-            reader.field()?.text()?;
-        }
+        let logfont = if style & DS_SETFONT != 0 {
+            let point_size = i32::from(reader.short()?);
+            let mut logfont = [0; 92];
+            // Convert points at the desktop's 96 DPI. A negative LOGFONT
+            // height describes the glyphs rather than the full line cell.
+            let height = -(point_size * 96 + 36) / 72;
+            logfont[..4].copy_from_slice(&height.to_le_bytes());
+            let (weight, italic, charset) = if extended {
+                let weight = reader.short()?;
+                let [italic, charset] = reader.take()?;
+                (i32::from(weight), italic, charset)
+            } else {
+                (400i32, 0, 1)
+            };
+            logfont[16..20].copy_from_slice(&weight.to_le_bytes());
+            logfont[20] = italic;
+            logfont[23] = charset;
+            for (field, unit) in logfont[28..90].chunks_exact_mut(2)
+                .zip(reader.field()?.text()?.encode_utf16())
+            {
+                field.copy_from_slice(&unit.to_le_bytes());
+            }
+            Some(logfont)
+        } else {
+            None
+        };
         if count >= 256 {
             return Err(ERROR_INVALID_DATA.into());
         }
@@ -177,6 +203,7 @@ impl Template {
             style,
             rect,
             title,
+            logfont,
             controls,
         })
     }
@@ -244,7 +271,15 @@ pub(super) fn create_window(
     let next = hwnd.checked_add(1).ok_or(8u32)?;
     request.values[5] = hwnd;
     copied_text(&mut request, &title)?;
-    send(services, &request)?;
+    let response = send(services, &request)?;
+    let (width, height) = if (request.values[6] == 0
+        && matches!(request.values[23], w::RESOURCE_DIALOG_WINDOW | w::MESSAGE_BOX_WINDOW))
+        || (request.values[6] != 0 && response.values[22] == w::MESSAGE_BOX_WINDOW)
+    {
+        (response.values[15], response.values[16])
+    } else {
+        (request.values[15], request.values[16])
+    };
     image.win32.user.next = next;
     let thread_id = image.thread_id();
     image.win32.user.windows.push(Window {
@@ -261,8 +296,8 @@ pub(super) fn create_window(
         procedure,
         class: if request.values[6] == 0 { "#32770".into() } else { String::new() },
         title,
-        width: request.values[15],
-        height: request.values[16],
+        width,
+        height,
         wide: true,
         ex_style: 0,
         instance: 0,
@@ -298,12 +333,6 @@ pub(super) fn remove(
     hwnd: u32,
 ) -> Result<(), ApiError> {
     send(services, &packet(2, hwnd))?;
-    let state = &mut image.win32.user;
-    state.messages.retain(|(_, message)| {
-        !state.windows.iter().any(|window| {
-            u64::from(window.hwnd) == message.hwnd && (window.hwnd == hwnd || window.parent == hwnd)
-        })
-    });
     remove_windows(image, hwnd, services);
     Ok(())
 }
@@ -341,18 +370,21 @@ pub(super) fn create(
 ) -> Result<u64, ApiError> {
     let owner = args[2] as u32;
     let procedure = args[3];
-    let thread = image.thread_id();
-    if procedure == 0
-        || owner != 0
-            && !image.win32.user.windows.iter().any(|window| {
-                window.hwnd == owner && window.parent == 0 && window.thread_id == thread
-            })
-    {
+    if procedure == 0 {
         return Err(ERROR_INVALID_WINDOW_HANDLE.into());
     }
     let template = Template::parse(&resources::template(
         image, services, args[0], RT_DIALOG, args[1], 65536,
     )?)?;
+    let child = template.style & WS_CHILD != 0;
+    let thread = image.thread_id();
+    if (child && (modal || owner == 0)) || (owner != 0
+        && !image.win32.user.windows.iter().any(|window| {
+            window.hwnd == owner && window.thread_id == thread && (child || window.parent == 0)
+        }))
+    {
+        return Err(ERROR_INVALID_WINDOW_HANDLE.into());
+    }
     if image.win32.user.windows.len() + template.controls.len() + 1 > 256 {
         return Err(8u32.into());
     }
@@ -362,8 +394,9 @@ pub(super) fn create(
     } else {
         0
     };
-    let mut request = window_request(0, 0, 0, template.style & !WS_VISIBLE, template.rect);
-    request.values[23] = 1;
+    let parent = if child { owner } else { 0 };
+    let mut request = window_request(parent, 0, 0, template.style & !WS_VISIBLE, template.rect);
+    request.values[23] = w::RESOURCE_DIALOG_WINDOW;
     let root = create_window(image, services, request, template.title, procedure);
     let hwnd = match root {
         Ok(hwnd) => hwnd,
@@ -376,7 +409,11 @@ pub(super) fn create(
     };
     let mut focus = 0;
     for control in template.controls {
-        let request = window_request(hwnd, control.kind, control.id, control.style, control.rect);
+        let mut request = window_request(hwnd, control.kind, control.id, control.style, control.rect);
+        if let Some(logfont) = &template.logfont {
+            request.values[w::CONTROL_HAS_LOGFONT] = 1;
+            request.text[1][..logfont.len()].copy_from_slice(logfont);
+        }
         match create_window(image, services, request, control.title, 0) {
             Ok(child)
                 if focus == 0
@@ -436,15 +473,69 @@ fn enter_modal(
     Ok(())
 }
 
+fn message_box_string(memory: &mut dyn GuestMemory, address: u64, wide: bool) -> Result<String, u32> {
+    if wide {
+        return string(memory, address, true);
+    }
+    let mut text = String::new();
+    for offset in 0..32768 {
+        let byte = word(memory, address.checked_add(offset).ok_or(NOACCESS)?, 1)? as u8;
+        if byte == 0 {
+            return Ok(text);
+        }
+        text.push(char::from_u32(u32::from(nls::decode_ansi(byte))).ok_or(1113u32)?);
+    }
+    Err(87)
+}
+
+fn stage_message_box_text(
+    services: &mut dyn GuestServices,
+    hwnd: u32,
+    text: &str,
+) -> Result<(), ApiError> {
+    let mut request = packet(w::MESSAGE_BOX_TEXT_CHUNK, hwnd);
+    let mut offset = 0;
+    while offset < text.len() {
+        let capacity = request.text.as_flattened().len();
+        let mut end = (offset + capacity).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let chunk = &text.as_bytes()[offset..end];
+        request.values[9] = offset as u32;
+        request.values[10] = chunk.len() as u32;
+        request.text.as_flattened_mut()[..chunk.len()].copy_from_slice(chunk);
+        send(services, &request)?;
+        offset = end;
+    }
+    Ok(())
+}
+
+fn stage_message_box_icon(
+    services: &mut dyn GuestServices,
+    hwnd: u32,
+    bytes: &[u8],
+) -> Result<(), ApiError> {
+    let mut request = packet(w::MESSAGE_BOX_ICON_CHUNK, hwnd);
+    let capacity = request.text.as_flattened().len();
+    for (index, chunk) in bytes.chunks(capacity).enumerate() {
+        request.values[9] = (index * capacity) as u32;
+        request.values[10] = chunk.len() as u32;
+        request.text.as_flattened_mut()[..chunk.len()].copy_from_slice(chunk);
+        send(services, &request)?;
+    }
+    Ok(())
+}
+
 pub(super) fn message_box(
     image: &mut GuestImage,
     services: &mut dyn GuestServices,
     name: &str,
     args: &[u64],
 ) -> Result<u64, ApiError> {
-    let indirect = name == "MessageBoxIndirectW";
-    let wide = name != "MessageBoxA";
-    let (owner, text, caption, style) = if indirect {
+    let indirect = matches!(name, "MessageBoxIndirectA" | "MessageBoxIndirectW");
+    let wide = name.ends_with('W');
+    let (owner, text, caption, style, module, icon) = if indirect {
         let pointer = args[0];
         let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
         let size = width * 10;
@@ -455,12 +546,15 @@ pub(super) fn message_box(
             u64::from_le_bytes(value)
         };
         if field(0) as u32 != size as u32 { return Err(87u32.into()); }
-        if (field(5) as u32 & 0xf0) == 0x80 || field(8) != 0 { return Err(ERROR_NOT_SUPPORTED.into()); }
-        (field(1), field(3), field(4), field(5) as u32)
+        if field(8) != 0 { return Err(ERROR_NOT_SUPPORTED.into()); }
+        (field(1), field(3), field(4), field(5) as u32, field(2), field(6))
     } else {
-        (args[0], args[1], args[2], args[3] as u32)
+        (args[0], args[1], args[2], args[3] as u32, 0, 0)
     };
-    if style & !0x3ff != 0 || !matches!(style & 0xf0, 0 | 0x10 | 0x20 | 0x30 | 0x40) {
+    let icon_style = style & 0xf0;
+    if style & !0x3ff != 0
+        || !(matches!(icon_style, 0 | 0x10 | 0x20 | 0x30 | 0x40) || indirect && icon_style == 0x80)
+    {
         return Err(ERROR_NOT_SUPPORTED.into());
     }
     let buttons = MessageBoxButtons::from_style(style)?;
@@ -470,52 +564,77 @@ pub(super) fn message_box(
     }) {
         return Err(ERROR_INVALID_WINDOW_HANDLE.into());
     }
-    let title = if caption == 0 { "Error".into() } else { string(&mut image.memory, caption, wide)? };
-    let text = if text == 0 { String::new() } else { string(&mut image.memory, text, wide)? };
-    let mut lines = Vec::new();
-    for line in text.split('\n') {
-        let mut part = String::new();
-        let mut width = 0;
-        for character in line.trim_end_matches('\r').chars() {
-            if width == 44 {
-                lines.push(core::mem::take(&mut part));
-                width = 0;
-            }
-            part.push(character);
-            width += 1;
+    let title = if caption == 0 { "Error".into() } else { message_box_string(&mut image.memory, caption, wide)? };
+    let text = if text == 0 { String::new() } else { message_box_string(&mut image.memory, text, wide)? };
+    let custom_icon = if icon_style == 0x80 {
+        let name = if icon > u16::MAX.into() {
+            message_box_string(&mut image.memory, icon, wide)?
+        } else {
+            String::new()
+        };
+        let frame = resources::image_frame(image, services, module, (icon, &name), false, (32, 32))?;
+        if frame.bytes.len() > w::MESSAGE_BOX_MAX_ICON_BYTES {
+            return Err(ERROR_INVALID_DATA.into());
         }
-        lines.push(part);
-        if lines.len() > 24 { return Err(ERROR_NOT_SUPPORTED.into()); }
-    }
-    if image.win32.user.windows.len() + lines.len() + buttons.available.len() + 1 > 256 {
+        Some(frame.bytes)
+    } else {
+        None
+    };
+    if image.win32.user.windows.len() + buttons.available.len() + 1 > 256 {
         return Err(8u32.into());
     }
+    let mut request = window_request(0, 0, 0, 0x80c8_0000, [0; 4]);
+    let mut remaining = text.as_str();
+    for index in 1..request.text.len() {
+        let mut end = remaining.len().min(request.text[index].len() - 1);
+        while !remaining.is_char_boundary(end) {
+            end -= 1;
+        }
+        if !request.set_string(index, &remaining[..end]) {
+            return Err(ERROR_NOT_SUPPORTED.into());
+        }
+        remaining = &remaining[end..];
+    }
+    let staged = !remaining.is_empty();
+    if staged {
+        request.values[w::MESSAGE_BOX_TEXT_LENGTH] = text.len() as u32;
+    }
+    request.values[23] = w::MESSAGE_BOX_WINDOW;
+    request.values[w::MESSAGE_BOX_ICON] = icon_style;
+    request.values[w::MESSAGE_BOX_ICON_LENGTH] = custom_icon.as_ref().map_or(0, |bytes| bytes.len() as u32);
+    request.values[w::MESSAGE_BOX_BUTTONS] = buttons.available.len() as u32;
+    request.values[w::MESSAGE_BOX_OWNER] = owner;
+    request.values[w::MESSAGE_BOX_CAN_CLOSE] = u32::from(buttons.cancel.is_some());
     trampoline(image)?;
     let message = heap_allocate(image, 48)?;
-    let button_y = 12 + 12 * lines.len() as i16;
-    let mut request = window_request(0, 0, 0, 0, [0, 0, 230, button_y + 42]);
-    request.values[13] = 0x8000_0000;
-    request.values[14] = 0x8000_0000;
-    request.values[23] = 1;
-    let hwnd = match create_window(image, services, request, title, 0) {
+    let hwnd = image.win32.user.next;
+    let created = (|| {
+        if staged {
+            stage_message_box_text(services, hwnd, &text)?;
+        }
+        if let Some(bytes) = &custom_icon {
+            stage_message_box_icon(services, hwnd, bytes)?;
+        }
+        create_window(image, services, request, title, 0)
+    })();
+    let hwnd = match created {
         Ok(hwnd) => hwnd,
         Err(error) => {
+            if staged {
+                let _ = send(services, &packet(w::MESSAGE_BOX_TEXT_CHUNK, hwnd));
+            }
+            if custom_icon.is_some() {
+                let _ = send(services, &packet(w::MESSAGE_BOX_ICON_CHUNK, hwnd));
+            }
             heap_free(image, message)?;
             return Err(error);
         }
     };
     let setup = (|| {
-        for (index, line) in lines.into_iter().enumerate() {
-            let request = window_request(hwnd, 5, 0, WS_VISIBLE, [10, 8 + (index as i16) * 12, 208, 12]);
-            create_window(image, services, request, line, 0)?;
-        }
-        let first = (230 - buttons.available.len() as i16 * 54) / 2;
-        for (index, &(id, label)) in buttons.available.iter().enumerate() {
-            let request = window_request(hwnd, 6, id, WS_VISIBLE | WS_TABSTOP, [first + (index as i16) * 54, button_y, 48, 14]);
+        for &(id, label) in buttons.available {
+            let default = if id == buttons.default { w::BS_DEFPUSHBUTTON } else { 0 };
+            let request = window_request(hwnd, 6, id, WS_VISIBLE | WS_TABSTOP | default, [0; 4]);
             create_window(image, services, request, label.into(), 0)?;
-        }
-        if buttons.cancel.is_none() {
-            send(services, &packet(w::SET_SYSTEM_CLOSE_ENABLED, hwnd))?;
         }
         invoke(image, "ShowWindow", &[u64::from(hwnd), 5], services)?;
         invoke(image, "SetActiveWindow", &[u64::from(hwnd)], services)?;
@@ -526,8 +645,8 @@ pub(super) fn message_box(
         heap_free(image, message)?;
         return Err(error);
     }
-    if style & 0xf0 != 0 {
-        services.message_beep(style & 0xf0);
+    if matches!(icon_style, 0x10 | 0x20 | 0x30 | 0x40) {
+        services.message_beep(icon_style);
     }
     Ok(0)
 }
@@ -666,11 +785,29 @@ fn poll_inner(
             Err(error) => return Err(error),
         }
         let message = message_read(image, modal.message)?;
-        let notifications = &mut image.win32.user.notifications;
-        let notification = notifications
-            .iter()
-            .position(|pointer| *pointer == message.lp)
-            .map(|index| notifications.remove(index));
+        if message.hwnd != hwnd || (message.message == super::WM_TIMER && message.lp != 0) {
+            invoke(image, "DispatchMessageW", &[modal.message], services)?;
+            if let Some((callback, args)) = image.win32.local.user.callback.take() {
+                let notification = match image.win32.local.user.completion.take() {
+                    Some(Completion::FreeValue(pointer)) => Some(pointer),
+                    _ => None,
+                };
+                image.win32.local.user.completion = Some(Completion::DialogMessage {
+                    close: false,
+                    notification,
+                });
+                enter_callback(image, callback, args)?;
+                return Ok(Outcome::Continue);
+            }
+            return resume(image);
+        }
+        let notification = if message.message == 0x004e {
+            let notifications = &mut image.win32.user.notifications;
+            notifications.iter().position(|pointer| *pointer == message.lp)
+                .map(|index| notifications.remove(index))
+        } else {
+            None
+        };
         let cancel = message.message == 0x102 && message.wp == 27;
         image.win32.local.user.completion = Some(Completion::DialogMessage {
             close: message.message == 0x10 || cancel,

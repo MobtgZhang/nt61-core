@@ -1640,8 +1640,12 @@ pub fn schedule() -> bool {
     // Update current_thread in PRCB
     if let Some(next_thread) = next {
         if Some(next_thread) != current {
-            let diag_index = SCHED_SWITCH_DIAG.fetch_add(1, Ordering::SeqCst);
-            if diag_index < 200 {
+            // Keep the boot trace bounded across long-running guest workloads.
+            if let Ok(diag_index) = SCHED_SWITCH_DIAG.try_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |count| (count < 200).then(|| count + 1),
+            ) {
                 crate::hal::serial::write_string_always("[SCHED-SWITCH] n=");
                 crate::hal::serial::write_hex_u64_always(diag_index as u64);
                 crate::hal::serial::write_string_always(" cur=");

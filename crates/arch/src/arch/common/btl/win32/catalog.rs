@@ -6,6 +6,11 @@ pub const GATEWAY_BASE: u32 = 0x7f00_0000;
 pub const MSVCRT_DATA_RVA: u32 = 0x2000;
 pub const MSVCRT_DATA_TAG: [u8; 8] = *b"NT61CRT\0";
 pub const MSVCRT_DATA_EXPORTS: &[(&str, u32)] = &[("_acmdln", 0), ("_fmode", 8), ("_commode", 12)];
+
+pub fn is_message_box(name: &str) -> bool {
+    matches!(name, "MessageBoxA" | "MessageBoxW" | "MessageBoxExA" | "MessageBoxExW" | "MessageBoxIndirectA" | "MessageBoxIndirectW")
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Api {
     pub id: u32,
@@ -285,6 +290,12 @@ pub const APIS: &[Api] = &[
     Api { id: 4181, dll: "ole32.dll", name: "CLSIDFromString", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 4182, dll: "ole32.dll", name: "StringFromGUID2", arguments: 3, x86_arguments: 3, cdecl: false },
     Api { id: 4183, dll: "kernel32.dll", name: "GetPrivateProfileIntW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 4184, dll: "advapi32.dll", name: "RegOpenCurrentUser", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4185, dll: "user32.dll", name: "MessageBoxExA", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 4186, dll: "user32.dll", name: "MessageBoxExW", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 4187, dll: "user32.dll", name: "MessageBoxIndirectA", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 4188, dll: "kernel32.dll", name: "GetCurrentDirectoryA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4189, dll: "kernel32.dll", name: "SetCurrentDirectoryA", arguments: 1, x86_arguments: 1, cdecl: false },
     // Process/thread token gateway used by the SP1 Kernel32 API-set
     // processthreads contract. These entries define ABI only: token handling
     // remains explicitly unsupported until a guest-owned token backend exists.
@@ -336,6 +347,12 @@ pub const APIS: &[Api] = &[
 
     Api { id:3801, dll:"advapi32.dll", name:"SystemFunction036", arguments:2, x86_arguments:2, cdecl:false },
     Api { id:3800, dll:"bcrypt.dll", name:"BCryptGenRandom", arguments:4, x86_arguments:4, cdecl:false },
+    Api { id: 3807, dll: "bcrypt.dll", name: "BCryptCloseAlgorithmProvider", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3808, dll: "bcrypt.dll", name: "BCryptCreateHash", arguments: 7, x86_arguments: 7, cdecl: false },
+    Api { id: 3809, dll: "bcrypt.dll", name: "BCryptDestroyHash", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3810, dll: "bcrypt.dll", name: "BCryptFinishHash", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3811, dll: "bcrypt.dll", name: "BCryptHashData", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3812, dll: "bcrypt.dll", name: "BCryptOpenAlgorithmProvider", arguments: 4, x86_arguments: 4, cdecl: false },
     Api { id:3700, dll:"user32.dll", name:"CreateWindowExW", arguments:12, x86_arguments:12, cdecl:false },
     Api { id:3701, dll:"user32.dll", name:"CreateWindowExA", arguments:12, x86_arguments:12, cdecl:false },
     Api { id:3702, dll:"user32.dll", name:"RegisterClassExW", arguments:1, x86_arguments:1, cdecl:false },
@@ -2554,6 +2571,7 @@ pub const APIS: &[Api] = &[
     Api { id: 1063, dll: "ntdll.dll", name: "RtlRunOnceComplete", arguments: 3, x86_arguments: 3, cdecl: false },
     Api { id: 1064, dll: "ntdll.dll", name: "NtQuerySecurityObject", arguments: 5, x86_arguments: 5, cdecl: false },
     Api { id: 1065, dll: "ntdll.dll", name: "NtSetSecurityObject", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 1066, dll: "ntdll.dll", name: "RtlInstallFunctionTableCallback", arguments: 6, x86_arguments: 8, cdecl: false },
     Api { id: 324, dll: "kernel32.dll", name: "InitOnceInitialize", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 325, dll: "kernel32.dll", name: "InitOnceBeginInitialize", arguments: 4, x86_arguments: 4, cdecl: false },
     Api { id: 326, dll: "kernel32.dll", name: "InitOnceComplete", arguments: 3, x86_arguments: 3, cdecl: false },
@@ -2717,6 +2735,9 @@ pub const APIS: &[Api] = &[
         x86_arguments: 11,
         cdecl: false,
     },
+    Api { id: 2012, dll: "crypt32.dll", name: "CertFreeCertificateChain", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 2013, dll: "crypt32.dll", name: "CertGetCertificateChain", arguments: 8, x86_arguments: 8, cdecl: false },
+    Api { id: 2014, dll: "crypt32.dll", name: "CertOpenStore", arguments: 5, x86_arguments: 5, cdecl: false },
     Api {
         id: 222,
         dll: "kernel32.dll",
@@ -4671,6 +4692,10 @@ pub const APIS: &[Api] = &[
     Api { id: 3520, dll: "rpcrt4.dll", name: "RpcNetworkIsProtseqValidW", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 3521, dll: "rpcrt4.dll", name: "NdrOleAllocate", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 3522, dll: "rpcrt4.dll", name: "NdrOleFree", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3523, dll: "ktmw32.dll", name: "CreateTransaction", arguments: 7, x86_arguments: 7, cdecl: false },
+    Api { id: 3524, dll: "ktmw32.dll", name: "CommitTransaction", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3525, dll: "propsys.dll", name: "PSCreateMemoryPropertyStore", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3526, dll: "propsys.dll", name: "PropVariantToString", arguments: 3, x86_arguments: 3, cdecl: false },
 ];
 
 pub fn resolve(id: u32) -> Option<&'static Api> {
@@ -4807,7 +4832,13 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
     } else if dll.eq_ignore_ascii_case("shlwapi.dll") {
         (L, "Bounded UTF-16 file-spec checks and duplication using the COM task allocator")
     } else if dll.eq_ignore_ascii_case("bcrypt.dll") {
-        (H, "BCryptGenRandom with null algorithm and BCRYPT_USE_SYSTEM_PREFERRED_RNG only; bounded output from GuestServices entropy backend; unavailable entropy fails, no provider handles")
+        match name {
+            "BCryptGenRandom" => (H, "BCryptGenRandom with null algorithm and BCRYPT_USE_SYSTEM_PREFERRED_RNG only; bounded output from GuestServices entropy backend; unavailable entropy fails, no provider handles"),
+            "BCryptOpenAlgorithmProvider" | "BCryptCloseAlgorithmProvider" | "BCryptCreateHash"
+            | "BCryptHashData" | "BCryptFinishHash" | "BCryptDestroyHash" =>
+                (L, "Process-owned default MD5 and SHA providers with internally allocated hash objects, incremental input and NTSTATUS results; HMAC and caller-owned hash storage unsupported"),
+            _ => (U, "CNG provider and hash handles have no guest backend; dispatch stops with UnsupportedApi"),
+        }
     } else if dll.eq_ignore_ascii_case("ntdll.dll") {
         match name {
             "RtlLookupFunctionEntry" => (L, "AMD64 static PE exception-table binary search over loader-owned image identity and directory bounds; half-open ranges, indirect entries, image-base output and LastError match SP1; null history only; dynamic tables, callbacks, history caching, x86 unwind and unwind execution unsupported"),
@@ -4851,6 +4882,12 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "RtlCharToInteger" | "RtlUnicodeStringToInteger" | "RtlIntegerToChar" | "RtlIntegerToUnicodeString" =>
                 (L, "Checked guest integer conversion with SP1 radix, width, and overflow semantics; bounded buffers and unchanged Win32 LastError"),
             "memcpy" | "memmove" | "memset" | "memcmp" => (L, "Checked guest buffers up to 1 MiB; invalid pointers fault and larger operations are unsupported"),
+            _ => (U, "No runtime handler; dispatch stops with UnsupportedApi"),
+        }
+    } else if dll.eq_ignore_ascii_case("ktmw32.dll") {
+        match name {
+            "CreateTransaction" => (U, "Returns INVALID_HANDLE_VALUE and ERROR_NOT_SUPPORTED without a guest transaction backend"),
+            "CommitTransaction" => (U, "Returns FALSE and ERROR_INVALID_HANDLE because this runtime cannot issue transaction handles"),
             _ => (U, "No runtime handler; dispatch stops with UnsupportedApi"),
         }
     } else if dll.eq_ignore_ascii_case("crypt32.dll") {
@@ -4917,7 +4954,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "CharUpperW" => (L, "Uppercase a UTF-16 unit or writable string using the installed NLS repertoire"),
             "WinHelpW" => (U, "Legacy Help viewer unavailable; return FALSE with ERROR_CALL_NOT_IMPLEMENTED"),
             "SetWinEventHook" | "UnhookWinEvent" => (U, "WinEvent hooks unavailable; returns an explicit failure"),
-            "MessageBoxA" | "MessageBoxW" | "MessageBoxIndirectW" => (L, "Modal desktop message boxes with standard button sets and keyboard dismissal"),
+            name if is_message_box(name) => (L, "Modal desktop message boxes with English standard button sets and keyboard dismissal"),
             "RegisterClassW" => (L, "Registers a process-owned legacy WNDCLASSW using the same class table as RegisterClassExW"),
             "FindWindowExW" => (L, "Find direct children and top-level windows owned by this guest process"),
             "CallWindowProcW" => (L, "Invoke a guest window procedure with the calling thread's guest ABI"),
@@ -4958,6 +4995,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "RegisterEventSourceW" | "RegisterEventSourceA" | "DeregisterEventSource" | "ReportEventW" | "ReportEventA" =>
                 (H, "Local Application log only, bounded per-process source handles, full DWORD event IDs, checked ABI-width insertion pointers, UTF-16/CP1252 strings, SID and raw data; success requires backend commit; remote servers unsupported"),
             "SystemFunction036" => (H, "RtlGenRandom BOOLEAN API using the host cryptographic entropy backend, bounded transactional guest output and no LastError mutation; unavailable entropy fails without generated fallback bytes"),
+            "RegOpenCurrentUser" => (L, "Opens a closable, access-checked handle to the process-private HKCU tree"),
             "RegCopyTreeA" | "RegCopyTreeW" | "RegDeleteKeyValueA" | "RegDeleteKeyValueW" | "RegSetKeyValueA" | "RegSetKeyValueW" | "RegEnumKeyA" | "RegEnumKeyW" | "RegQueryValueA" | "RegQueryValueW" | "RegSetValueA" | "RegSetValueW" | "RegQueryMultipleValuesA" | "RegQueryMultipleValuesW" | "RegCloseKey" | "RegCreateKeyA" | "RegCreateKeyExA" | "RegCreateKeyExW" | "RegCreateKeyW" | "RegDeleteKeyA" | "RegDeleteKeyExA" | "RegDeleteKeyExW" | "RegDeleteKeyW" | "RegDeleteTreeA" | "RegDeleteTreeW" | "RegDeleteValueA" | "RegDeleteValueW" | "RegEnumKeyExA" | "RegEnumKeyExW" | "RegEnumValueA" | "RegEnumValueW" | "RegFlushKey" | "RegGetValueA" | "RegGetValueW" | "RegOpenKeyA" | "RegOpenKeyExA" | "RegOpenKeyExW" | "RegOpenKeyW" | "RegQueryInfoKeyA" | "RegQueryInfoKeyW" | "RegQueryValueExA" | "RegQueryValueExW" | "RegSetValueExA" | "RegSetValueExW" => (L, "Checked process-private registry keys, values, access masks and WOW64 views; no persistent hives, notifications, ACL enforcement, merged HKCR or environment expansion; RegFlushKey returns CALL_NOT_IMPLEMENTED; ANSI ASCII only"),
             "AddMandatoryAce" | "AddAccessAllowedObjectAce" | "AddAccessDeniedObjectAce" | "AddAuditAccessObjectAce" | "MakeAbsoluteSD" | "AddAccessAllowedAce" | "AddAccessAllowedAceEx" | "AddAccessDeniedAce" | "AddAccessDeniedAceEx" | "AddAce" | "AddAuditAccessAce" | "AddAuditAccessAceEx" | "AllocateAndInitializeSid" | "ConvertSidToStringSidA" | "ConvertSidToStringSidW" | "ConvertStringSidToSidA" | "ConvertStringSidToSidW" | "CopySid" | "DeleteAce" | "EqualPrefixSid" | "EqualSid" | "FreeSid" | "GetAce" | "GetAclInformation" | "GetLengthSid" | "GetSecurityDescriptorControl" | "GetSecurityDescriptorDacl" | "GetSecurityDescriptorGroup" | "GetSecurityDescriptorLength" | "GetSecurityDescriptorOwner" | "GetSecurityDescriptorSacl" | "GetSidIdentifierAuthority" | "GetSidLengthRequired" | "GetSidSubAuthority" | "GetSidSubAuthorityCount" | "InitializeAcl" | "InitializeSecurityDescriptor" | "InitializeSid" | "IsValidAcl" | "IsValidSecurityDescriptor" | "IsValidSid" | "MakeSelfRelativeSD" | "SetAclInformation" | "SetSecurityDescriptorControl" | "SetSecurityDescriptorDacl" | "SetSecurityDescriptorGroup" | "SetSecurityDescriptorOwner" | "SetSecurityDescriptorSacl" | "CreateWellKnownSid" | "IsWellKnownSid" | "GetWindowsAccountDomainSid" | "EqualDomainSid" | "GetSecurityDescriptorRMControl" | "SetSecurityDescriptorRMControl" => (L, "Checked guest SID, ACL and security descriptor binary operations; bounded buffers and heap ownership; no account lookup, tokens, access decisions or host authorization"),
             "CryptAcquireContextA" | "CryptAcquireContextW" | "CryptContextAddRef" | "CryptCreateHash" | "CryptDestroyHash" | "CryptDuplicateHash" | "CryptGenRandom" | "CryptGetHashParam" | "CryptGetProvParam" | "CryptHashData" | "CryptReleaseContext" | "CryptSetHashParam" => (L, "Isolated VERIFYCONTEXT hash provider only: MD5/SHA1 and AES-provider SHA256/384/512, bounded inputs and typed handles; no key containers, encryption or signatures; CryptGenRandom returns NTE_FAIL without entropy backend"),
@@ -5007,6 +5045,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetPrivateProfileStringW" | "GetPrivateProfileIntW" | "WritePrivateProfileStringW" =>
                 (H, "Mounted INI files up to 1 MiB with CP1252 or BOM-marked UTF-16; registry mappings and profile cache are unsupported"),
             "GetProcessTimes" => (H, "Four FILETIME outputs copied from native ProcessTimes accounting; unavailable accounting fails, outputs validated before publishing"),
+            "GetSystemTime" | "GetLocalTime" => (H, "GuestServices NT time converted to SYSTEMTIME with the guest UTC time zone"),
             "GetSystemTimeAdjustment" => (H, "Clock adjustment and increment copied from host clock discipline in 100-ns units; DWORD and BOOL outputs validated before publishing"),
             "QueryUnbiasedInterruptTime" => (H, "Unbiased running time from a dedicated host service in 100-ns units; validates the 64-bit output in both ABIs"),
             "GetSystemInfo" => (H, "Guest ABI SYSTEM_INFO with portable CPU model and allocation bounds, actual host processor mask, page size and allocation granularity"),
@@ -5039,6 +5078,10 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
                 (H, "GetFileExInfoStandard with mounted NTFS attributes, timestamps and sizes; reparse points unsupported"),
             "GetFullPathNameA" | "GetFullPathNameW" =>
                 (L, "Resolves ordinary drive and relative DOS paths against the guest process current directory without querying the volume; UNC, device paths, alternate streams and other-drive current directories are unsupported"),
+            "GetCurrentDirectoryA" | "GetCurrentDirectoryW" =>
+                (L, "Reads the process-wide current directory from the guest PEB, including required-size queries"),
+            "SetCurrentDirectoryA" | "SetCurrentDirectoryW" =>
+                (H, "Resolves an ordinary DOS path on C: and checks directory traversal access through the active filesystem view before updating the guest PEB; directory handles are closed after validation"),
             "CancelIo" => (L, "Checks ownership of a mounted-volume handle; inline disk I/O cannot have pending requests"),
             "CreateMutexA" | "CreateMutexW" | "ReleaseMutex" => (L, "Unnamed guest-owned mutexes with recursive ownership, cooperative waits and abandonment on guest thread exit; custom security and named mutexes are unsupported"),
             "CreateSemaphoreA" | "CreateSemaphoreW" | "OpenSemaphoreA" | "OpenSemaphoreW" | "ReleaseSemaphore" => (L, "Process-private named and unnamed counting semaphores; shared counts, checked handle rights and cooperative waits; no session namespace, custom security or inheritance"),
@@ -5072,7 +5115,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetCurrentThreadId" => (L, "Active guest thread identity, distinct for each CreateThread"),
             "SetThreadPriority" | "GetThreadPriority" => (L, "Relative base priority and checked thread handles within the guest process; equal effective priorities use round robin"),
             "GetThreadPriorityBoost" | "SetThreadPriorityBoost" => (L, "Per-thread boost control with query/set access checks and a one-quantum boost on guest synchronization wakeup"),
-            "IsProcessorFeaturePresent" => (L, "Isolated interpreter capabilities only: NX execution-permission enforcement; incomplete instruction families and unknown DWORD feature IDs report absent; LastError preserved"),
+            "IsProcessorFeaturePresent" => (L, "Guest SSE, SSE2 and NX capabilities for DWORD feature IDs 6, 10 and 12. Other IDs report absent. Preserves LastError."),
             "IsDebuggerPresent" => (L, "Reports no debugger for the isolated guest; no debugger attachment support"),
             "GetVersion" => (L, "Fixed Windows 6.1 build 7601 compatibility value"),
             "GetVersionExA" | "GetVersionExW" => (L, "Checked OSVERSIONINFO/EX sizes and Win7 SP1 workstation compatibility identity, matching GetVersion and the PEB"),

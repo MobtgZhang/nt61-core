@@ -144,6 +144,7 @@ x64 4/Windows/System32/imageres.dll
 x64 4/Windows/System32/imm32.dll
 x64 4/Windows/System32/kdcom.dll
 x64 4/Windows/System32/kernel32.dll
+x64 4/Windows/System32/ktmw32.dll
 x64 4/Windows/System32/lpk.dll
 x64 4/Windows/System32/msacm32.dll
 x64 4/Windows/System32/msctf.dll
@@ -260,6 +261,7 @@ x86 4/Windows/SysWOW64/gdi32.dll
 x86 4/Windows/SysWOW64/imageres.dll
 x86 4/Windows/SysWOW64/imm32.dll
 x86 4/Windows/SysWOW64/kernel32.dll
+x86 4/Windows/SysWOW64/ktmw32.dll
 x86 4/Windows/SysWOW64/lpk.dll
 x86 4/Windows/SysWOW64/msacm32.dll
 x86 4/Windows/SysWOW64/msctf.dll

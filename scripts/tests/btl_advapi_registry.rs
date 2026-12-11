@@ -183,6 +183,25 @@ fn registry_rights_case_insensitive_names_deletion_and_stale_handles() {
     }
 }
 #[test]
+fn registry_open_current_user_returns_a_closable_handle_with_requested_rights() {
+    for x64 in [false, true] {
+        let mut image = registry_image(x64);
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x1800;
+        let current_user = 0x80000001;
+        assert_eq!(registry_call(&mut image, "RegSetValueExW", &[current_user, 0, 0, 3, 0, 0]), 0);
+        assert_eq!(registry_call(&mut image, "RegOpenCurrentUser", &[0x20019 | 0x200, output]), 0);
+        let handle = registry_handle(&mut image, output, x64);
+        assert_ne!(handle, current_user);
+        assert_eq!(registry_call(&mut image, "RegQueryValueExW", &[handle, 0, 0, 0, 0, output + 8]), 0);
+        assert_eq!(registry_call(&mut image, "RegSetValueExW", &[handle, 0, 0, 3, 0, 0]), 5);
+        assert_eq!(registry_call(&mut image, "RegOpenCurrentUser", &[0x300, output]), 87);
+        assert_eq!(registry_handle(&mut image, output, x64), handle);
+        assert_eq!(registry_call(&mut image, "RegCloseKey", &[handle]), 0);
+        assert_eq!(registry_call(&mut image, "RegCloseKey", &[handle]), 6);
+    }
+}
+
+#[test]
 fn registry_views_are_handle_bound_hkcu_shared_and_process_private() {
     for x64 in [false, true] {
         let mut image = registry_image(x64);
@@ -270,6 +289,22 @@ fn registry_views_are_handle_bound_hkcu_shared_and_process_private() {
         );
     }
 }
+#[test]
+fn registry_view_exceptions_use_sp1_name_comparison() {
+    for x64 in [false, true] {
+        let mut image = registry_image(x64);
+        let buffer = image.thread.context.reg(X86Reg::Rsp) - 0x1800;
+        for (path, expected) in [("NetworkCards", 0), ("NetworKCards", 2), ("NetworkCardsExtra", 2)] {
+            let path = format!("SoFTware\\Microsoft\\Windows NT\\CurrentVersion\\{path}");
+            registry_text(&mut image, buffer, &path, true);
+            let key = registry_create(&mut image, 0x80000002, buffer, buffer + 0x300, 0xf003f | 0x200, true);
+            assert_eq!(registry_call(&mut image, "RegCloseKey", &[key]), 0);
+            assert_eq!(registry_call(&mut image, "RegOpenKeyExW",
+                &[0x80000002, buffer, 0, 0x20019 | 0x100, buffer + 0x310]), expected, "{path}");
+        }
+    }
+}
+
 #[test]
 fn registry_enum_info_nested_delete_and_no_more_items() {
     for x64 in [false, true] {

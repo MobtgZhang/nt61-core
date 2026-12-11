@@ -396,17 +396,12 @@ pub(super) fn image_frame(
     image: &mut GuestImage,
     services: &mut dyn GuestServices,
     module: u64,
-    item: u64,
+    item: (u64, &str),
     cursor: bool,
     desired: (u16, u16),
 ) -> Result<ImageFrame, ApiError> {
     let metadata = owner(image, module)?;
-    let text = if item > u16::MAX as u64 {
-        string(&mut image.memory, item, true)?
-    } else {
-        String::new()
-    };
-    let item = name(item, &text)?;
+    let item = name(item.0, item.1)?;
     let (group_type, frame_type, signature) = if cursor { (12, 1, 2) } else { (14, 3, 1) };
     select(image, services, metadata, 0, |resources, language, exact| {
         let offset = resources.find(&Name::Id(group_type), &item, language, exact)?;

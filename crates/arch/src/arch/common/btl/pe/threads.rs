@@ -127,6 +127,16 @@ struct Parked {
     startup: Option<tls::Startup>,
     local: ThreadLocal,
 }
+
+pub struct ThreadProgress {
+    pub id: u32,
+    pub retired: u64,
+    pub pc: u64,
+    pub priority: i32,
+    pub state: &'static str,
+    pub last_api: Option<u32>,
+}
+
 pub(super) struct State {
     priority_class: PriorityClass,
     primary_id: u32,
@@ -620,6 +630,22 @@ impl GuestImage {
     }
     pub fn retired(&self) -> u64 {
         self.threads.parked.iter().fold(self.thread.retired.saturating_add(self.threads.completed_retired), |sum,t| sum.saturating_add(t.thread.retired))
+    }
+
+    pub fn thread_progress(&self) -> impl Iterator<Item = ThreadProgress> + '_ {
+        core::iter::once((&self.threads.current, &self.thread, &self.win32.local))
+            .chain(self.threads.parked.iter().map(|parked| (&parked.info, &parked.thread, &parked.local)))
+            .filter(|(info, _, _)| info.exit.is_none())
+            .map(|(info, thread, local)| ThreadProgress {
+                id: info.id,
+                retired: thread.retired,
+                pc: thread.context.rip,
+                priority: info.effective_priority(self.threads.priority_class),
+                state: if info.runnable() { "runnable" }
+                    else if info.suspended != 0 { "suspended" }
+                    else { "waiting" },
+                last_api: local.last_api,
+            })
     }
 
     pub fn thread_counts(&self) -> (usize, usize, usize) {

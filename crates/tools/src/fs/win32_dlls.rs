@@ -668,7 +668,7 @@ fn native_nt_thunk(machine: u16, service: u16, arguments: u8) -> Vec<u32> {
 
 /// DLLs backed by the isolated x86/x64 runtime gateway. Keeping this set
 /// explicit avoids confusing native architecture placeholders with guest code.
-pub const RUNTIME_DLLS: &[&str] = &["kernel32.dll", "ntdll.dll", "crypt32.dll", "advapi32.dll", "comdlg32.dll", "comctl32.dll", "gdi32.dll", "user32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "oleaut32.dll", "shlwapi.dll", "msvcrt.dll", "version.dll", "winspool.drv", "ws2_32.dll", "rpcrt4.dll", "winmm.dll"];
+pub const RUNTIME_DLLS: &[&str] = &["kernel32.dll", "ntdll.dll", "crypt32.dll", "advapi32.dll", "comdlg32.dll", "comctl32.dll", "gdi32.dll", "user32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "oleaut32.dll", "shlwapi.dll", "msvcrt.dll", "version.dll", "winspool.drv", "ws2_32.dll", "rpcrt4.dll", "winmm.dll", "ktmw32.dll", "propsys.dll"];
 
 /// A source-owned facade export backed by an existing checked runtime handler.
 /// The ordinal belongs to the original image, independently for each bitness.
@@ -819,7 +819,7 @@ fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u1
 
 fn runtime_apis(x64: bool) -> impl Iterator<Item = &'static catalog::Api> {
     catalog::APIS.iter().filter(move |api| match api.name {
-        "__C_specific_handler" => x64,
+        "__C_specific_handler" | "RtlInstallFunctionTableCallback" => x64,
         "_except_handler4_common" => !x64,
         "InterlockedExchange" | "InterlockedCompareExchange" | "InterlockedExchangeAdd"
         | "InterlockedIncrement" | "InterlockedDecrement" => !x64,
@@ -911,7 +911,7 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
     };
     // Preserve native System32's address plan. crypt32 has its own slot after
     // comctl32, avoiding collisions with user32/gdi32.
-    let slot = [1u64, 0, 10, 11, 12, 9, 3, 2, 13, 4, 5, 8, 6, 14, 15, 16, 17, 18, 19][index];
+    let slot = [1u64, 0, 10, 11, 12, 9, 3, 2, 13, 4, 5, 8, 6, 14, 15, 16, 17, 18, 19, 20, 21][index];
     let base = if x64 {
         0x0000_0700_0000_0000 + slot * 0x1000_0000
     } else {

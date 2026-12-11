@@ -305,23 +305,27 @@ fn predefined(h: u64) -> Option<u8> {
         _ => None,
     }
 }
-fn below(p: &str, prefix: &str) -> bool {
-    p == prefix || p.strip_prefix(prefix).is_some_and(|r| r.starts_with('\\'))
+fn registry_suffix<'path>(path: &'path str, prefix: &str) -> Option<&'path str> {
+    let mut remaining = path;
+    for component in prefix.split('\\') {
+        let (current, suffix) = remaining.split_once('\\').unwrap_or((remaining, ""));
+        if !equal(current, component) {
+            return None;
+        }
+        remaining = suffix;
+    }
+    Some(remaining)
+}
+fn below(path: &str, prefix: &str) -> bool {
+    registry_suffix(path, prefix).is_some()
 }
 fn physical_view(root: u8, path: &str, view: u8) -> u8 {
-    let p = path.to_lowercase();
     // Windows 7's most common shared/redirected boundaries. Shared children
     // remain shared even beneath the redirected HKLM\\Software parent.
     let class_path = if root == 0 {
-        Some(p.as_str())
+        Some(path)
     } else if root == 1 || root == 2 {
-        p.strip_prefix("software\\classes").and_then(|x| {
-            if x.is_empty() {
-                Some("")
-            } else {
-                x.strip_prefix('\\')
-            }
-        })
+        registry_suffix(path, "software\\classes")
     } else {
         None
     };
@@ -341,7 +345,7 @@ fn physical_view(root: u8, path: &str, view: u8) -> u8 {
             0
         };
     }
-    if root == 2 && below(&p, "software") {
+    if root == 2 && below(path, "software") {
         const SHARED: &[&str] = &[
             "software\\clients",
             "software\\policies",
@@ -377,10 +381,10 @@ fn physical_view(root: u8, path: &str, view: u8) -> u8 {
             "software\\microsoft\\windows\\currentversion\\setup",
             "software\\microsoft\\windows\\currentversion\\telephony\\locations",
         ];
-        if SHARED.iter().any(|x| below(&p, x)) {
+        if SHARED.iter().any(|prefix| below(path, prefix)) {
             return 0;
         }
-        if let Some(nt) = p.strip_prefix("software\\microsoft\\windows nt\\currentversion\\") {
+        if let Some(nt) = registry_suffix(path, "software\\microsoft\\windows nt\\currentversion") {
             if [
                 "console",
                 "fontdpi",
@@ -640,6 +644,18 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
     let arg = |i: usize| a.get(i).copied().unwrap_or(0);
     let h = arg(0);
     match op {
+        "RegOpenCurrentUser" => {
+            let mask = arg(0) as u32;
+            let output = arg(1);
+            check_output(image, output, width)?;
+            let rights = rights(mask)?;
+            let view = requested_view(mask, default)?;
+            let registry = &mut image.win32.advapi.registry;
+            let root = registry.find(1, "", view).ok_or(NOT_FOUND)?;
+            let handle = registry.handle(root, view, rights)?;
+            put(&mut image.memory, output, handle, width)?;
+            Ok(0)
+        }
         "RegCreateKey" | "RegCreateKeyEx" | "RegOpenKey" | "RegOpenKeyEx" => {
             let create = op.starts_with("RegCreate");
             let ex = op.ends_with("Ex");

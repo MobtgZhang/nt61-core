@@ -55,9 +55,17 @@ mod arch {
     source += (ROOT / 'scripts/tests/pe_probe.rs').read_text()
     path = out / 'probe.rs'
     path.write_text(source)
+    externs = []
+    for crate in ('abi', 'boot-types'):
+        crate_name = f'nt61_{crate.replace("-", "_")}'
+        library = out / f'lib{crate_name}.rlib'
+        subprocess.run(['rustc', '--edition=2021', '--crate-type=rlib',
+                        '--crate-name', crate_name, str(ROOT / 'crates' / crate / 'src/lib.rs'),
+                        '-o', str(library)], cwd=ROOT, check=True)
+        externs.extend(['--extern', f'{crate_name}={library}'])
     # cfg(test) excludes active-kernel page-table adapters. ImageMemory and the
     # PE linker/interpreter are the unchanged shipping implementation.
-    subprocess.run(['rustc', '--edition=2021', '--cfg', 'test', '-O', '-Awarnings',
+    subprocess.run(['rustc', '--edition=2021', '--cfg', 'test', '-O', '-Awarnings', *externs,
                     str(path), '-o', str(out / 'probe')], cwd=ROOT, check=True)
     return out / 'probe'
 

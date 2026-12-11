@@ -24,6 +24,21 @@ fn win32_test_api_id(dll: &str, name: &str) -> u32 {
 }
 
 #[test]
+fn processor_feature_query_reports_guest_sse_sse2_and_nx_in_both_abis() {
+    let kernel = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        assert_eq!(win32_value(&mut image, kernel, "SetLastError", &[123]), 0);
+        for feature in 0..=40 {
+            let present = u64::from(matches!(feature, 6 | 10 | 12));
+            assert_eq!(win32_value(&mut image, kernel, "IsProcessorFeaturePresent", &[feature]), present);
+        }
+        assert_eq!(win32_value(&mut image, kernel, "IsProcessorFeaturePresent", &[u32::MAX as u64]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 123);
+    }
+}
+
+#[test]
 fn heap_termination_policy_accepts_only_process_wide_empty_input() {
     for x64 in [false, true] {
         let mut image = win32_image(x64);
@@ -61,15 +76,66 @@ fn message_beep_passes_a_uint_and_returns_the_audio_result() {
     }
 }
 
+fn message_box_icon_fixture(x64: bool) -> Vec<u8> {
+    let mut bytes = string_resource_fixture(x64);
+    bytes.resize(0x1600, 0);
+    bytes[0x300..].fill(0);
+    let optional = 0x98;
+    let section = optional + if x64 { 240 } else { 224 };
+    put32(&mut bytes, optional + 56, 0x3000);
+    put32(&mut bytes, section + 8, 0x1400);
+    put32(&mut bytes, section + 16, 0x1400);
+
+    // RT_ICON / 1 and RT_GROUP_ICON / 7 or "AppIcon", all in en-US.
+    put16(&mut bytes, 0x30e, 2);
+    put16(&mut bytes, 0x32e, 1);
+    put16(&mut bytes, 0x344, 1);
+    put16(&mut bytes, 0x346, 1);
+    put16(&mut bytes, 0x36e, 1);
+    put16(&mut bytes, 0x386, 1);
+    for (entry, name, target) in [
+        (0x310, 3, 0x8000_0020),
+        (0x318, 14, 0x8000_0038),
+        (0x330, 1, 0x8000_0060),
+        (0x348, 0x8000_00b0, 0x8000_0078),
+        (0x350, 7, 0x8000_0078),
+        (0x370, 0x409, 0x90),
+        (0x388, 0x409, 0xa0),
+    ] {
+        put32(&mut bytes, entry, name);
+        put32(&mut bytes, entry + 4, target);
+    }
+    let dib_size = 40 + 32 * 32 * 4 + 32 * 4;
+    put32(&mut bytes, 0x390, 0x1200);
+    put32(&mut bytes, 0x394, dib_size);
+    put32(&mut bytes, 0x3a0, 0x11c0);
+    put32(&mut bytes, 0x3a4, 20);
+    bytes[0x3b0..0x3c0].copy_from_slice(b"\x07\0A\0p\0p\0I\0c\0o\0n\0");
+    bytes[0x3c0..0x3cc].copy_from_slice(&[0, 0, 1, 0, 1, 0, 32, 32, 0, 0, 1, 0]);
+    put16(&mut bytes, 0x3cc, 32);
+    put32(&mut bytes, 0x3ce, dib_size);
+    put16(&mut bytes, 0x3d2, 1);
+    put32(&mut bytes, 0x400, 40);
+    put32(&mut bytes, 0x404, 32);
+    put32(&mut bytes, 0x408, 64);
+    put16(&mut bytes, 0x40c, 1);
+    put16(&mut bytes, 0x40e, 32);
+    for pixel in bytes[0x428..0x1428].chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[0x56, 0x34, 0x12, 0xff]);
+    }
+    bytes
+}
+
 #[test]
 fn indirect_message_box_waits_and_returns_the_selected_button_in_both_abis() {
     use arch::common::btl::dialog_wire as wire;
 
     #[derive(Default)]
     struct Desktop {
-        windows: Vec<(u32, u32, u32, String)>,
-        selection: Option<u32>,
+        windows: Vec<wire::Packet>,
+        selection: Option<(u32, u32)>,
         destroyed: Vec<u32>,
+        icon_chunks: Vec<(u32, usize, Vec<u8>)>,
     }
     impl GuestServices for Desktop {
         fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
@@ -79,14 +145,22 @@ fn indirect_message_box_waits_and_returns_the_selected_button_in_both_abis() {
             let mut packet = wire::Packet::decode(bytes).unwrap();
             assert_eq!(packet.values[0], wire::WINDOW);
             match packet.values[4] {
-                1 => self.windows.push((packet.values[5], packet.values[6], packet.values[17], packet.string(0).unwrap().into())),
+                1 => self.windows.push(packet),
                 2 => self.destroyed.push(packet.values[5]),
                 4 => {
-                    if let Some(selection) = self.selection.take() {
-                        packet.values[8] = 0x111;
+                    if let Some((message, selection)) = self.selection.take() {
+                        packet.values[8] = message;
                         packet.values[9] = selection;
                         packet.values[20] = 1;
                     }
+                }
+                wire::MESSAGE_BOX_ICON_CHUNK => {
+                    let length = packet.values[10] as usize;
+                    self.icon_chunks.push((
+                        packet.values[5],
+                        packet.values[9] as usize,
+                        packet.text.as_flattened()[..length].to_vec(),
+                    ));
                 }
                 5 | wire::ACTIVATE_WINDOW => {}
                 other => panic!("Unexpected dialog operation {other}"),
@@ -102,9 +176,9 @@ fn indirect_message_box_waits_and_returns_the_selected_button_in_both_abis() {
         let mut image = win32_image(x64);
         let args = image.thread.context.reg(X86Reg::Rsp) - 0x200;
         let text = args + 0x60;
-        let title = args + 0xa0;
+        let title = args + 0xc0;
         let width = if x64 { 8 } else { 4 };
-        for (pointer, string) in [(text, "Choose an option\0"), (title, "Setup\0")] {
+        for (pointer, string) in [(text, "Choose an option\r\nSettings will be saved.\0"), (title, "Setup\0")] {
             let bytes: Vec<_> = string.encode_utf16().flat_map(u16::to_le_bytes).collect();
             assert!(image.memory.write_virt(pointer, &bytes));
         }
@@ -112,21 +186,118 @@ fn indirect_message_box_waits_and_returns_the_selected_button_in_both_abis() {
         let user = "user32.dll";
         assert_eq!(win32_value(&mut image, user, "MessageBoxIndirectW", &[args]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
-        let fields = [(width * 10) as u64, 0, 0, text, title, 3, 0, 0, 0, 0];
+        let fields = [(width * 10) as u64, 0, 0, text, title, 0x123, 0, 0, 0, 0];
         for (index, field) in fields.into_iter().enumerate() {
             assert!(image.memory.write_virt(args + (index * width) as u64, &field.to_le_bytes()[..width]));
         }
         assert_eq!(win32_call_with_services(&mut image, user, "MessageBoxIndirectW", &[args], &mut desktop), ImageRunResult::Yielded);
         assert_eq!(image.run(10, &mut desktop), ImageRunResult::Yielded);
-        let root = desktop.windows[0].0;
-        assert_eq!(desktop.windows[0], (root, 0, 0, "Setup".into()));
-        assert_eq!(desktop.windows[1], (root + 1, root, 0, "Choose an option".into()));
-        assert_eq!(desktop.windows.iter().skip(2).map(|window| window.2).collect::<Vec<_>>(), [6, 7, 2]);
+        let window = &desktop.windows[0];
+        let root = window.values[5];
+        assert_eq!((window.values[6], window.values[23]), (0, wire::MESSAGE_BOX_WINDOW));
+        assert_eq!(window.string(0), Some("Setup"));
+        assert_eq!(window.string(1), Some("Choose an option\r\nSettings will be saved."));
+        assert_eq!(window.values[wire::MESSAGE_BOX_ICON], 0x20);
+        assert_eq!(window.values[wire::MESSAGE_BOX_BUTTONS], 3);
+        assert_eq!(window.values[wire::MESSAGE_BOX_CAN_CLOSE], 1);
+        assert_eq!(desktop.windows.iter().skip(1).map(|button| {
+            assert_eq!(button.values[6], root);
+            (button.values[17], button.string(0).unwrap(), button.values[18] & wire::BS_TYPEMASK)
+        }).collect::<Vec<_>>(), [(6, "Yes", 0), (7, "No", wire::BS_DEFPUSHBUTTON), (2, "Cancel", 0)]);
         assert!(desktop.destroyed.is_empty());
-        desktop.selection = Some(7);
+        desktop.selection = Some((0x111, 7));
         assert_eq!(image.run(10, &mut desktop), ImageRunResult::Yielded);
         assert_eq!(image.thread.context.reg(X86Reg::Rax), 7);
         assert_eq!(desktop.destroyed, [root]);
+
+        for (entry, style, icon, count, can_close, result) in [
+            ("MessageBoxA", 0x00, 0x00, 1, 1, 1),
+            ("MessageBoxIndirectA", 0x41, 0x40, 2, 1, 2),
+            ("MessageBoxExW", 0x30, 0x30, 1, 1, 1),
+            ("MessageBoxW", 0x14, 0x10, 2, 0, 6),
+            ("MessageBoxExA", 0x102, 0x00, 3, 0, 4),
+            ("MessageBoxExW", 0x05, 0x00, 2, 1, 2),
+            ("MessageBoxExA", 0x06, 0x00, 3, 1, 2),
+        ] {
+            let mut desktop = Desktop::default();
+            let bytes = [b'\x80'; 400];
+            let mut ansi = bytes.to_vec();
+            ansi.push(0);
+            let ansi_text = args - 0x200;
+            assert!(image.memory.write_virt(ansi_text, &ansi));
+            let message = if entry.ends_with('A') { ansi_text } else { text };
+            let direct = [0, message, 0, style, 0x409];
+            let indirect = [args];
+            let call_args = match entry {
+                "MessageBoxIndirectA" => {
+                    let fields = [(width * 10) as u64, 0, 0, message, 0, style, 0, 0, 0, 0x409];
+                    for (index, field) in fields.into_iter().enumerate() {
+                        assert!(image.memory.write_virt(args + (index * width) as u64, &field.to_le_bytes()[..width]));
+                    }
+                    &indirect[..]
+                }
+                "MessageBoxExA" | "MessageBoxExW" => &direct[..],
+                _ => &direct[..4],
+            };
+            assert_eq!(win32_call_with_services(&mut image, user, entry, call_args, &mut desktop), ImageRunResult::Yielded);
+            let window = &desktop.windows[0];
+            let root = window.values[5];
+            assert_eq!(window.string(0), Some("Error"));
+            assert_eq!(window.values[wire::MESSAGE_BOX_ICON], icon);
+            assert_eq!(window.values[wire::MESSAGE_BOX_BUTTONS], count);
+            assert_eq!(window.values[wire::MESSAGE_BOX_CAN_CLOSE], can_close);
+            if entry.ends_with('A') {
+                assert_eq!(window.string(1).unwrap().chars().chain(window.string(2).unwrap().chars()).collect::<String>(), "€".repeat(400));
+            }
+            desktop.selection = Some((0x10, 0));
+            assert_eq!(image.run(10, &mut desktop), ImageRunResult::Yielded);
+            if can_close == 0 {
+                assert!(desktop.destroyed.is_empty());
+                desktop.selection = Some((0x111, result));
+                assert_eq!(image.run(10, &mut desktop), ImageRunResult::Yielded);
+            }
+            assert_eq!(desktop.destroyed, [root]);
+            assert_eq!(image.thread.context.reg(X86Reg::Rax), u64::from(result));
+        }
+
+        let fixture = message_box_icon_fixture(x64);
+        let mut image = GuestImage::load(&fixture).unwrap();
+        let instance = image.image_base;
+        let args = image.thread.context.reg(X86Reg::Rsp) - 0x200;
+        let icon_name = args + 0x80;
+        for (entry, name) in [
+            ("MessageBoxIndirectA", None),
+            ("MessageBoxIndirectA", Some(&b"AppIcon\0"[..])),
+            ("MessageBoxIndirectW", Some(&b"A\0p\0p\0I\0c\0o\0n\0\0\0"[..])),
+        ] {
+            let name_or_id = if let Some(name) = name {
+                assert!(image.memory.write_virt(icon_name, name));
+                icon_name
+            } else {
+                7
+            };
+            let fields = [(width * 10) as u64, 0, instance, 0, 0, 0x80, name_or_id, 0, 0, 0];
+            for (index, field) in fields.into_iter().enumerate() {
+                assert!(image.memory.write_virt(args + (index * width) as u64, &field.to_le_bytes()[..width]));
+            }
+            let mut desktop = Desktop::default();
+            assert_eq!(win32_call_with_services(&mut image, user, entry, &[args], &mut desktop), ImageRunResult::Yielded);
+            let window = &desktop.windows[0];
+            let root = window.values[5];
+            let expected = &fixture[0x400..0x400 + 4264];
+            assert_eq!(window.values[wire::MESSAGE_BOX_ICON], 0x80);
+            assert_eq!(window.values[wire::MESSAGE_BOX_ICON_LENGTH], expected.len() as u32);
+            assert_eq!(desktop.icon_chunks.len(), 2);
+            for (index, (hwnd, offset, bytes)) in desktop.icon_chunks.iter().enumerate() {
+                assert_eq!(*hwnd, root);
+                assert_eq!(*offset, index * 4096);
+                assert_eq!(&expected[*offset..*offset + bytes.len()], bytes.as_slice());
+            }
+            desktop.selection = Some((0x111, 1));
+            assert_eq!(image.run(10, &mut desktop), ImageRunResult::Yielded);
+            assert_eq!(desktop.destroyed, [root]);
+            assert_eq!(image.thread.context.reg(X86Reg::Rax), 1);
+        }
     }
 }
 
@@ -2896,6 +3067,49 @@ fn win32_clock_gateway_preserves_nt_epoch_counter_units_and_tick_wrap_in_both_ab
 }
 
 #[test]
+fn win32_system_and_local_time_write_the_guest_calendar_in_both_abis() {
+    use arch::common::btl::io::IoServices;
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let kernel = "kernel32.dll";
+        let mut services = IoServices::new(Win32ClockHost {
+            wall: 133_537_247_376_543_210, // 2024-02-29 23:58:57.654321 UTC.
+            uptime: 0,
+            samples: 0,
+            failure: None,
+        });
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x1001;
+        let expected = [2024u16, 2, 4, 29, 23, 58, 57, 654];
+        for entry in ["GetSystemTime", "GetLocalTime"] {
+            assert!(image.memory.write_virt(output - 1, &[0x55; 18]));
+            assert_eq!(win32_value(&mut image, kernel, "SetLastError", &[123]), 0);
+            assert_eq!(win32_io_value(&mut image, &mut services, entry, &[output]), 0);
+            let mut bytes = [0; 18];
+            assert_eq!(image.memory.read_virt(output - 1, &mut bytes), bytes.len());
+            assert_eq!(bytes[0], 0x55);
+            assert_eq!(bytes[17], 0x55);
+            for (field, bytes) in expected.into_iter().zip(bytes[1..17].chunks_exact(2)) {
+                assert_eq!(bytes, field.to_le_bytes());
+            }
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 123);
+        }
+
+        services.host.failure = Some(0xc0000002);
+        assert!(image.memory.write_virt(output, &[0x55; 16]));
+        assert_eq!(win32_io_value(&mut image, &mut services, "GetLocalTime", &[output]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 120);
+        let mut bytes = [0; 16];
+        assert_eq!(image.memory.read_virt(output, &mut bytes), bytes.len());
+        assert_eq!(bytes, [0x55; 16]);
+        assert!(matches!(
+            win32_call_with_services(&mut image, kernel, "GetSystemTime", &[0xdead], &mut services),
+            ImageRunResult::Fault(StopReason::DataFault { .. })
+        ));
+        assert_eq!(services.host.samples, 3);
+    }
+}
+
+#[test]
 fn win32_clock_services_reject_bad_outputs_and_propagate_host_failure() {
     use arch::common::btl::io::IoServices;
     for x64 in [false, true] {
@@ -4431,6 +4645,78 @@ fn delete_file_dispatches_cp1252_and_unicode_through_the_guest_volume_view() {
         assert_eq!(services.host.0, [
             if x64 { "C:\\Windows\\System32\\café.txt" } else { "C:\\Windows\\SysWOW64\\café.txt" },
             "C:\\tests\\open.txt", "C:\\tests\\missing.txt",
+        ]);
+    }
+}
+
+#[test]
+fn current_directory_changes_only_after_opening_a_directory_and_resolves_relative_paths() {
+    use arch::common::btl::io::{IoHost, IoServices, OpenedFile};
+
+    #[derive(Default)]
+    struct Volume(Vec<String>);
+    impl IoHost for Volume {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+        fn open_file_with_access(&mut self, path: &str, disposition: u32, options: u32,
+            desired: u32, share: u32) -> Result<OpenedFile, u32> {
+            assert_eq!((disposition, options, desired, share), (1, 0x21, 0x0010_0020, 3));
+            self.0.push(path.into());
+            match path {
+                r"C:\tests\new" | "C:\\tests\\café" | "C:\\" => Ok(OpenedFile {
+                    information: 1, directory: true, identity: None, granted: desired, share: None,
+                }),
+                r"C:\tests\new\file" => Err(0xc000_0103),
+                r"C:\tests\new\denied" => Err(0xc000_0022),
+                _ => Err(0xc000_0034),
+            }
+        }
+    }
+
+    let utf16 = |value: &str| value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    for x64 in [false, true] {
+        let kernel = "kernel32.dll";
+        let mut image = win32_image(x64);
+        image.set_process_parameters(r"C:\tests\setup.exe", "setup.exe", r"C:\tests\old").unwrap();
+        let source = image.thread.context.reg(X86Reg::Rsp) - 0x800;
+        let output = source + 0x200;
+        let mut services = IoServices::new(Volume::default());
+        let mut call = |image: &mut GuestImage, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, kernel, name, args, &mut services), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        for (path, result, error) in [(r"..\new", 1, 123), ("file", 0, 267), ("missing", 0, 3), ("denied", 0, 5)] {
+            assert!(image.memory.write_virt(source, &utf16(path)));
+            win32_value(&mut image, kernel, "SetLastError", &[123]);
+            assert_eq!(call(&mut image, "SetCurrentDirectoryW", &[source]), result);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), error);
+        }
+        let directory = utf16(r"C:\tests\new");
+        assert!(image.memory.write_virt(output, &[0xa5; 40]));
+        assert_eq!(call(&mut image, "GetCurrentDirectoryW", &[1, output]), (directory.len() / 2) as u64);
+        assert_eq!(memory_read(&mut image, output, 40), [0xa5; 40]);
+        assert_eq!(call(&mut image, "GetCurrentDirectoryW", &[20, output]), (directory.len() / 2 - 1) as u64);
+        assert_eq!(memory_read(&mut image, output, directory.len()), directory);
+        assert!(image.memory.write_virt(source, &utf16("child")));
+        assert_eq!(win32_value(&mut image, kernel, "GetFullPathNameW", &[source, 32, output, 0]), 18);
+        let child = utf16(r"C:\tests\new\child");
+        assert_eq!(memory_read(&mut image, output, child.len()), child);
+        assert!(image.memory.write_virt(source, b"..\\caf\xe9\0"));
+        assert_eq!(call(&mut image, "SetCurrentDirectoryA", &[source]), 1);
+        let ansi = b"C:\\tests\\caf\xe9\0";
+        assert_eq!(call(&mut image, "GetCurrentDirectoryA", &[0, 0]), ansi.len() as u64);
+        assert_eq!(call(&mut image, "GetCurrentDirectoryA", &[20, output]), ansi.len() as u64 - 1);
+        assert_eq!(memory_read(&mut image, output, ansi.len()), ansi);
+
+        assert!(image.memory.write_virt(source, &utf16("\\")));
+        assert_eq!(call(&mut image, "SetCurrentDirectoryW", &[source]), 1);
+        let root = utf16("C:\\");
+        assert_eq!(call(&mut image, "GetCurrentDirectoryW", &[4, output]), 3);
+        assert_eq!(memory_read(&mut image, output, root.len()), root);
+        assert_eq!(services.host.0, [
+            r"C:\tests\new", r"C:\tests\new\file", r"C:\tests\new\missing", r"C:\tests\new\denied",
+            "C:\\tests\\café", "C:\\",
         ]);
     }
 }

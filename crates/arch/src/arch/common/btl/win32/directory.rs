@@ -121,17 +121,80 @@ pub(super) fn path(image: &mut GuestImage, input: &str) -> Result<String, ApiErr
     Ok(alloc::format!("{}\\{input}",directory.trim_end_matches('\\')))
 }
 
-fn current_directory(image: &mut GuestImage) -> Result<String, ApiError> {
+fn current_directory_descriptor(image: &mut GuestImage) -> Result<(u64, u64), ApiError> {
     let x86 = image.thread.context.mode == DecodeMode::X86;
-    let width = if x86 {4} else {8};
-    let parameters = word(&mut image.memory,image.peb+if x86 {0x10}else{0x20},width)?;
-    let descriptor = parameters.checked_add(if x86 {0x24}else{0x38}).ok_or(NOACCESS)?;
+    let width = if x86 { 4 } else { 8 };
+    let parameters = word(&mut image.memory, image.peb + if x86 { 0x10 } else { 0x20 }, width)?;
+    let descriptor = parameters.checked_add(if x86 { 0x24 } else { 0x38 }).ok_or(NOACCESS)?;
+    let pointer = word(&mut image.memory, descriptor + width as u64, width)?;
+    Ok((descriptor, pointer))
+}
+
+fn current_directory(image: &mut GuestImage) -> Result<String, ApiError> {
+    let (descriptor, pointer) = current_directory_descriptor(image)?;
     let len = word(&mut image.memory,descriptor,2)? as usize;
-    if len == 0 || len % 2 != 0 { return Err(INVALID_PARAMETER.into()); }
-    let pointer = word(&mut image.memory,descriptor+width as u64,width)?;
+    let capacity = word(&mut image.memory, descriptor + 2, 2)? as usize;
+    if len == 0 || len % 2 != 0 || len > capacity { return Err(INVALID_PARAMETER.into()); }
     let bytes = read(&mut image.memory,pointer,len)?;
     let units: Vec<u16> = bytes.chunks_exact(2).map(|b|u16::from_le_bytes([b[0],b[1]])).collect();
     String::from_utf16(&units).map_err(|_|1113u32.into())
+}
+
+pub(super) fn get_current_directory(
+    image: &mut GuestImage, args: &[u64], wide: bool,
+) -> Result<u64, ApiError> {
+    let directory = current_directory(image)?;
+    let directory = if directory.len() > 3 { directory.trim_end_matches('\\') } else { &directory };
+    let count = directory.encode_utf16().count();
+    if (args[0] as u32 as usize) <= count {
+        return Ok((count + 1) as u64);
+    }
+    let bytes = encode_path(directory, wide)?;
+    if !image.memory.probe_write(args[1], bytes.len()) || !image.memory.write_virt(args[1], &bytes) {
+        return Err(NOACCESS.into());
+    }
+    Ok(count as u64)
+}
+
+pub(super) fn set_current_directory(
+    image: &mut GuestImage, services: &mut dyn GuestServices, abi: GuestAbi,
+    address: u64, wide: bool,
+) -> Result<u64, ApiError> {
+    let input = input(image, address, wide)?;
+    if input.chars().any(|c| c < ' ' || "<>\"|?*".contains(c)) {
+        return Err(123u32.into());
+    }
+    let mut path = resolve_full_path(image, &input)?;
+    if path.len() > 3 && path.ends_with('\\') { path.pop(); }
+    if !path.as_bytes()[..2].eq_ignore_ascii_case(b"C:") {
+        return Err(15u32.into());
+    }
+    if path.encode_utf16().count() >= 260 {
+        return Err(206u32.into());
+    }
+    let mut stored_path = path.clone();
+    if !stored_path.ends_with('\\') { stored_path.push('\\'); }
+    let bytes = encode_path(&stored_path, true)?;
+    let (descriptor, pointer) = current_directory_descriptor(image)?;
+    let capacity = word(&mut image.memory, descriptor + 2, 2)? as usize;
+    if bytes.len() > capacity { return Err(206u32.into()); }
+    if !image.memory.probe_write(pointer, bytes.len()) || !image.memory.probe_write(descriptor, 2) {
+        return Err(NOACCESS.into());
+    }
+    // Open an existing directory with FILE_TRAVERSE and SYNCHRONIZE, using
+    // the caller's file token and the currently selected WOW64 filesystem view.
+    let (handle, _) = open_file(image, services, abi, &path, FileOpen {
+        access: 0x0010_0020, share: 3, disposition: 1, options: 0x21,
+        attributes: 0, object_attributes: 0x40,
+    }).map_err(|error| if error == 2 { 3 } else { error })?;
+    match services.call(abi, Service::Close, &[handle], &mut image.memory) {
+        ServiceResult::Return(0) => (),
+        ServiceResult::Return(status) => return Err(status_error(status).into()),
+        _ => return Err(120u32.into()),
+    }
+    if !image.memory.write_virt(pointer, &bytes) { return Err(NOACCESS.into()); }
+    put(&mut image.memory, descriptor, (bytes.len() - 2) as u64, 2)?;
+    Ok(1)
 }
 
 // The bounded initial matcher accepts literal names, '*' and '*.*'. Other
@@ -171,8 +234,8 @@ fn input(image: &mut GuestImage, address: u64, wide: bool) -> Result<String, Api
     Err(INVALID_PARAMETER.into())
 }
 
-pub(super) fn full_path_name(image: &mut GuestImage, args: &[u64], wide: bool) -> Result<u64, ApiError> {
-    let path = input(image, args[0], wide)?.replace('/', "\\");
+fn resolve_full_path(image: &mut GuestImage, path: &str) -> Result<String, ApiError> {
+    let path = path.replace('/', "\\");
     if path.is_empty() { return Err(123u32.into()); }
     if path.starts_with("\\\\") { return Err(120u32.into()); }
     let absolute = |path: &str| path.as_bytes().get(1..3) == Some(b":\\")
@@ -205,19 +268,29 @@ pub(super) fn full_path_name(image: &mut GuestImage, args: &[u64], wide: bool) -
         }
     }
     let mut resolved = alloc::format!("{}{}", &joined[..3], components.join("\\"));
-    let leaf = if trailing || components.is_empty() { None }
-        else { Some(&resolved[..resolved.rfind('\\').ok_or(123u32)? + 1]) };
-    let unit = if wide { 2 } else { 1 };
-    let leaf_units = leaf.map(|prefix| prefix.encode_utf16().count());
     if trailing && !resolved.ends_with('\\') { resolved.push('\\'); }
+    Ok(resolved)
+}
+
+fn encode_path(path: &str, wide: bool) -> Result<Vec<u8>, ApiError> {
+    if wide {
+        Ok(path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect())
+    } else {
+        Ok(path.encode_utf16().map(|unit| nls::encode_ansi(unit).ok_or(1113u32))
+            .chain([Ok(0)]).collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+pub(super) fn full_path_name(image: &mut GuestImage, args: &[u64], wide: bool) -> Result<u64, ApiError> {
+    let input = input(image, args[0], wide)?;
+    let resolved = resolve_full_path(image, &input)?;
+    let leaf_units = if resolved.ends_with('\\') { None } else {
+        resolved.rfind('\\').map(|index| resolved[..=index].encode_utf16().count())
+    };
+    let unit = if wide { 2 } else { 1 };
     let units = resolved.encode_utf16().count() + 1;
     if (args[1] as u32 as usize) < units { return Ok(units as u64); }
-    let bytes = if wide {
-        resolved.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()
-    } else {
-        resolved.encode_utf16().map(|character| nls::encode_ansi(character).ok_or(1113u32))
-            .chain([Ok(0)]).collect::<Result<Vec<_>, _>>()?
-    };
+    let bytes = encode_path(&resolved, wide)?;
     let ptr_width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
     let output = args[2];
     let file_part = args[3];

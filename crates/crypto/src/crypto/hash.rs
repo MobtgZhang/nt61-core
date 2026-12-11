@@ -739,6 +739,7 @@ impl Default for Sha512 {
     }
 }
 
+#[derive(Clone)]
 pub struct Sha384 {
     inner: Sha512,
 }
