@@ -363,7 +363,7 @@ unsafe extern "C" fn nt_query_virtual_memory(arguments: &SyscallArguments) -> u3
 
 unsafe extern "C" fn nt_terminate_process(arguments: &SyscallArguments) -> u32 {
     let [process_handle, exit_status, ..] = arguments.register_args;
-    let status = crate::libs::ntdll::process::nt_terminate_process(
+    let status = crate::libs::ntdll::process::nt_terminate_process_from_user(
         process_handle as crate::libs::ntdll::types::HANDLE,
         exit_status as i32,
     );

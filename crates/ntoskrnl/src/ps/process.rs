@@ -2091,6 +2091,7 @@ pub fn process_exit(exit_code: u32) -> ! {
         crate::ps::job::remove_process_from_all_jobs(exit_pid);
         // Tear down the address space and resources.
         if let Some(process) = unsafe { process.as_mut() } {
+            let information = crate::libs::ntdll::process::process_information(process, exit_code as i32);
             unsafe {
                 let pml4_phys = process.pml4_phys;
                 let handle_table = process.object_table;
@@ -2125,6 +2126,7 @@ pub fn process_exit(exit_code: u32) -> ! {
 
                 crate::mm::pool::free(process as *mut Eprocess as *mut u8);
             }
+            crate::libs::ntdll::file::signal_process_exit(information);
         }
 
         // Release the PID.
@@ -2270,8 +2272,9 @@ pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
     crate::libs::win32k::raw_input::release_process(pid);
     crate::libs::win32k::font_services::release_process(pid);
     crate::libs::win32k::window::session_services::release_process(pid);
-    unsafe {
+    let information = unsafe {
         let process = &mut *process_ptr;
+        let information = crate::libs::ntdll::process::process_information(process, exit_code);
         process.exit_status = exit_code;
         process.exit_time = crate::hal::common::pit::get_system_time_ms();
         if !process.main_thread.is_null() {
@@ -2302,7 +2305,9 @@ pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
             crate::mm::pfn::free_pfn(pml4_phys >> 12);
         }
         crate::mm::pool::free(process_ptr as *mut u8);
-    }
+        information
+    };
+    crate::libs::ntdll::file::signal_process_exit(information);
     free_pid(pid);
     true
 }

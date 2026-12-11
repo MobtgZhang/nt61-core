@@ -3,10 +3,12 @@ import importlib.util
 import pathlib
 import shutil
 import struct
+import sys
 import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
 SPEC = importlib.util.spec_from_file_location('native_runner', ROOT / 'scripts/test-native-sync.py')
 RUNNER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RUNNER)

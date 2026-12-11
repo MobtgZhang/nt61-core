@@ -213,6 +213,10 @@ void fixture_main(void) {
             "extended thread token open does not substitute a primary token");
     print("[NATIVE-THREAD] token access and lifetime passed\r\n");
     dynamic_tls();
+    require(call(0x29, 0, 0, 0, 0, 0) == 0xc0000008u,
+            "invalid process handle does not terminate caller");
     print("[NATIVE-THREAD] PASS\r\n");
+    call(0x29, ~(u64)0, 0x61e117u, 0, 0, 0);
+    print("[NATIVE-THREAD] FAIL NtTerminateProcess returned\r\n");
     park();
 }

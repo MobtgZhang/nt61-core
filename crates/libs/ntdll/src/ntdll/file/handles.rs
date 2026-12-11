@@ -35,10 +35,22 @@ pub(crate) struct TimerState {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessInformation {
+    pub pid: u64,
+    pub parent_pid: u64,
+    pub peb: u64,
+    pub wow64_peb: usize,
+    pub affinity: u64,
+    pub base_priority: i32,
+    pub exit_status: NTSTATUS,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DispatcherState {
     None,
     Mutant(MutantState),
     Timer(TimerState),
+    ProcessExited(ProcessInformation),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -227,6 +239,18 @@ pub(crate) fn reference_process_with_access(handle: HANDLE, access: u32) -> Resu
 }
 
 fn reference_owned_handle(handle: HANDLE, kind: HandleKind, access: u32) -> Result<u64, NTSTATUS> {
+    Ok(owned_handle_entry(handle, kind, access)?.target)
+}
+
+pub(crate) fn exited_process_information(handle: HANDLE, access: u32) -> Result<Option<ProcessInformation>, NTSTATUS> {
+    let entry = owned_handle_entry(handle, HandleKind::Process, access)?;
+    Ok(match entry.dispatcher {
+        DispatcherState::ProcessExited(information) => Some(information),
+        _ => None,
+    })
+}
+
+fn owned_handle_entry(handle: HANDLE, kind: HandleKind, access: u32) -> Result<HandleEntry, NTSTATUS> {
     use super::super::status::{STATUS_ACCESS_DENIED, STATUS_OBJECT_TYPE_MISMATCH};
     let table = HANDLE_TABLE.lock();
     let slot = table.slots.get(decode_handle(handle)).copied().flatten()
@@ -238,7 +262,17 @@ fn reference_owned_handle(handle: HANDLE, kind: HandleKind, access: u32) -> Resu
     if slot.process.is_none() || slot.access & access != access {
         return Err(STATUS_ACCESS_DENIED);
     }
-    Ok(entry.target)
+    Ok(entry)
+}
+
+pub(crate) fn signal_process_exit(information: ProcessInformation) {
+    let mut table = HANDLE_TABLE.lock();
+    for object in table.objects.iter_mut().flatten() {
+        if object.entry.kind == HandleKind::Process && object.entry.target == information.pid {
+            object.entry.dispatcher = DispatcherState::ProcessExited(information);
+        }
+    }
+    table.satisfy_waiters();
 }
 
 pub(crate) fn retire_process_handles(pid: u64) {
@@ -248,7 +282,8 @@ pub(crate) fn retire_process_handles(pid: u64) {
             if table.objects[slot.object].is_some_and(|object| {
                 (matches!(object.entry.kind, HandleKind::Process | HandleKind::Thread | HandleKind::Token)
                     && slot.process == Some(pid))
-                    || (object.entry.kind == HandleKind::Process && object.entry.target == pid)
+                    || (object.entry.kind == HandleKind::Process && object.entry.target == pid
+                        && !matches!(object.entry.dispatcher, DispatcherState::ProcessExited(_)))
             }) {
                 table.retire_sync_slot(index, slot.object);
             }
@@ -1353,12 +1388,12 @@ impl HandleTable {
             } else {
                 matches!(
                 entry.kind,
-                HandleKind::Event | HandleKind::Semaphore | HandleKind::Mutant | HandleKind::Timer
+                HandleKind::Event | HandleKind::Semaphore | HandleKind::Mutant | HandleKind::Timer | HandleKind::Process
                 )
             };
             if !compatible_type {
                 return Err(
-                    if matches!(entry.kind, HandleKind::Process | HandleKind::Thread) {
+                    if entry.kind == HandleKind::Thread {
                         STATUS_NOT_SUPPORTED
                     } else {
                         STATUS_OBJECT_TYPE_MISMATCH
@@ -1442,6 +1477,7 @@ impl HandleTable {
                 HandleKind::EventPair if wait.pair_bit != 0 => entry.target & wait.pair_bit != 0,
                 HandleKind::Event => entry.target & 1 != 0,
                 HandleKind::Semaphore => entry.target as u32 != 0,
+                HandleKind::Process => matches!(entry.dispatcher, DispatcherState::ProcessExited(_)),
                 HandleKind::Mutant => match entry.dispatcher {
                     DispatcherState::Mutant(state) => {
                         state.depth == 0 || state.owner_thread == wait.tid

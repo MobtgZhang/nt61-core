@@ -9,7 +9,8 @@
 //! References: MSDN Library "Windows 7" — `ntdll.dll` process
 //! APIs.
 
-use super::file::{alloc_process_handle, free_handle, reference_process_with_access, PROCESS_QUERY_LIMITED_INFORMATION};
+use super::file::{alloc_process_handle, exited_process_information, free_handle, reference_process_with_access,
+    ProcessInformation, PROCESS_QUERY_LIMITED_INFORMATION};
 use super::status::{
     STATUS_ACCESS_DENIED, STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
@@ -222,6 +223,19 @@ pub unsafe extern "C" fn nt_terminate_process(
 }
 
 /// # Safety
+/// Must be invoked for the active user thread from a syscall dispatcher.
+pub unsafe extern "C" fn nt_terminate_process_from_user(
+    process_handle: HANDLE,
+    exit_status: i32,
+) -> NTSTATUS {
+    let status = unsafe { nt_terminate_process(process_handle, exit_status) };
+    if status == STATUS_SUCCESS {
+        crate::ps::process::process_exit(exit_status as u32);
+    }
+    status
+}
+
+/// # Safety
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
 /// `nt_query_information_process`.
@@ -232,8 +246,8 @@ pub unsafe extern "C" fn nt_query_information_process(
     process_information_length: u32,
     return_length: *mut u32,
 ) -> NTSTATUS {
-    let process = match query_process_target(process_handle) {
-        Ok(process) => process,
+    let process = match query_process_information(process_handle) {
+        Ok(information) => information,
         Err(status) => return status,
     };
     let required = match process_information_class {
@@ -264,24 +278,17 @@ pub unsafe extern "C" fn nt_query_information_process(
             // leaking Rust struct padding into a user buffer.
             let mut output = [0u8; PROCESS_BASIC_INFO_SIZE];
             output[0..4].copy_from_slice(&process.exit_status.to_le_bytes());
-            output[8..16].copy_from_slice(&(process.peb as u64).to_le_bytes());
-            output[16..24].copy_from_slice(&process.affinity.mask[0].to_le_bytes());
-            output[24..28].copy_from_slice(&i32::from(process.base_priority).to_le_bytes());
-            output[32..40].copy_from_slice(&process.unique_process_id.to_le_bytes());
-            // The process manager records inherited parent PID in spare5.
-            output[40..48].copy_from_slice(&process.spare5.to_le_bytes());
+            output[8..16].copy_from_slice(&process.peb.to_le_bytes());
+            output[16..24].copy_from_slice(&process.affinity.to_le_bytes());
+            output[24..28].copy_from_slice(&process.base_priority.to_le_bytes());
+            output[32..40].copy_from_slice(&process.pid.to_le_bytes());
+            output[40..48].copy_from_slice(&process.parent_pid.to_le_bytes());
             if let Err(status) = copy_to_user(process_information as u64, &output) {
                 return status;
             }
         }
         26 => {
-            // The PEB32 user VA differs from its kernel backing pointer.
-            let address = if process.is_wow64_process() {
-                process.get_wow64_peb32_va() as usize
-            } else {
-                0
-            };
-            if let Err(status) = copy_to_user(process_information as u64, &address.to_le_bytes()) {
+            if let Err(status) = copy_to_user(process_information as u64, &process.wow64_peb.to_le_bytes()) {
                 return status;
             }
         }
@@ -291,6 +298,28 @@ pub unsafe extern "C" fn nt_query_information_process(
         Ok(()) => STATUS_SUCCESS,
         Err(status) => status,
     }
+}
+
+pub(crate) fn process_information(process: &ps::Eprocess, exit_status: NTSTATUS) -> ProcessInformation {
+    ProcessInformation {
+        pid: process.unique_process_id,
+        parent_pid: process.spare5,
+        peb: process.peb as u64,
+        wow64_peb: if process.is_wow64_process() { process.get_wow64_peb32_va() as usize } else { 0 },
+        affinity: process.affinity.mask[0],
+        base_priority: i32::from(process.base_priority),
+        exit_status,
+    }
+}
+
+fn query_process_information(handle: HANDLE) -> Result<ProcessInformation, NTSTATUS> {
+    if handle != nt_current_process() {
+        if let Some(information) = exited_process_information(handle, PROCESS_QUERY_LIMITED_INFORMATION)? {
+            return Ok(information);
+        }
+    }
+    let process = query_process_target(handle)?;
+    Ok(process_information(process, process.exit_status))
 }
 
 pub(crate) fn query_process_target(handle: HANDLE) -> Result<&'static ps::Eprocess, NTSTATUS> {

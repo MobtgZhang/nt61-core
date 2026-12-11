@@ -87,6 +87,9 @@ pub mod ps {
         pub fn process_exists(pid: u64) -> bool {
             get_by_pid(pid).is_some()
         }
+        pub fn process_exit(exit_code: u32) -> ! {
+            panic!("unexpected syscall exit in host fixture: {exit_code}")
+        }
         pub fn next_user_pid() -> Option<u64> {
             (!PID_ALLOCATED.swap(true, Ordering::SeqCst)).then_some(932)
         }
@@ -431,7 +434,8 @@ fn process_query_uses_64_bit_layout_real_targets_and_safe_outputs() {
 
         let terminate = open_current_process_handle(731, 1, false).unwrap();
         let waitable = open_current_process_handle(731, 0x0010_0000, false).unwrap();
-        assert!(matches!(begin_wait(&[waitable], false, 731, 1, None, None), Err(STATUS_NOT_SUPPORTED)));
+        assert!(matches!(begin_wait(&[waitable], false, 731, 1, Some(0), None),
+                         Ok(WaitStart::Complete(STATUS_TIMEOUT))));
         file::OWNER.store(732, Ordering::SeqCst);
         assert_eq!(nt_terminate_process(terminate, 42), STATUS_INVALID_HANDLE);
         assert!(matches!(begin_wait(&[waitable], false, 732, 1, None, None), Err(STATUS_INVALID_HANDLE)));
@@ -459,6 +463,46 @@ fn process_query_uses_64_bit_layout_real_targets_and_safe_outputs() {
     }
     ps::thread::CURRENT.store(core::ptr::null_mut(), Ordering::SeqCst);
     ps::process::TARGET.store(core::ptr::null_mut(), Ordering::SeqCst);
+}
+
+#[test]
+fn process_exit_signals_waits_and_retains_query_information_for_other_owners() {
+    let _fixture = CURRENT_FIXTURE.lock().unwrap();
+    file::OWNER.store(732, Ordering::SeqCst);
+    let handle = alloc_process_handle(929, 0x0010_1000, false).unwrap();
+    let other_reference = alloc_process_handle(929, 0x0010_0000, false).unwrap();
+    let Ok(WaitStart::Pending(wait)) = begin_wait(&[handle], false, 732, 1, None, None) else {
+        panic!("a live process must wait");
+    };
+    assert_eq!(wait.poll(), None);
+    assert!(free_handle(handle));
+    let parent_handle = alloc_process_handle(929, 0x1000, false).unwrap();
+    file::OWNER.store(929, Ordering::SeqCst);
+    let owned_handle = alloc_process_handle(929, 0x0010_0000, false).unwrap();
+    signal_process_exit(ProcessInformation {
+        pid: 929, parent_pid: 732, peb: 0x7efc0000, wow64_peb: 0,
+        affinity: 1, base_priority: 8, exit_status: 42,
+    });
+    retire_process_handles(929);
+    assert!(!free_handle(owned_handle));
+    assert_eq!(wait.poll(), Some(STATUS_SUCCESS));
+    file::OWNER.store(732, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert!(matches!(begin_wait(&[other_reference], false, 732, 1, Some(0), None),
+                         Ok(WaitStart::Complete(STATUS_SUCCESS))));
+    }
+    let mut information = [0u8; 48];
+    let status = unsafe {
+        nt_query_information_process(parent_handle, 0, information.as_mut_ptr().cast(), 48, core::ptr::null_mut())
+    };
+    assert_eq!(status, STATUS_SUCCESS);
+    assert_eq!(&information[..4], &42i32.to_le_bytes());
+    assert_eq!(&information[32..40], &929u64.to_le_bytes());
+    assert_eq!(&information[40..48], &732u64.to_le_bytes());
+    assert!(matches!(exited_process_information(other_reference, 0x1000), Err(STATUS_ACCESS_DENIED)));
+    assert!(free_handle(parent_handle));
+    assert!(free_handle(other_reference));
+    file::OWNER.store(731, Ordering::SeqCst);
 }
 
 #[test]

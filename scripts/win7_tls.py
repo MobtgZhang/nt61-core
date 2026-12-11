@@ -14,6 +14,20 @@ TLS_CASES = [("get", 0), ("get", 64), ("set", 0), ("get", 0), ("set", 64), ("get
 REFERENCE_METHOD = "win7-amd64-kernelbase-ntdll-synthetic-teb"
 
 
+def thread_fixture_exited(serial):
+    if "[NATIVE-THREAD] FAIL" in serial:
+        return False
+    completed = re.search(r"^\[NATIVE-THREAD\] PASS\r?$", serial, re.MULTILINE)
+    if not completed:
+        return False
+    exit_code = re.search(r"^K:exit-code=(?:0x)?0*61e117\r?$", serial[completed.end():],
+                          re.MULTILINE | re.IGNORECASE)
+    if not exit_code:
+        return False
+    return bool(re.search(r"^PS: process exit pid=(?:0x)?[0-9a-f]+\r?$",
+                          serial[completed.end() + exit_code.end():], re.MULTILINE | re.IGNORECASE))
+
+
 def guest_observations(path):
     observations = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():

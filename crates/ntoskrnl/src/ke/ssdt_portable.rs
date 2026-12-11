@@ -247,7 +247,7 @@ portable_services! {
     ("NtSetVolumeInformationFile", portable_nt_set_volume_information_file, file::nt_set_volume_information_file, [0, 1, 2, 3, 4]);
     ("NtSignalAndWaitForSingleObject", portable_nt_signal_and_wait_for_single_object, sync::nt_signal_and_wait_for_single_object, [0, 1, 2, 3]);
     ("NtSuspendThread", portable_nt_suspend_thread, thread::nt_suspend_thread, [0, 1]);
-    ("NtTerminateProcess", portable_nt_terminate_process, process::nt_terminate_process, [0, 1]);
+    ("NtTerminateProcess", portable_nt_terminate_process, process::nt_terminate_process_from_user, [0, 1]);
     ("NtTerminateThread", portable_nt_terminate_thread, thread::nt_terminate_thread, [0, 1]);
     ("NtUnlockFile", portable_nt_unlock_file, nt_extended::nt_unlock_file, [0, 1, 2, 3, 4]);
     ("NtUnmapViewOfSection", portable_nt_unmap_view_of_section, section::nt_unmap_view_of_section, [0, 1]);

@@ -604,7 +604,7 @@ fn dispatch_service(syscall_num: u32, tf: &TrapFrame) -> SyscallResult {
             // Terminate takes only a kernel HANDLE and an exit status:
             // there is no user pointer to probe here, and the helper
             // validates the handle against the process table.
-            crate::libs::ntdll::process::nt_terminate_process(arg0(tf) as HANDLE, arg1(tf) as i32)
+            crate::libs::ntdll::process::nt_terminate_process_from_user(arg0(tf) as HANDLE, arg1(tf) as i32)
                 as i64
         },
         nums::NT_QUERY_INFORMATION_PROCESS => {
