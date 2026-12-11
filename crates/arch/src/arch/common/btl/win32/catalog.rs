@@ -5060,7 +5060,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetLastError" | "SetLastError" => (L, "Last-error DWORD stored in the current guest TEB"),
             "GetErrorMode" | "SetErrorMode" => (L, "Process-local error-mode flags with child inheritance; alignment flag ignored for translated x86"),
             "MulDiv" => (L, "SP1 I386 and AMD64 signed rounding and overflow behavior; preserves last error"),
-            "FormatMessageW" => (L, "UTF-16 FROM_STRING and guest-width ARGUMENT_ARRAY string inserts in a caller buffer; no module/system message tables, allocated buffers, va_list, numeric inserts, IGNORE_INSERTS or finite-width wrapping"),
+            "FormatMessageW" => (L, "Caller-buffer FROM_STRING with guest-width ARGUMENT_ARRAY string inserts; FROM_SYSTEM with or without IGNORE_INSERTS for selected insert-free en-US errors. No module tables, allocated buffers, va_list or finite-width wrapping"),
             "InterlockedExchange" | "InterlockedCompareExchange" | "InterlockedExchangeAdd"
             | "InterlockedIncrement" | "InterlockedDecrement" => (L, "SP1 I386 exports for serialized 32-bit atomic updates in process-owned guest memory"),
             "GetCurrentProcess" | "GetCurrentThread" => (L, "Guest-bitness pseudo-handle only"),

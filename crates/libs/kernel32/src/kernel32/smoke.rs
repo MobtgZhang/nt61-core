@@ -466,14 +466,21 @@ pub fn test_env_var() -> bool {
 
 pub fn test_format_message() -> bool {
     unsafe {
-        let mut buf = [0u16; 64];
-        let n =
-            error::format_message_w(0, 0, 2, 0, buf.as_mut_ptr(), buf.len() as u32, ptr::null());
-        if n == 0 {
-            return report("FormatMessageW", false);
-        }
+        const FLAGS: u32 = 0x1200;
+        const TEXT: &[u8] = b"Incorrect function.\r\n\0";
+        let mut wide = [0u16; TEXT.len()];
+        let mut ansi = [0i8; TEXT.len()];
+        let wide_count = error::format_message_w(
+            FLAGS, 0, 1, 0, wide.as_mut_ptr(), wide.len() as u32, ptr::null(),
+        );
+        let ansi_count = error::format_message_a(
+            FLAGS, 0, 1, 0, ansi.as_mut_ptr(), ansi.len() as u32, ptr::null(),
+        );
+        report("FormatMessageA/W", wide_count as usize == TEXT.len() - 1
+            && wide_count == ansi_count
+            && wide.into_iter().eq(TEXT.iter().copied().map(u16::from))
+            && ansi.into_iter().map(|unit| unit as u8).eq(TEXT.iter().copied()))
     }
-    report("FormatMessageW", true)
 }
 
 // ---------------------------------------------------------------------------

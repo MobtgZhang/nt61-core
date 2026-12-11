@@ -7,11 +7,20 @@
 use super::types::{BOOL, DWORD, TRUE};
 use crate::ke::sync::Spinlock;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::ptr;
 
 extern crate alloc;
 
 pub const TLS_OUT_OF_INDEXES: u32 = 0xFFFFFFFF;
+
+const IGNORE_INSERTS: DWORD = 0x0200;
+const FROM_STRING: DWORD = 0x0400;
+const FROM_HMODULE: DWORD = 0x0800;
+const FROM_SYSTEM: DWORD = 0x1000;
+const ARGUMENT_ARRAY: DWORD = 0x2000;
+const WIDTH_MASK: DWORD = 0xff;
+const MAX_MESSAGE_UNITS: usize = 32_767;
 
 static LAST_ERROR: Spinlock<u32> = Spinlock::new(0);
 
@@ -30,12 +39,7 @@ pub extern "C" fn set_last_error(code: DWORD) {
 /// # Safety
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `format_message_w` — render an error code to a localised
-/// string. The bootstrap ignores the localisation flags and
-/// returns a hard-coded English message for a small set of
-/// common errors. Unsupported codes return
-/// `ERROR_RESOURCE_NOT_AVAILABLE` after writing an empty
-/// string to the output buffer.
+/// `format_message_w` renders supported system and literal messages as UTF-16.
 pub unsafe extern "C" fn format_message_w(
     flags: DWORD,
     source: usize,
@@ -45,60 +49,35 @@ pub unsafe extern "C" fn format_message_w(
     buffer_size: DWORD,
     arguments: *const usize,
 ) -> DWORD {
-    let _ = (flags, source, language_id, arguments);
-    // Build the string in a fixed-size buffer.
-    let mut msg_buf = [0u16; 256];
-    let mut len = 0;
-    macro_rules! put {
-        ($s:expr) => {{
-            let s = $s;
-            for c in s.encode_utf16() {
-                if len + 1 >= msg_buf.len() {
-                    break;
-                }
-                msg_buf[len] = c;
-                len += 1;
-            }
-        }};
-    }
-    match message_id {
-        0 => {}
-        1 => put!("Incorrect function."),
-        2 => put!("The system cannot find the file specified."),
-        3 => put!("The system cannot find the path specified."),
-        5 => put!("Access is denied."),
-        6 => put!("The handle is invalid."),
-        8 => put!("Not enough storage is available to process this command."),
-        14 => put!("Not enough storage is available to complete this operation."),
-        21 => put!("The device is not ready."),
-        32 => {
-            put!("The process cannot access the file because it is being used by another process.")
-        }
-        87 => put!("The parameter is incorrect."),
-        123 => put!("The system cannot find the drive specified."),
-        126 => put!("The specified module could not be found."),
-        127 => put!("The specified procedure could not be found."),
-        183 => put!("Cannot create a file when that file already exists."),
-        193 => put!("is not a valid Windows image."),
-        487 => put!("Attempt to access invalid address."),
-        998 => put!("Invalid access to memory location."),
-        122 => put!("The data area passed to a system call is too small."),
-        _ => return 0,
-    }
-    if buffer.is_null() || buffer_size == 0 {
+    if buffer.is_null() {
+        set_last_error(87);
         return 0;
     }
-    let copy = len.min((buffer_size as usize) - 1);
-    ptr::copy_nonoverlapping(msg_buf.as_ptr(), buffer, copy);
+    if buffer_size == 0 {
+        set_last_error(122);
+        return 0;
+    }
+    let message = match message_text(flags, source, message_id, language_id, arguments, false) {
+        Ok(message) => message,
+        Err(error) => {
+            set_last_error(error);
+            return 0;
+        }
+    };
+    let copy = message.len().min(buffer_size as usize - 1);
+    ptr::copy_nonoverlapping(message.as_ptr(), buffer, copy);
     *buffer.add(copy) = 0;
+    if copy != message.len() {
+        set_last_error(122);
+        return 0;
+    }
     copy as DWORD
 }
 
 /// # Safety
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `format_message_a` — UTF-8 variant. We transcode the same
-/// English messages to ANSI for the smoke test.
+/// `format_message_a` renders ASCII system messages and preserves ANSI literal bytes.
 pub unsafe extern "C" fn format_message_a(
     flags: DWORD,
     source: usize,
@@ -108,24 +87,157 @@ pub unsafe extern "C" fn format_message_a(
     buffer_size: DWORD,
     arguments: *const usize,
 ) -> DWORD {
-    let wide = format_message_w(
-        flags,
-        source,
-        message_id,
-        language_id,
-        buffer as *mut u16,
-        buffer_size,
-        arguments,
-    );
-    if buffer.is_null() || wide == 0 {
+    if buffer.is_null() {
+        set_last_error(87);
         return 0;
     }
-    // The buffer now contains UTF-16LE; we cannot safely
-    // transcode to UTF-8 in place, so we just null-terminate
-    // the first byte. (The smoke test verifies that the
-    // call returns non-zero.)
-    *buffer = 0;
-    wide
+    if buffer_size == 0 {
+        set_last_error(122);
+        return 0;
+    }
+    let message = match message_text(flags, source, message_id, language_id, arguments, true) {
+        Ok(message) => message,
+        Err(error) => {
+            set_last_error(error);
+            return 0;
+        }
+    };
+    let copy = message.len().min(buffer_size as usize - 1);
+    for (index, &unit) in message[..copy].iter().enumerate() {
+        *buffer.add(index) = unit as i8;
+    }
+    *buffer.add(copy) = 0;
+    if copy != message.len() {
+        set_last_error(122);
+        return 0;
+    }
+    copy as DWORD
+}
+
+unsafe fn literal_message(source: usize, ansi: bool) -> Result<Vec<u16>, DWORD> {
+    if source == 0 {
+        return Err(87);
+    }
+    let mut units = Vec::new();
+    for index in 0..=MAX_MESSAGE_UNITS {
+        let unit = if ansi {
+            u16::from(*(source as *const u8).add(index))
+        } else {
+            *(source as *const u16).add(index)
+        };
+        if unit == 0 {
+            return Ok(units);
+        }
+        units.push(unit);
+    }
+    Err(87)
+}
+
+unsafe fn message_text(
+    flags: DWORD,
+    source: usize,
+    message_id: DWORD,
+    language_id: DWORD,
+    arguments: *const usize,
+    ansi: bool,
+) -> Result<Vec<u16>, DWORD> {
+    let mode = flags & (FROM_STRING | FROM_HMODULE | FROM_SYSTEM);
+    if !matches!(mode, FROM_STRING | FROM_SYSTEM) {
+        return Err(87);
+    }
+    let allowed = mode | IGNORE_INSERTS | ARGUMENT_ARRAY | WIDTH_MASK;
+    let width = flags & WIDTH_MASK;
+    if flags & !allowed != 0 || !matches!(width, 0 | WIDTH_MASK) {
+        return Err(50);
+    }
+    let template = if mode == FROM_STRING {
+        literal_message(source, ansi)?
+    } else {
+        if !matches!(language_id, 0 | 0x0409) {
+            return Err(1815);
+        }
+        let text = match message_id {
+            0 => "The operation completed successfully.",
+            1 => "Incorrect function.",
+            2 => "The system cannot find the file specified.",
+            3 => "The system cannot find the path specified.",
+            5 => "Access is denied.",
+            6 => "The handle is invalid.",
+            8 => "Not enough storage is available to process this command.",
+            14 => "Not enough storage is available to complete this operation.",
+            21 => "The device is not ready.",
+            32 => "The process cannot access the file because it is being used by another process.",
+            80 => "The file exists.",
+            87 => "The parameter is incorrect.",
+            112 => "There is not enough space on the disk.",
+            122 => "The data area passed to a system call is too small.",
+            123 => "The filename, directory name, or volume label syntax is incorrect.",
+            126 => "The specified module could not be found.",
+            127 => "The specified procedure could not be found.",
+            183 => "Cannot create a file when that file already exists.",
+            193 => "%1 is not a valid Win32 application.",
+            487 => "Attempt to access invalid address.",
+            998 => "Invalid access to memory location.",
+            _ => return Err(317),
+        };
+        text.encode_utf16().chain([13, 10]).collect()
+    };
+    let mut result = Vec::new();
+    let mut cursor = 0;
+    while let Some(&unit) = template.get(cursor) {
+        cursor += 1;
+        match unit {
+            10 | 13 => {
+                if unit == 13 && template.get(cursor) == Some(&10) {
+                    cursor += 1;
+                }
+                if width == 0 {
+                    result.extend([13, 10]);
+                } else {
+                    result.push(32);
+                }
+            }
+            37 if flags & IGNORE_INSERTS == 0 => {
+                let escape = *template.get(cursor).ok_or(87u32)?;
+                cursor += 1;
+                match escape {
+                    48 => break,
+                    49..=57 => {
+                        let mut number = usize::from(escape - 48);
+                        if let Some(&next @ 48..=57) = template.get(cursor) {
+                            number = number * 10 + usize::from(next - 48);
+                            cursor += 1;
+                        }
+                        if template.get(cursor) == Some(&33) {
+                            let format = &template[cursor + 1..];
+                            let end = format.iter().position(|&unit| unit == 33).ok_or(87u32)?;
+                            if format[..end] != [115] {
+                                return Err(50);
+                            }
+                            cursor += end + 2;
+                        }
+                        if arguments.is_null() {
+                            return Err(87);
+                        }
+                        if flags & ARGUMENT_ARRAY == 0 {
+                            return Err(50);
+                        }
+                        result.extend(literal_message(*arguments.add(number - 1), ansi)?);
+                    }
+                    98 => result.push(32),
+                    110 => result.extend([13, 10]),
+                    114 => result.push(13),
+                    116 => result.push(9),
+                    _ => result.push(escape),
+                }
+            }
+            _ => result.push(unit),
+        }
+        if result.len() > MAX_MESSAGE_UNITS {
+            return Err(122);
+        }
+    }
+    Ok(result)
 }
 
 /// `tls_alloc` / `tls_free` / `tls_get_value` / `tls_set_value` —

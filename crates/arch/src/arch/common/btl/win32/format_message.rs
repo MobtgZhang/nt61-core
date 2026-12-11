@@ -1,11 +1,34 @@
 use super::{ApiError, GuestImage, GuestMemory, INVALID_PARAMETER, NOACCESS};
 use alloc::vec::Vec;
 
+const IGNORE_INSERTS: u32 = 0x0200;
 const FROM_STRING: u32 = 0x0400;
+const FROM_SYSTEM: u32 = 0x1000;
 const ARGUMENT_ARRAY: u32 = 0x2000;
 const WIDTH_MASK: u32 = 0xff;
 const INSUFFICIENT_BUFFER: u32 = 122;
+const MR_MID_NOT_FOUND: u32 = 317;
+const RESOURCE_LANG_NOT_FOUND: u32 = 1815;
 const MAX_UNITS: usize = 32_767;
+
+fn system_message(id: u32, language: u32) -> Result<Vec<u16>, ApiError> {
+    if !matches!(language, 0 | 0x0409) {
+        return Err(RESOURCE_LANG_NOT_FOUND.into());
+    }
+    let message = match id {
+        1 => "Incorrect function.",
+        2 => "The system cannot find the file specified.",
+        3 => "The system cannot find the path specified.",
+        5 => "Access is denied.",
+        6 => "The handle is invalid.",
+        80 => "The file exists.",
+        87 => "The parameter is incorrect.",
+        112 => "There is not enough space on the disk.",
+        183 => "Cannot create a file when that file already exists.",
+        _ => return Err(MR_MID_NOT_FOUND.into()),
+    };
+    Ok(message.encode_utf16().chain([0x0d, 0x0a]).collect())
+}
 
 fn wide_string(memory: &mut dyn GuestMemory, address: u64) -> Result<Vec<u16>, ApiError> {
     let mut units = Vec::new();
@@ -59,19 +82,28 @@ pub(super) fn wide(
     let output = arguments[4];
     let capacity = arguments[5] as u32 as usize;
     let width = flags & WIDTH_MASK;
-    if flags & FROM_STRING == 0
-        || flags & !(FROM_STRING | ARGUMENT_ARRAY | WIDTH_MASK) != 0
+    let mode = flags & (FROM_STRING | FROM_SYSTEM);
+    let allowed = match mode {
+        FROM_STRING => FROM_STRING | ARGUMENT_ARRAY | WIDTH_MASK,
+        FROM_SYSTEM => FROM_SYSTEM | IGNORE_INSERTS | ARGUMENT_ARRAY | WIDTH_MASK,
+        _ => return Err(ApiError::Unsupported),
+    };
+    if flags & !allowed != 0
         || !matches!(width, 0 | WIDTH_MASK)
     {
         return Err(ApiError::Unsupported);
     }
-    if source == 0 || output == 0 {
+    if (mode == FROM_STRING && source == 0) || output == 0 {
         return Err(INVALID_PARAMETER.into());
     }
     if capacity == 0 {
         return Err(INSUFFICIENT_BUFFER.into());
     }
-    let template = wide_string(&mut image.memory, source)?;
+    let template = if mode == FROM_SYSTEM {
+        system_message(arguments[2] as u32, arguments[3] as u32)?
+    } else {
+        wide_string(&mut image.memory, source)?
+    };
     let limit = (capacity - 1).min(MAX_UNITS);
     let mut result = Vec::<u16>::new();
     let mut cursor = 0;

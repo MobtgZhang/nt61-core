@@ -15,6 +15,10 @@ class BinaryTranslationLifecycle(unittest.TestCase):
         module_names = ('abi', 'ir', 'memory', 'x86_decoder', 'exec', 'runtime', 'pe', 'nt61', 'io', 'dialog_wire')
         declarations = '\n'.join(f'#[path="{modules / (name + ".rs")}"] pub mod {name};' for name in module_names)
         source = '''extern crate alloc;
+extern crate self as nt61_abi;
+extern crate self as nt61_boot_types;
+#[path="ABI_DIALOG_BRIDGE"] pub mod dialog_bridge;
+#[path="BOOT_TYPES_UNICODE"] pub mod unicode;
 mod arch {
     pub fn leaf_entry(_: u64) -> Option<u64> { None }
     pub fn page_user_accessible(_: u64, _: bool) -> bool { false }
@@ -25,6 +29,8 @@ mod arch {
 }
 use arch::common::btl::{exec::*, ir::*, memory::*, x86_decoder::*};
 '''.replace('MODULES', declarations)
+        source = source.replace('ABI_DIALOG_BRIDGE', str(ROOT / 'crates/abi/src/dialog_bridge.rs'))
+        source = source.replace('BOOT_TYPES_UNICODE', str(ROOT / 'crates/boot-types/src/unicode.rs'))
         for fixture in ('btl_execution', 'btl_linking', 'btl_win32', 'btl_threads', 'btl_win32_memory'):
             source += (ROOT / 'scripts/tests' / f'{fixture}.rs').read_text()
         with TemporaryDirectory(prefix='nt61-btl-lifecycle-') as directory:

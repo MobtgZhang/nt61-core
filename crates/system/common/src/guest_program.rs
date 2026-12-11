@@ -873,6 +873,18 @@ pub fn try_execute(
                     attempt.log(&diagnostic);
                     output(diagnostic.as_bytes());
                     output(b"\r\n");
+                    if api == "kernel32.dll!FormatMessageW" {
+                        if let [flags, _, message_id, language, ..] = image.win32.last_arguments.as_slice() {
+                            attempt.log(format_args!(
+                                "FormatMessageW flags={flags:#x} message_id={message_id:#x} language={language:#x}"
+                            ));
+                        }
+                        for (id, error, _) in &image.win32.failures {
+                            let name = crate::arch::common::btl::pe::win32::catalog::resolve(*id)
+                                .map_or("unknown", |api| api.name);
+                            attempt.log(format_args!("Recent API failure {name} ({id}): {error}"));
+                        }
+                    }
                     if matches!(reason, StopReason::UnsupportedApi { .. })
                         && matches!(api.as_str(), "user32.dll!SendMessageW" | "user32.dll!SendMessageA")
                     {

@@ -219,6 +219,33 @@ fn format_message_w_formats_guest_pointer_arrays_and_matches_sp1_buffer_results(
 }
 
 #[test]
+fn format_message_w_reads_bounded_system_messages_in_both_guest_abis() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let kernel = "kernel32.dll";
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x400;
+        for (flags, id, language, capacity, text, last_error) in [
+            (0x1200, 1, 0, 64, "Incorrect function.\r\n\0", 1234),
+            (0x1000, 5, 0x0409, 64, "Access is denied.\r\n\0", 1234),
+            (0x1200, 1, 0, 5, "Inco\0", 122),
+            (0x1200, 0xffff, 0, 64, "", 317),
+            (0x1200, 1, 0x0804, 64, "", 1815),
+        ] {
+            assert!(image.memory.write_virt(output, &[0xa5; 128]));
+            win32_value(&mut image, kernel, "SetLastError", &[1234]);
+            let expected = if last_error == 1234 { text.encode_utf16().count() as u64 - 1 } else { 0 };
+            assert_eq!(win32_value(&mut image, kernel, "FormatMessageW",
+                &[flags, 1, id, language, output, capacity, 1]), expected);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), last_error);
+            let expected = text.encode_utf16().flat_map(u16::to_le_bytes).chain([0xa5]).collect::<Vec<_>>();
+            let mut observed = vec![0; expected.len()];
+            assert_eq!(image.memory.read_virt(output, &mut observed), expected.len());
+            assert_eq!(observed, expected);
+        }
+    }
+}
+
+#[test]
 fn legacy_wide_format_checks_va_list_and_truncation_for_both_guest_abis() {
     let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
     for x64 in [false, true] {
