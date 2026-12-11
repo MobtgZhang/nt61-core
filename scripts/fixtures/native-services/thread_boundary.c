@@ -137,6 +137,9 @@ void fixture_main(void) {
             "open calling thread");
     require(call(0x22, handle, 0, (u64)basic, 48, (u64)&length) == 0
             && basic[2] == cid[0] && basic[3] == cid[1], "query opened calling thread");
+    u64 zero_timeout = 0;
+    require(call(1, handle, 0, (u64)&zero_timeout, 0, 0) == access_denied,
+            "query handle lacks synchronize access");
     u32 suspend_count = 0x12345678;
     require(call(0x4f, handle, (u64)&suspend_count, 0, 0, 0) == access_denied
             && suspend_count == 0x12345678, "query handle lacks suspend/resume access");
@@ -148,6 +151,13 @@ void fixture_main(void) {
     require(call(0xfe, (u64)&handle, query_information, 0, (u64)cid, 0) == access_denied
             && handle == 0, "thread open is restricted to the calling process");
     cid[0] = basic[2];
+    cid[1] = basic[3];
+    require(call(0xfe, (u64)&handle, 0x00100000, 0, (u64)cid, 0) == 0 && handle != 0,
+            "open calling thread for wait");
+    require(call(1, handle, 0, (u64)&zero_timeout, 0, 0) == 0x102,
+            "the live thread object is unsignaled");
+    require(call(0x0c, handle, 0, 0, 0, 0) == 0, "close wait handle");
+    handle = 0;
     cid[1] = 0;
     require(call(0xfe, (u64)&handle, query_information, 0, (u64)cid, 0) == invalid_cid
             && handle == 0, "invalid thread identity is not opened");
@@ -215,8 +225,16 @@ void fixture_main(void) {
     dynamic_tls();
     require(call(0x29, 0, 0, 0, 0, 0) == 0xc0000008u,
             "invalid process handle does not terminate caller");
+    cid[1] = basic[3];
+    require(call(0xfe, (u64)&handle, query_information, 0, (u64)cid, 0) == 0,
+            "open a query-only thread handle before termination");
+    require(call(0x50, handle, 0, 0, 0, 0) == access_denied,
+            "thread termination requires THREAD_TERMINATE");
+    require(call(0x0c, handle, 0, 0, 0, 0) == 0, "close query-only thread handle");
+    require(call(0xfe, (u64)&handle, 1, 0, (u64)cid, 0) == 0,
+            "open the only thread for termination");
     print("[NATIVE-THREAD] PASS\r\n");
-    call(0x29, ~(u64)0, 0x61e117u, 0, 0, 0);
-    print("[NATIVE-THREAD] FAIL NtTerminateProcess returned\r\n");
+    call(0x50, handle, 0x61e117u, 0, 0, 0);
+    print("[NATIVE-THREAD] FAIL NtTerminateThread returned\r\n");
     park();
 }

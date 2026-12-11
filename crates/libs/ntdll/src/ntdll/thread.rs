@@ -9,7 +9,7 @@
 //! References: MSDN Library "Windows 7" — `ntdll.dll` thread
 //! APIs.
 
-use super::file::{alloc_thread_handle, free_handle, reference_thread_with_access};
+use super::file::{alloc_thread_handle, exited_thread_information, free_handle, reference_thread_with_access, signal_thread_exit};
 use super::status::{
     STATUS_ACCESS_DENIED, STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_PENDING,
@@ -30,7 +30,7 @@ pub(crate) const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
 const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
 const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
 
-/// Thread context structure for nt_get_context_thread/nt_set_context_thread
+/// AMD64 CONTEXT for NtGetContextThread and NtSetContextThread.
 #[repr(C, align(16))]
 #[derive(Default, Clone, Copy)]
 pub struct Context {
@@ -58,13 +58,14 @@ pub struct Context {
     pub dr3: u64,
     pub dr6: u64,
     pub dr7: u64,
-    pub rdi: u64,
-    pub rsi: u64,
-    pub rdx: u64,
-    pub rcx: u64,
     pub rax: u64,
-    pub rbp: u64,
+    pub rcx: u64,
+    pub rdx: u64,
     pub rbx: u64,
+    pub rsp: u64,
+    pub rbp: u64,
+    pub rsi: u64,
+    pub rdi: u64,
     pub r8: u64,
     pub r9: u64,
     pub r10: u64,
@@ -73,8 +74,6 @@ pub struct Context {
     pub r13: u64,
     pub r14: u64,
     pub r15: u64,
-    /// control registers
-    pub rsp: u64,
     pub rip: u64,
     pub float_save: XSaveFormat,
     pub vector_register: [M128A; 26],
@@ -86,8 +85,8 @@ pub struct Context {
     pub last_exception_from_rip: u64,
 }
 
-/// A 128-bit AVX/SSE register value.
-#[repr(C)]
+/// A 128-bit vector register value.
+#[repr(C, align(16))]
 #[derive(Default, Clone, Copy)]
 pub struct M128A {
     pub low: u64,
@@ -139,16 +138,28 @@ impl Default for XSaveFormat {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<Context>() == 0x4d0);
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<Context>() == 0x4d0 && align_of::<Context>() == 16);
+    assert!(offset_of!(Context, context_flags) == 0x30);
+    assert!(offset_of!(Context, rax) == 0x78 && offset_of!(Context, rcx) == 0x80);
+    assert!(offset_of!(Context, rdx) == 0x88 && offset_of!(Context, rbx) == 0x90);
+    assert!(offset_of!(Context, rsp) == 0x98 && offset_of!(Context, rbp) == 0xa0);
+    assert!(offset_of!(Context, rsi) == 0xa8 && offset_of!(Context, rdi) == 0xb0);
+    assert!(offset_of!(Context, rip) == 0xf8);
+    assert!(offset_of!(Context, float_save) == 0x100 && size_of::<XSaveFormat>() == 0x200);
+    assert!(offset_of!(XSaveFormat, xmm_registers) == 0xa0);
+    assert!(offset_of!(Context, vector_register) == 0x300);
+};
 
-// Context flags for CONTEXT structure
-pub const CONTEXT_INTEGER: u32 = 0x00010001;
-pub const CONTEXT_CONTROL: u32 = 0x00010002;
-pub const CONTEXT_SEGMENTS: u32 = 0x00010004;
-pub const CONTEXT_FLOATING_POINT: u32 = 0x00010008;
-pub const CONTEXT_DEBUG_REGISTERS: u32 = 0x00010010;
-pub const CONTEXT_XSTATE: u32 = 0x00010040;
-pub const CONTEXT_FULL: u32 = 0x00010007;
+pub const CONTEXT_AMD64: u32 = 0x0010_0000;
+pub const CONTEXT_CONTROL: u32 = CONTEXT_AMD64 | 0x01;
+pub const CONTEXT_INTEGER: u32 = CONTEXT_AMD64 | 0x02;
+pub const CONTEXT_SEGMENTS: u32 = CONTEXT_AMD64 | 0x04;
+pub const CONTEXT_FLOATING_POINT: u32 = CONTEXT_AMD64 | 0x08;
+pub const CONTEXT_DEBUG_REGISTERS: u32 = CONTEXT_AMD64 | 0x10;
+pub const CONTEXT_FULL: u32 = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
+pub const CONTEXT_XSTATE: u32 = CONTEXT_AMD64 | 0x40;
 
 /// Return the NT pseudo-handle for the calling thread.
 pub unsafe extern "C" fn nt_current_thread() -> HANDLE {
@@ -223,9 +234,10 @@ pub unsafe extern "C" fn nt_open_thread(
     if let Err(status) = probe_user_write(thread_handle as u64, core::mem::size_of::<HANDLE>()) {
         return status;
     }
-    if !object_attributes.is_null() {
-        return STATUS_NOT_IMPLEMENTED;
-    }
+    let inherit = match super::process::client_open_attributes(object_attributes) {
+        Ok(inherit) => inherit,
+        Err(status) => return status,
+    };
     let requested: client_id = match read_user_object(client_id as u64) {
         Ok(value) => value,
         Err(status) => return status,
@@ -252,7 +264,7 @@ pub unsafe extern "C" fn nt_open_thread(
     if granted & THREAD_QUERY_INFORMATION != 0 {
         granted |= THREAD_QUERY_LIMITED_INFORMATION;
     }
-    let handle = match alloc_thread_handle(current.unique_thread, granted) {
+    let handle = match alloc_thread_handle(current.unique_thread, granted, inherit) {
         Ok(handle) => handle,
         Err(status) => return status,
     };
@@ -264,14 +276,20 @@ pub unsafe extern "C" fn nt_open_thread(
 }
 
 /// # Safety
-/// Takes only untrusted scalar arguments. Native thread teardown is unavailable.
-pub unsafe extern "C" fn nt_terminate_thread(thread_handle: HANDLE, _exit_status: u32) -> NTSTATUS {
+/// Must be called from the active native user thread's syscall dispatcher.
+pub unsafe extern "C" fn nt_terminate_thread(thread_handle: HANDLE, exit_status: u32) -> NTSTATUS {
     let handle = if thread_handle.is_null() {
         unsafe { nt_current_thread() }
     } else {
         thread_handle
     };
-    unavailable_thread_operation(handle, THREAD_TERMINATE)
+    match current_thread_from_handle(handle, THREAD_TERMINATE) {
+        Ok(thread) if crate::ps::process::is_only_user_thread(thread) => {
+            crate::ps::process::process_exit(exit_status)
+        }
+        Ok(_) => STATUS_NOT_IMPLEMENTED,
+        Err(status) => status,
+    }
 }
 
 /// # Safety
@@ -301,9 +319,20 @@ pub unsafe extern "C" fn nt_query_information_thread(
     thread_information_length: u32,
     return_length: *mut u32,
 ) -> NTSTATUS {
-    let thread = match current_thread_from_handle(thread_handle, THREAD_QUERY_LIMITED_INFORMATION) {
-        Ok(thread) => thread,
-        Err(status) => return status,
+    let retained = if thread_handle == unsafe { nt_current_thread() } {
+        None
+    } else {
+        match exited_thread_information(thread_handle, THREAD_QUERY_LIMITED_INFORMATION) {
+            Ok(info) => info,
+            Err(status) => return status,
+        }
+    };
+    let output = match retained {
+        Some(info) => info,
+        None => match current_thread_from_handle(thread_handle, THREAD_QUERY_LIMITED_INFORMATION) {
+            Ok(thread) => basic_information_bytes(unsafe { &*thread }, STATUS_PENDING, nt_current_teb() as u64),
+            Err(status) => return status,
+        },
     };
     match thread_information_class {
         0 => (),
@@ -320,15 +349,6 @@ pub unsafe extern "C" fn nt_query_information_thread(
             return status;
         }
     }
-    let mut output = [0u8; LENGTH];
-    let thread = unsafe { &*thread };
-    output[0..4].copy_from_slice(&STATUS_PENDING.to_le_bytes());
-    output[8..16].copy_from_slice(&(nt_current_teb() as u64).to_le_bytes());
-    output[16..24].copy_from_slice(&thread.client_id.unique_process.to_le_bytes());
-    output[24..32].copy_from_slice(&thread.client_id.unique_thread.to_le_bytes());
-    output[32..40].copy_from_slice(&thread.kthread.affinity_mask.to_le_bytes());
-    output[40..44].copy_from_slice(&i32::from(thread.kthread.priority).to_le_bytes());
-    output[44..48].copy_from_slice(&i32::from(thread.kthread.base_priority).to_le_bytes());
     if let Err(status) = copy_to_user(thread_information as u64, &output) {
         return status;
     }
@@ -338,6 +358,22 @@ pub unsafe extern "C" fn nt_query_information_thread(
         }
     }
     STATUS_SUCCESS
+}
+
+fn basic_information_bytes(thread: &Ethread, status: NTSTATUS, teb: u64) -> [u8; 48] {
+    let mut output = [0u8; 48];
+    output[0..4].copy_from_slice(&status.to_le_bytes());
+    output[8..16].copy_from_slice(&teb.to_le_bytes());
+    output[16..24].copy_from_slice(&thread.client_id.unique_process.to_le_bytes());
+    output[24..32].copy_from_slice(&thread.client_id.unique_thread.to_le_bytes());
+    output[32..40].copy_from_slice(&thread.kthread.affinity_mask.to_le_bytes());
+    output[40..44].copy_from_slice(&i32::from(thread.kthread.priority).to_le_bytes());
+    output[44..48].copy_from_slice(&i32::from(thread.kthread.base_priority).to_le_bytes());
+    output
+}
+
+pub(crate) fn publish_thread_exit(thread: &Ethread, status: u32, teb: u64) {
+    signal_thread_exit(thread.client_id.unique_thread, basic_information_bytes(thread, status as NTSTATUS, teb));
 }
 
 /// `nt_yield_execution` — yield the timeslice of the current

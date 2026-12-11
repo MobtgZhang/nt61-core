@@ -573,6 +573,16 @@ fn section_basic_information_matches_native_layout_and_close_lifetime() {
         );
         assert!(bytes.iter().all(|&b| b == 0xcc));
         assert_eq!(
+            nt_query_section(section, 0, 1usize as PVOID, 24, &mut length),
+            STATUS_ACCESS_VIOLATION
+        );
+        assert_eq!(length, 0);
+        assert_eq!(
+            nt_query_section(section, 0, bytes.as_mut_ptr().cast(), 24, 1usize as *mut usize),
+            STATUS_ACCESS_VIOLATION
+        );
+        assert_eq!(bytes, [0xcc; 32]);
+        assert_eq!(
             nt_query_section(section, 0, bytes.as_mut_ptr().cast(), 24, &mut length),
             STATUS_SUCCESS
         );

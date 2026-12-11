@@ -15,7 +15,7 @@ use super::status::{
     STATUS_ACCESS_DENIED, STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
 };
-use super::types::{client_id, HANDLE, NTSTATUS, PVOID};
+use super::types::{client_id, obj, ObjectAttributes, HANDLE, NTSTATUS, PVOID};
 use crate::mm::user_copy::{copy_to_user, probe_user_write, read_user_object, write_user_object};
 use crate::ps::process as ps;
 
@@ -166,15 +166,32 @@ pub unsafe extern "C" fn nt_open_process(
     if let Err(status) = probe_user_write(process_handle as u64, core::mem::size_of::<HANDLE>()) {
         return status;
     }
-    let cid: client_id = match crate::mm::user_copy::read_user_object(client_id as u64) {
+    let inherit = match client_open_attributes(object_attributes) {
+        Ok(inherit) => inherit,
+        Err(status) => return status,
+    };
+    let cid: client_id = match read_user_object(client_id as u64) {
         Ok(value) => value,
         Err(status) => return status,
     };
     let pid = cid.unique_process as u64;
-    if !cid.unique_thread.is_null() || !object_attributes.is_null() {
-        return super::status::STATUS_NOT_IMPLEMENTED;
+    if !cid.unique_thread.is_null() {
+        let current = crate::ps::thread::get_current_ethread();
+        let matches_current = unsafe { current.as_ref() }.is_some_and(|thread| {
+            thread.client_id.unique_process == pid
+                && thread.client_id.unique_thread == cid.unique_thread as u64
+        });
+        if !matches_current {
+            return if current_process().is_ok_and(|process| process.unique_process_id == pid)
+                || !ps::process_exists(pid)
+            {
+                STATUS_INVALID_CID
+            } else {
+                STATUS_ACCESS_DENIED
+            };
+        }
     }
-    let h = match open_current_process_handle(pid, desired_access, false) {
+    let h = match open_current_process_handle(pid, desired_access, inherit) {
         Ok(handle) => handle,
         Err(status) => return status,
     };
@@ -185,6 +202,30 @@ pub unsafe extern "C" fn nt_open_process(
     STATUS_SUCCESS
 }
 
+const STATUS_INVALID_CID: NTSTATUS = 0xc000000b_u32 as i32;
+const STATUS_INVALID_PARAMETER_MIX: NTSTATUS = 0xc0000030_u32 as i32;
+
+pub(crate) fn client_open_attributes(address: *const ObjectAttributes) -> Result<bool, NTSTATUS> {
+    if address.is_null() {
+        return Ok(false);
+    }
+    let attributes: ObjectAttributes = read_user_object(address as u64)?;
+    if attributes.length as usize != core::mem::size_of::<ObjectAttributes>() {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    if !attributes.object_name.is_null() {
+        return Err(STATUS_INVALID_PARAMETER_MIX);
+    }
+    if !attributes.root_directory.is_null()
+        || !attributes.security_descriptor.is_null()
+        || !attributes.security_quality_of_service.is_null()
+        || attributes.attributes & !(obj::OBJ_INHERIT | obj::OBJ_CASE_INSENSITIVE) != 0
+    {
+        return Err(super::status::STATUS_NOT_IMPLEMENTED);
+    }
+    Ok(attributes.attributes & obj::OBJ_INHERIT != 0)
+}
+
 /// Open a registered process for trusted kernel callers without passing
 /// kernel-local output pointers through the native user-copy contract.
 pub fn open_current_process_handle(pid: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
@@ -192,7 +233,7 @@ pub fn open_current_process_handle(pid: u64, access: u32, inherit: bool) -> Resu
         return alloc_process_handle(pid, access, inherit);
     }
     if !ps::process_exists(pid) {
-        return Err(0xC000000Bu32 as i32); // STATUS_INVALID_CID
+        return Err(STATUS_INVALID_CID);
     }
     Err(STATUS_ACCESS_DENIED)
 }

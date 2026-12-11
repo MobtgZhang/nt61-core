@@ -14,11 +14,26 @@ use super::status::{
     STATUS_ACCESS_DENIED, STATUS_ACCESS_VIOLATION, STATUS_BUFFER_TOO_SMALL,
     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
 };
+use super::file::reference_process_with_access;
 use super::types::{SizeT, HANDLE, NTSTATUS, PVOID};
 use crate::mm::private_vm::with_current;
 
-fn supports_current_process(handle: HANDLE) -> bool {
-    handle.is_null() || handle == -1isize as HANDLE
+const PROCESS_VM_OPERATION: u32 = 0x0008;
+const PROCESS_VM_READ: u32 = 0x0010;
+const PROCESS_VM_WRITE: u32 = 0x0020;
+const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+
+fn check_current_process(handle: HANDLE, access: u32) -> Result<(), NTSTATUS> {
+    if handle == -1isize as HANDLE {
+        return Ok(());
+    }
+    let pid = reference_process_with_access(handle, access)?;
+    let current = crate::arch::common::percpu::get_current_process();
+    if unsafe { current.as_ref() }.is_some_and(|process| process.unique_process_id == pid) {
+        Ok(())
+    } else {
+        Err(STATUS_ACCESS_DENIED)
+    }
 }
 
 /// # Safety
@@ -38,8 +53,8 @@ pub unsafe extern "C" fn nt_allocate_virtual_memory(
 ) -> NTSTATUS {
     use crate::mm::user_copy::{probe_user_write, read_user_object, write_user_object};
 
-    if !supports_current_process(process_handle) {
-        return STATUS_ACCESS_DENIED;
+    if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
+        return status;
     }
     // Parameter validation
     if base_address.is_null() || region_size.is_null() {
@@ -93,8 +108,8 @@ pub unsafe fn nt_allocate_virtual_memory_kernel(
     allocation_type: u32,
     protect: u32,
 ) -> NTSTATUS {
-    if !supports_current_process(process_handle) {
-        return STATUS_ACCESS_DENIED;
+    if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
+        return status;
     }
     match with_current(|vm, root| vm.allocate(root, *base_address as u64, *region_size as u64, allocation_type, protect, zero_bits)) {
         Ok((base, size)) => {
@@ -120,8 +135,8 @@ pub unsafe extern "C" fn nt_free_virtual_memory(
 ) -> NTSTATUS {
     use crate::mm::user_copy::{probe_user_write, read_user_object, write_user_object};
 
-    if !supports_current_process(process_handle) {
-        return STATUS_ACCESS_DENIED;
+    if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
+        return status;
     }
     // Parameter validation
     if base_address.is_null() || region_size.is_null() {
@@ -163,8 +178,8 @@ pub unsafe fn nt_free_virtual_memory_kernel(
     region_size: &mut SizeT,
     free_type: u32,
 ) -> NTSTATUS {
-    if !supports_current_process(process_handle) {
-        return STATUS_ACCESS_DENIED;
+    if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
+        return status;
     }
     match with_current(|vm, root| vm.free(root, *base_address as u64, *region_size as u64, free_type)) {
         Ok((base, size)) => {
@@ -193,8 +208,8 @@ pub unsafe extern "C" fn nt_protect_virtual_memory(
 ) -> NTSTATUS {
     use crate::mm::user_copy::{probe_user_write, read_user_object, write_user_object};
 
-    if !supports_current_process(process_handle) {
-        return STATUS_ACCESS_DENIED;
+    if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
+        return status;
     }
     // Parameter validation
     if base_address.is_null() || region_size.is_null() || old_protect.is_null() {
@@ -245,8 +260,8 @@ pub unsafe fn nt_protect_virtual_memory_kernel(
     new_protect: u32,
     old_protect: &mut u32,
 ) -> NTSTATUS {
-    if !supports_current_process(process_handle) {
-        return STATUS_ACCESS_DENIED;
+    if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
+        return status;
     }
     match with_current(|vm, root| vm.protect(root, *base_address as u64, *region_size as u64, new_protect)) {
         Ok((base, size, old)) => {
@@ -289,8 +304,8 @@ pub unsafe extern "C" fn nt_query_virtual_memory(
     use super::status::STATUS_ACCESS_VIOLATION;
     use crate::mm::user_copy::{copy_to_user, probe_user_write, write_user_object};
 
-    if !supports_current_process(process_handle) {
-        return STATUS_ACCESS_DENIED;
+    if let Err(status) = check_current_process(process_handle, PROCESS_QUERY_INFORMATION) {
+        return status;
     }
     if memory_information.is_null() {
         return STATUS_INVALID_PARAMETER;
@@ -310,7 +325,6 @@ pub unsafe extern "C" fn nt_query_virtual_memory(
     }
 
     let (status, mbi, required_size) = query_virtual_memory_common(
-        process_handle,
         base_address,
         memory_information_class,
         memory_information_length,
@@ -343,15 +357,10 @@ pub unsafe extern "C" fn nt_query_virtual_memory(
 }
 
 fn query_virtual_memory_common(
-    process_handle: HANDLE,
     base_address: PVOID,
     memory_information_class: u32,
     memory_information_length: SizeT,
 ) -> (NTSTATUS, Option<MemoryBasicInformation>, Option<usize>) {
-    if !supports_current_process(process_handle) {
-        return (STATUS_ACCESS_DENIED, None, None);
-    }
-
     // Only MemoryBasicInformation (class 0) is supported
     if memory_information_class != 0 {
         return (STATUS_INVALID_INFO_CLASS, None, None);
@@ -393,9 +402,7 @@ fn mbi_as_bytes(mbi: &MemoryBasicInformation) -> &[u8] {
 /// # Safety
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-/// `nt_read_virtual_memory` / `nt_write_virtual_memory` — read/write
-/// when called on a non-self target, and copy via a kernel staging
-/// buffer for the cross-process case.
+/// `nt_read_virtual_memory` — copy bytes from the current process.
 pub unsafe extern "C" fn nt_read_virtual_memory(
     process_handle: HANDLE,
     base_address: PVOID,
@@ -453,8 +460,14 @@ unsafe fn rw_virtual_memory_impl(
 ) -> NTSTATUS {
     use crate::mm::user_copy::{copy_from_user, copy_to_user, probe_user_read, probe_user_write, write_user_object};
 
-    if !supports_current_process(process_handle) {
-        return STATUS_ACCESS_DENIED;
+    let access = if is_read { PROCESS_VM_READ } else { PROCESS_VM_WRITE };
+    if let Err(status) = check_current_process(process_handle, access) {
+        return status;
+    }
+    if !bytes_transferred.is_null()
+        && probe_user_write(bytes_transferred as u64, core::mem::size_of::<SizeT>()).is_err()
+    {
+        return STATUS_ACCESS_VIOLATION;
     }
     let (source, destination) = if is_read {
         (base_address as u64, buffer as u64)
@@ -492,8 +505,11 @@ pub unsafe fn nt_query_virtual_memory_kernel(
     memory_information_length: SizeT,
     return_length: &mut SizeT,
 ) -> NTSTATUS {
+    if let Err(status) = check_current_process(process_handle, PROCESS_QUERY_INFORMATION) {
+        return status;
+    }
     let (status, information, required) = query_virtual_memory_common(
-        process_handle, base_address, memory_information_class, memory_information_length,
+        base_address, memory_information_class, memory_information_length,
     );
     if let Some(information) = information {
         *memory_information = information;

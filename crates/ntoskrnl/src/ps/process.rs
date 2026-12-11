@@ -1769,18 +1769,15 @@ pub fn create_user_process_with_publish(
             crate::mm::pool::PoolType::NonPaged,
             core::mem::size_of::<Eprocess>().max(4096),
         );
+        if process_buf.is_null() {
+            return None;
+        }
         let thread_buf = crate::mm::pool::allocate(
             crate::mm::pool::PoolType::NonPaged,
             core::mem::size_of::<Ethread>().max(4096),
         );
-
-        if process_buf.is_null() {
-            return None;
-        }
         if thread_buf.is_null() {
-            if !process_buf.is_null() {
-                crate::mm::pool::free(process_buf);
-            }
+            crate::mm::pool::free(process_buf);
             return None;
         }
 
@@ -2014,6 +2011,23 @@ pub(crate) fn create_user_process_from_path_with_publish(
     }, publish)
 }
 
+pub(crate) fn is_only_user_thread(thread: *mut crate::ps::thread::Ethread) -> bool {
+    unsafe {
+        let Some(thread_ref) = thread.as_ref() else {
+            return false;
+        };
+        let process = thread_ref.threads_process;
+        let Some(owner) = process.as_ref() else {
+            return false;
+        };
+        owner.unique_process_id > PID_SYSTEM
+            && owner.unique_process_id == thread_ref.client_id.unique_process
+            && thread_ref.kthread.process == process
+            && owner.main_thread == thread
+            && super::thread_list::count(process) == 1
+    }
+}
+
 /// Terminate the calling user-mode process with the supplied
 /// exit code.
 ///
@@ -2023,7 +2037,6 @@ pub(crate) fn create_user_process_from_path_with_publish(
 /// caller — there is no kernel-side thread stack frame to return
 /// to, and re-entering the syscall machinery would corrupt the
 /// CPU state saved in the trap frame.
-///
 pub fn process_exit(exit_code: u32) -> ! {
     // NT 6.1 runs PspExitProcess: tear down the address space, close
     // all handles, free the EPROCESS and its threads, then switch to
@@ -2052,7 +2065,7 @@ pub fn process_exit(exit_code: u32) -> ! {
         crate::arch::halt_loop();
     };
     let can_reclaim = unsafe {
-        (*owner).main_thread == current && super::thread_list::count(owner) == 1
+        is_only_user_thread(current)
             && crate::ke::scheduler::release_direct_exit_thread(current)
     };
     if !can_reclaim {
@@ -2111,6 +2124,9 @@ pub fn process_exit(exit_code: u32) -> ! {
 
                 if !main_thread.is_null() {
                     super::thread_list::detach(main_thread);
+                    crate::libs::ntdll::thread::publish_thread_exit(
+                        &*main_thread, exit_code, (*main_thread).kthread.teb as u64,
+                    );
                     crate::mm::pool::free(main_thread as *mut u8);
                 }
 
@@ -2296,6 +2312,9 @@ pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
 
         if !main_thread.is_null() {
             super::thread_list::detach(main_thread);
+            crate::libs::ntdll::thread::publish_thread_exit(
+                &*main_thread, exit_code as u32, (*main_thread).kthread.teb as u64,
+            );
             crate::mm::pool::free(main_thread as *mut u8);
         }
         if !handle_table.is_null() {

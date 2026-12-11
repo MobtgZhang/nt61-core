@@ -267,7 +267,7 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
                   'instruction validation', 'instruction execution',
                   'metafile bounds', 'metafile validation', 'halftone palette',
                   'halftone mask palette', 'pen capture query',
-                  'pen selection lifetime', 'virtual memory capture',
+                  'pen selection lifetime', 'virtual memory capture', 'virtual memory handle access',
                   'object query layout', 'font description query',
                   'colorspace description query', 'legacy service bodies',
                   'complete connect port',
@@ -281,7 +281,8 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
         if sync_only:
             checks = checks[:9]
         elif vm_only:
-            checks = ('instruction validation', 'instruction execution', 'virtual memory capture')
+            checks = ('instruction validation', 'instruction execution',
+                      'virtual memory capture', 'virtual memory handle access')
         elif arch == 'aarch64':
             checks += ('exception state',)
     else:

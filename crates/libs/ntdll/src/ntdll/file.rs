@@ -62,6 +62,7 @@ pub(crate) use handles::{
     create_named_handle, directory_root,
     create_object_handle, alloc_process_handle, alloc_thread_handle, alloc_token_handle, reference_process_with_access,
     reference_thread_with_access, retire_process_handles, signal_process_exit, exited_process_information, ProcessInformation,
+    exited_thread_information, signal_thread_exit,
     alert_user_thread, take_user_alert, terminate_user_alert, thread_alert_target,
     abandon_mutants, alloc_dispatcher_handle, alloc_handle, begin_keyed_wait, begin_wait, close_handle,
     close_sync_handle, clone_owned_handle, create_sync_handle, duplicate_sync_handle_with_access, free_handle,

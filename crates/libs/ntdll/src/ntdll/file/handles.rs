@@ -51,6 +51,7 @@ pub(crate) enum DispatcherState {
     Mutant(MutantState),
     Timer(TimerState),
     ProcessExited(ProcessInformation),
+    ThreadExited([u8; 48]),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,8 +215,8 @@ pub(crate) fn alloc_process_handle(target: u64, access: u32, inherit: bool) -> R
     alloc_process_owned_handle(HandleKind::Process, target, access, inherit)
 }
 
-pub(crate) fn alloc_thread_handle(target: u64, access: u32) -> Result<HANDLE, NTSTATUS> {
-    alloc_process_owned_handle(HandleKind::Thread, target, access, false)
+pub(crate) fn alloc_thread_handle(target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+    alloc_process_owned_handle(HandleKind::Thread, target, access, inherit)
 }
 
 pub(crate) fn alloc_token_handle(target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
@@ -231,21 +232,33 @@ fn alloc_process_owned_handle(kind: HandleKind, target: u64, access: u32, inheri
 }
 
 pub(crate) fn reference_thread_with_access(handle: HANDLE, access: u32) -> Result<u64, NTSTATUS> {
-    reference_owned_handle(handle, HandleKind::Thread, access)
+    let entry = owned_handle_entry(handle, HandleKind::Thread, access)?;
+    match entry.dispatcher {
+        DispatcherState::ThreadExited(_) => Err(super::super::status::STATUS_THREAD_IS_TERMINATING),
+        _ => Ok(entry.target),
+    }
 }
 
 pub(crate) fn reference_process_with_access(handle: HANDLE, access: u32) -> Result<u64, NTSTATUS> {
-    reference_owned_handle(handle, HandleKind::Process, access)
-}
-
-fn reference_owned_handle(handle: HANDLE, kind: HandleKind, access: u32) -> Result<u64, NTSTATUS> {
-    Ok(owned_handle_entry(handle, kind, access)?.target)
+    let entry = owned_handle_entry(handle, HandleKind::Process, access)?;
+    match entry.dispatcher {
+        DispatcherState::ProcessExited(_) => Err(super::super::status::STATUS_PROCESS_IS_TERMINATING),
+        _ => Ok(entry.target),
+    }
 }
 
 pub(crate) fn exited_process_information(handle: HANDLE, access: u32) -> Result<Option<ProcessInformation>, NTSTATUS> {
     let entry = owned_handle_entry(handle, HandleKind::Process, access)?;
     Ok(match entry.dispatcher {
         DispatcherState::ProcessExited(information) => Some(information),
+        _ => None,
+    })
+}
+
+pub(crate) fn exited_thread_information(handle: HANDLE, access: u32) -> Result<Option<[u8; 48]>, NTSTATUS> {
+    let entry = owned_handle_entry(handle, HandleKind::Thread, access)?;
+    Ok(match entry.dispatcher {
+        DispatcherState::ThreadExited(information) => Some(information),
         _ => None,
     })
 }
@@ -268,11 +281,29 @@ fn owned_handle_entry(handle: HANDLE, kind: HandleKind, access: u32) -> Result<H
 pub(crate) fn signal_process_exit(information: ProcessInformation) {
     let mut table = HANDLE_TABLE.lock();
     for object in table.objects.iter_mut().flatten() {
-        if object.entry.kind == HandleKind::Process && object.entry.target == information.pid {
+        if object.entry.kind == HandleKind::Process
+            && object.entry.target == information.pid
+            && object.entry.dispatcher == DispatcherState::None
+        {
             object.entry.dispatcher = DispatcherState::ProcessExited(information);
         }
     }
     table.satisfy_waiters();
+}
+
+pub(crate) fn signal_thread_exit(tid: u64, information: [u8; 48]) {
+    let mut table = HANDLE_TABLE.lock();
+    let mut notify = false;
+    for object in table.objects.iter_mut().flatten() {
+        let entry = &mut object.entry;
+        if entry.kind == HandleKind::Thread && entry.target == tid && entry.dispatcher == DispatcherState::None {
+            entry.dispatcher = DispatcherState::ThreadExited(information);
+            notify = true;
+        }
+    }
+    if notify {
+        table.satisfy_waiters();
+    }
 }
 
 pub(crate) fn retire_process_handles(pid: u64) {
@@ -696,6 +727,9 @@ pub(crate) fn thread_alert_target(handle: HANDLE) -> Result<u64, NTSTATUS> {
     }
     if slot.access & 2 == 0 {
         return Err(STATUS_ACCESS_DENIED);
+    }
+    if matches!(object.entry.dispatcher, DispatcherState::ThreadExited(_)) {
+        return Err(STATUS_THREAD_IS_TERMINATING);
     }
     Ok(object.entry.target)
 }
@@ -1388,17 +1422,12 @@ impl HandleTable {
             } else {
                 matches!(
                 entry.kind,
-                HandleKind::Event | HandleKind::Semaphore | HandleKind::Mutant | HandleKind::Timer | HandleKind::Process
+                HandleKind::Event | HandleKind::Semaphore | HandleKind::Mutant | HandleKind::Timer
+                    | HandleKind::Process | HandleKind::Thread
                 )
             };
             if !compatible_type {
-                return Err(
-                    if entry.kind == HandleKind::Thread {
-                        STATUS_NOT_SUPPORTED
-                    } else {
-                        STATUS_OBJECT_TYPE_MISMATCH
-                    },
-                );
+                return Err(STATUS_OBJECT_TYPE_MISMATCH);
             }
             if entry.kind == HandleKind::Mutant && tid == 0 {
                 return Err(STATUS_INVALID_HANDLE);
@@ -1478,6 +1507,7 @@ impl HandleTable {
                 HandleKind::Event => entry.target & 1 != 0,
                 HandleKind::Semaphore => entry.target as u32 != 0,
                 HandleKind::Process => matches!(entry.dispatcher, DispatcherState::ProcessExited(_)),
+                HandleKind::Thread => matches!(entry.dispatcher, DispatcherState::ThreadExited(_)),
                 HandleKind::Mutant => match entry.dispatcher {
                     DispatcherState::Mutant(state) => {
                         state.depth == 0 || state.owner_thread == wait.tid

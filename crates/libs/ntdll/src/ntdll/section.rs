@@ -325,6 +325,9 @@ pub unsafe extern "C" fn nt_query_section(
         attributes: section_attributes(entry),
         maximum_size: entry.maximum_size,
     };
+    if probe_user_write(info as u64, core::mem::size_of::<SectionBasicInformation>()).is_err() {
+        return STATUS_ACCESS_VIOLATION;
+    }
     if !return_length.is_null()
         && write_user_object(
             return_length as u64,

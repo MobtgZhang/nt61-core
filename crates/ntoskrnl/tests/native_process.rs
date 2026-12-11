@@ -90,6 +90,9 @@ pub mod ps {
         pub fn process_exit(exit_code: u32) -> ! {
             panic!("unexpected syscall exit in host fixture: {exit_code}")
         }
+        pub fn is_only_user_thread(_: *mut super::thread::Ethread) -> bool {
+            false
+        }
         pub fn next_user_pid() -> Option<u64> {
             (!PID_ALLOCATED.swap(true, Ordering::SeqCst)).then_some(932)
         }
@@ -371,6 +374,32 @@ fn process_query_uses_64_bit_layout_real_targets_and_safe_outputs() {
         );
         assert_eq!(lookup_handle(opened).unwrap().target, 731);
         free_handle(opened);
+        cid.unique_thread = 732usize as HANDLE;
+        let mut attributes = ObjectAttributes::new();
+        attributes.attributes = obj::OBJ_INHERIT | obj::OBJ_CASE_INSENSITIVE;
+        assert_eq!(
+            nt_open_process(&mut opened, 0, &mut attributes, &mut cid),
+            STATUS_SUCCESS
+        );
+        free_handle(opened);
+        let previous = opened;
+        assert_eq!(
+            nt_open_process(&mut opened, 0, 1usize as *mut ObjectAttributes, &mut cid),
+            STATUS_ACCESS_VIOLATION
+        );
+        attributes.length = 0;
+        assert_eq!(
+            nt_open_process(&mut opened, 0, &mut attributes, &mut cid),
+            STATUS_INVALID_PARAMETER
+        );
+        cid.unique_thread = 733usize as HANDLE;
+        assert_eq!(
+            nt_open_process(&mut opened, 0, core::ptr::null_mut(), &mut cid),
+            0xc000000b_u32 as i32
+        );
+        assert_eq!(opened, previous);
+        assert_eq!(handle_count(), before);
+        cid.unique_thread = core::ptr::null_mut();
         assert_eq!(
             nt_open_process(
                 &mut opened,
@@ -500,9 +529,71 @@ fn process_exit_signals_waits_and_retains_query_information_for_other_owners() {
     assert_eq!(&information[32..40], &929u64.to_le_bytes());
     assert_eq!(&information[40..48], &732u64.to_le_bytes());
     assert!(matches!(exited_process_information(other_reference, 0x1000), Err(STATUS_ACCESS_DENIED)));
+    let reused_pid = alloc_process_handle(929, 0x0010_1000, false).unwrap();
+    assert_eq!(reference_process_with_access(parent_handle, 0x1000), Err(STATUS_PROCESS_IS_TERMINATING));
+    assert_eq!(reference_process_with_access(reused_pid, 0x1000), Ok(929));
+    assert!(matches!(begin_wait(&[reused_pid], false, 732, 1, Some(0), None),
+                     Ok(WaitStart::Complete(STATUS_TIMEOUT))));
+    let original = exited_process_information(parent_handle, 0x1000).unwrap().unwrap();
+    signal_process_exit(ProcessInformation { exit_status: 61, ..original });
+    assert_eq!(exited_process_information(parent_handle, 0x1000).unwrap().unwrap().exit_status, 42);
+    assert_eq!(exited_process_information(reused_pid, 0x1000).unwrap().unwrap().exit_status, 61);
+    assert!(free_handle(reused_pid));
     assert!(free_handle(parent_handle));
     assert!(free_handle(other_reference));
     file::OWNER.store(731, Ordering::SeqCst);
+}
+
+#[test]
+fn thread_exit_signals_pinned_waits_and_preserves_basic_information() {
+    use ntdll::thread::{nt_query_information_thread, publish_thread_exit};
+    use ps::thread::{Ethread, KThreadState, Kthread, ThreadId};
+
+    let _fixture = CURRENT_FIXTURE.lock().unwrap();
+    file::OWNER.store(731, Ordering::SeqCst);
+    let thread = Ethread {
+        kthread: Kthread {
+            process: core::ptr::null_mut(), state: KThreadState::Terminated,
+            affinity_mask: 3, priority: 9, base_priority: 8,
+        },
+        client_id: ThreadId { unique_process: 731, unique_thread: 943 },
+    };
+    let wait_handle = alloc_thread_handle(943, 0x0010_0000, false).unwrap();
+    let query_handle = alloc_thread_handle(943, 0x0010_0800, false).unwrap();
+    let limited_handle = alloc_thread_handle(943, 0x0800, false).unwrap();
+    let unrelated = alloc_thread_handle(944, 0x0010_0000, false).unwrap();
+    assert!(matches!(begin_wait(&[wait_handle], false, 731, 732, Some(0), None),
+                     Ok(WaitStart::Complete(STATUS_TIMEOUT))));
+    assert!(matches!(begin_wait(&[limited_handle], false, 731, 732, Some(0), None),
+                     Err(STATUS_ACCESS_DENIED)));
+    let Ok(WaitStart::Pending(wait)) = begin_wait(&[wait_handle], false, 731, 732, None, None) else {
+        panic!("a live thread must wait");
+    };
+    assert!(free_handle(wait_handle));
+    assert_eq!(wait.poll(), None);
+
+    publish_thread_exit(&thread, 53, 0x7fff_0000);
+    publish_thread_exit(&thread, 99, 0);
+    assert_eq!(reference_thread_with_access(query_handle, 0x0800), Err(STATUS_THREAD_IS_TERMINATING));
+    assert_eq!(wait.poll(), Some(STATUS_SUCCESS));
+    for _ in 0..2 {
+        assert!(matches!(begin_wait(&[query_handle], false, 731, 732, Some(0), None),
+                         Ok(WaitStart::Complete(STATUS_SUCCESS))));
+    }
+    assert!(matches!(begin_wait(&[unrelated], false, 731, 732, Some(0), None),
+                     Ok(WaitStart::Complete(STATUS_TIMEOUT))));
+    let mut information = [0u8; 48];
+    let status = unsafe {
+        nt_query_information_thread(query_handle, 0, information.as_mut_ptr().cast(), 48, core::ptr::null_mut())
+    };
+    assert_eq!(status, STATUS_SUCCESS);
+    assert_eq!(&information[..4], &53i32.to_le_bytes());
+    assert_eq!(&information[8..16], &0x7fff_0000u64.to_le_bytes());
+    assert_eq!(&information[16..24], &731u64.to_le_bytes());
+    assert_eq!(&information[24..32], &943u64.to_le_bytes());
+    for handle in [query_handle, limited_handle, unrelated] {
+        assert!(free_handle(handle));
+    }
 }
 
 #[test]
@@ -535,7 +626,13 @@ fn thread_handles_are_owned_and_unsupported_operations_do_not_change_state() {
         mm::user_copy::FAIL_WRITE.store(0, Ordering::SeqCst);
         assert!(handle.is_null());
         assert_eq!(handle_count(), count);
-        assert_eq!(nt_open_thread(&mut handle, 0x40, null.cast(), &mut cid), STATUS_SUCCESS);
+        assert_eq!(nt_open_thread(&mut handle, 0x40, 1usize as *mut ObjectAttributes, &mut cid),
+                   STATUS_ACCESS_VIOLATION);
+        assert!(handle.is_null());
+        let mut attributes = ObjectAttributes::new();
+        attributes.attributes = 2; // OBJ_INHERIT
+        assert_eq!(nt_open_thread(&mut handle, 0x40, &mut attributes, &mut cid), STATUS_SUCCESS);
+        assert_eq!(file::handle_flags(handle), Ok(1));
 
         let mut output = [0xabu8; 48];
         let mut length = 0;
@@ -561,7 +658,7 @@ fn thread_handles_are_owned_and_unsupported_operations_do_not_change_state() {
         assert!(untouched.is_null());
         assert!(matches!(thread.kthread.state, KThreadState::Running));
 
-        let alertable = alloc_thread_handle(732, 2).unwrap();
+        let alertable = alloc_thread_handle(732, 2, false).unwrap();
         assert_eq!(thread_alert_target(alertable), Ok(732));
         file::OWNER.store(932, Ordering::SeqCst);
         assert_eq!(thread_alert_target(alertable), Err(STATUS_INVALID_HANDLE));

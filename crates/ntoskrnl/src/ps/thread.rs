@@ -1543,7 +1543,7 @@ pub fn create_idle_thread(cpu_id: u32) -> Option<&'static mut Ethread> {
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
 /// Terminate thread
-pub unsafe fn terminate(thread: *mut Ethread, _exit_code: u32) {
+pub unsafe fn terminate(thread: *mut Ethread, exit_code: u32) {
     unsafe {
         (*thread).execution_request.terminate();
         crate::libs::ntdll::tls::thread_exit((*thread).client_id.unique_process, (*thread).client_id.unique_thread);
@@ -1573,6 +1573,7 @@ pub unsafe fn terminate(thread: *mut Ethread, _exit_code: u32) {
             let _ = crate::mm::pool::free(stack_base as *mut u8);
         }
         THREAD_COUNT.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        crate::libs::ntdll::thread::publish_thread_exit(&*thread, exit_code, (*thread).kthread.teb as u64);
     }
 }
 
@@ -1758,7 +1759,7 @@ pub fn ps_create_system_thread_affinity(
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
 /// Terminate a system thread
-pub unsafe fn ps_terminate_system_thread(ethread: *mut Ethread, _exit_code: u32) {
+pub unsafe fn ps_terminate_system_thread(ethread: *mut Ethread, exit_code: u32) {
     if ethread.is_null() {
         return;
     }
@@ -1791,6 +1792,7 @@ pub unsafe fn ps_terminate_system_thread(ethread: *mut Ethread, _exit_code: u32)
             }
         }
         THREAD_COUNT.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        crate::libs::ntdll::thread::publish_thread_exit(&*ethread, exit_code, (*ethread).kthread.teb as u64);
     }
     // // kprintln!(
     // //         "[PS] PsTerminateSystemThread: TID {} terminated with exit code 0x{:x}",

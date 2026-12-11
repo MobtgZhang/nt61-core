@@ -119,6 +119,7 @@ pub mod arch {
 pub mod ps {
     pub mod process {
         pub struct Process {
+            pub unique_process_id: u64,
             pub pml4_phys: u64,
             pub private_vm: crate::mm::private_vm::PrivateVm,
         }
@@ -135,11 +136,22 @@ pub mod status;
 #[path = "../../libs/ntdll/src/ntdll/types.rs"]
 pub mod types;
 pub mod file {
+    use super::status::*;
     use super::types::HANDLE;
-    #[derive(PartialEq)]
-    pub enum HandleKind { Process }
-    pub struct Entry { pub kind: HandleKind, pub target: u64 }
-    pub fn lookup_handle(_: HANDLE) -> Option<Entry> { None }
+
+    pub fn reference_process_with_access(handle: HANDLE, access: u32) -> Result<u64, i32> {
+        let (pid, granted) = match handle as usize {
+            4 => (321, 0x0438),
+            8 => (123, 0x0010),
+            12 => (123, 0x0428),
+            16 => return Err(STATUS_PROCESS_IS_TERMINATING),
+            _ => return Err(STATUS_INVALID_HANDLE),
+        };
+        if granted & access != access {
+            return Err(STATUS_ACCESS_DENIED);
+        }
+        Ok(pid)
+    }
 }
 pub mod string {
     pub unsafe fn alloc_string(_: u32) -> *mut u8 { std::ptr::null_mut() }
@@ -208,6 +220,50 @@ fn memory_transfer_denies_foreign_handles_and_preserves_outputs() {
 }
 
 #[test]
+fn current_process_handles_enforce_distinct_vm_rights() {
+    let mut process = ps::process::Process {
+        unique_process_id: 123, pml4_phys: 0x2000, private_vm: mm::private_vm::PrivateVm::new(),
+    };
+    TEST_PROCESS.with(|slot| slot.set(&mut process));
+    let read_handle = 8usize as HANDLE;
+    let control_handle = 12usize as HANDLE;
+    let mut source = [11u8, 22, 33];
+    let mut output = [0u8; 3];
+    let source_ptr = source.as_mut_ptr().cast();
+    let output_ptr = output.as_mut_ptr().cast();
+    let mut transferred = usize::MAX;
+    let mut base = core::ptr::null_mut();
+    let mut size = 4096;
+    let mut info = virtual_mem::MemoryBasicInformation::default();
+    let info_size = core::mem::size_of_val(&info);
+    unsafe {
+        assert_eq!(virtual_mem::nt_allocate_virtual_memory(read_handle, &mut base, 0,
+            &mut size, 0x3000, 4), STATUS_ACCESS_DENIED);
+        assert_eq!(virtual_mem::nt_read_virtual_memory(16usize as HANDLE, source_ptr, output_ptr,
+            source.len(), &mut transferred), STATUS_PROCESS_IS_TERMINATING);
+        assert_eq!(virtual_mem::nt_write_virtual_memory(read_handle, output_ptr, source_ptr,
+            source.len(), &mut transferred), STATUS_ACCESS_DENIED);
+        assert_eq!(virtual_mem::nt_write_virtual_memory(control_handle, output_ptr, source_ptr,
+            source.len(), core::ptr::without_provenance_mut(1)), STATUS_ACCESS_VIOLATION);
+        assert_eq!(output, [0; 3]);
+        assert_eq!(transferred, usize::MAX);
+        assert_eq!(virtual_mem::nt_read_virtual_memory(read_handle, source_ptr, output_ptr,
+            source.len(), &mut transferred), STATUS_SUCCESS);
+        assert_eq!(virtual_mem::nt_allocate_virtual_memory(control_handle, &mut base, 0,
+            &mut size, 0x3000, 4), STATUS_SUCCESS);
+        assert_eq!(virtual_mem::nt_query_virtual_memory_kernel(read_handle, base, 0,
+            &mut info, info_size, &mut transferred), STATUS_ACCESS_DENIED);
+        assert_eq!(virtual_mem::nt_query_virtual_memory_kernel(control_handle, base, 0,
+            &mut info, info_size, &mut transferred), STATUS_SUCCESS);
+        assert_eq!(info.state, types::mem::MEM_COMMIT);
+        assert_eq!(virtual_mem::nt_free_virtual_memory(control_handle, &mut base, &mut 0, 0x8000),
+            STATUS_SUCCESS);
+    }
+    assert_eq!(output, source);
+    TEST_PROCESS.with(|slot| slot.set(std::ptr::null_mut()));
+}
+
+#[test]
 fn free_captures_base_before_dereferencing() {
     let mut size = 0usize;
     assert_eq!(unsafe { virtual_mem::nt_free_virtual_memory(
@@ -234,7 +290,9 @@ fn invalid_capture_leaves_other_outputs_unchanged() {
 
 #[test]
 fn trusted_query_retains_production_output() {
-    let mut process = ps::process::Process { pml4_phys: 0x2000, private_vm: mm::private_vm::PrivateVm::new() };
+    let mut process = ps::process::Process {
+        unique_process_id: 123, pml4_phys: 0x2000, private_vm: mm::private_vm::PrivateVm::new(),
+    };
     TEST_PROCESS.with(|slot| slot.set(&mut process));
     let mut information = virtual_mem::MemoryBasicInformation::default();
     let mut length = 0;

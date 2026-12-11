@@ -577,6 +577,62 @@ static void virtual_memory_capture(void) {
     print("[NATIVE-SERVICES] virtual memory capture passed\r\n");
 }
 
+static void virtual_memory_handle_access(void) {
+    stage = 0x4601;
+    u64 process_information[6] = {0};
+    u32 returned = 0;
+    status(CALL(0x16, ~0ULL, 0, PTR(process_information), sizeof(process_information), PTR(&returned)), 0);
+    require(returned == sizeof(process_information) && process_information[4] != 0);
+    u64 client_id[2] = {process_information[4], 0};
+    const u32 access[] = {0x8, 0x10, 0x20, 0x400};
+    u64 handles[4] = {0};
+    for (unsigned index = 0; index < 4; ++index) {
+        status(CALL(0x23, PTR(handles + index), access[index], 0, PTR(client_id)), 0);
+        require(handles[index] && handles[index] != ~0ULL);
+    }
+    u64 operation = handles[0], read = handles[1], write = handles[2], query = handles[3];
+
+    stage = 0x4602;
+    u64 base = 0, size = 1;
+    status(CALL(0x15, query, PTR(&base), 0, PTR(&size), 0x3000, 4), 0xc0000022);
+    require(base == 0 && size == 1);
+    status(CALL(0x15, operation, PTR(&base), 0, PTR(&size), 0x3000, 4), 0);
+    require(base != 0 && size == 4096);
+    u64 info[6] = {0}, info_size = 99;
+    status(CALL(0x20, operation, base, 0, PTR(info), sizeof(info), PTR(&info_size)), 0xc0000022);
+    require(info[0] == 0 && info_size == 99);
+    status(CALL(0x20, query, base, 0, PTR(info), sizeof(info), PTR(&info_size)), 0);
+    require(info_size == sizeof(info) && info[0] == base && info[3] == size);
+
+    stage = 0x4603;
+    u32 input = 0x12345678, output = 0xabcdef01;
+    u64 transferred = 99;
+    status(CALL(0x37, read, base, PTR(&input), sizeof(input), PTR(&transferred)), 0xc0000022);
+    status(CALL(0x3c, write, base, PTR(&output), sizeof(output), PTR(&transferred)), 0xc0000022);
+    require(output == 0xabcdef01 && transferred == 99);
+    status(CALL(0x37, write, base, PTR(&input), sizeof(input), 1), 0xc0000005);
+    require(*(volatile u32 *)base == 0);
+    status(CALL(0x37, write, base, PTR(&input), sizeof(input), PTR(&transferred)), 0);
+    require(transferred == sizeof(input));
+    status(CALL(0x3c, read, base, PTR(&output), sizeof(output), 1), 0xc0000005);
+    require(output == 0xabcdef01);
+    transferred = 99;
+    status(CALL(0x3c, read, base, PTR(&output), sizeof(output), PTR(&transferred)), 0);
+    require(output == input && transferred == sizeof(output));
+
+    stage = 0x4604;
+    u32 old_protect = 99;
+    status(CALL(0x4d, write, PTR(&base), PTR(&size), 2, PTR(&old_protect)), 0xc0000022);
+    require(old_protect == 99);
+    status(CALL(0x4d, operation, PTR(&base), PTR(&size), 2, PTR(&old_protect)), 0);
+    require(old_protect == 4);
+    size = 0;
+    status(CALL(0x1b, query, PTR(&base), PTR(&size), 0x8000), 0xc0000022);
+    status(CALL(0x1b, operation, PTR(&base), PTR(&size), 0x8000), 0);
+    for (unsigned index = 0; index < 4; ++index) status(CALL(0xc, handles[index]), 0);
+    print("[NATIVE-SERVICES] virtual memory handle access passed\r\n");
+}
+
 /* Query owned objects through the real native dispatcher. The DDB structure
  * has a WORD-aligned reported scanline and must never expose pool storage. */
 static u8 query_output[112] __attribute__((aligned(8)));
@@ -1120,6 +1176,7 @@ void fixture_main(void) {
 #if defined(NATIVE_VM_ONLY)
     instruction_cache();
     virtual_memory_capture();
+    virtual_memory_handle_access();
     print("[NATIVE-SERVICES] PASS\r\n");
     park();
 #endif
@@ -1135,6 +1192,7 @@ void fixture_main(void) {
 #endif
     instruction_cache();
     virtual_memory_capture();
+    virtual_memory_handle_access();
     legacy_service_bodies();
     retired_gui_services();
     device_object_catalog();
