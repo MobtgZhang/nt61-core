@@ -2395,8 +2395,7 @@ impl ShellModel {
             return handled;
         }
         if kind==WindowKind::UserAccounts && window.caption_control_at(cursor_x,cursor_y).is_none() {
-            let b=Rect::new(window.x+6,window.y+30,window.width.saturating_sub(12)as u32,window.height.saturating_sub(36)as u32);
-            let b=if self.control_browser(window_id).is_some(){crate::control_browser::content(b)}else{b};
+            let b=if self.control_browser(window_id).is_some(){crate::control_browser::content(window_body)}else{window_body};
             return self.account_settings.click(b,cursor_x,cursor_y);
         }
         if kind == WindowKind::DisplaySettings && window.caption_control_at(cursor_x,cursor_y).is_none() {

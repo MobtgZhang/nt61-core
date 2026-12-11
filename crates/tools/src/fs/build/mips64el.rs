@@ -316,7 +316,7 @@ pub(super) fn full_build(build_dir: &Path, format: &str, mut size_mb: u32) -> Re
         &hive_gen::build_bcd_for_partition(5, &device),
     )?;
 
-    hive_gen::validate_staged_sam(&staged.system)?;
+    let sam = hive_gen::staged_release_sam(&staged.system)?;
     super::super::original_gate::validate_trees(&staged.esp, &staged.system)?;
     super::validate_native_images(&staged.esp, &staged.system, "mips64el", false)?;
     let staged_disk = staging.path().join("disk.img");
@@ -329,6 +329,9 @@ pub(super) fn full_build(build_dir: &Path, format: &str, mut size_mb: u32) -> Re
         filesystem,
         guid.to_bytes_le(),
     )?;
+    if let Some(expected) = sam {
+        super::verify_disk_release_sam(&staged_disk, &expected)?;
+    }
     fs::create_dir_all(&output.images)?;
     for (source, destination) in [(staged.esp, output.esp), (staged.system, output.system)] {
         if destination.exists() {

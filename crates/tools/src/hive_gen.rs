@@ -588,15 +588,32 @@ pub fn configured_sam() -> io::Result<Vec<u8>> {
     result
 }
 
-pub fn validate_staged_sam(system: &Path) -> io::Result<()> {
+pub const SAM_IMAGE_PATH: &str = "Windows/System32/config/SAM";
+
+pub fn staged_release_sam(system: &Path) -> io::Result<Option<Vec<u8>>> {
+    if !release_profile_requested()? {
+        return Ok(None);
+    }
+    let bytes = fs::read(system.join(SAM_IMAGE_PATH))?;
+    validate_release_sam(&bytes)?;
+    Ok(Some(bytes))
+}
+
+pub fn check_packaged_sam(expected: &[u8], actual: &[u8]) -> io::Result<()> {
+    validate_release_sam(actual)?;
+    if actual != expected {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "packaged SAM differs from the verified staged SAM"));
+    }
+    Ok(())
+}
+
+fn validate_release_sam(bytes: &[u8]) -> io::Result<()> {
     use crate::registry_hive::reader::{Hive, ValueType};
     use sha2::{Digest, Sha256};
 
-    if !release_profile_requested()? { return Ok(()); }
     let invalid = || io::Error::new(io::ErrorKind::InvalidData,
-        "staged SAM lacks a release account policy and non-empty Administrator credential");
-    let bytes = fs::read(system.join("Windows/System32/config/SAM"))?;
-    let hive = Hive::parse(&bytes).map_err(|_| invalid())?;
+        "SAM lacks a release account policy and non-empty Administrator credential");
+    let hive = Hive::parse(bytes).map_err(|_| invalid())?;
     let key = |path: &[&str]| hive.open_path(path).map_err(|_| invalid())?.ok_or_else(invalid);
     let account = key(&["Domains", "Account"])?;
     let admin = key(&["Domains", "Account", "Users", "500"])?;
@@ -655,6 +672,19 @@ pub fn build_default() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_sam_requires_the_staged_credential_and_blank_password_policy() {
+        use sha2::{Digest, Sha256};
+
+        let salt = [7; 16];
+        let expected = build_sam(Some((salt, [3; 32])));
+        assert!(check_packaged_sam(&expected, &expected).is_ok());
+        for actual in [build_sam(None), build_sam(Some((salt, [4; 32]))),
+                       build_sam(Some((salt, Sha256::digest(salt).into()))), Vec::new()] {
+            assert!(check_packaged_sam(&expected, &actual).is_err());
+        }
+    }
 
     #[test]
     fn test_bcd_structure() {

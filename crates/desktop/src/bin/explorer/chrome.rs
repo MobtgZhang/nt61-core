@@ -68,7 +68,12 @@ impl Shell {
     pub(super) fn draw_namespace_window(&self, frame: &mut Surface, body: Rect, kind: WindowKind) {
         if kind==WindowKind::Personalization {nt61_desktop::personalization::draw(&self.model.personalization,frame,body,|f,t,b,c|self.label(f,t,b,c));return;}
         if kind==WindowKind::SoundSettings {nt61_desktop::sound_settings::draw(&self.model.sound_settings,frame,body,|f,t,b,c|self.label(f,t,b,c));return;}
-        if kind==WindowKind::UserAccounts {nt61_desktop::control_panel::draw(&self.model.account_settings,frame,body,|f,t,b,c|self.label(f,t,b,c));return;}
+        if kind==WindowKind::UserAccounts {
+            if let Ok(font)=self.model.fonts.get(nt61_desktop::control_browser::paint::FONT){
+                nt61_desktop::control_panel::draw(&self.model.account_settings,frame,body,&font,|f,t,b,c|self.label(f,t,b,c));
+            }
+            return;
+        }
         if kind == WindowKind::System {
             let Ok(font) = self.model.fonts.get(nt61_desktop::control_browser::paint::FONT) else { return; };
             nt61_desktop::applications::explorer::system::draw(

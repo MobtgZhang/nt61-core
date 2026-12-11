@@ -29,18 +29,28 @@ def load(name):
 
 
 def login_alice(qmp, out):
-    time.sleep(2)
-    qmp.call('screendump', filename=str(out / 'standard-reboot-login.ppm'))
-    qmp.call('input-send-event', events=[
-        {'type': 'abs', 'data': {'axis': 'x', 'value': 580 * 32767 // 1023}},
-        {'type': 'abs', 'data': {'axis': 'y', 'value': 350 * 32767 // 767}},
-    ])
-    for down in (True, False):
-        qmp.call('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': down}}])
-        time.sleep(.2)
-    for key in (*'fixture7', 'ret'):
-        qmp.call('human-monitor-command', **{'command-line': f'sendkey {key} 60'})
-        time.sleep(.18)
+    accounts = load('desktop-accounts')
+    key, _, click = accounts.account_input(qmp)
+    checks = []
+    verify = accounts.label_verifier(qmp, out, checks)
+    serial = out / 'serial.log'
+    report = {'passed': False, 'user': 'alice', 'checks': checks}
+    try:
+        verify('standard-reboot-login', 'alice', 517, 415, True, 140, size=16)
+        previous_logons = serial.read_text(errors='replace').count(accounts.AUTHENTICATED)
+        click(580, 350)
+        time.sleep(.5)
+        accounts_text = accounts.account_input(qmp)[1]
+        accounts_text('fixture7')
+        key('ret')
+        accounts.wait_for_marker(serial, accounts.AUTHENTICATED, previous_logons)
+    except accounts.AccountCheckError as error:
+        report['error'] = str(error)
+        raise
+    else:
+        report['passed'] = True
+    finally:
+        (out / 'reboot-authentication.json').write_text(json.dumps(report, indent=2) + '\n')
 
 
 def recorded_security(record, secure):
@@ -167,6 +177,8 @@ def main():
             offset = serial.stat().st_size
             result = guest.check(qmp, out, screen, semantic_check=stage, semantic_programs=programs,
                                  file_security=True, host_arch='x86_64', switch_standard_user=stage == 'install')
+            if stage == 'reboot':
+                result['account_stage'] = json.loads((out / 'reboot-authentication.json').read_text())
             with serial.open('rb') as stream:
                 stream.seek(offset)
                 log = stream.read().decode(errors='replace')
@@ -182,7 +194,8 @@ def main():
                         if line.startswith('[PE] Guest exited '):
                             observed.append(int(installers.RUN_SUFFIX.sub('', line).rsplit(' ', 1)[-1]))
                 record['passed'] = record['passed'] and observed == expected
-            result['passed'] = all(record['passed'] for record in result['checks'])
+            result['passed'] = result['passed'] and len(result['checks']) == len(programs) and all(
+                record['passed'] for record in result['checks'])
             (out / 'standard-lifecycle.json').write_text(json.dumps(result, indent=2) + '\n')
             return result
 
@@ -190,10 +203,16 @@ def main():
         boot.check_start_menu = check
         options = SimpleNamespace(output=args.output / stage, timeout=args.timeout, cpus=4, gpu='virtio',
                                   format='ntfs', launcher='qemu', input_rounds=1, images_dir=args.images_dir,
-                                  keep_disk=True, login_action=login_alice if stage == 'reboot' else None)
-        if not boot.run('x86_64', options):
-            return 1
+                                  keep_disk=True, memory_gib=4,
+                                  login_action=login_alice if stage == 'reboot' else None)
         out = options.output / 'x86_64'
+        if not boot.run('x86_64', options):
+            authentication = out / 'reboot-authentication.json'
+            if stage == 'reboot' and authentication.exists() and not (out / 'standard-lifecycle.json').exists():
+                (out / 'standard-lifecycle.json').write_text(json.dumps({
+                    'passed': False, 'checks': [], 'account_stage': json.loads(authentication.read_text()),
+                }, indent=2) + '\n')
+            return 1
         if not verify_offline_disk(out, stage, args.fixtures, initial):
             print(f'{stage} passed in the guest but failed offline verification', flush=True)
             return 1

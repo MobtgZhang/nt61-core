@@ -255,11 +255,13 @@ pub fn account_control(name:&str,input:&[u8])->Result<Vec<u8>,u32>{
         b"create"=>{
             if !crate::se::users::valid_account_name(name)||value.len()>32{return Err(STATUS_INVALID_PARAMETER);}
             if crate::se::users::lookup_by_name(name).is_some(){return Err(STATUS_INVALID_PARAMETER);}
+            if value.is_empty()&&!crate::registry::cm::allow_blank_interactive_password(){return Err(0xC000_006C);}
             crate::fs::system_volume::create_interactive_profile_directories(name)?;
             crate::se::users::create_user(name,value,true).map_err(|error| {
                 use crate::se::users::CreateUserError;
                 match error {
                     CreateUserError::DuplicateName => 0xC000_0063, // STATUS_USER_EXISTS
+                    CreateUserError::PasswordRequired => 0xC000_006C, // STATUS_PASSWORD_RESTRICTION
                     CreateUserError::RidExhausted | CreateUserError::OutOfMemory => 0xC000_009A,
                     CreateUserError::PersistenceFailure => 0xC000_0185, // STATUS_IO_DEVICE_ERROR
                     _ => STATUS_INVALID_PARAMETER,

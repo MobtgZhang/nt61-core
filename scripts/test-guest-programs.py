@@ -97,6 +97,12 @@ def guest_translation(serial, name):
     return {'native': native, 'interpreted': interpreted}
 
 
+def confirm_standard_user_login(accounts, serial_path, previous_logons, qmp, out, records):
+    accounts.wait_for_marker(serial_path, accounts.AUTHENTICATED, previous_logons)
+    accounts.wait_for_desktop(qmp, out, records)
+    accounts.record_check(out, records, 'alice-authenticated-before-pe-probes', True)
+
+
 def fixture(x64, dll_init=False, *, child_exit=None):
     base = 0x140000000 if x64 else 0x400000
     va = lambda offset: base + 0x1000 + offset
@@ -1180,24 +1186,37 @@ def check(qmp,out,screen,verify_exit_code=False,require_jit=False,semantic_check
                 return False
             time.sleep(.25)
     def region(b,x,y,w,h,stride):return b''.join(b[((y+r)*stride+x)*3:((y+r)*stride+x+w)*3] for r in range(h))
+    account_stage = None
     if switch_standard_user:
         spec = importlib.util.spec_from_file_location('desktop_accounts', ROOT / 'scripts/test-desktop-accounts.py')
         accounts = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(accounts)
 
-        def capture_account_step(name, *_):
-            time.sleep(.8)
-            qmp.call('screendump', filename=str(out / f'acl-{name}.ppm'))
-
-        key('alt-f4')
-        accounts.create_standard_account(key, text, click, capture_account_step)
-        key('ctrl-alt-delete')
-        key('s')
-        time.sleep(1)
-        click(580, 350)
-        text('fixture7')
-        key('ret')
-        capture_account_step('standard-desktop')
+        account_key, account_text, account_click = accounts.account_input(qmp)
+        account_records = []
+        verify = accounts.label_verifier(qmp, out, account_records)
+        account_stage = {'passed': False, 'checks': account_records, 'user': 'alice'}
+        try:
+            key('alt-f4')
+            accounts.create_standard_account(account_key, account_text, account_click, verify)
+            serial_path = out / 'serial.log'
+            previous_logons = serial_path.read_text(errors='replace').count(accounts.AUTHENTICATED)
+            account_key('ctrl-alt-delete')
+            account_key('s')
+            verify('switch-user-gallery', 'alice', 517, 415, True, 140)
+            account_click(580, 350)
+            time.sleep(.5)
+            account_text('fixture7')
+            account_key('ret')
+            confirm_standard_user_login(accounts, serial_path, previous_logons, qmp, out, account_records)
+            account_key('meta_l-l')
+            verify('switched-token-and-identity', 'alice', 372, 302, True, 280)
+            account_key('ret')
+            accounts.wait_for_desktop(qmp, out, account_records)
+        except accounts.AccountCheckError as error:
+            account_stage['error'] = str(error)
+            return {'passed': False, 'checks': [], 'account_stage': account_stage}
+        account_stage['passed'] = True
     key('esc');click(26,height-20);time.sleep(.6);text('cmd');time.sleep(.6);key('ret');time.sleep(1)
     if semantic_check:
         records = []
@@ -1249,7 +1268,10 @@ def check(qmp,out,screen,verify_exit_code=False,require_jit=False,semantic_check
                     except (OSError, RuntimeError) as error:
                         record['screenshot_error'] = str(error)
             records.append(record)
-        return {'passed': all(record['passed'] for record in records), 'checks': records}
+        result = {'passed': all(record['passed'] for record in records), 'checks': records}
+        if account_stage is not None:
+            result['account_stage'] = account_stage
+        return result
     oracle=out/'guest-output-oracle.ppm'
     subprocess.run(['cargo','run','-q','-p','nt61-desktop','--features','resource-gen','--bin','application-preview','--','--text',MESSAGE.decode(),str(oracle)],cwd=ROOT,check=True,stdout=subprocess.DEVNULL)
     expected=oracle.read_bytes()[-640*460*3:];reference=region(expected,10,10,180,20,640)
@@ -1462,9 +1484,7 @@ def main():
         for down in (True, False):
             qmp.call('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': down}}])
             time.sleep(.2)
-        for key in (*'fixture7', 'ret'):
-            qmp.call('human-monitor-command', **{'command-line': f'sendkey {key} 60'})
-            time.sleep(.18)
+        qmp.call('human-monitor-command', **{'command-line': 'sendkey ret 60'})
 
     def interaction(qmp,out,screen,*a):
         initial=original_check(qmp,out,screen,*a)
@@ -1497,6 +1517,7 @@ def main():
                              host_arch=args.arch, switch_standard_user=True)
             result['passed'] = standard['passed']
             result['checks'].extend(standard['checks'])
+            result['account_stage'] = standard['account_stage']
         result['fixture_runner_sha256']=hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
         result['mode']='advapi-runtime' if args.advapi_runtime else 'win32-runtime' if args.win32_runtime else 'dll-init' if args.dll_init else 'nt-services'
         if args.check_file_security or args.file_security_readback:

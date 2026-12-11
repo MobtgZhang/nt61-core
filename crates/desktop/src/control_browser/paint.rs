@@ -385,7 +385,7 @@ pub fn draw(
             }
             WindowKind::ControlPage(kind) => draw_page(model, kind, f, page, &font),
             WindowKind::UserAccounts => {
-                crate::control_panel::draw(&model.account_settings, f, c, &english)
+                crate::control_panel::draw(&model.account_settings, f, c, &font, &english)
             }
             WindowKind::SoundSettings => {
                 crate::sound_settings::draw(&model.sound_settings, f, c, &english)

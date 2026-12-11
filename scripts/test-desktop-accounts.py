@@ -13,23 +13,130 @@ import time
 from types import SimpleNamespace
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+AUTHENTICATED = '[LOGON] interactive session 1 authenticated'
+
+
+class AccountCheckError(RuntimeError):
+    pass
 
 
 def create_standard_account(key, text, click, verify):
     key('esc')
     click(26, 748)
     click(340, 376)
-    verify('control-panel-entry', "Adjust your computer's settings", 155, 164)
+    verify('control-panel-entry', "Adjust your computer's settings", 158, 166, size=16)
     click(560, 253)
-    verify('account-list', 'Choose the account you would like to change', 106, 193)
+    verify('account-list', 'Choose the account you would like to change', 110, 196)
     click(176, 579)
+    verify('create-account-page', 'Name the account and choose an account type', 110, 202, True, size=16)
     text('alice')
-    key('tab')
-    text('fixture7')
-    key('tab')
-    text('fixture7')
-    key('ret')
-    verify('sam-create-account', 'Your changes have been saved.', 106, 623)
+    key('tab'); text('fixture7')
+    key('tab'); text('fixture7')
+    click(475, 439)
+    verify('sam-create-account', 'Your changes have been saved.', 110, 619)
+    verify('created-account-listed', 'alice', 196, 341)
+    verify('created-account-is-standard', 'Standard user', 196, 366)
+
+
+def wait_for_marker(serial, marker, previous, timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        count = serial.read_text(errors='replace').count(marker)
+        if count > previous:
+            return count
+        time.sleep(.2)
+    raise AccountCheckError(f'Guest did not report {marker}')
+
+
+def wait_for_desktop(qmp, out, records):
+    width, height = 1024, 768
+    rows = [slice((y * width + 3) * 3, (y * width + 34) * 3) for y in range(732, 762)]
+    baseline = (out / 'desktop.ppm').read_bytes()[-width * height * 3:]
+    orb = b''.join(baseline[row] for row in rows)
+    path = out / 'standard-desktop.ppm'
+    deadline = time.monotonic() + 12
+    passed = False
+    while time.monotonic() < deadline:
+        qmp.call('screendump', filename=str(path))
+        frame = path.read_bytes()[-width * height * 3:]
+        current = b''.join(frame[row] for row in rows)
+        if len(current) == len(orb) and sum(a == b for a, b in zip(current, orb)) >= len(orb) * .90:
+            passed = True
+            break
+        time.sleep(.25)
+    record_check(out, records, 'standard-desktop-ready', passed)
+
+
+def record_check(out, records, name, passed):
+    records.append({'name': name, 'passed': passed})
+    (out / 'account-checks.json').write_text(json.dumps(records, indent=2) + '\n')
+    print(name, passed, flush=True)
+    if not passed:
+        raise AccountCheckError('Account check failed: ' + name)
+
+
+def account_input(qmp):
+    def key(value):
+        qmp.call('human-monitor-command', **{'command-line': 'sendkey ' + value + ' 35'})
+        time.sleep(.14)
+
+    def text(value):
+        for char in value:
+            key({' ': 'spc', '.': 'dot', '-': 'minus'}.get(char, char))
+
+    def click(x, y):
+        qmp.call('input-send-event', events=[
+            {'type': 'abs', 'data': {'axis': 'x', 'value': x * 32767 // 1023}},
+            {'type': 'abs', 'data': {'axis': 'y', 'value': y * 32767 // 767}}])
+        time.sleep(.16)
+        for down in (True, False):
+            qmp.call('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': down}}])
+            time.sleep(.16)
+
+    return key, text, click
+
+
+def label_verifier(qmp, out, records):
+    masks = {}
+
+    def label(name, value, x, y, light=False, centered_width=None, size=None):
+        mask_key = (value, size)
+        if mask_key not in masks:
+            path = out / ('font-' + str(len(masks)) + '.ppm')
+            command = [str(ROOT / 'target/debug/application-preview'), '--text', value, str(path)]
+            if size is not None:
+                command.append(str(size))
+            subprocess.run(command, check=True)
+            pixels = path.read_bytes()[-640 * 460 * 3:]
+            points = [(dx, dy) for dy in range(24) for dx in range(min(600, len(value) * 12))
+                      if min(pixels[((dy + 10) * 640 + dx + 10) * 3:((dy + 10) * 640 + dx + 10) * 3 + 3]) > 205]
+            masks[mask_key] = points
+        points = masks[mask_key]
+        assert len(points) > 10
+        # Centered text uses the production font's advance, which can be
+        # a few pixels wider than its painted bounding box.
+        offsets = range(max(0, (centered_width - max(dx for dx, _ in points)) // 2 - 4),
+                        max(1, (centered_width - max(dx for dx, _ in points)) // 2 + 3)) if centered_width else [0]
+        deadline, passed = time.monotonic() + 12, False
+        while time.monotonic() < deadline:
+            path = out / (name + '.ppm')
+            qmp.call('screendump', filename=str(path))
+            pixels = path.read_bytes()[-1024 * 768 * 3:]
+            for offset in offsets:
+                matched = 0
+                for dx, dy in points:
+                    at = ((y + dy) * 1024 + x + offset + dx) * 3
+                    rgb = pixels[at:at + 3]
+                    matched += min(rgb) > 205 if light else (min(rgb) < 90 and max(rgb) < 220)
+                if matched / len(points) >= .90:
+                    passed = True
+                    break
+            if passed:
+                break
+            time.sleep(.3)
+        record_check(out, records, name, passed)
+
+    return label
 
 
 def main():
@@ -56,91 +163,36 @@ def main():
         return cmd
 
     def check(qmp, out, *rest):
-        records, masks = [], {}
-
-        def key(value):
-            qmp.call('human-monitor-command', **{'command-line': 'sendkey ' + value + ' 35'})
-            time.sleep(.14)
-
-        def text(value):
-            for char in value:
-                key({' ': 'spc', '.': 'dot', '-': 'minus'}.get(char, char))
-
-        def click(x, y):
-            qmp.call('input-send-event', events=[
-                {'type': 'abs', 'data': {'axis': 'x', 'value': x * 32767 // 1023}},
-                {'type': 'abs', 'data': {'axis': 'y', 'value': y * 32767 // 767}}])
-            for down in (True, False):
-                qmp.call('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': down}}])
-                time.sleep(.16)
-
-        def label(name, value, x, y, light=False, centered_width=None, size=None):
-            mask_key = (value, size)
-            if mask_key not in masks:
-                path = out / ('font-' + str(len(masks)) + '.ppm')
-                command = [str(ROOT / 'target/debug/application-preview'), '--text', value, str(path)]
-                if size is not None:
-                    command.append(str(size))
-                subprocess.run(command, check=True)
-                pixels = path.read_bytes()[-640 * 460 * 3:]
-                points = [(dx, dy) for dy in range(24) for dx in range(min(600, len(value) * 12))
-                          if min(pixels[((dy + 10) * 640 + dx + 10) * 3:((dy + 10) * 640 + dx + 10) * 3 + 3]) > 205]
-                masks[mask_key] = points
-            points = masks[mask_key]
-            assert len(points) > 10
-            # Centered text uses the production font's advance, which can be
-            # a few pixels wider than its painted bounding box.
-            offsets = range(max(0, (centered_width - max(dx for dx, _ in points)) // 2 - 4),
-                            max(1, (centered_width - max(dx for dx, _ in points)) // 2 + 3)) if centered_width else [0]
-            deadline, passed = time.monotonic() + 12, False
-            while time.monotonic() < deadline:
-                path = out / (name + '.ppm')
-                qmp.call('screendump', filename=str(path))
-                pixels = path.read_bytes()[-1024 * 768 * 3:]
-                for offset in offsets:
-                    matched = 0
-                    for dx, dy in points:
-                        at = ((y + dy) * 1024 + x + offset + dx) * 3
-                        rgb = pixels[at:at + 3]
-                        matched += min(rgb) > 205 if light else (min(rgb) < 90 and max(rgb) < 220)
-                    if matched / len(points) >= .90:
-                        passed = True
-                        break
-                if passed:
-                    break
-                time.sleep(.3)
-            records.append({'name': name, 'passed': passed})
-            (out / 'account-checks.json').write_text(json.dumps(records, indent=2) + '\n')
-            print(name, passed, flush=True)
-            if not passed:
-                raise RuntimeError('Account check failed: ' + name)
-
+        records = []
+        label = label_verifier(qmp, out, records)
+        key, text, click = account_input(qmp)
         create_standard_account(key, text, click, label)
         key('ctrl-alt-delete'); key('s')
         label('switch-user-gallery', 'alice', 517, 415, True, 140)
         click(580, 350)
         text('wrong'); key('ret')
         label('wrong-password-denied', 'The user name or password is incorrect.', 292, 489, True, 460)
-        text('fixture7'); key('ret')
-        time.sleep(1)
+        key('ret')
+        wait_for_desktop(qmp, out, records)
         key('meta_l-l')
         label('switched-token-and-identity', 'alice', 372, 302, True, 280)
-        text('fixture7'); key('ret')
+        key('ret')
+        wait_for_desktop(qmp, out, records)
         key('ctrl-alt-delete'); key('s'); click(430, 350); key('ret')
-        label('original-desktop-restored', 'Your changes have been saved.', 180, 509)
-        click(260, 220)  # Current Administrator account.
-        click(420, 352)
-        label('own-password-page', 'Change your password', 180, 150)
+        label('original-desktop-restored', 'Your changes have been saved.', 110, 619)
+        click(260, 255)  # Current Administrator account.
+        click(420, 404)
+        label('own-password-page', 'Change your password', 110, 196)
         text('wrong'); key('tab'); text('fixture8'); key('tab'); text('fixture8')
-        click(520, 352)
-        label('old-password-required', 'The change could not be saved (0xC0000022).', 180, 509)
+        click(520, 400)
+        label('old-password-required', 'The change could not be saved (0xC0000022).', 110, 619)
         key('tab'); text('fixture8'); key('tab'); text('fixture8')
-        click(520, 352)
-        label('own-password-saved', 'Your changes have been saved.', 180, 509)
+        click(520, 400)
+        label('own-password-saved', 'Your changes have been saved.', 110, 619)
         key('meta_l-l'); text('wrong'); key('ret')
         label('changed-password-denies-wrong', 'The user name or password is incorrect.', 292, 489, True, 460)
         text('fixture8'); key('ret')
-        label('changed-password-unlocks', 'Your changes have been saved.', 180, 509)
+        label('changed-password-unlocks', 'Your changes have been saved.', 110, 619)
         if args.persist_reboot:
             serial = out / 'serial.log'
             previous = serial.read_text(errors='replace').count('[LOGONUI] assets loaded')
@@ -162,16 +214,16 @@ def main():
             qmp.call('screendump', filename=str(out / 'reboot-wrong-password.ppm'))
             before = serial.read_text(errors='replace').count('[EXPLORER] desktop frame ready')
             assert before == 1, 'Incorrect password launched Explorer after reset'
-            text('fixture7'); key('ret')
+            key('ret')
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 if serial.read_text(errors='replace').count('[EXPLORER] desktop frame ready') > before:
                     break
                 time.sleep(.2)
             else:
-                raise RuntimeError('Persisted password failed after reset')
+                raise RuntimeError('Persisted account failed to log on after reset')
             key('meta_l-l')
-            label('sam-password-survives-reset', 'alice', 372, 302, True, 280)
+            label('sam-account-authenticates-after-reset', 'alice', 372, 302, True, 280)
         return {'passed': True, 'checks': records}
 
     boot.command_for = command

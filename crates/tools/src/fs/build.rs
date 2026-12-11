@@ -2629,7 +2629,6 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
     for path in [&source.esp, &source.system] {
         if !path.is_dir() { return Err(BuildError::MissingFile(path.display().to_string())); }
     }
-    crate::hive_gen::validate_staged_sam(&source.system)?;
     super::original_gate::validate_trees(&source.esp, &source.system)?;
     super::applications::clean_obsolete(&source.system.join("Windows/System32"))?;
     validate_native_images(&source.esp, &source.system, arch, with_btl)?;
@@ -2642,16 +2641,34 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
     let inner = if format.eq_ignore_ascii_case("qcow2") { "ntfs" } else { format };
     let filesystem = super::image::DualPartitionFs::parse(inner).ok_or_else(||
         BuildError::InvalidParam(format!("unknown system filesystem: {format}")))?;
-    let path = output.images.join("disk.img");
+    let sam = crate::hive_gen::staged_release_sam(&source.system)?;
+    let private = sam.as_ref().map(|_| tempfile::tempdir_in(&output.images)).transpose()?;
+    let images = private.as_ref().map_or(output.images.as_path(), |dir| dir.path());
+    let path = images.join("disk.img");
     super::image::create_dual_partition_image_with_fs(&path, 64, size_mb.max(512),
         &source.esp, &source.system, filesystem)?;
-    if format.eq_ignore_ascii_case("qcow2") {
+    let artifact = if format.eq_ignore_ascii_case("qcow2") {
         let raw = std::fs::read(&path)?;
-        let qcow = output.images.join("disk.qcow2");
+        let qcow = images.join("disk.qcow2");
         std::fs::write(&qcow, super::image::encode_raw_as_qcow2(&raw))?;
-        std::fs::remove_file(path)?;
-        Ok(qcow)
-    } else { Ok(path) }
+        std::fs::remove_file(&path)?;
+        qcow
+    } else { path };
+    if let Some(expected) = sam {
+        verify_disk_release_sam(&artifact, &expected)?;
+        let final_path = output.images.join(artifact.file_name().expect("generated image name"));
+        std::fs::rename(&artifact, &final_path)?;
+        Ok(final_path)
+    } else {
+        Ok(artifact)
+    }
+}
+
+fn verify_disk_release_sam(artifact: &Path, expected: &[u8]) -> Result<()> {
+    let mut image = super::image::open_for_modify(artifact, Some(2))?;
+    let actual = image.backend().read_file(crate::hive_gen::SAM_IMAGE_PATH)?;
+    crate::hive_gen::check_packaged_sam(expected, &actual)?;
+    Ok(())
 }
 
 fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool) -> Result<()> {
@@ -2798,7 +2815,7 @@ pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str, with
 /// winload snapshots this filesystem before leaving boot services.
 pub fn package_boot_iso(esp: &Path, system: &Path, size_mb: u32) -> Result<Vec<u8>> {
     validate_boot_volume_size(size_mb)?;
-    crate::hive_gen::validate_staged_sam(system)?;
+    let sam = crate::hive_gen::staged_release_sam(system)?;
     super::original_gate::validate_trees(esp, system)?;
     let mut boot_volume = super::fat32::Fat32Image::new(size_mb.max(512));
     super::image::populate_fat32_image(&mut boot_volume, system)?;
@@ -2807,7 +2824,14 @@ pub fn package_boot_iso(esp: &Path, system: &Path, size_mb: u32) -> Result<Vec<u
     let mut iso = super::iso9660::IsoImage::new();
     iso.add_file("/boot/efisys.bin", &boot_bytes)?;
     iso.add_boot_catalog(&[])?;
-    iso.finalize()
+    let bytes = iso.finalize()?;
+    if let Some(expected) = sam {
+        let iso = super::iso9660::IsoImage::from_bytes(&bytes)?;
+        let volume = super::fat32::Fat32Image::from_bytes(&iso.read_file_path("/boot/efisys.bin")?)?;
+        let actual = volume.read_file(crate::hive_gen::SAM_IMAGE_PATH)?;
+        crate::hive_gen::check_packaged_sam(&expected, &actual)?;
+    }
+    Ok(bytes)
 }
 
 // =====================================================================
