@@ -151,12 +151,12 @@ fn measured_breadcrumbs_navigate_to_the_label_that_was_clicked() {
     let id = shell.open_window_with_kind("System", 40, 40, 800, 600, WindowKind::System);
     let b = body(&shell.taskbar.windows[0]);
     let font = crate::graphics::font::FontLib::ui().unwrap();
-    let crumbs = breadcrumbs(b, WindowKind::System, &font);
+    let crumbs = breadcrumbs(b, WindowKind::System, AccountPage::Accounts, &font);
     assert_eq!(crumbs.len(), 3);
     for (r, text, _) in &crumbs {
         assert!(r.width >= font.measure(text, 12).unwrap().width + 16);
     }
-    let (r, _, destination) = crumbs[1];
+    let (r, _, Breadcrumb::Window(destination)) = crumbs[1] else { panic!("expected a window breadcrumb") };
     shell.handle_window_control_click(id, r.x + 5, r.y + 5, 1024, 728);
     assert_eq!(shell.taskbar.windows[0].kind, destination);
     assert_eq!(shell.taskbar.windows.len(), 1);

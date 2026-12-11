@@ -54,6 +54,7 @@ pub enum WindowKind {
     DisplaySettings,
     Personalization,
 }
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -295,6 +296,9 @@ pub struct WindowState {
     pub snapped: Option<SnapSide>,
     pub folder_picker: bool,
     pub(crate) folder_picker_minimum: Option<(i32, i32)>,
+    pub message_box: bool,
+    pub(crate) resource_dialog_style: Option<u32>,
+    pub caption_close_enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -347,6 +351,9 @@ impl TaskbarState {
             snapped: None,
             folder_picker: false,
             folder_picker_minimum: None,
+            message_box: false,
+            resource_dialog_style: None,
+            caption_close_enabled: true,
         });
     }
 
@@ -386,6 +393,9 @@ impl TaskbarState {
                 snapped: None,
                 folder_picker: false,
                 folder_picker_minimum: None,
+                message_box: false,
+                resource_dialog_style: None,
+                caption_close_enabled: true,
             });
         }
     }
@@ -776,6 +786,8 @@ pub struct ShellModel {
     pub(crate) guest_clipboard_lock: Option<(u32, u32)>,
     pub(crate) guest_clipboard_open_hwnd: u32,
     pub(crate) guest_clipboard_write: bool,
+    pub(crate) guest_message_box_text: BTreeMap<(u32, u32), String>,
+    pub(crate) guest_message_box_icons: BTreeMap<(u32, u32), Vec<u8>>,
 }
 
 impl ShellModel {
@@ -852,6 +864,8 @@ impl ShellModel {
             guest_clipboard_lock: None,
             guest_clipboard_open_hwnd: 0,
             guest_clipboard_write: false,
+            guest_message_box_text: BTreeMap::new(),
+            guest_message_box_icons: BTreeMap::new(),
         }
     }
 
@@ -2309,7 +2323,7 @@ impl ShellModel {
             }
             window.x = cursor_x.saturating_sub(self.drag_offset.0);
             window.y = cursor_y.saturating_sub(self.drag_offset.1);
-            if !window.folder_picker {
+            if !window.folder_picker && !window.message_box {
                 self.drag_snap = placement::DragSnap::at(cursor_x, cursor_y, self.viewport);
             }
         }
@@ -2396,7 +2410,9 @@ impl ShellModel {
         }
         if kind==WindowKind::UserAccounts && window.caption_control_at(cursor_x,cursor_y).is_none() {
             let b=if self.control_browser(window_id).is_some(){crate::control_browser::content(window_body)}else{window_body};
-            return self.account_settings.click(b,cursor_x,cursor_y);
+            if let Ok(font) = self.fonts.get(crate::control_browser::paint::FONT) {
+                return self.account_settings.click(b, cursor_x, cursor_y, &font);
+            }
         }
         if kind == WindowKind::DisplaySettings && window.caption_control_at(cursor_x,cursor_y).is_none() {
             let b=Rect::new(window.x+6,window.y+30,window.width.saturating_sub(12)as u32,window.height.saturating_sub(36)as u32);
@@ -2417,7 +2433,7 @@ impl ShellModel {
                 let title=*title;let destination=*destination;
                 if let WindowKind::Application(app)=destination {self.launch_application(app);return true;}
                 if destination==WindowKind::SoundSettings {self.refresh_audio();}
-                if destination==WindowKind::UserAccounts {self.account_settings.page=crate::control_panel::Page::Accounts;self.account_settings.refresh();}
+                if destination==WindowKind::UserAccounts {self.account_settings.open(crate::control_panel::Page::Accounts);self.account_settings.refresh();}
                 self.open_window_with_kind(title, 150, 70, if destination==WindowKind::UserAccounts {660}else{600}, if matches!(destination,WindowKind::DisplaySettings|WindowKind::UserAccounts|WindowKind::SoundSettings|WindowKind::ControlPanel) { 500 } else { 420 }, destination);
                 return true;
         }
@@ -2701,7 +2717,7 @@ impl ShellModel {
             .taskbar
             .windows
             .iter_mut()
-            .find(|window| window.id == id && !window.folder_picker)
+            .find(|window| window.id == id && !window.folder_picker && !window.message_box)
         {
             window.remember_normal_placement();
             window.maximized = false;

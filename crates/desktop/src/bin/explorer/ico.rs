@@ -87,37 +87,46 @@ pub(crate) fn directory_entries(bytes: &[u8]) -> Result<Vec<DirectoryEntry>, Dec
 }
 
 pub(crate) fn decode_bmp(payload: &[u8]) -> Result<Image, DecodeError> {
-    if payload.len() < 40 {
-        return Err(DecodeError::Truncated);
-    }
     let header_size = read_u32(payload, 0).ok_or(DecodeError::Truncated)? as usize;
-    if header_size < 40 {
-        return Err(DecodeError::Unsupported);
-    }
-    let width = read_u32(payload, 4).ok_or(DecodeError::Truncated)? as i32;
-    let stored_height = read_u32(payload, 8).ok_or(DecodeError::Truncated)? as i32;
-    if width <= 0 || stored_height <= 0 || stored_height % 2 != 0 {
+    let word = |offset| read_u16(payload, offset).ok_or(DecodeError::Truncated);
+    let dword = |offset| read_u32(payload, offset).ok_or(DecodeError::Truncated);
+    let (width, stored_height, planes, bit_count, palette_stride, colors_used) =
+        match header_size {
+            12 => (u32::from(word(4)?), u32::from(word(6)?), word(8)?, word(10)?, 3, 0),
+            40 | 52 | 56 | 108 | 124 => {
+                if dword(16)? != 0 {
+                    return Err(DecodeError::Unsupported);
+                }
+                (dword(4)?, dword(8)?, word(12)?, word(14)?, 4, dword(32)? as usize)
+            }
+            _ => return Err(DecodeError::Unsupported),
+        };
+    if !(1..=256).contains(&width)
+        || !(2..=512).contains(&stored_height)
+        || stored_height % 2 != 0
+        || planes != 1
+    {
         return Err(DecodeError::Unsupported);
     }
     let height = stored_height / 2;
-    let bit_count = read_u16(payload, 14).ok_or(DecodeError::Truncated)?;
-    let compression = read_u32(payload, 16).ok_or(DecodeError::Truncated)?;
-    if compression != 0 {
-        return Err(DecodeError::Unsupported);
-    }
-
     let pixel_stride = (width as usize * bit_count as usize).div_ceil(32) * 4;
     let mask_stride = (width as usize).div_ceil(32) * 4;
     let pixel_bytes = pixel_stride * height as usize;
-    let palette_bytes = match bit_count {
-        1 => 2usize,
-        4 => 16usize,
-        8 => 256usize,
-        _ => 0usize,
+    let palette_limit = match bit_count {
+        1 | 4 | 8 => 1usize << bit_count,
+        24 | 32 => 0,
+        _ => return Err(DecodeError::Unsupported),
     };
+    let palette_colors = if colors_used == 0 { palette_limit } else { colors_used };
+    if palette_colors > palette_limit {
+        return Err(DecodeError::Unsupported);
+    }
     let palette_offset = header_size;
-    let pixel_offset = palette_offset + palette_bytes * 4;
+    let pixel_offset = palette_offset + palette_colors * palette_stride;
     let mask_offset = pixel_offset + pixel_bytes;
+    if payload.len() < mask_offset + mask_stride * height as usize {
+        return Err(DecodeError::Truncated);
+    }
     let mut pixels = vec![0u8; width as usize * height as usize * 4];
     for y in 0..height as usize {
         let source_row = pixel_offset + y * pixel_stride;
@@ -143,9 +152,11 @@ pub(crate) fn decode_bmp(payload: &[u8]) -> Result<Image, DecodeError> {
                     let byte = *payload.get(byte_offset).ok_or(DecodeError::Truncated)?;
                     let shift = 8 - bit_count as u32 - (x as u32 * bit_count as u32 % 8);
                     let index = ((byte >> shift) as usize) & ((1u32 << bit_count) as usize - 1);
-                    let palette = payload
-                        .get(palette_offset + index * 4..palette_offset + index * 4 + 4)
-                        .ok_or(DecodeError::Truncated)?;
+                    if index >= palette_colors {
+                        return Err(DecodeError::Unsupported);
+                    }
+                    let offset = palette_offset + index * palette_stride;
+                    let palette = &payload[offset..offset + 3];
                     (palette[0], palette[1], palette[2], 255)
                 }
                 _ => return Err(DecodeError::Unsupported),
@@ -172,8 +183,8 @@ pub(crate) fn decode_bmp(payload: &[u8]) -> Result<Image, DecodeError> {
         }
     }
     Ok(Image {
-        width: width as u32,
-        height: height as u32,
+        width,
+        height,
         pixels,
     })
 }

@@ -1,6 +1,8 @@
 //! Host rendering oracle for the production Control Panel browser.
 use nt61_desktop::{
+    accounts::{Account, Artwork},
     control_browser::{self, Page},
+    control_panel::Page as AccountPage,
     graphics::{Rect, Surface},
     shell::{ShellModel, WindowKind},
     theme::Theme,
@@ -19,6 +21,7 @@ fn main() {
         "resolution" | "resolution-list" => WindowKind::DisplaySettings,
         "advanced" => WindowKind::ControlPage(Page::DisplayAdvanced),
         "text" => WindowKind::ControlPage(Page::TextSize),
+        "manage-accounts" | "create-account" => WindowKind::UserAccounts,
         value if value.starts_with("properties-") => {
             WindowKind::ControlPage(Page::Properties(value[11..].parse().unwrap()))
         }
@@ -55,6 +58,32 @@ fn main() {
     }
     if args[1] == "view-menu" {
         model.control_browser_mut(id).unwrap().view_open = true;
+    }
+    if kind == WindowKind::UserAccounts {
+        model.account_settings.open(if args[1] == "create-account" {
+            AccountPage::Create
+        } else {
+            AccountPage::Accounts
+        });
+        model.account_settings.artwork = Artwork::load();
+        model.account_settings.rows = vec![
+            Account {
+                rid: 500,
+                name: "Administrator".into(),
+                enabled: true,
+                administrator: true,
+                picture: 0,
+                password_protected: true,
+            },
+            Account {
+                rid: 501,
+                name: "Guest".into(),
+                enabled: false,
+                administrator: false,
+                picture: 0,
+                password_protected: false,
+            },
+        ];
     }
     let mut frame = Surface::new(width, height);
     let font = model.fonts.get(control_browser::paint::FONT).unwrap();

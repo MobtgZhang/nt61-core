@@ -388,6 +388,7 @@ pub enum WindowControlButtonKind {
     Maximize,
     Restore,
     Close,
+    DisabledClose,
 }
 
 pub fn window_control_group(surface: &mut Surface, bounds: Rect, active: bool) {
@@ -398,7 +399,7 @@ pub fn window_control_group(surface: &mut Surface, bounds: Rect, active: bool) {
         Rect::new(bounds.x + 1, bounds.y, bounds.width.saturating_sub(2), 1),
         0xB4FF_FFFF,
     );
-    for offset in [29, 58] {
+    for offset in [29, 58].into_iter().filter(|_| bounds.width > 44) {
         let separator_x = bounds.x + offset;
         surface.blend_rect(
             Rect::new(separator_x, bounds.y, 1, bounds.height),
@@ -445,6 +446,7 @@ pub fn window_control_button(
                     alpha_lerp(0xFFCF_796A, 0xFFD5_4F36, (scale - 128) * 255 / 127)
                 }
             }
+            WindowControlButtonKind::DisabledClose => alpha_lerp(0x80EA_F0F8, 0x4086_96AB, scale),
         };
         surface.blend_rect(
             Rect::new(bounds.x, bounds.y + row as i32, bounds.width, 1),
@@ -463,10 +465,10 @@ pub fn window_control_button(
     );
     let cx = bounds.x + bounds.width as i32 / 2;
     let cy = bounds.y + bounds.height as i32 / 2;
-    let ink = if kind == WindowControlButtonKind::Close {
-        0xFFFFFFFF
-    } else {
-        0xFF183046
+    let ink = match kind {
+        WindowControlButtonKind::Close => 0xFFFFFFFF,
+        WindowControlButtonKind::DisabledClose => 0xFF81909D,
+        _ => 0xFF183046,
     };
     match kind {
         WindowControlButtonKind::Minimize => surface.fill_rect(cx - 4, cy + 2, 8, 2, ink),
@@ -484,7 +486,7 @@ pub fn window_control_button(
                 surface.fill_rect(x + 6, y + 2, 1, 4, ink);
             }
         }
-        WindowControlButtonKind::Close => {
+        WindowControlButtonKind::Close | WindowControlButtonKind::DisabledClose => {
             for n in -4..=4 {
                 surface.fill_rect(cx + n, cy + n, 2, 1, ink);
                 surface.fill_rect(cx - n, cy + n, 2, 1, ink);

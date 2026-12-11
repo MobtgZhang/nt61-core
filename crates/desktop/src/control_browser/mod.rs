@@ -2,6 +2,7 @@
 use crate::applications::explorer::theme;
 use crate::{
     applications::{AppId, ApplicationSession},
+    control_panel::Page as AccountPage,
     graphics::{Rect, Surface},
     shell::{Flyout, ShellModel, WindowKind},
 };
@@ -152,11 +153,27 @@ pub fn address(b: Rect) -> Rect {
     )
 }
 /// Geometry is measured from the active font and shared by painting and input.
+#[derive(Clone, Copy)]
+pub enum Breadcrumb {
+    Window(WindowKind),
+    Account(AccountPage),
+}
+impl Breadcrumb {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Window(kind) => title(kind),
+            Self::Account(page) => page.title(),
+        }
+    }
+}
+
 pub fn breadcrumbs(
     b: Rect,
     kind: WindowKind,
+    account_page: AccountPage,
     font: &crate::graphics::font::FontLib,
-) -> Vec<(Rect, &'static str, WindowKind)> {
+) -> Vec<(Rect, &'static str, Breadcrumb)> {
+    use Breadcrumb::{Account, Window};
     let mut kinds = alloc::vec![WindowKind::ControlPanel];
     match kind {
         WindowKind::ControlPanel => {}
@@ -170,22 +187,39 @@ pub fn breadcrumbs(
         WindowKind::ControlCategory(_) | WindowKind::ControlPage(Page::AllItems) => {
             kinds.push(kind)
         }
+        WindowKind::UserAccounts => kinds.push(WindowKind::ControlCategory(5)),
         _ => kinds.extend([WindowKind::ControlPage(Page::AllItems), kind]),
+    }
+    let mut parts: Vec<_> = kinds.into_iter().map(Window).collect();
+    if kind == WindowKind::UserAccounts {
+        parts.push(Account(AccountPage::Home));
+        if account_page != AccountPage::Home { parts.push(Account(AccountPage::Accounts)); }
+        if matches!(account_page, AccountPage::Create | AccountPage::Details) {
+            parts.push(Account(account_page));
+        } else if matches!(account_page, AccountPage::Pictures | AccountPage::Password) {
+            parts.extend([Account(AccountPage::Details), Account(account_page)]);
+        }
     }
     let a = address(b);
     let available = a.width.saturating_sub(28);
-    let measure = |k| font.measure(title(k), 12).map_or(0, |m| m.width) + 18;
-    while kinds.len() > 2 && kinds.iter().map(|k| measure(*k)).sum::<u32>() > available {
-        kinds.remove(1);
+    let measure = |part: Breadcrumb| font.measure(part.title(), 12).map_or(0, |m| m.width) + 18;
+    if kind == WindowKind::UserAccounts && account_page != AccountPage::Create
+        && parts.iter().copied().map(measure).sum::<u32>() > available
+    {
+        parts.remove(1);
+    }
+    let (preserve, discard) = if kind == WindowKind::UserAccounts { (1, 0) } else { (2, 1) };
+    while parts.len() > preserve && parts.iter().copied().map(measure).sum::<u32>() > available {
+        parts.remove(discard);
     }
     let mut x = a.x + 24;
-    kinds
+    parts
         .into_iter()
-        .map(|k| {
-            let width = measure(k).min((a.x + a.width as i32 - x).max(0) as u32);
+        .map(|part| {
+            let width = measure(part).min((a.x + a.width as i32 - x).max(0) as u32);
             let r = Rect::new(x, a.y, width, a.height);
             x += width as i32;
-            (r, title(k), k)
+            (r, part.title(), part)
         })
         .collect()
 }
@@ -437,6 +471,7 @@ impl ShellModel {
             self.display.close_requested = false;
         }
         if destination == WindowKind::UserAccounts {
+            self.account_settings.open(AccountPage::Accounts);
             self.account_settings.refresh();
         }
         if destination == WindowKind::SoundSettings {
@@ -462,7 +497,11 @@ impl ShellModel {
         if let Some(browser) = self.control_browser_mut(id) {
             browser.visit(title(destination), destination);
         }
-        self.sync_control_visit(id);
+        if destination == WindowKind::UserAccounts {
+            self.sync_account_page(id);
+        } else {
+            self.sync_control_visit(id);
+        }
         true
     }
     fn sync_control_visit(&mut self, id: u32) {
@@ -479,9 +518,16 @@ impl ShellModel {
         self.select_window(id);
     }
     pub fn control_history(&mut self, id: u32, forward: bool) -> bool {
-        let Some(browser) = self.control_browser(id) else {
-            return false;
-        };
+        if !forward
+            && self.control_browser(id).is_some_and(|browser| {
+                browser.current().kind == WindowKind::UserAccounts && browser.current().query.is_empty()
+            })
+            && self.account_settings.back()
+        {
+            self.sync_account_page(id);
+            return true;
+        }
+        let Some(browser) = self.control_browser(id) else { return false; };
         if if forward {
             !browser.can_forward()
         } else {
@@ -519,7 +565,10 @@ impl ShellModel {
         }
         match kind {
             WindowKind::DisplaySettings => self.load_display_modes(),
-            WindowKind::UserAccounts => self.account_settings.refresh(),
+            WindowKind::UserAccounts => {
+                self.account_settings.open(AccountPage::Accounts);
+                self.account_settings.refresh();
+            }
             WindowKind::SoundSettings => self.refresh_audio(),
             WindowKind::Personalization => self.personalization.open(&mut self.files),
             WindowKind::ShellSettings(Flyout::Network) => self.network_settings.refresh(),
@@ -536,10 +585,11 @@ impl ShellModel {
         let Ok(font) = self.fonts.get(paint::FONT) else {
             return false;
         };
+        let account_page = self.account_settings.page;
         let Some(browser) = self.control_browser_mut(id) else {
             return false;
         };
-        let height = visit_height(browser.current(), b.width, &font);
+        let height = applet_height(browser.current(), b.width, &font, account_page);
         let max = height.saturating_sub(b.height);
         browser.current_mut().scroll = browser
             .current()
@@ -598,6 +648,15 @@ impl ShellModel {
             }
             return handled;
         }
+        if browser.current().kind == WindowKind::UserAccounts && browser.current().query.is_empty() {
+            if matches!(key, input::PAGE_DOWN | input::PAGE_UP) {
+                return self.control_scroll(id, if key == input::PAGE_DOWN { 80 } else { -80 });
+            }
+            let previous = self.account_settings.page;
+            let handled = self.account_settings.key(key);
+            if self.account_settings.page != previous { self.sync_account_page(id); }
+            return handled;
+        }
         if matches!(
             browser.current().kind,
             WindowKind::Application(_)
@@ -637,9 +696,18 @@ impl ShellModel {
         let a = address(b);
         if y < b.y + TOOLBAR as i32 {
             if let Ok(font) = self.fonts.get(paint::FONT) {
-                for (r, _, destination) in breadcrumbs(b, browser.current().kind, &font) {
+                for (r, _, destination) in breadcrumbs(b, browser.current().kind, self.account_settings.page, &font) {
                     if r.contains(x, y) {
-                        return self.navigate_control(id, destination);
+                        return match destination {
+                            Breadcrumb::Window(kind) => self.navigate_control(id, kind),
+                            Breadcrumb::Account(page) => {
+                                if self.account_settings.page != page {
+                                    self.account_settings.open(page);
+                                    self.sync_account_page(id);
+                                }
+                                true
+                            }
+                        };
                     }
                 }
             }
@@ -665,7 +733,7 @@ impl ShellModel {
         };
         let height = self
             .control_browser(id)
-            .map_or(0, |browser| visit_height(browser.current(), b.width, &font));
+            .map_or(0, |browser| applet_height(browser.current(), b.width, &font, self.account_settings.page));
         if height > b.height && x >= b.x + b.width as i32 - 16 {
             let down = y >= b.y + b.height as i32 / 2;
             return self.control_scroll(id, if down { 72 } else { -72 });
@@ -776,6 +844,12 @@ impl ShellModel {
                 }
                 true
             }
+            WindowKind::UserAccounts => {
+                let previous = self.account_settings.page;
+                let handled = self.account_settings.click(page, x, y, &font);
+                if self.account_settings.page != previous { self.sync_account_page(id); }
+                handled
+            }
             WindowKind::DisplaySettings => {
                 use crate::display_settings as display;
                 if self.display.previous.is_some() || self.display.open {
@@ -840,6 +914,14 @@ impl ShellModel {
             }
             _ => false,
         }
+    }
+    fn sync_account_page(&mut self, id: u32) {
+        let title = self.account_settings.page.title();
+        if let Some(browser) = self.control_browser_mut(id) {
+            browser.current_mut().scroll = 0;
+            browser.current_mut().title = title.into();
+        }
+        self.sync_control_visit(id);
     }
 }
 pub fn category_item_rect(b: Rect, index: usize) -> Rect {
@@ -931,6 +1013,14 @@ pub fn visit_height(visit: &Visit, width: u32, font: &crate::graphics::font::Fon
         0
     } else {
         page_height(visit.kind)
+    }
+}
+fn applet_height(visit: &Visit, width: u32, font: &crate::graphics::font::FontLib, account_page: AccountPage) -> u32 {
+    if visit.kind == WindowKind::UserAccounts && visit.query.is_empty() {
+        let height = crate::control_panel::page_height(account_page, width, font);
+        height.max(crate::control_panel::page_height(account_page, width.saturating_sub(16), font))
+    } else {
+        visit_height(visit, width, font)
     }
 }
 pub fn page_rect(b: Rect, height: u32, scroll: u32) -> Rect {

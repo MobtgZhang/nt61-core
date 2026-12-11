@@ -77,6 +77,17 @@ def inspect_screen(path):
             "sampled_colors": len(colors)}
 
 
+def start_menu_shutdown_point(screen):
+    with (ROOT / "docs/desktop/win7-metrics.toml").open("rb") as source:
+        metrics = tomllib.load(source)
+    menu = metrics["start_menu"]
+    menu_width = min(menu["width"], screen["width"] - 4)
+    left = menu_width * menu["left_pane_width"] // menu["width"]
+    button = min(menu["power_button_width"], max(0, menu_width - left - 24 - menu["power_arrow_width"]))
+    return (14 + left + button // 2,
+            screen["height"] - metrics["screen"]["taskbar_height"] - 36 + menu["power_button_height"] // 2)
+
+
 def check_start_menu(qmp, out, screen, rounds=1):
     """Drive the guest's real virtio pointer and wait for a substantial repaint."""
     baseline = (out / "desktop.ppm").read_bytes()
@@ -866,10 +877,16 @@ def run(arch, options):
                     result["qemu_power_cut_returncode"] = process.wait(timeout=5)
                     if result["qemu_power_cut_returncode"] != -signal.SIGKILL:
                         raise RuntimeError("QEMU did not terminate by SIGKILL during the power cut")
-                elif result["passed"] and getattr(options, "wait_for_shutdown", False):
+                elif getattr(options, "wait_for_shutdown", False) and (
+                    result["passed"] or result.get("interaction", {}).get("shutdown_requested")
+                ):
                     try:
                         result["qemu_shutdown_returncode"] = process.wait(timeout=30)
                     except subprocess.TimeoutExpired as error:
+                        try:
+                            qmp.call("screendump", filename=str(out / "shutdown-timeout.ppm"))
+                        except (OSError, RuntimeError, ValueError) as capture_error:
+                            result["shutdown_capture_error"] = str(capture_error)
                         raise RuntimeError("Guest did not power off after the shutdown request") from error
                     if result["qemu_shutdown_returncode"] != 0:
                         raise RuntimeError("QEMU exited unsuccessfully during guest shutdown")

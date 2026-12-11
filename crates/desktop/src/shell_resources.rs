@@ -8,6 +8,32 @@ mod png;
 #[allow(dead_code)]
 #[path="bin/explorer/ico.rs"]
 mod ico;
+pub(crate) use png::Image as IconImage;
+
+pub(crate) fn decode_icon(bytes: &[u8], size: u32) -> Option<IconImage> {
+    let image = ico::decode_ico_preferred(bytes, size).ok()?;
+    (image.width == size && image.height == size).then_some(image)
+}
+
+pub(crate) fn decode_icon_frame(bytes: &[u8], size: u32) -> Option<IconImage> {
+    let frame = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        png::decode_png_with_limit(bytes, 256).ok()?
+    } else {
+        ico::decode_bmp(bytes).ok()?
+    };
+    if frame.width == size && frame.height == size {
+        return Some(frame);
+    }
+    let mut pixels = Vec::with_capacity(size as usize * size as usize * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let source = (y * frame.height / size * frame.width + x * frame.width / size) as usize * 4;
+            pixels.extend_from_slice(&frame.pixels[source..source + 4]);
+        }
+    }
+    Some(IconImage { width: size, height: size, pixels })
+}
+
 const INVALID:u32=0xc000000d;
 fn u16_at(b:&[u8],at:usize)->Result<u16,u32>{Ok(u16::from_le_bytes(b.get(at..at+2).ok_or(INVALID)?.try_into().unwrap()))}
 fn u32_at(b:&[u8],at:usize)->Result<u32,u32>{Ok(u32::from_le_bytes(b.get(at..at+4).ok_or(INVALID)?.try_into().unwrap()))}

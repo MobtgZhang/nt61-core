@@ -714,7 +714,7 @@ fn desktop_main() -> ! {
         let old_identity=shell.model.session.identity.clone();
         let old_session=shell.model.session.screen;
         let closing=shell.model.session.pending_close.is_some() || shell.model.power_action.is_some();
-        if let Some(action)=shell.model.advance_session(){committed_power=Some((action,ticks.saturating_add(250)));}
+        if let Some(action)=shell.model.advance_session(ticks){committed_power=Some((action,ticks.saturating_add(250)));}
         if old_identity!=shell.model.session.identity {shell.model.personalization.load();}
         if closing || old_session!=shell.model.session.screen {shell.scene_dirty.set(true);redraw=true;shell.model.refresh_controls(framebuffer.width,framebuffer.height);}
         let mut updated = arch::DesktopFramebufferInfo::default();
@@ -1458,14 +1458,15 @@ impl Shell {
             );
             aero::window_border(frame, bounds, 6);
             let application = self.model.application(window.id);
-            if let Some(app) = application.filter(|_| !window.folder_picker) {
+            let dialog_caption = window.folder_picker || window.message_box;
+            if let Some(app) = application.filter(|_| !dialog_caption) {
                 nt61_desktop::applications::icons::draw(
                     frame,
                     app.id,
                     nt61_desktop::graphics::Rect::new(window.x + 8, window.y + 7, 16, 16),
                 );
             }
-            if application.is_none() && !window.folder_picker {
+            if application.is_none() && !dialog_caption {
                 let name = match window.kind {
                     nt61_desktop::shell::WindowKind::Computer
                     | nt61_desktop::shell::WindowKind::System => "Computer",
@@ -1477,9 +1478,9 @@ impl Shell {
                     nt61_desktop::graphics::Rect::new(window.x + 8, window.y + 7, 16, 16),
                 );
             }
-            let title_x = window.x + if window.folder_picker { 8 } else { 30 };
+            let title_x = window.x + if dialog_caption { 8 } else { 30 };
             let title_y = window.y + 7;
-            let title_width = width.saturating_sub(if window.folder_picker { 62 } else if application.is_some() { 140 } else { 120 });
+            let title_width = width.saturating_sub(if dialog_caption { 62 } else if application.is_some() { 140 } else { 120 });
             if self.model.control_browser(window.id).is_some() {
                 if let Ok(font)=self.model.fonts.get(nt61_desktop::control_browser::paint::FONT) {
                     nt61_desktop::control_browser::paint::label(&font,frame,&window.title,
@@ -1520,7 +1521,11 @@ impl Shell {
                     } else {
                         aero::WindowControlButtonKind::Maximize
                     },
-                    aero::WindowControlButtonKind::Close,
+                    if window.caption_close_enabled {
+                        aero::WindowControlButtonKind::Close
+                    } else {
+                        aero::WindowControlButtonKind::DisabledClose
+                    },
                 ])
                 .enumerate()
             {

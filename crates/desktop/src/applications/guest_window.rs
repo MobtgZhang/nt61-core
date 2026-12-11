@@ -4,7 +4,7 @@ use crate::{
     controls::*,
     graphics::{Rect, Surface},
     graphics::font::{FontLib, FontLibrary},
-    shell::ShellModel,
+    shell::{chrome::{FRAME_HEIGHT, FRAME_WIDTH}, ShellModel},
     widgets::{
         combo_box::ComboBox,
         popup_menu::{PopupItem, PopupKey, PopupMenu, PopupResult},
@@ -12,14 +12,36 @@ use crate::{
     },
 };
 use alloc::{
+    borrow::Cow,
     rc::Rc,
     string::{String, ToString},
     vec::Vec,
 };
 use nt61_abi::dialog_bridge as w;
+mod message_box;
+use message_box::MessageBox;
+
+fn button_caption(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
+    let mut caption = String::with_capacity(text.len());
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        if character == '&' {
+            if let Some(next) = characters.next() {
+                caption.push(next);
+            }
+        } else {
+            caption.push(character);
+        }
+    }
+    Cow::Owned(caption)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Model {
-    List(ListView),
+    List { view: ListView, extended_style: u32 },
     Tree(TreeView),
     Bar(Toolbar),
     Combo {
@@ -27,6 +49,8 @@ enum Model {
         combo: ComboBox,
     },
     Text(String),
+    Dialog,
+    Progress { min: i32, max: i32, position: i32, step: i32 },
     Button(String),
     Status(Vec<StatusPart>),
     Edit {
@@ -147,10 +171,12 @@ struct Control {
     model: Model,
     visible: bool,
     enabled: bool,
+    tab_stop: bool,
     folder_tree: bool,
     previous:u64,
     button_style: u32,
     button_check: u32,
+    button_pushed: bool,
     static_style: Option<u32>,
     static_bitmap: Option<StaticBitmap>,
     label_font: Option<EditFont>,
@@ -171,6 +197,8 @@ pub struct Scene {
     close_enabled: bool,
     dialog: bool,
     folder_picker: bool,
+    message_box: Option<MessageBox>,
+    pub(crate) message_box_owner: u32,
     body:Rect,
     capture:Option<u32>,
     folder_click: Option<(u32, u64, i32, i32)>,
@@ -187,6 +215,15 @@ fn value(p: &w::Packet, index: usize) -> u64 {
     p.values[index] as u64 | ((p.values[index + 1] as u64) << 32)
 }
 impl Scene {
+    pub(super) fn message_box_copy(&self, title: &str) -> Option<String> {
+        let message_box = self.message_box.as_ref().filter(|_| self.enabled)?;
+        let buttons = self.controls.iter().filter_map(|control| match &control.model {
+            Model::Button(label) if control.visible => Some(label.as_str()),
+            _ => None,
+        });
+        Some(message_box.clipboard_text(title, buttons))
+    }
+
     pub(crate) fn resize_folder_picker(&mut self, width_delta: i32, height_delta: i32) {
         for control in &mut self.controls {
             match &mut control.model {
@@ -241,6 +278,8 @@ impl Scene {
         }
     }
     fn notify(&mut self, hwnd: u32, id: u32, notification: CommonNotification) {
+        let parent = self.controls.iter().find(|control| control.hwnd == hwnd)
+            .map_or(self.hwnd, |control| control.parent);
         if let Some(control) = self.controls.iter_mut().find(|c| c.hwnd == hwnd && c.folder_tree) {
             let Model::Tree(tree) = &control.model else { return; };
             let selected = tree.selected().unwrap_or(0);
@@ -261,12 +300,12 @@ impl Scene {
         }
         let mut detail=[0u32;8];
         if let Some(c)=self.controls.iter_mut().find(|c|c.hwnd==hwnd){match &c.model{
-            Model::List(v)=>{let item=match notification{CommonNotification::SelectionChanged{item,..}|CommonNotification::Activated{item,..}|CommonNotification::Checked{item,..}=>item,_=>0};if let Some(i)=v.rows().iter().position(|r|r.id==item){detail[0]=i as u32;detail[1]=v.rows()[i].data as u32;detail[2]=(v.rows()[i].data as u64>>32)as u32;detail[3]=if v.selected().any(|r|r.id==item){2}else{0};}},
+            Model::List { view: v, .. }=>{let item=match notification{CommonNotification::SelectionChanged{item,..}|CommonNotification::Activated{item,..}|CommonNotification::Checked{item,..}=>item,_=>0};if let Some(i)=v.rows().iter().position(|r|r.id==item){detail[0]=i as u32;detail[1]=v.rows()[i].data as u32;detail[2]=(v.rows()[i].data as u64>>32)as u32;detail[3]=if v.selected().any(|r|r.id==item){2}else{0};}},
             Model::Tree(v)=>{let item=match notification{CommonNotification::SelectionChanged{item,..}|CommonNotification::Activated{item,..}|CommonNotification::Expanded{item,..}|CommonNotification::Checked{item,..}=>item,_=>0};detail[0]=item as u32;if let Some(i)=v.item(item){detail[1]=i.data as u32;detail[2]=(i.data as u64>>32)as u32;detail[3]=u32::from(i.expanded)*0x20;}detail[4]=c.previous as u32;if let Some(i)=v.item(c.previous){detail[5]=i.data as u32;detail[6]=(i.data as u64>>32)as u32;}c.previous=v.selected().unwrap_or(0);},_=>{}
         }}
         match notification {
             CommonNotification::Command { command, .. } => {
-                self.event(self.hwnd, 0x111, command as u64, hwnd as u64)
+                self.event(parent, 0x111, command as u64, hwnd as u64)
             }
             CommonNotification::DropDown { command, .. } => {
                 self.event(self.hwnd, 0x4e, id as u64, hwnd as u64);
@@ -311,13 +350,34 @@ impl Scene {
         }
         if let Some(p)=self.events.last_mut(){p.values[24..32].copy_from_slice(&detail);}
     }
-    fn bounds(control: &Control, body: Rect) -> Rect {
-        Rect::new(
+    fn bounds(&self, control: &Control, body: Rect) -> Rect {
+        let mut bounds = Rect::new(
             body.x + control.rect.x,
             body.y + control.rect.y,
             control.rect.width,
             control.rect.height,
-        )
+        );
+        let mut parent = control.parent;
+        while let Some(ancestor) = self.controls.iter().find(|item| item.hwnd == parent) {
+            bounds = bounds.translate(ancestor.rect.x, ancestor.rect.y);
+            parent = ancestor.parent;
+        }
+        bounds
+    }
+
+    fn button_pressed(&self, control: &Control, hovered: bool) -> bool {
+        control.button_pushed || (hovered && self.capture == Some(control.hwnd))
+    }
+
+    fn control_visible(&self, control: &Control) -> bool {
+        let mut item = control;
+        loop {
+            if !item.visible { return false; }
+            let Some(parent) = self.controls.iter().find(|entry| entry.hwnd == item.parent) else {
+                return true;
+            };
+            item = parent;
+        }
     }
 
     fn draw_fills(frame: &mut Surface, bounds: Rect, fills: &[(Rect, u32)]) {
@@ -338,9 +398,13 @@ impl Scene {
         let old = frame.drawing_bounds();
         let clip = old.intersection(&body).unwrap_or(Rect::new(0, 0, 0, 0));
         frame.set_draw_clip(Some(clip));
+        let ui_font = self.fonts.get(crate::graphics::font::UI_FONT).ok();
+        if let (Some(message_box), Some(font)) = (&self.message_box, &ui_font) {
+            message_box.draw(frame, body, font);
+        }
         Self::draw_fills(frame, body, &self.fills);
-        for c in self.controls.iter().filter(|c| c.visible) {
-            let r = Self::bounds(c, body);
+        for c in self.controls.iter().filter(|c| self.control_visible(c)) {
+            let r = self.bounds(c, body);
             let label = |frame: &mut Surface, caption: &str, bounds: Rect, color| {
                 let Some((font, face, line_height)) = c.label_font.and_then(|font| {
                     let (face, line_height) = font.resolve(&self.fonts)?;
@@ -355,7 +419,19 @@ impl Scene {
                 frame.set_draw_clip(Some(clip));
             };
             match &c.model {
-                Model::List(v) => v.draw(frame, r, text),
+                Model::Dialog => frame.fill_rect(r.x, r.y, r.width, r.height, 0xfff0f0f0),
+                Model::Progress { min, max, position, .. } => {
+                    frame.fill_rect(r.x, r.y, r.width, r.height, 0xffe6e9ec);
+                    frame.stroke_rounded_rect(r, 2, 1, 0xff8a969d);
+                    let range = i64::from(*max) - i64::from(*min);
+                    if range > 0 {
+                        let length = u64::from(r.width.saturating_sub(2));
+                        let progress = (i64::from(*position) - i64::from(*min)).clamp(0, range) as u64;
+                        frame.fill_rect(r.x + 1, r.y + 1, (length * progress / range as u64) as u32,
+                            r.height.saturating_sub(2), 0xff53b65b);
+                    }
+                }
+                Model::List { view, .. } => view.draw(frame, r, text),
                 Model::Tree(v) if c.folder_tree => {
                     v.draw_folders(frame, r, self.focus == Some(c.hwnd), text);
                 }
@@ -429,6 +505,9 @@ impl Scene {
                     }
                 }
                 Model::Button(s) => {
+                    let caption = button_caption(s);
+                    let hovered = r.contains(self.pointer_position.0, self.pointer_position.1);
+                    let pressed = self.button_pressed(c, hovered);
                     if matches!(c.button_style, 2..=6 | 9) {
                         let glyph = match (matches!(c.button_style, 4 | 9), c.button_check) {
                             (true, 0) => "○",
@@ -438,33 +517,48 @@ impl Scene {
                             (false, _) => "☑",
                         };
                         let color = if c.enabled { 0xff000000 } else { 0xff777777 };
-                        text(frame, glyph, Rect::new(r.x + 2, r.y, 16, r.height), color);
-                        label(frame, s, Rect::new(r.x + 20, r.y, r.width.saturating_sub(20), r.height), color);
+                        let glyph_color = if self.enabled && c.enabled && pressed { 0xff2c628b } else { color };
+                        text(frame, glyph, Rect::new(r.x + 2, r.y, 16, r.height), glyph_color);
+                        label(frame, &caption, Rect::new(r.x + 20, r.y, r.width.saturating_sub(20), r.height), color);
                         continue;
                     }
-                    if self.folder_picker {
-                        let default = c.enabled && (self.focus == Some(c.hwnd) || c.id == w::FOLDER_PICKER_OK || c.button_style == w::BS_DEFPUSHBUTTON);
-                        frame.fill_rect(r.x + 1, r.y + 1, r.width - 2, r.height - 2, if c.enabled { 0xfff7fafc } else { 0xffeeeeee });
-                        frame.stroke_rounded_rect(r, 3, if default { 2 } else { 1 }, if default { 0xff367eac } else { 0xffa5adb4 });
-                        let inset = (r.width.saturating_sub(s.chars().count() as u32 * 8) / 2).max(4);
-                        label(frame, s, Rect::new(r.x + inset as i32, r.y + 3, r.width - inset, r.height - 3), if c.enabled { 0xff101820 } else { 0xff777777 });
-                        continue;
+                    let focused = self.focus == Some(c.hwnd);
+                    let custom = c.label_font.and_then(|font| {
+                        let (face, _) = font.resolve(&self.fonts)?;
+                        Some((face, font.pixels))
+                    });
+                    let face = custom.as_ref().map(|(face, pixels)| (face, *pixels))
+                        .or_else(|| ui_font.as_ref().map(|face| (face, 12)));
+                    let color = if c.enabled { 0xff000000 } else { 0xff777777 };
+                    if let Some((font, pixels)) = face.filter(|_| self.dialog && !self.folder_picker) {
+                        let enabled = self.enabled && c.enabled;
+                        message_box::draw_button(
+                            frame, r, font, &caption, enabled,
+                            focused || (self.focus.is_none() && c.button_style == w::BS_DEFPUSHBUTTON),
+                            pressed,
+                            hovered && self.capture.is_none(),
+                            pixels,
+                        );
+                    } else {
+                        if pressed && self.enabled && c.enabled {
+                            frame.rounded_rect(r, 3, 0xff2c628b);
+                            frame.rounded_rect(Rect::new(r.x + 1, r.y + 1, r.width.saturating_sub(2), r.height.saturating_sub(2)), 2, 0xffabdbf5);
+                        } else if self.folder_picker {
+                            let default = c.enabled && (focused || c.id == w::FOLDER_PICKER_OK || c.button_style == w::BS_DEFPUSHBUTTON);
+                            frame.fill_rect(r.x + 1, r.y + 1, r.width.saturating_sub(2), r.height.saturating_sub(2), if c.enabled { 0xfff7fafc } else { 0xffeeeeee });
+                            frame.stroke_rounded_rect(r, 3, if default { 2 } else { 1 }, if default { 0xff367eac } else { 0xffa5adb4 });
+                        } else {
+                            crate::compositor::aero::menu_item(frame, r, true);
+                            if c.enabled && c.button_style == w::BS_DEFPUSHBUTTON {
+                                frame.stroke_rounded_rect(r, 3, 2, 0xff367eac);
+                            }
+                        }
+                        if let Some((font, pixels)) = face {
+                            font.draw_centered_line(frame, &caption, r, pixels, color);
+                        } else {
+                            label(frame, &caption, r, color);
+                        }
                     }
-                    crate::compositor::aero::menu_item(frame, r, true);
-                    if c.enabled && c.button_style == w::BS_DEFPUSHBUTTON {
-                        frame.stroke_rounded_rect(r, 3, 2, 0xff367eac);
-                    }
-                    label(
-                        frame,
-                        s,
-                        Rect::new(
-                            r.x + 6,
-                            r.y + 4,
-                            r.width.saturating_sub(12),
-                            r.height.saturating_sub(8),
-                        ),
-                        if c.enabled { 0xff000000 } else { 0xff777777 },
-                    );
                 }
             }
             Self::draw_fills(frame, r, &c.fills);
@@ -493,13 +587,13 @@ impl Scene {
         let target = popup.or(capture).or_else(|| {
             self.controls
                 .iter()
-                .rposition(|c| c.visible && c.enabled && (!self.folder_picker || !matches!(c.model, Model::Text(_))) && Self::bounds(c, body).contains(x, y))
+                .rposition(|c| self.control_visible(c) && c.enabled && (!self.folder_picker || !matches!(c.model, Model::Text(_))) && self.bounds(c, body).contains(x, y))
         });
         let Some(index) = target else {
             return;
         };
+        let r = self.bounds(&self.controls[index], body);
         let c = &mut self.controls[index];
-        let r = Self::bounds(c, body);
         let (hwnd, id) = (c.hwnd, c.id);
         if down {
             self.capture=Some(hwnd);
@@ -519,7 +613,7 @@ impl Scene {
             PointerAction::Move
         };
         let notification = match &mut c.model {
-            Model::List(v) => {
+            Model::List { view: v, .. } => {
                 if down {
                     v.click(r, x, y, Modifiers::default(), false)
                 } else {
@@ -536,7 +630,9 @@ impl Scene {
                 None
             }
             Model::Button(_) => {
-                if (down && !self.folder_picker) || (self.folder_picker && release && capture.is_some() && r.contains(x, y)) {
+                let click_on_release = self.folder_picker || self.message_box.is_some();
+                if c.visible && c.enabled && ((!click_on_release && down)
+                    || (click_on_release && release && capture.is_some() && r.contains(x, y))) {
                     match c.button_style {
                         3 => c.button_check = u32::from(c.button_check == 0),
                         6 => c.button_check = (c.button_check + 1) % 3,
@@ -560,9 +656,13 @@ impl Scene {
     }
     pub fn wheel(&mut self, body: Rect, x: i32, y: i32, delta: i32) -> bool {
         if !self.enabled { return false; }
-        let Some(control) = self.controls.iter_mut().find(|c| {
-            c.folder_tree && c.enabled && c.visible && Self::bounds(c, body).contains(x, y)
+        if let Some(layout) = self.message_box.as_mut() {
+            return body.contains(x, y) && layout.scroll((delta as isize).saturating_mul(-3));
+        }
+        let Some(index) = self.controls.iter().position(|c| {
+            c.folder_tree && c.enabled && c.visible && self.bounds(c, body).contains(x, y)
         }) else { return false; };
+        let control = &mut self.controls[index];
         let Model::Tree(tree) = &mut control.model else { return false; };
         tree.scroll(delta.saturating_mul(-3), TreeView::folder_rows_in(control.rect));
         true
@@ -587,6 +687,31 @@ impl Scene {
             return;
         }
         if !self.enabled { return; }
+        if let Some(layout) = self.message_box.as_mut() {
+            match key {
+                27 => self.close_request(),
+                9 | input::SHIFT_TAB | input::LEFT | input::RIGHT => {
+                    let reverse = matches!(key, input::SHIFT_TAB | input::LEFT);
+                    let mut cycle = self.controls.iter().map(|c| c.hwnd).collect::<Vec<_>>();
+                    if reverse { cycle.reverse(); }
+                    let start = cycle.iter().position(|&hwnd| Some(hwnd) == self.focus).map_or(0, |index| index + 1);
+                    self.focus = cycle.iter().cycle().skip(start).take(cycle.len()).copied().find(|&hwnd| {
+                        self.controls.iter().any(|c| c.hwnd == hwnd && c.visible && c.enabled)
+                    });
+                }
+                13 | b' ' => {
+                    if let Some(button) = self.controls.iter().find(|c| Some(c.hwnd) == self.focus && self.control_visible(c) && c.enabled) {
+                        self.event(self.hwnd, 0x111, u64::from(button.id), u64::from(button.hwnd));
+                    }
+                }
+                input::UP => { layout.scroll(-1); }
+                input::DOWN => { layout.scroll(1); }
+                input::PAGE_UP => { layout.scroll(-8); }
+                input::PAGE_DOWN => { layout.scroll(8); }
+                _ => {}
+            }
+            return;
+        }
         if !self.dialog && matches!(key, 1..=7 | 11..=12 | 14..=26) {
             let pending = self.events.len();
             self.event(self.hwnd, 0x0100, u64::from(b'A' + key - 1), 1);
@@ -613,10 +738,14 @@ impl Scene {
             self.event(self.hwnd, 0x111, u64::from(w::FOLDER_PICKER_CANCEL), 0);
             return;
         }
-        if key == 9 || (key == input::SHIFT_TAB && self.folder_picker) {
-            if self.folder_picker {
+        if key == 9 || (key == input::SHIFT_TAB && self.dialog) {
+            if self.dialog {
                 let controls = self.controls.iter().filter(|c| {
-                    c.visible && c.enabled && !matches!(c.model, Model::Text(_))
+                    self.control_visible(c) && c.enabled && if self.folder_picker {
+                        !matches!(c.model, Model::Text(_))
+                    } else {
+                        c.tab_stop
+                    }
                 });
                 self.focus = if key == input::SHIFT_TAB {
                     controls.clone().rev().skip_while(|c| Some(c.hwnd) != self.focus)
@@ -638,11 +767,32 @@ impl Scene {
                 .map(|c| c.hwnd);
             return;
         }
+        if self.dialog && !self.folder_picker && matches!(key, 13 | b' ') {
+            let focused = self.controls.iter().find(|c| Some(c.hwnd) == self.focus && c.visible && c.enabled);
+            let is_push_button = |c: &&Control| {
+                matches!(c.model, Model::Button(_)) && c.button_style <= w::BS_DEFPUSHBUTTON
+            };
+            let button = focused.filter(is_push_button).or_else(|| {
+                if key != 13 || focused.is_some_and(|c| matches!(&c.model,
+                    Model::Edit { multiline: true, .. } | Model::Combo { .. }))
+                {
+                    return None;
+                }
+                self.controls.iter().find(|c| self.control_visible(c) && c.enabled
+                    && (c.button_style == w::BS_DEFPUSHBUTTON || c.id == 1) && is_push_button(c))
+            });
+            if let Some(button) = button {
+                self.notify(button.hwnd, button.id,
+                    CommonNotification::Command { control: button.id, command: button.id });
+                return;
+            }
+        }
         if let Some(index) = self
             .controls
             .iter()
             .position(|c| Some(c.hwnd) == self.focus && c.visible && c.enabled)
         {
+            let anchor = self.bounds(&self.controls[index], self.body);
             let c = &mut self.controls[index];
             let (hwnd, id) = (c.hwnd, c.id);
             if self.folder_picker && key == 13 && matches!(c.model, Model::Edit { .. }) {
@@ -700,9 +850,8 @@ impl Scene {
                 return;
             }
             if let Some(key) = common {
-                let anchor=Self::bounds(c,self.body);
                 let n = match &mut c.model {
-                    Model::List(v) => v.key(key, Modifiers::default(), 10),
+                    Model::List { view, .. } => view.key(key, Modifiers::default(), 10),
                     Model::Tree(v) if c.folder_tree => {
                         let rows = TreeView::folder_rows_in(anchor);
                         let event = v.key(key, rows);
@@ -824,6 +973,81 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
     let hwnd = p.values[5];
     let parent = p.values[6];
     let client = p.values[63];
+    if action == w::MESSAGE_BOX_ICON_CHUNK {
+        let key = (client, hwnd);
+        let offset = p.values[9] as usize;
+        let length = p.values[10] as usize;
+        if length == 0 {
+            shell.guest_message_box_icons.remove(&key);
+            return;
+        }
+        if length > p.text.as_flattened().len()
+            || offset.saturating_add(length) > w::MESSAGE_BOX_MAX_ICON_BYTES
+        {
+            p.values[19] = 87;
+            return;
+        }
+        if !shell.guest_message_box_icons.contains_key(&key)
+            && (offset != 0 || shell.guest_message_box_icons.len() >= 64)
+        {
+            p.values[19] = if offset != 0 { 87 } else { 8 };
+            return;
+        }
+        let icon = shell.guest_message_box_icons.entry(key).or_default();
+        if offset == 0 {
+            icon.clear();
+        }
+        if offset != icon.len() {
+            p.values[19] = 87;
+            return;
+        }
+        if icon.try_reserve(length).is_err() {
+            p.values[19] = 8;
+            return;
+        }
+        icon.extend_from_slice(&p.text.as_flattened()[..length]);
+        scalar(p, 1);
+        return;
+    }
+    if action == w::MESSAGE_BOX_TEXT_CHUNK {
+        let key = (client, hwnd);
+        let offset = p.values[9] as usize;
+        let length = p.values[10] as usize;
+        if length == 0 {
+            shell.guest_message_box_text.remove(&key);
+            return;
+        }
+        let capacity = p.text.as_flattened().len();
+        if length > capacity || offset.saturating_add(length) > w::MESSAGE_BOX_MAX_TEXT {
+            p.values[19] = 87;
+            return;
+        }
+        let Ok(chunk) = core::str::from_utf8(&p.text.as_flattened()[..length]) else {
+            p.values[19] = 13;
+            return;
+        };
+        if chunk.contains('\0') {
+            p.values[19] = 13;
+            return;
+        }
+        if !shell.guest_message_box_text.contains_key(&key)
+            && (offset != 0 || shell.guest_message_box_text.len() >= 64)
+        {
+            p.values[19] = if offset != 0 { 87 } else { 8 };
+            return;
+        }
+        let text = shell.guest_message_box_text.entry(key).or_default();
+        if offset == 0 {
+            text.clear();
+        }
+        if offset != text.len() {
+            p.values[19] = 87;
+            return;
+        }
+        text.push_str(chunk);
+        scalar(p, 1);
+        return;
+    }
     if action == w::CLIPBOARD_FORMAT_AVAILABLE {
         let text = shell.files.clipboard_text();
         scalar(p, u64::from(!text.is_empty() && matches!(p.values[6], 1 | 7 | 13 | 16)));
@@ -885,6 +1109,8 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         return;
     }
     if action == 8 {
+        shell.guest_message_box_text.retain(|(holder, _), _| *holder != client);
+        shell.guest_message_box_icons.retain(|(holder, _), _| *holder != client);
         if shell.guest_clipboard_lock.is_some_and(|(holder, _)| holder == client) {
             shell.guest_clipboard_lock = None;
         }
@@ -902,6 +1128,8 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         return;
     }
     if action == 1 && parent == 0 {
+        let staged_text = shell.guest_message_box_text.remove(&(client, hwnd));
+        let staged_icon = shell.guest_message_box_icons.remove(&(client, hwnd));
         if shell
             .applications
             .iter()
@@ -912,9 +1140,29 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             p.values[19] = 8;
             return;
         }
-        let id = shell.launch_application(super::AppId::Notepad);
         let dialog = p.values[23] != 0;
+        let resource_dialog = p.values[23] == w::RESOURCE_DIALOG_WINDOW;
         let folder_picker = p.values[23] == w::FOLDER_PICKER_WINDOW;
+        let message_box = if p.values[23] == w::MESSAGE_BOX_WINDOW {
+            if staged_text.as_ref().map_or(0, String::len) != p.values[w::MESSAGE_BOX_TEXT_LENGTH] as usize
+                || staged_icon.as_ref().map_or(0, Vec::len) != p.values[w::MESSAGE_BOX_ICON_LENGTH] as usize
+                || staged_icon.is_some() != (p.values[w::MESSAGE_BOX_ICON] == 0x80)
+            {
+                p.values[19] = 87;
+                return;
+            }
+            let Some(layout) = shell.fonts.get(crate::graphics::font::UI_FONT).ok()
+                .and_then(|font| MessageBox::new(&font, p, shell.viewport, staged_text, staged_icon.as_deref())) else {
+                p.values[19] = 50;
+                return;
+            };
+            Some(layout)
+        } else { None };
+        let owner = message_box.as_ref().and_then(|_| shell.applications.iter().find(|app| {
+            app.guest_window.as_ref().is_some_and(|scene| scene.client == client && scene.hwnd == p.values[w::MESSAGE_BOX_OWNER])
+        })).and_then(|app| shell.taskbar.windows.iter().find(|win| win.id == app.window_id))
+            .map(|win| win.bounds());
+        let id = shell.launch_application(super::AppId::Notepad);
         let hidden = p.values[18] & 0x1000_0000 == 0;
         if let Some(win) = shell.taskbar.windows.iter_mut().find(|v| v.id == id) {
             win.title = p.string(0).unwrap_or("").into();
@@ -922,12 +1170,30 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             if p.values[14] != 0x8000_0000 { win.y = p.values[14] as i32; }
             win.width = p.values[15].clamp(160, 1920) as i32;
             win.height = p.values[16].clamp(100, 1080) as i32;
+            if resource_dialog {
+                win.width = p.values[15].min(1920) as i32 + FRAME_WIDTH;
+                win.height = p.values[16].min(1080) as i32 + FRAME_HEIGHT;
+                win.resource_dialog_style = Some(p.values[18]);
+                p.values[15] = win.width as u32;
+                p.values[16] = win.height as u32;
+            }
             if folder_picker {
                 win.x = ((shell.viewport.0 as i32 - win.width) / 2).max(0);
                 win.y = ((shell.viewport.1 as i32 - win.height) / 2).max(0);
                 win.folder_picker = true;
                 win.folder_picker_minimum = (p.values[18] & 0x0004_0000 != 0)
                     .then_some((win.width, win.height));
+            }
+            if let Some(layout) = &message_box {
+                let bounds = layout.position(shell.viewport, owner);
+                win.x = bounds.x;
+                win.y = bounds.y;
+                win.width = bounds.width as i32;
+                win.height = bounds.height as i32;
+                win.message_box = true;
+                win.caption_close_enabled = p.values[w::MESSAGE_BOX_CAN_CLOSE] != 0;
+                p.values[15] = bounds.width;
+                p.values[16] = bounds.height;
             }
             if hidden { win.minimized = true; }
         }
@@ -948,9 +1214,11 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             minimized_position: [-1, -1],
             maximized_position: [-1, -1],
             enabled: p.values[18] & 0x08000000 == 0,
-            close_enabled: true,
+            close_enabled: message_box.is_none() || p.values[w::MESSAGE_BOX_CAN_CLOSE] != 0,
             dialog,
             folder_picker,
+            message_box_owner: if message_box.is_some() { p.values[w::MESSAGE_BOX_OWNER] } else { 0 },
+            message_box,
             body,capture:None,folder_click:None,
             fonts: shell.fonts.clone(),
             fills: Vec::new(),
@@ -1024,6 +1292,9 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             return;
         }
         scene.close_enabled = p.values[9] != 0;
+        if let Some(window) = shell.taskbar.windows.iter_mut().find(|window| window.id == id) {
+            window.caption_close_enabled = p.values[9] != 0;
+        }
         scalar(p, 1);
         return;
     }
@@ -1053,7 +1324,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         };
         let scene = shell.applications[index].guest_window.as_ref().unwrap();
         if let Some(control) = scene.controls.iter().find(|control| control.hwnd == hwnd) {
-            bounds = Scene::bounds(control, bounds);
+            bounds = scene.bounds(control, bounds);
         }
         p.values[20] = (p.values[9] as i32).wrapping_sub(bounds.x) as u32;
         p.values[21] = (p.values[10] as i32).wrapping_sub(bounds.y) as u32;
@@ -1068,7 +1339,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         } else {
             shell.application_body(id).and_then(|body| {
                 scene.controls.iter().find(|control| control.hwnd == hwnd)
-                    .map(|control| Scene::bounds(control, body))
+                    .map(|control| scene.bounds(control, body))
             })
         };
         let Some(bounds) = bounds else {
@@ -1158,6 +1429,13 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             if flags & w::SWP_NOSIZE == 0 {
                 window.width = p.values[15].clamp(160, 1920) as i32;
                 window.height = p.values[16].clamp(100, 1080) as i32;
+            }
+            let scene = shell.applications[index].guest_window.as_mut().unwrap();
+            if flags & w::SWP_SHOWWINDOW != 0 {
+                window.minimized = scene.hidden_minimized.take().unwrap_or(window.minimized);
+            } else if flags & w::SWP_HIDEWINDOW != 0 {
+                scene.hidden_minimized.get_or_insert(window.minimized);
+                window.minimized = true;
             }
             scalar(p, 1);
             return;
@@ -1266,7 +1544,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
     let scene = shell.applications[index].guest_window.as_mut().unwrap();
     if action == w::IS_WINDOW_VISIBLE {
         let visible = scene.hidden_minimized.is_none() && (scene.hwnd == hwnd
-            || scene.controls.iter().any(|control| control.hwnd == hwnd && control.visible));
+            || scene.controls.iter().any(|control| control.hwnd == hwnd && scene.control_visible(control)));
         scalar(p, u64::from(visible));
         return;
     }
@@ -1300,7 +1578,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         if p.values[9] != 0 {
             let target = p.values[6];
             if target != 0 && target != scene.hwnd && !scene.controls.iter().any(|control| {
-                control.hwnd == target && control.enabled && control.visible
+                control.hwnd == target && control.enabled && scene.control_visible(control)
             }) {
                 p.values[19] = 1400;
                 return;
@@ -1331,12 +1609,33 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             return;
         }
         let id = p.values[17];
+        let message_rect = if let Some(layout) = &scene.message_box {
+            let Some(rect) = layout.button(scene.controls.len()) else {
+                p.values[19] = 87;
+                return;
+            };
+            if parent != scene.hwnd || p.values[7] != 6 {
+                p.values[19] = 87;
+                return;
+            }
+            if p.values[18] & w::BS_TYPEMASK == w::BS_DEFPUSHBUTTON {
+                scene.focus = Some(hwnd);
+            }
+            p.values[15] = rect.width;
+            p.values[16] = rect.height;
+            p.values[22] = w::MESSAGE_BOX_WINDOW;
+            Some(rect)
+        } else { None };
         let text = p.string(0).unwrap_or("");
+        let font = (p.values[w::CONTROL_HAS_LOGFONT] != 0)
+            .then(|| EditFont::from_logfont(&p.text[1]));
         let model = match p.values[7] {
+            0 if p.values[23] == w::RESOURCE_DIALOG_WINDOW => Model::Dialog,
+            w::PROGRESS_CONTROL => Model::Progress { min: 0, max: 100, position: 0, step: 10 },
             1 => {
                 let mut list = ListView::new(id);
                 list.multi_select = p.values[18] & 4 == 0;
-                Model::List(list)
+                Model::List { view: list, extended_style: 0 }
             }
             2 => Model::Tree(TreeView::new(id)),
             w::FOLDER_TREE_CONTROL => Model::Tree(TreeView::for_folder_picker(id)),
@@ -1355,7 +1654,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
                 read_only: p.values[18] & 0x800 != 0,
                 modified: false,
                 text_limit: 0x7fff,
-                font: None,
+                font,
             },
             _ => Model::Text(text.into()),
         };
@@ -1363,34 +1662,45 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             hwnd,
             id,
             parent,
-            rect: Rect::new(
+            rect: message_rect.unwrap_or_else(|| Rect::new(
                 p.values[13] as i32,
                 p.values[14] as i32,
                 p.values[15].min(4096),
                 // CBS_DROPDOWN/CBS_DROPDOWNLIST height includes the dropped
                 // list. Only the closed field participates in sibling layout.
                 if p.values[7] == 4 { 25 } else { p.values[16].min(4096) },
-            ),
+            )),
             model,
             visible: p.values[18] & 0x10000000 != 0,
             enabled: p.values[18] & 0x8000000 == 0,
+            tab_stop: p.values[18] & 0x0001_0000 != 0,
             folder_tree: p.values[7] == w::FOLDER_TREE_CONTROL,
             previous:0,
             button_style: p.values[18] & w::BS_TYPEMASK,
             button_check: 0,
+            button_pushed: false,
             static_style: (p.values[7] == w::STATIC_CONTROL && p.values[18] & w::SS_TYPEMASK == w::SS_BITMAP)
                 .then_some(p.values[18]),
             static_bitmap: None,
-            label_font: None,
+            label_font: font,
             fills: Vec::new(),
         });
+        if message_rect.is_some() && scene.focus.is_none() {
+            scene.focus = Some(hwnd);
+        }
         scalar(p, hwnd as u64);
         return;
     }
     if action == 2 {
-        scene
-            .controls
-            .retain(|c| c.hwnd != hwnd && c.parent != hwnd);
+        // Every child is created after its parent.
+        let mut removed = alloc::vec![hwnd];
+        scene.controls.retain(|control| {
+            if removed.contains(&control.parent) {
+                removed.push(control.hwnd);
+            }
+            !removed.contains(&control.hwnd)
+        });
+        scene.events.retain(|event| !removed.contains(&event.values[5]));
         if scene.pending_static_bitmap.as_ref().is_some_and(|(target, _, _)| {
             !scene.controls.iter().any(|control| control.hwnd == *target)
         }) {
@@ -1409,7 +1719,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         }
         return;
     }
-    let Some(control) = scene.controls.iter_mut().find(|c| c.hwnd == hwnd) else {
+    let Some(index) = scene.controls.iter().position(|c| c.hwnd == hwnd) else {
         if action == 6 {
             if let Some(win) = shell.taskbar.windows.iter_mut().find(|v| v.id == id) {
                 win.title = p.string(0).unwrap_or("").into();
@@ -1420,13 +1730,30 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         p.values[19] = 120;
         return;
     };
+    let control = &scene.controls[index];
+    if action == 3 && p.values[8] == w::BM_GETSTATE && matches!(control.model, Model::Button(_)) {
+        let (x, y) = scene.pointer_position;
+        let hovered = scene.bounds(control, scene.body).contains(x, y);
+        let pressed = scene.button_pressed(control, hovered);
+        let state = control.button_check
+            | if pressed { w::BST_PUSHED } else { 0 }
+            | if scene.focus == Some(hwnd) { w::BST_FOCUS } else { 0 };
+        scalar(p, u64::from(state));
+        return;
+    }
+    let control = &mut scene.controls[index];
     if action == 3 && p.values[8] == w::WM_SETFONT && matches!(control.model, Model::Text(_) | Model::Button(_)) {
-        control.label_font = (p.values[24] != 0).then(|| EditFont::from_logfont(&p.text[1]));
+        control.label_font = (p.values[w::CONTROL_HAS_LOGFONT] != 0).then(|| EditFont::from_logfont(&p.text[1]));
         scalar(p, 0);
         return;
     }
     if action == 3 && matches!(control.model, Model::Button(_)) {
         match p.values[8] {
+            w::BM_SETSTATE => {
+                control.button_pushed = p.values[9] != 0;
+                scalar(p, 0);
+                return;
+            }
             w::BM_SETSTYLE => {
                 control.button_style = p.values[9] & w::BS_TYPEMASK;
                 scalar(p, 0);
@@ -1455,6 +1782,11 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
             control.rect.width = p.values[15].min(4096);
             control.rect.height = p.values[16].min(4096);
         }
+        if p.values[9] & w::SWP_SHOWWINDOW != 0 {
+            control.visible = true;
+        } else if p.values[9] & w::SWP_HIDEWINDOW != 0 {
+            control.visible = false;
+        }
         scalar(p, 1);
         return;
     }
@@ -1481,7 +1813,42 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
     let lp = value(p, 11);
     let text = p.string(0).unwrap_or("").to_string();
     let result = match &mut control.model {
-        Model::List(v) => match p.values[8] {
+        Model::Dialog => 0,
+        Model::Progress { min, max, position, step } => {
+            let old = *position;
+            let result = match p.values[8] {
+                w::PBM_SETRANGE | w::PBM_SETRANGE32 => {
+                    let old_range = (*min as u16 as u32) | ((*max as u16 as u32) << 16);
+                    (*min, *max) = if p.values[8] == w::PBM_SETRANGE {
+                        (lp as i16 as i32, (lp >> 16) as i16 as i32)
+                    } else {
+                        (wp as i32, lp as i32)
+                    };
+                    old_range as u64
+                }
+                w::PBM_SETPOS => { *position = wp as i32; old as u32 as u64 }
+                w::PBM_DELTAPOS => { *position = old.saturating_add(wp as i32); old as u32 as u64 }
+                w::PBM_SETSTEP => u64::from(core::mem::replace(step, wp as i32) as u32),
+                w::PBM_STEPIT => { *position = old.saturating_add(*step); old as u32 as u64 }
+                w::PBM_GETRANGE => {
+                    p.values[22] = *min as u32;
+                    p.values[23] = *max as u32;
+                    (if wp != 0 { *min } else { *max }) as i64 as u64
+                }
+                w::PBM_GETPOS => old as u32 as u64,
+                _ => 0,
+            };
+            *position = (*position).max(*min).min((*max).max(*min));
+            result
+        }
+        Model::List { view: v, extended_style } => match p.values[8] {
+            w::LVM_SETEXTENDEDLISTVIEWSTYLE => {
+                let previous = *extended_style;
+                let mask = if wp as u32 == 0 { u32::MAX } else { wp as u32 };
+                *extended_style = (previous & !mask) | (lp as u32 & mask);
+                u64::from(previous)
+            }
+            w::LVM_GETEXTENDEDLISTVIEWSTYLE => u64::from(*extended_style),
             0x1004 => v.rows().len() as u64,
             0x1007 | 0x104d => {
                 if v.rows().len() >= 16384 {
@@ -1661,7 +2028,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         },
         Model::Edit { contents, selection, modified, read_only, multiline, text_limit, font, viewport } => match p.values[8] {
             w::WM_SETFONT => {
-                *font = (p.values[24] != 0).then(|| EditFont::from_logfont(&p.text[1]));
+                *font = (p.values[w::CONTROL_HAS_LOGFONT] != 0).then(|| EditFont::from_logfont(&p.text[1]));
                 *viewport = EditViewport::default();
                 0
             }
@@ -1874,6 +2241,222 @@ mod tests {
     let mut p=w::EMPTY;p.values[0]=w::WINDOW;p.values[4]=action;p.values[5]=hwnd;p.values[6]=parent;p.values[7]=kind;p.values[8]=msg;p.values[9]=wp as u32;p.values[10]=(wp>>32)as u32;p.values[11]=lp as u32;p.values[12]=(lp>>32)as u32;p.values[63]=41;p.values[15]=640;p.values[16]=460;p.values[18]=0x10000000;p.set_string(0,text);execute(shell,&mut p);assert_eq!(p.values[19],0);p
  }
  #[test]
+ fn message_box_icon_chunks_are_ordered_and_isolated_by_client() {
+    let mut shell = ShellModel::new(Theme::aero());
+    let submit = |shell: &mut ShellModel, client, offset, data: &[u8]| {
+        let mut packet = w::EMPTY;
+        packet.values[4] = w::MESSAGE_BOX_ICON_CHUNK;
+        packet.values[5] = 42;
+        packet.values[9] = offset;
+        packet.values[10] = data.len() as u32;
+        packet.values[63] = client;
+        packet.text.as_flattened_mut()[..data.len()].copy_from_slice(data);
+        execute(shell, &mut packet);
+        packet.values[19]
+    };
+    assert_eq!(submit(&mut shell, 41, 0, &[1, 2]), 0);
+    assert_eq!(submit(&mut shell, 42, 2, &[3]), 87);
+    assert_eq!(submit(&mut shell, 42, 0, &[4]), 0);
+    assert_eq!(submit(&mut shell, 41, 4, &[5]), 87);
+    assert_eq!(submit(&mut shell, 41, 2, &[3]), 0);
+    assert_eq!(shell.guest_message_box_icons[&(41, 42)], [1, 2, 3]);
+    assert_eq!(shell.guest_message_box_icons[&(42, 42)], [4]);
+    assert_eq!(submit(&mut shell, 41, 0, &[]), 0);
+    assert!(!shell.guest_message_box_icons.contains_key(&(41, 42)));
+    assert_eq!(shell.guest_message_box_icons[&(42, 42)], [4]);
+ }
+
+ #[test]
+ fn message_box_modal_title_bar_keyboard_and_pointer_follow_button_policy() {
+    for can_close in [false, true] {
+        let mut shell = ShellModel::new(Theme::aero());
+        call(&mut shell, 1, 40, 0, 0, 0, 0, 0, "Owner");
+        let owner = shell.selected_window.unwrap();
+        let mut root = w::EMPTY;
+        root.values[4] = 1;
+        root.values[5] = 42;
+        root.values[18] = 0x10000000;
+        root.values[23] = w::MESSAGE_BOX_WINDOW;
+        root.values[w::MESSAGE_BOX_ICON] = 0x20;
+        root.values[w::MESSAGE_BOX_BUTTONS] = 2;
+        root.values[w::MESSAGE_BOX_OWNER] = 40;
+        root.values[w::MESSAGE_BOX_CAN_CLOSE] = u32::from(can_close);
+        root.values[63] = 41;
+        assert!(root.set_string(0, "Setup"));
+        assert!(root.set_string(1, "Do you want to continue?"));
+        execute(&mut shell, &mut root);
+        assert_eq!(root.values[19], 0);
+        let id = shell.selected_window.unwrap();
+        for (hwnd, command, label, style) in [(43, 6, "Yes", 0), (44, 7, "No", w::BS_DEFPUSHBUTTON)] {
+            let mut child = w::EMPTY;
+            child.values[4] = 1;
+            child.values[5] = hwnd;
+            child.values[6] = 42;
+            child.values[7] = 6;
+            child.values[17] = command;
+            child.values[18] = 0x10010000 | style;
+            child.values[63] = 41;
+            child.set_string(0, label);
+            execute(&mut shell, &mut child);
+            assert_eq!(child.values[19], 0);
+            assert_eq!(&child.values[15..17], [75, 23]);
+        }
+        assert_eq!(shell.guest_modal_for(owner), Some(id));
+        shell.files.set_clipboard_text("Previously copied");
+        shell.guest_clipboard_lock = Some((77, 1));
+        assert!(shell.application_key(id, 3));
+        assert_eq!(shell.files.clipboard_text(), "Previously copied");
+        shell.guest_clipboard_lock = None;
+        assert!(shell.application_key(id, 3));
+        assert_eq!(shell.files.clipboard_text(), concat!(
+            "---------------------------\r\nSetup\r\n",
+            "---------------------------\r\nDo you want to continue?\r\n",
+            "---------------------------\r\nYes   No   \r\n",
+            "---------------------------\r\n",
+        ));
+        assert!(shell.application_key(owner, 13));
+        let window = shell.taskbar.windows.iter().find(|window| window.id == id).unwrap();
+        let [minimize, maximize, close] = window.caption_controls();
+        assert_eq!((minimize.width, maximize.width), (0, 0));
+        assert_eq!(window.caption_control_at(close.x + 1, close.y + 1), can_close.then_some(2));
+        assert!(window.resize_edge_at(window.x + 1, window.y + 1).is_none());
+        let body = shell.application_body(id).unwrap();
+        let scene = shell.applications.iter_mut().find(|app| app.window_id == id).unwrap().guest_window.as_mut().unwrap();
+        assert_eq!(scene.focus, Some(44));
+        assert!(scene.events.is_empty());
+        scene.key(13);
+        assert_eq!(scene.events.pop().unwrap().values[9], 7);
+        scene.key(crate::applications::explorer::input::SHIFT_TAB);
+        scene.key(b' ');
+        assert_eq!(scene.events.pop().unwrap().values[9], 6);
+        scene.key(27);
+        assert_eq!(scene.events.pop().map(|event| event.values[8]), can_close.then_some(0x10));
+        let button = scene.bounds(&scene.controls[1], body);
+        scene.pointer(body, button.x + 2, button.y + 2, true, false, 1);
+        assert!(scene.events.is_empty());
+        scene.pointer(body, body.x, body.y, false, false, 2);
+        assert!(!scene.captures_pointer());
+        assert!(scene.events.is_empty());
+        scene.pointer(body, button.x + 2, button.y + 2, true, false, 3);
+        scene.pointer(body, button.x + 2, button.y + 2, false, false, 4);
+        assert_eq!(scene.events.pop().unwrap().values[9], 7);
+    }
+ }
+ #[test]
+ fn setup_push_button_labels_are_centered_in_the_guest_scene() {
+    let mut shell = ShellModel::new(Theme::aero());
+    let mut root = w::EMPTY;
+    root.values[4] = 1;
+    root.values[5] = 42;
+    root.values[15..17].copy_from_slice(&[325, 136]);
+    root.values[18] = 0x90c8_00c0;
+    root.values[23] = w::RESOURCE_DIALOG_WINDOW;
+    root.values[63] = 41;
+    assert!(root.set_string(0, "Setup"));
+    execute(&mut shell, &mut root);
+    assert_eq!(root.values[19], 0);
+    let buttons = [(43, 1, w::BS_DEFPUSHBUTTON, "OK"), (44, 2, 0, "Cancel")];
+    for (hwnd, id, style, caption) in buttons {
+        let mut child = w::EMPTY;
+        child.values[4] = 1;
+        child.values[5..8].copy_from_slice(&[hwnd, 42, 6]);
+        child.values[13..17].copy_from_slice(&[28 + 98 * id, 93, 87, 26]);
+        child.values[17] = id;
+        child.values[18] = 0x1001_0000 | style;
+        child.values[63] = 41;
+        assert!(child.set_string(0, caption));
+        execute(&mut shell, &mut child);
+        assert_eq!(child.values[19], 0);
+    }
+    let id = shell.applications.iter().find(|app| app.guest_window.is_some()).unwrap().window_id;
+    let window = shell.taskbar.windows.iter().find(|window| window.id == id).unwrap();
+    let bounds = window.bounds();
+    let body = shell.application_body(id).unwrap();
+    assert_eq!([body.width, body.height], [325, 136]);
+    assert_eq!(root.values[15..17], [bounds.width, bounds.height]);
+    assert_eq!(window.caption_control_group().width, 44);
+    assert!(window.resize_edge_at(bounds.x, bounds.y).is_none());
+    let paint = |shell: &ShellModel| {
+        let scene = shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap();
+        assert!(scene.dialog && scene.message_box.is_none());
+        let mut frame = Surface::new(bounds.x as u32 + bounds.width, bounds.y as u32 + bounds.height);
+        scene.draw(&mut frame, body, &|_, _, _, _| panic!("expected the button font to render"));
+        frame
+    };
+    let set_text = |shell: &mut ShellModel, blank| {
+        for (hwnd, _, _, caption) in buttons {
+            call(shell, 3, hwnd, 0, 0, 0x000c, 0, 0, if blank { "" } else { caption });
+        }
+    };
+    for custom_font in [false, true] {
+        if custom_font {
+            for (hwnd, _, _, _) in buttons {
+                let mut request = w::EMPTY;
+                request.values[4..6].copy_from_slice(&[3, hwnd]);
+                request.values[8] = w::WM_SETFONT;
+                request.values[24] = 1;
+                request.values[63] = 41;
+                request.text[1][..4].copy_from_slice(&(-17i32).to_le_bytes());
+                request.text[1][16..20].copy_from_slice(&700i32.to_le_bytes());
+                request.text[1][27] = 1;
+                execute(&mut shell, &mut request);
+                assert_eq!(request.values[19], 0);
+            }
+        }
+        let labeled = paint(&shell);
+        for (hwnd, caption) in [(43, "&OK"), (44, "C&ancel")] {
+            call(&mut shell, 3, hwnd, 0, 0, 0x000c, 0, 0, caption);
+        }
+        assert!(paint(&shell).pixels() == labeled.pixels());
+        let scene = shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap();
+        assert!(matches!(&scene.controls[0].model, Model::Button(caption) if caption == "&OK"));
+        assert_eq!(button_caption("Save && E&xit"), "Save & Exit");
+        assert_eq!(call(&mut shell, 3, 43, 0, 0, w::BM_SETSTATE, 1, 0, "").values[20], 0);
+        assert_eq!(call(&mut shell, 3, 43, 0, 0, w::BM_GETSTATE, 0, 0, "").values[20], w::BST_PUSHED);
+        assert!(paint(&shell).pixels() != labeled.pixels());
+        assert_eq!(call(&mut shell, 3, 43, 0, 0, w::BM_SETSTATE, 0, 0, "").values[20], 0);
+        assert_eq!(call(&mut shell, 3, 43, 0, 0, w::BM_GETSTATE, 0, 0, "").values[20], 0);
+        assert!(paint(&shell).pixels() == labeled.pixels());
+        set_text(&mut shell, true);
+        let blank = paint(&shell);
+        set_text(&mut shell, false);
+        let scene = shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap();
+        for (control, (_, _, _, caption)) in scene.controls.iter().zip(buttons) {
+            assert_eq!(control.label_font.map(|font| font.pixels), custom_font.then_some(17));
+            let bounds = scene.bounds(control, body);
+            assert_eq!(body.intersection(&bounds), Some(bounds));
+            let (mut left, mut top, mut right, mut bottom) = (bounds.width, bounds.height, 0, 0);
+            for row in 0..bounds.height {
+                for column in 0..bounds.width {
+                    let x = bounds.x as u32 + column;
+                    let y = bounds.y as u32 + row;
+                    let background = blank.pixel(x, y).unwrap() & 0xff;
+                    let painted = labeled.pixel(x, y).unwrap() & 0xff;
+                    if background != painted && painted * 2 <= background {
+                        left = left.min(column);
+                        top = top.min(row);
+                        right = right.max(column);
+                        bottom = bottom.max(row);
+                    }
+                }
+            }
+            assert!(left < right && top < bottom, "{caption} did not render");
+            assert!((left + right).abs_diff(bounds.width - 1) <= 1, "{caption} x {left}..{right}");
+            assert!((top + bottom).abs_diff(bounds.height - 1) <= 1, "{caption} y {top}..{bottom}");
+        }
+    }
+    let scene = shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap();
+    scene.key(13);
+    scene.key(9);
+    scene.key(9);
+    scene.key(13);
+    scene.key(crate::applications::explorer::input::SHIFT_TAB);
+    scene.key(b' ');
+    scene.key(27);
+    assert_eq!(scene.events.iter().map(|event| (event.values[8], event.values[9], event.values[11]))
+        .collect::<Vec<_>>(), [(0x111, 1, 43), (0x111, 2, 44), (0x111, 1, 43), (0x111, 2, 0)]);
+ }
+ #[test]
  fn button_style_message_switches_default_button() {
     let mut shell = ShellModel::new(Theme::aero());
     call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Wizard");
@@ -1913,6 +2496,55 @@ mod tests {
     assert_eq!((window.x, window.y, window.width, window.height), (30, 40, 330, 220));
  }
  #[test]
+ fn child_dialog_tracks_control_geometry_visibility_and_notifications() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Installer");
+    let mut child = w::EMPTY;
+    child.values[4..8].copy_from_slice(&[1, 101, 100, 0]);
+    child.values[13..17].copy_from_slice(&[7, 9, 160, 120]);
+    child.values[18] = 0x4000_0000;
+    child.values[23] = w::RESOURCE_DIALOG_WINDOW;
+    child.values[63] = 41;
+    execute(&mut shell, &mut child);
+    assert_eq!((child.values[19], child.values[20]), (0, 101));
+
+    for (hwnd, kind, id) in [(102, w::PROGRESS_CONTROL, 1004), (103, 1, 1016), (104, 6, 3)] {
+        let mut control = w::EMPTY;
+        control.values[4..8].copy_from_slice(&[1, hwnd, 101, kind]);
+        control.values[13..17].copy_from_slice(&[4, 6, 70, 20]);
+        control.values[17] = id;
+        control.values[18] = 0x5000_0000;
+        control.values[63] = 41;
+        execute(&mut shell, &mut control);
+        assert_eq!((control.values[19], control.values[20]), (0, hwnd));
+        assert_eq!(call(&mut shell, w::IS_WINDOW_VISIBLE, hwnd, 0, 0, 0, 0, 0, "").values[20], 0);
+    }
+    let position = u64::from(w::SWP_NOSIZE | w::SWP_NOMOVE | w::SWP_SHOWWINDOW);
+    call(&mut shell, 7, 101, 0, 0, 0, position, 0, "");
+    assert_eq!(call(&mut shell, w::IS_WINDOW_VISIBLE, 102, 0, 0, 0, 0, 0, "").values[20], 1);
+
+    let range = call(&mut shell, 3, 102, 0, 0, w::PBM_SETRANGE32, (-20i64) as u64, 90_000, "");
+    assert_eq!(value(&range, 20), 100 << 16);
+    let range = call(&mut shell, 3, 102, 0, 0, w::PBM_GETRANGE, 1, 0, "");
+    assert_eq!(value(&range, 20) as i64, -20);
+    assert_eq!((range.values[22] as i32, range.values[23]), (-20, 90_000));
+    let range = call(&mut shell, 3, 102, 0, 0, w::PBM_GETRANGE, 0, 0, "");
+    assert_eq!(value(&range, 20), 90_000);
+    assert_eq!(call(&mut shell, 3, 102, 0, 0, w::PBM_SETPOS, 42, 0, "").values[20], 0);
+    assert_eq!(call(&mut shell, 3, 102, 0, 0, w::PBM_GETPOS, 0, 0, "").values[20], 42);
+    assert_eq!(call(&mut shell, 3, 103, 0, 0, 0x1004, 0, 0, "").values[20], 0);
+    let id = shell.selected_window.unwrap();
+    let body = shell.application_body(id).unwrap();
+    let scene = shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap();
+    assert_eq!(scene.bounds(&scene.controls[1], body), Rect::new(body.x + 11, body.y + 15, 70, 20));
+    scene.notify(104, 3, CommonNotification::Command { control: 3, command: 3 });
+    assert_eq!(scene.events[0].values[5], 101);
+    call(&mut shell, 2, 101, 0, 0, 0, 0, 0, "");
+    let scene = shell.applications.iter().find_map(|app| app.guest_window.as_ref()).unwrap();
+    assert!(scene.controls.is_empty());
+    assert!(scene.events.is_empty());
+ }
+ #[test]
  fn metrics_query_needs_no_hwnd_and_follows_current_viewport() {
     let mut shell=ShellModel::new(Theme::aero());
     let before=shell.applications.len();
@@ -1924,6 +2556,44 @@ mod tests {
         assert_eq!(p.values[21],0);assert_eq!(shell.applications.len(),before);
     }
  }
+ #[test]
+ fn shutdown_waits_for_guest_window_destruction() {
+    use crate::{session::Screen, shell::PowerAction};
+
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 42, 0, 0, 0, 0, 0, "Guest application");
+    shell.power_action = Some(PowerAction::ShutDown);
+    assert_eq!(shell.advance_session(100), None);
+    let id = shell.selected_window.unwrap();
+    let scene = shell.applications.iter_mut().find(|app| app.window_id == id)
+        .unwrap().guest_window.as_mut().unwrap();
+    assert_eq!(scene.events.remove(0).values[8], 0x10);
+    assert_eq!(shell.advance_session(200), None);
+    assert_eq!(shell.session.pending_close, Some(PowerAction::ShutDown));
+
+    call(&mut shell, 2, 42, 0, 0, 0, 0, 0, "");
+    assert_eq!(shell.advance_session(300), Some(PowerAction::ShutDown));
+    assert_eq!(shell.session.screen, Screen::Progress);
+ }
+
+ #[test]
+ fn shutdown_timeout_preserves_an_open_guest_window() {
+    use crate::{session::Screen, shell::PowerAction};
+
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 42, 0, 0, 0, 0, 0, "Guest application");
+    call(&mut shell, w::SET_SYSTEM_CLOSE_ENABLED, 42, 0, 0, 0, 0, 0, "");
+    let id = shell.selected_window.unwrap();
+    shell.power_action = Some(PowerAction::ShutDown);
+    assert_eq!(shell.advance_session(1_000), None);
+    assert_eq!(shell.advance_session(5_999), None);
+    assert_eq!(shell.session.pending_close, Some(PowerAction::ShutDown));
+    assert_eq!(shell.advance_session(6_000), None);
+    assert_eq!(shell.session.screen, Screen::ShutDown);
+    assert_eq!(shell.session.pending_close, None);
+    assert!(shell.application(id).is_some());
+ }
+
  #[test]
  fn disabling_system_close_suppresses_desktop_close_requests() {
     let mut shell = ShellModel::new(Theme::aero());
@@ -2358,6 +3028,22 @@ mod tests {
         assert_eq!(p.values[1], w::ACCEPTED);assert_eq!(p.values[19],0);
         assert_eq!(p.values[21],0);assert!(shell.applications.is_empty());
     }
+ }
+ #[test]
+ fn list_view_extended_styles_are_masked_and_per_control() {
+    let mut shell = ShellModel::new(Theme::aero());
+    call(&mut shell, 1, 100, 0, 0, 0, 0, 0, "Guest");
+    for hwnd in [101, 102] {
+        call(&mut shell, 1, hwnd, 100, 1, 0, 0, 0, "");
+    }
+    let set = w::LVM_SETEXTENDEDLISTVIEWSTYLE;
+    let get = w::LVM_GETEXTENDEDLISTVIEWSTYLE;
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, set, 0, 0x4020, "").values[20], 0);
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, set, 0x0020, 0, "").values[20], 0x4020);
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, get, 0, 0, "").values[20], 0x4000);
+    assert_eq!(call(&mut shell, 3, 102, 0, 0, get, 0, 0, "").values[20], 0);
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, set, 0, 0, "").values[20], 0x4000);
+    assert_eq!(call(&mut shell, 3, 101, 0, 0, get, 0, 0, "").values[20], 0);
  }
  #[test]
  fn hwnd_models_messages_notifications_and_client_isolation(){

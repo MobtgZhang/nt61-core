@@ -63,20 +63,18 @@ class GuestExitRecord(unittest.TestCase):
     def test_account_gate_requires_authentication_before_desktop_or_pe_probes(self):
         calls = []
         accounts = Mock()
-        accounts.AUTHENTICATED = '[LOGON] interactive session 1 authenticated'
-        accounts.wait_for_marker.side_effect = lambda *_: calls.append('authenticated')
-        accounts.wait_for_desktop.side_effect = lambda *_: calls.append('desktop')
+        accounts.switch_to_standard_account.side_effect = lambda *_: calls.append('authenticated')
         accounts.record_check.side_effect = lambda *args: calls.append(args[-2])
         records = []
+        inputs = [object(), object(), records, Mock(), Mock(), Mock(), Mock()]
 
-        fixtures.confirm_standard_user_login(accounts, pathlib.Path('serial.log'), 1, object(), object(), records)
-        self.assertEqual(calls, ['authenticated', 'desktop', 'alice-authenticated-before-pe-probes'])
+        fixtures.confirm_standard_user_login(accounts, *inputs)
+        self.assertEqual(calls, ['authenticated', 'alice-authenticated-before-pe-probes'])
 
         calls.clear()
         accounts.reset_mock()
-        accounts.wait_for_marker.side_effect = RuntimeError('authentication missing')
+        accounts.switch_to_standard_account.side_effect = RuntimeError('authentication missing')
         with self.assertRaisesRegex(RuntimeError, 'authentication missing'):
-            fixtures.confirm_standard_user_login(accounts, pathlib.Path('serial.log'), 1, object(), object(), records)
+            fixtures.confirm_standard_user_login(accounts, *inputs)
         self.assertEqual(calls, [])
-        accounts.wait_for_desktop.assert_not_called()
         accounts.record_check.assert_not_called()

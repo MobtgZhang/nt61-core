@@ -3,7 +3,7 @@ use alloc::{string::String,vec::Vec,rc::Rc};
 use crate::{bmp,graphics::{Rect,Surface,blit::blit_nine_slice}};
 use nt61_abi::desktop_bridge::STATUS_INVALID_PARAMETER;
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct Account {pub rid:u32,pub name:String,pub enabled:bool,pub administrator:bool,pub picture:u32}
+pub struct Account {pub rid:u32,pub name:String,pub enabled:bool,pub administrator:bool,pub picture:u32,pub password_protected:bool}
 pub fn decode(bytes:&[u8])->Result<Vec<Account>,u32>{
     if bytes.len()<8||&bytes[..4]!=b"USR1"{return Err(STATUS_INVALID_PARAMETER);}
     let count=u32::from_le_bytes(bytes[4..8].try_into().unwrap())as usize;
@@ -13,11 +13,11 @@ pub fn decode(bytes:&[u8])->Result<Vec<Account>,u32>{
         let header=bytes.get(cursor..cursor+16).ok_or(STATUS_INVALID_PARAMETER)?;
         let word=|i|u32::from_le_bytes(header[i..i+4].try_into().unwrap());
         let (rid,flags,picture,length)=(word(0),word(4),word(8),word(12)as usize);
-        if length==0||length>64||picture>35||flags&!3!=0{return Err(STATUS_INVALID_PARAMETER);}
+        if length==0||length>64||picture>35||flags&!7!=0{return Err(STATUS_INVALID_PARAMETER);}
         cursor+=16;let name=core::str::from_utf8(bytes.get(cursor..cursor+length).ok_or(STATUS_INVALID_PARAMETER)?).map_err(|_|STATUS_INVALID_PARAMETER)?;
         cursor+=length;
         if rows.iter().any(|a:&Account|a.rid==rid||a.name.eq_ignore_ascii_case(name)){return Err(STATUS_INVALID_PARAMETER);}
-        rows.push(Account{rid,name:name.into(),enabled:flags&1!=0,administrator:flags&2!=0,picture});
+        rows.push(Account{rid,name:name.into(),enabled:flags&1!=0,administrator:flags&2!=0,picture,password_protected:flags&4!=0});
     }
     if cursor!=bytes.len(){return Err(STATUS_INVALID_PARAMETER);}Ok(rows)
 }
@@ -28,12 +28,28 @@ impl Artwork {
         Some(Rc::new(Self{frame:bmp::decode_bmp(include_bytes!("../assets/windows7/logon-buttons/user-tile.bmp")).ok()?,default:bmp::decode_bmp(crate::user_account_pictures::USER.bytes).ok()?,guest:bmp::decode_bmp(crate::user_account_pictures::GUEST.bytes).ok()?,pictures:crate::user_account_pictures::DEFAULT_PICTURES.iter().filter_map(|p|bmp::decode_bmp(p.bytes).ok()).collect(),power:crate::logon_power::LogonPowerButtons::load()?}))
     }
     pub fn portrait(&self,frame:&mut Surface,r:Rect,account:&Account,glass:bool){
-        let picture=if account.picture==0{if account.rid==501{&self.guest}else{&self.default}}else{self.pictures.get(account.picture as usize-1).unwrap_or(&self.default)};
+        let picture = self.picture(account);
         // The original 190px glass tile has a centered 126px portrait.
         let inset=if glass {r.width*32/190}else{3};
         let target=Rect::new(r.x+inset as i32,r.y+inset as i32,r.width.saturating_sub(inset*2),r.height.saturating_sub(inset*2));
         blit_nine_slice(frame,&picture.pixels,(picture.width,picture.height),target,0);
         if glass {blit_nine_slice(frame,&self.frame.pixels,(self.frame.width,self.frame.height),r,8);}else{frame.stroke_rounded_rect(r,0,1,0xFFAAAAAA);}
+    }
+    pub fn control_panel_portrait(&self, frame: &mut Surface, bounds: Rect, account: &Account) {
+        let picture = self.picture(account);
+        frame.blend_rounded_rect(Rect::new(bounds.x + 1, bounds.y + 2, bounds.width, bounds.height), 5, 0x300D385D);
+        frame.blend_rounded_rect(bounds, 5, 0xFFCBD9E4);
+        frame.stroke_rounded_rect(bounds, 5, 1, 0xFF849FB2);
+        frame.stroke_rounded_rect(Rect::new(bounds.x + 2, bounds.y + 2, bounds.width - 4, bounds.height - 4), 3, 1, 0xFFF0F8FF);
+        let photo = Rect::new(bounds.x + 4, bounds.y + 4, bounds.width - 8, bounds.height - 8);
+        blit_nine_slice(frame, &picture.pixels, (picture.width, picture.height), photo, 0);
+    }
+    fn picture(&self, account: &Account) -> &bmp::Image {
+        if account.picture == 0 {
+            if account.rid == 501 { &self.guest } else { &self.default }
+        } else {
+            self.pictures.get(account.picture as usize - 1).unwrap_or(&self.default)
+        }
     }
 }
 pub fn tile(w:u32,h:u32,index:usize,count:usize)->Rect {

@@ -89,30 +89,19 @@ pub fn button(f: &mut Surface, b: Rect, value: &str, enabled: bool, font: &FontL
         b.height.saturating_sub(4) / 2,
         0xFFFAFAFA,
     );
-    let w = font.measure(value, 12).map_or(0, |m| m.width);
-    label(
-        font,
-        f,
-        value,
-        Rect::new(
-            b.x + (b.width.saturating_sub(w) / 2) as i32,
-            b.y + 5,
-            b.width,
-            18,
-        ),
-        if enabled { TEXT } else { 0xFF999999 },
-        12,
-    );
+    font.draw_centered_line(f, value, b, 12, if enabled { TEXT } else { 0xFF999999 });
 }
-fn chrome(browser: &Browser, f: &mut Surface, b: Rect, font: &FontLib) {
+fn chrome(browser: &Browser, f: &mut Surface, b: Rect, font: &FontLib, account_page: AccountPage) {
     f.blend_rect(Rect::new(b.x, b.y, b.width, TOOLBAR), 0xA0EFF5FA);
-    theme::navigation(f, back(b), false, browser.can_back(), false, false);
+    let has_account_parent = browser.current().kind == WindowKind::UserAccounts
+        && matches!(account_page, AccountPage::Create | AccountPage::Details | AccountPage::Pictures | AccountPage::Password);
+    theme::navigation(f, back(b), false, browser.can_back() || has_account_parent, false, false);
     theme::navigation(f, forward(b), true, browser.can_forward(), false, false);
     let a = address(b);
     f.fill_rect(a.x - 1, a.y - 1, a.width + 25, a.height + 2, 0xFF91A7BA);
     f.fill_rect(a.x, a.y, a.width, a.height, 0xFFFFFFFF);
     theme::control_category(f, 0, Rect::new(a.x + 4, a.y + 3, 16, 16));
-    for (r, value, _) in breadcrumbs(b, browser.current().kind, font) {
+    for (r, value, _) in breadcrumbs(b, browser.current().kind, account_page, font) {
         label(
             font,
             f,
@@ -258,7 +247,7 @@ pub fn draw(
     let c = content(b);
     let visit = browser.current();
     f.fill_rect(c.x, c.y, c.width, c.height, 0xFFFFFFFF);
-    let height = visit_height(visit, c.width, &font);
+    let height = applet_height(visit, c.width, &font, model.account_settings.page);
     let page = page_rect(c, height, visit.scroll);
     let Some(page_clip) = clip.intersection(&c) else {
         f.set_draw_clip(Some(previous));
@@ -385,7 +374,7 @@ pub fn draw(
             }
             WindowKind::ControlPage(kind) => draw_page(model, kind, f, page, &font),
             WindowKind::UserAccounts => {
-                crate::control_panel::draw(&model.account_settings, f, c, &font, &english)
+                crate::control_panel::draw(&model.account_settings, f, page, &font, &english)
             }
             WindowKind::SoundSettings => {
                 crate::sound_settings::draw(&model.sound_settings, f, c, &english)
@@ -434,7 +423,7 @@ pub fn draw(
     }
     // Page clipping never permits content to overpaint the navigation bar.
     f.set_draw_clip(Some(clip));
-    chrome(browser, f, b, &font);
+    chrome(browser, f, b, &font, model.account_settings.page);
     if matches!(
         visit.kind,
         WindowKind::ControlPanel | WindowKind::ControlPage(Page::AllItems)

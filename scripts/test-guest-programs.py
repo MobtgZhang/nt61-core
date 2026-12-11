@@ -97,9 +97,8 @@ def guest_translation(serial, name):
     return {'native': native, 'interpreted': interpreted}
 
 
-def confirm_standard_user_login(accounts, serial_path, previous_logons, qmp, out, records):
-    accounts.wait_for_marker(serial_path, accounts.AUTHENTICATED, previous_logons)
-    accounts.wait_for_desktop(qmp, out, records)
+def confirm_standard_user_login(accounts, qmp, out, records, verify, key, text, click):
+    accounts.switch_to_standard_account(qmp, out, records, verify, key, text, click)
     accounts.record_check(out, records, 'alice-authenticated-before-pe-probes', True)
 
 
@@ -1199,20 +1198,8 @@ def check(qmp,out,screen,verify_exit_code=False,require_jit=False,semantic_check
         try:
             key('alt-f4')
             accounts.create_standard_account(account_key, account_text, account_click, verify)
-            serial_path = out / 'serial.log'
-            previous_logons = serial_path.read_text(errors='replace').count(accounts.AUTHENTICATED)
-            account_key('ctrl-alt-delete')
-            account_key('s')
-            verify('switch-user-gallery', 'alice', 517, 415, True, 140)
-            account_click(580, 350)
-            time.sleep(.5)
-            account_text('fixture7')
-            account_key('ret')
-            confirm_standard_user_login(accounts, serial_path, previous_logons, qmp, out, account_records)
-            account_key('meta_l-l')
-            verify('switched-token-and-identity', 'alice', 372, 302, True, 280)
-            account_key('ret')
-            accounts.wait_for_desktop(qmp, out, account_records)
+            confirm_standard_user_login(accounts, qmp, out, account_records, verify,
+                                        account_key, account_text, account_click)
         except accounts.AccountCheckError as error:
             account_stage['error'] = str(error)
             return {'passed': False, 'checks': [], 'account_stage': account_stage}

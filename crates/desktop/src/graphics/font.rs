@@ -267,21 +267,37 @@ impl FontLib {
         let Some(text) = self.fitting_prefix(text, pixel_size, bounds.width) else { return };
         let Some(vertical) = self.line_metrics(pixel_size) else { return };
         let mut ink = None::<(i32, i32, i32, i32)>;
+        let mut glyph_bounds = None::<(i32, i32, i32, i32)>;
         let mut pen = 0;
         for character in text.chars() {
-            let Some(metrics) = self.glyph_metrics(character, pixel_size) else { return };
+            let Some(glyph) = self.cached_glyph(character, pixel_size) else { return };
+            let metrics = &glyph.metrics;
+            let origin_x = pen + metrics.xmin;
+            let origin_y = vertical.ascent - metrics.ymin - metrics.height as i32;
             if metrics.width != 0 && metrics.height != 0 {
-                let left = pen + metrics.xmin;
-                let right = left + metrics.width as i32;
-                let bottom = vertical.ascent - metrics.ymin;
-                let top = bottom - metrics.height as i32;
-                ink = Some(ink.map_or((left, top, right, bottom), |(x0, y0, x1, y1)| {
-                    (x0.min(left), y0.min(top), x1.max(right), y1.max(bottom))
-                }));
+                let right = origin_x + metrics.width as i32;
+                let bottom = origin_y + metrics.height as i32;
+                glyph_bounds = Some(glyph_bounds.map_or(
+                    (origin_x, origin_y, right, bottom),
+                    |(x0, y0, x1, y1)| (x0.min(origin_x), y0.min(origin_y), x1.max(right), y1.max(bottom)),
+                ));
+            }
+            for row in 0..metrics.height {
+                for column in 0..metrics.width {
+                    // Ignore the faint antialiasing fringe when positioning the visible stroke.
+                    if glyph.coverage_at(column, row).unwrap_or(0) < 128 {
+                        continue;
+                    }
+                    let x = origin_x + column as i32;
+                    let y = origin_y + row as i32;
+                    ink = Some(ink.map_or((x, y, x + 1, y + 1), |(x0, y0, x1, y1)| {
+                        (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1))
+                    }));
+                }
             }
             pen += advance_pixels(metrics.advance_width) as i32;
         }
-        let Some((left, top, right, bottom)) = ink else { return };
+        let Some((left, top, right, bottom)) = ink.or(glyph_bounds) else { return };
         let x = bounds.x + (bounds.width as i32 - (right - left)).div_euclid(2) - left;
         let y = bounds.y + (bounds.height as i32 - (bottom - top)).div_euclid(2) - top;
         target.set_draw_clip(Some(clip));

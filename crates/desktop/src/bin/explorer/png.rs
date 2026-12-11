@@ -214,6 +214,9 @@ fn inflate(data: &[u8], capacity: usize) -> Result<Vec<u8>, DecodeError> {
                 if length != !complement & 0xffff {
                     return Err(DecodeError::Unsupported);
                 }
+                if length > capacity - output.len() {
+                    return Err(DecodeError::Unsupported);
+                }
                 for _ in 0..length {
                     output.push(reader.read_byte()?);
                 }
@@ -227,7 +230,7 @@ fn inflate(data: &[u8], capacity: usize) -> Result<Vec<u8>, DecodeError> {
                 loop {
                     let symbol = literal.decode(&mut reader)?;
                     match symbol {
-                        0..=255 => output.push(symbol as u8),
+                        0..=255 if output.len() < capacity => output.push(symbol as u8),
                         256 => break,
                         257..=285 => {
                             const LENGTH_BASE: [u16; 29] = [
@@ -242,6 +245,9 @@ fn inflate(data: &[u8], capacity: usize) -> Result<Vec<u8>, DecodeError> {
                             let base = LENGTH_BASE[index] as u32;
                             let extra = LENGTH_EXTRA[index];
                             let length = base + reader.read_bits(extra)?;
+                            if length as usize > capacity - output.len() {
+                                return Err(DecodeError::Unsupported);
+                            }
                             let distance_symbol = distance.decode(&mut reader)?;
                             const DISTANCE_BASE: [u16; 30] = [
                                 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257,
@@ -277,6 +283,9 @@ fn inflate(data: &[u8], capacity: usize) -> Result<Vec<u8>, DecodeError> {
         if final_block {
             break;
         }
+    }
+    if output.len() != capacity {
+        return Err(DecodeError::Truncated);
     }
     Ok(output)
 }
@@ -316,6 +325,10 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
 }
 
 pub fn decode_png(data: &[u8]) -> Result<Image, DecodeError> {
+    decode_png_with_limit(data, u32::MAX)
+}
+
+pub(crate) fn decode_png_with_limit(data: &[u8], max_dimension: u32) -> Result<Image, DecodeError> {
     if data.len() < 8 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err(DecodeError::Unsupported);
     }
@@ -333,6 +346,9 @@ pub fn decode_png(data: &[u8]) -> Result<Image, DecodeError> {
             b"IHDR" if payload.len() >= 13 => {
                 width = u32::from_be_bytes(payload[0..4].try_into().unwrap());
                 height = u32::from_be_bytes(payload[4..8].try_into().unwrap());
+                if width > max_dimension || height > max_dimension {
+                    return Err(DecodeError::Unsupported);
+                }
                 depth = payload[8];
                 colortype = payload[9];
                 let ok = match (depth, colortype) {

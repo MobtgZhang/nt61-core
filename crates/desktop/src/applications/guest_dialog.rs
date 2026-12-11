@@ -83,7 +83,12 @@ impl ShellModel {
     /// receiving input, while activation of the owner returns to its dialog.
     pub fn guest_modal_for(&self, id: u32) -> Option<u32> {
         let scene = self.application(id)?.guest_window.as_ref()?;
-        self.applications.iter().find_map(|app| {
+        self.applications.iter().rev().find_map(|app| {
+            if app.guest_window.as_ref().is_some_and(|modal| {
+                modal.client == scene.client && modal.message_box_owner == scene.hwnd
+            }) && self.taskbar.windows.iter().any(|window| window.id == app.window_id && !window.minimized) {
+                return Some(app.window_id);
+            }
             let request = app.guest_dialog.as_ref()?;
             let p = &request.packet;
             (p.values[1] == w::PENDING && p.values[63] == scene.client

@@ -997,6 +997,67 @@ fn interactive_profile_path(name: &str) -> Result<String, u32> {
     Ok(path)
 }
 
+const MAX_PROFILE_HIVE: usize = 4 * 1024 * 1024;
+
+fn profile_hive_path(token: &Token) -> Result<String, u32> {
+    let name = crate::se::users::account_name(&token.user).ok_or(ACCESS_DENIED)?;
+    let profile = interactive_profile_path(&name)?;
+    Ok(alloc::format!("{profile}\\NTUSER.DAT"))
+}
+
+fn read_profile_hive_locked(
+    fs: &mut ntfs::NtfsFileSystem,
+    path: &str,
+    token: &Token,
+) -> Result<Option<Vec<u8>>, u32> {
+    let mut file = match open_ntfs_file(fs, path, 1, 0x60, token, 1, 1, false, None) {
+        Ok(opened) => opened,
+        Err(NOT_FOUND) => return Ok(None),
+        Err(status) => return Err(status),
+    };
+    let length = usize::try_from(file.0.file_size).map_err(|_| INVALID)?;
+    if length > MAX_PROFILE_HIVE {
+        return Err(INVALID);
+    }
+    let mut bytes = alloc::vec![0; length];
+    GUEST_FILE_LOCKS.lock().check(FileLockKey { record: file.0.mft_record, owner: 0 }, 0, length as u64)?;
+    let read = ntfs::read_file(fs, &mut file.0, &mut bytes).map_err(|status| status as u32)?;
+    if read != length {
+        return Err(IO_ERROR);
+    }
+    Ok(Some(bytes))
+}
+
+pub fn read_profile_hive(token: &Token) -> Result<Option<Vec<u8>>, u32> {
+    let path = profile_hive_path(token)?;
+    let _guard = VolumeGuard::acquire()?;
+    if super::detect_system_partition_type() != FsType::Ntfs {
+        return Ok(super::read_file_from_disk_limited(&path, MAX_PROFILE_HIVE));
+    }
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    read_profile_hive_locked(fs, &path, token)
+}
+
+pub fn update_profile_hive(
+    token: &Token,
+    transform: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, u32>,
+) -> Result<(), u32> {
+    let path = profile_hive_path(token)?;
+    let _guard = VolumeGuard::acquire()?;
+    if super::detect_system_partition_type() != FsType::Ntfs {
+        return Err(UNSUPPORTED);
+    }
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    let previous = read_profile_hive_locked(fs, &path, token)?;
+    let contents = transform(previous.as_deref())?;
+    if contents.len() > MAX_PROFILE_HIVE {
+        return Err(INVALID);
+    }
+    let disposition = if previous.is_some() { 4 } else { 2 };
+    open_ntfs_file(fs, &path, disposition, 0x60, token, 2, 0, true, Some(&contents))?;
+    super::system_mirror::flush()
+}
+
 pub fn create_interactive_profile_directories(name: &str) -> Result<(), u32> {
     let profile = interactive_profile_path(name)?;
     if list(&profile).is_err() {

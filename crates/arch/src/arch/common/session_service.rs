@@ -26,12 +26,16 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
         "user"=>Ok(user()?.into_bytes()),
         "wallpaper-get" | "wallpaper-set" => {
             if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) { return Err(STATUS_ACCESS_DENIED); }
-            let profile=alloc::format!("C:\\Users\\{}\\NTUSER.DAT",user()?);
-            let previous=match crate::fs::system_volume::read(&profile) {
-                Ok(bytes)=>Some(bytes), Err(STATUS_NOT_FOUND)=>None, Err(code)=>return Err(code),
-            };
+            let identity = crate::ps::effective_token::get_current_thread_token()
+                .snapshot_for_worker().map_err(|_| STATUS_ACCESS_DENIED)?;
+            use crate::se::token::ImpersonationLevel;
+            if matches!(identity.level, ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification) {
+                return Err(STATUS_ACCESS_DENIED);
+            }
+            let token = identity.token.token();
             const POSITIONS: &[(&str,&str)]=&[("10","0"),("6","0"),("2","0"),("0","1"),("0","0")];
             if action=="wallpaper-get" {
+                let previous = crate::fs::system_volume::read_profile_hive(token)?;
                 let (path,style,tile)=match previous.as_deref() {
                     Some(bytes)=>crate::registry::desktop_profile::read(bytes).ok_or(STATUS_INVALID_PARAMETER)?,
                     None=>("C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg".into(),"10".into(),"0".into()),
@@ -46,10 +50,11 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
             let path=crate::fs::system_volume::normalize(path)?;
             // Validate the target before changing the user's durable setting.
             crate::fs::system_volume::read(&path)?;
-            let bytes=crate::registry::desktop_profile::update(previous.as_deref(),&path,style,tile).ok_or(STATUS_INVALID_PARAMETER)?;
-            if previous.is_some(){crate::fs::system_volume::write(&profile,&bytes)?;}
-            else {crate::fs::system_volume::create(&profile,&bytes)?;}
-            crate::fs::system_volume::flush()?;Ok(Vec::new())
+            crate::fs::system_volume::update_profile_hive(token, |previous| {
+                crate::registry::desktop_profile::update(previous, &path, style, tile)
+                    .ok_or(STATUS_INVALID_PARAMETER)
+            })?;
+            Ok(Vec::new())
         },
         "secure"=>{SECURE.store(true,Ordering::Release);Ok(Vec::new())},
         "unsecure"=>{if LOCKED.load(Ordering::Acquire){return Err(STATUS_ACCESS_DENIED);}SECURE.store(false,Ordering::Release);Ok(Vec::new())},
@@ -89,8 +94,12 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
         "sleep"=>Err(STATUS_NOT_SUPPORTED), // Never call the unimplemented S3 save/restore path.
         "shutdown"|"restart"=>{
             if !logonui&&!admin(){return Err(STATUS_ACCESS_DENIED);}
+            crate::hal::serial::write_string_always("[SESSION] writing pending changes\r\n");
             let _=crate::registry::flush::flush_sam_hive();
-            crate::fs::system_volume::flush_pending()?;
+            if let Err(status) = crate::fs::system_volume::flush_pending() {
+                crate::hal::serial::write_string_always(&alloc::format!("[SESSION] disk writeback failed: {status:#010X}\r\n"));
+                return Err(status);
+            }
             crate::hal::serial::write_string_always(if action=="restart"{"[SESSION] restarting\r\n"}else{"[SESSION] shutting down\r\n"});
             // Let the real DMA drain before cutting power. A missing output
             // device must not prevent a shutdown.
@@ -237,9 +246,10 @@ pub fn accounts()->Result<Vec<u8>,u32>{
     if !trusted{return Err(STATUS_ACCESS_DENIED);}
     let rows=crate::se::users::interactive_accounts();
     let mut out=b"USR1".to_vec();out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
-    for (rid,name,enabled,admin,picture) in rows {
+    for (rid,name,enabled,admin,picture,password_protected) in rows {
         if out.len()+16+name.len()>MAX_TRANSFER{return Err(STATUS_BUFFER_TOO_SMALL);}
-        for v in [rid,u32::from(enabled)|(u32::from(admin)<<1),picture,name.len()as u32] {out.extend_from_slice(&v.to_le_bytes());}
+        let flags = u32::from(enabled) | (u32::from(admin) << 1) | (u32::from(password_protected) << 2);
+        for v in [rid,flags,picture,name.len()as u32] {out.extend_from_slice(&v.to_le_bytes());}
         out.extend_from_slice(name.as_bytes());
     }Ok(out)
 }

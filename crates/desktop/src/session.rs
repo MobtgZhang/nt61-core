@@ -4,6 +4,15 @@ use crate::{graphics::{Rect, Surface}, compositor::aero, login::PasswordEntry};
 use crate::shell::PowerAction;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen { Desktop, Security, ShutDown, Users, Credentials, ChangePassword, Progress }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ClosingWindow {
+    id: u32,
+    guest_deadline: Option<u64>,
+}
+
+const GUEST_WINDOW_CLOSE_TIMEOUT_MS: u64 = 5_000;
+
 pub struct Session {
     pub screen: Screen,
     pub accounts: Vec<crate::accounts::Account>,
@@ -13,7 +22,7 @@ pub struct Session {
     pub identity: String,
     pub locked: bool,
     pub pending_close: Option<PowerAction>,
-    pub closing: Option<u32>,
+    closing: Option<ClosingWindow>,
     pub selected: usize,
     pub expanded: bool,
     pub switching: bool,
@@ -214,7 +223,7 @@ pub fn draw_with_background(session:&Session, frame:&mut Surface,background:Opti
                 windows:Vec::new(), textboxes:Vec::new(), selected:None,
             });
             shell.power_action=Some(action);
-            assert_eq!(shell.advance_session(),None);
+            assert_eq!(shell.advance_session(0),None);
             assert!(shell.application(document).is_some());
             assert!(shell.session.pending_close.is_none());
             assert_eq!(shell.session.screen,Screen::ShutDown);
@@ -296,7 +305,7 @@ impl crate::shell::ShellModel {
     }
     /// Returns a committed power operation only after each application accepts
     /// closing. Save prompts remain interactive; Cancel cancels the transition.
-    pub fn advance_session(&mut self)->Option<PowerAction>{
+    pub fn advance_session(&mut self, now_ms: u64)->Option<PowerAction>{
         if let Some(action)=self.power_action.take(){
             self.start_menu.close();self.flyout=None;self.context_menu=None;
             match action {
@@ -315,15 +324,32 @@ impl crate::shell::ShellModel {
         if matches!(action,PowerAction::ShutDown|PowerAction::Restart)&&!self.saved_desktops.is_empty(){
             self.session.pending_close=None;self.session.closing=None;self.session.show(Screen::ShutDown);self.session.message="Other users are signed in. Log off their sessions before shutting down.".into();return None;
         }
-        if let Some(id)=self.session.closing {
-            if let Some(app)=self.application(id){
-                if app.pending.is_none() && !app.confirm && app.dialog.is_none(){self.session.pending_close=None;self.session.closing=None;}
+        if let Some(closing) = self.session.closing {
+            if let Some(app) = self.application(closing.id) {
+                if let Some(deadline) = closing.guest_deadline {
+                    if now_ms >= deadline {
+                        self.session.pending_close = None;
+                        self.session.closing = None;
+                        self.session.show(Screen::ShutDown);
+                        self.session.message = "A program is still open. Close it before continuing.".into();
+                    }
+                } else if app.pending.is_none() && !app.confirm && app.dialog.is_none() {
+                    self.session.pending_close = None;
+                    self.session.closing = None;
+                }
                 return None;
             }
             self.session.closing=None;
         }
         if let Some(id)=self.taskbar.windows.last().map(|w|w.id){
-            self.selected_window=Some(id);self.session.closing=Some(id);self.request_application_close(id);return None;
+            let guest_window = self.application(id).is_some_and(|app| app.guest_window.is_some());
+            self.selected_window = Some(id);
+            self.session.closing = Some(ClosingWindow {
+                id,
+                guest_deadline: guest_window.then(|| now_ms.saturating_add(GUEST_WINDOW_CLOSE_TIMEOUT_MS)),
+            });
+            self.request_application_close(id);
+            return None;
         }
         self.session.pending_close=None;self.session.show(Screen::Progress);self.session.progress=Some(action);Some(action)
     }

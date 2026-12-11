@@ -63,39 +63,43 @@ def check(qmp, out, screen, *_):
     def different(a, b):
         return sum(x != y for x, y in zip(wallpaper(a), wallpaper(b))) > 20000
 
+    def settings_visible(image):
+        sample = image.crop((148, 153, 164, 200))
+        return sample.getextrema() == ((255, 255),) * 3
+
     def open_background():
         click(500, 160, 'right')
         capture('desktop-context-menu')
         click(550, 364)
         page = capture('personalization')
-        record('Personalize opens its window', page.getpixel((155, 120)) == (255, 255, 255))
+        record('Personalize opens its window', settings_visible(page))
         click(240, 541)
         gallery = capture('desktop-background-gallery')
         # Real decoded photographs in the first visible thumbnail, rather than
         # a blank background or a static image of the whole settings page.
-        tile = gallery.crop((176, 220, 288, 290))
+        tile = gallery.crop((176, 256, 288, 326))
         record('Installed JPEG thumbnail is displayed', len(set(tile.get_flattened_data())) > 100)
 
     key('esc')
     baseline = capture('background-initial')
     open_background()
-    click(220, 250)
+    click(220, 280)
     preview = capture('background-preview')
     record('Selecting a picture changes desktop pixels', different(baseline, preview))
     click(210, 510)
     capture('picture-position-list')
-    click(210, 452)  # Tile, fourth entry.
+    click(210, 462)  # Tile, fourth entry.
     tiled = capture('background-tile')
     record('Picture position changes desktop pixels', different(preview, tiled))
     click(730, 569)
     cancelled = capture('background-cancelled')
     record('Cancel restores the previous background', wallpaper(cancelled) == wallpaper(baseline))
     open_background()
-    click(220, 250)
+    click(220, 280)
     capture('background-before-save')
     click(610, 569)
     saved = capture('background-saved')
-    record('Save closes settings and keeps the new picture', different(baseline, saved) and saved.getpixel((155, 120)) != (255, 255, 255))
+    record('Save closes settings and keeps the new picture', different(baseline, saved) and not settings_visible(saved))
 
     serial = out / 'serial.log'
     before = serial.read_text(errors='replace').count('[EXPLORER] desktop frame ready')

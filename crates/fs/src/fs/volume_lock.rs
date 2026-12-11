@@ -10,6 +10,8 @@ pub fn acquire(busy: &AtomicBool, mut yield_once: impl FnMut()) {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     #[test]
     fn competing_reader_waits_until_writer_releases_volume() {

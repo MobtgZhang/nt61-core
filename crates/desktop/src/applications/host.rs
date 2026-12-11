@@ -81,13 +81,14 @@ impl ShellModel {
         window
     }
     pub fn application_body(&self, id: u32) -> Option<Rect> {
+        use crate::shell::chrome::{CAPTION_HEIGHT, FRAME_BORDER, FRAME_HEIGHT, FRAME_WIDTH};
         if self.application(id).is_some_and(|a|matches!(&a.state,AppState::PhotoViewer(v) if v.slideshow)){return Some(Rect::new(0,0,self.viewport.0,self.viewport.1));}
         self.taskbar.windows.iter().find(|w| w.id == id).map(|w| {
             let b = Rect::new(
-                w.x + 6,
-                w.y + 30,
-                w.width.saturating_sub(12) as u32,
-                w.height.saturating_sub(36) as u32,
+                w.x + FRAME_BORDER,
+                w.y + CAPTION_HEIGHT,
+                w.width.saturating_sub(FRAME_WIDTH).max(0) as u32,
+                w.height.saturating_sub(FRAME_HEIGHT).max(0) as u32,
             );
             if self.control_browser(id).is_some(){crate::control_browser::content(b)}else{b}
         })
@@ -125,6 +126,16 @@ impl ShellModel {
         let Some(index) = self.applications.iter().position(|a| a.window_id == id) else {
             return;
         };
+        if key == 3 && self.guest_clipboard_lock.is_none() {
+            let text = self.applications[index].guest_window.as_ref().and_then(|scene| {
+                let window = self.taskbar.windows.iter().find(|window| window.id == id)?;
+                scene.message_box_copy(&window.title)
+            });
+            if let Some(text) = text {
+                self.files.set_clipboard_text(&text);
+                return;
+            }
+        }
         self.applications[index].manager.menu_viewport = self.viewport;
         if self.applications[index].id == AppId::Notepad
             && !self.applications[index].status.starts_with("Saved ")

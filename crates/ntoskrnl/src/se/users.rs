@@ -406,13 +406,16 @@ pub fn change_interactive_password(name:&str,old:&[u8],new:&[u8])->bool{
 
 /// Local interactive users only: groups, SYSTEM and credential-less test identities
 /// never appear as login tiles.
-pub fn interactive_accounts()->Vec<(u32,String,bool,bool,u32)> {
+pub fn interactive_accounts()->Vec<(u32,String,bool,bool,u32,bool)> {
     let records=RUNTIME_ACCOUNTS.lock();
     let mut out=Vec::new();
     for entry in BUILTIN.iter().filter(|a|matches!(a.rid,500|501)) {
-        if !records.iter().any(|r|r.entry.rid==entry.rid) {out.push((entry.rid,String::from(builtin_name(entry)),entry.enabled,entry.kind==AccountKind::Administrators,0));}
+        if !records.iter().any(|r|r.entry.rid==entry.rid) {out.push((entry.rid,String::from(builtin_name(entry)),entry.enabled,entry.kind==AccountKind::Administrators,0,false));}
     }
-    out.extend(records.iter().filter(|r|r.entry.rid==500||r.entry.rid==501||r.entry.rid>=1000).map(|r|(r.entry.rid,r.name.clone(),r.entry.enabled,r.entry.kind==AccountKind::Administrators,r.picture)));
+    out.extend(records.iter().filter(|r|r.entry.rid==500||r.entry.rid==501||r.entry.rid>=1000).map(|r| {
+        let password_protected = !constant_time_eq(&r.password_hash, &password_hash(b"", &r.salt));
+        (r.entry.rid, r.name.clone(), r.entry.enabled, r.entry.kind==AccountKind::Administrators, r.picture, password_protected)
+    }));
     out.sort_by_key(|r|r.0);out
 }
 pub fn valid_account_name(name:&str)->bool {

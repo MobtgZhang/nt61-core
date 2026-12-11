@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 AUTHENTICATED = '[LOGON] interactive session 1 authenticated'
+STANDARD_PASSWORD = 'fixture7'
 
 
 class AccountCheckError(RuntimeError):
@@ -26,16 +27,51 @@ def create_standard_account(key, text, click, verify):
     click(340, 376)
     verify('control-panel-entry', "Adjust your computer's settings", 158, 166, size=16)
     click(560, 253)
-    verify('account-list', 'Choose the account you would like to change', 110, 196)
-    click(176, 579)
-    verify('create-account-page', 'Name the account and choose an account type', 110, 202, True, size=16)
+    verify('account-list', 'Choose the account you would like to change', 184, 164, size=16)
+    click(234, 447)
+    verify('create-account-page', 'Name the account and choose an account type', 184, 164, size=16)
+    text('discard')
+    click(102, 128)
+    verify('create-back-to-manage', 'Choose the account you would like to change', 184, 164, size=16)
+    click(234, 447)
+    verify('create-clears-unsubmitted-name', 'New account name', 188, 216, dark_limit=145)
+    text('discard')
+    click(730, 476)
+    verify('create-cancel-to-manage', 'Choose the account you would like to change', 184, 164, size=16)
+    click(234, 447)
     text('alice')
-    key('tab'); text('fixture7')
-    key('tab'); text('fixture7')
-    click(475, 439)
-    verify('sam-create-account', 'Your changes have been saved.', 110, 619)
-    verify('created-account-listed', 'alice', 196, 341)
-    verify('created-account-is-standard', 'Standard user', 196, 366)
+    key('ret')
+    verify('sam-create-account', 'Your changes have been saved.', 184, 534)
+    verify('created-account-listed', 'alice', 265, 280, size=16)
+    verify('created-account-is-standard', 'Standard user', 265, 300)
+
+
+def switch_to_standard_account(qmp, out, records, verify, key, text, click):
+    key('ctrl-alt-delete')
+    key('s')
+    verify('switch-user-gallery', 'alice', 517, 415, True, 140)
+    click(580, 350)
+    text('wrong')
+    key('ret')
+    verify('wrong-password-denied', 'The user name or password is incorrect.', 292, 489, True, 460)
+    key('ret')
+    wait_for_desktop(qmp, out, records)
+    key('ctrl-alt-delete')
+    click(512, 400)
+    verify('standard-password-page', 'Change a password', 372, 279, True)
+    key('tab')
+    text(STANDARD_PASSWORD)
+    key('tab')
+    text(STANDARD_PASSWORD)
+    key('ret')
+    verify('standard-password-saved', 'Your password has been changed.', 292, 489, True)
+    key('esc')
+    wait_for_desktop(qmp, out, records)
+    key('meta_l-l')
+    verify('switched-token-and-identity', 'alice', 372, 302, True, 280)
+    text(STANDARD_PASSWORD)
+    key('ret')
+    wait_for_desktop(qmp, out, records)
 
 
 def wait_for_marker(serial, marker, previous, timeout=20):
@@ -51,8 +87,11 @@ def wait_for_marker(serial, marker, previous, timeout=20):
 def wait_for_desktop(qmp, out, records):
     width, height = 1024, 768
     rows = [slice((y * width + 3) * 3, (y * width + 34) * 3) for y in range(732, 762)]
-    baseline = (out / 'desktop.ppm').read_bytes()[-width * height * 3:]
-    orb = b''.join(baseline[row] for row in rows)
+    orbs = []
+    for path, minimum in ((out / 'desktop.ppm', .90), (out / 'start-orb-hover.ppm', .85)):
+        if path.is_file():
+            baseline = path.read_bytes()[-width * height * 3:]
+            orbs.append((b''.join(baseline[row] for row in rows), minimum))
     path = out / 'standard-desktop.ppm'
     deadline = time.monotonic() + 12
     passed = False
@@ -60,7 +99,8 @@ def wait_for_desktop(qmp, out, records):
         qmp.call('screendump', filename=str(path))
         frame = path.read_bytes()[-width * height * 3:]
         current = b''.join(frame[row] for row in rows)
-        if len(current) == len(orb) and sum(a == b for a, b in zip(current, orb)) >= len(orb) * .90:
+        if any(len(current) == len(orb) and sum(a == b for a, b in zip(current, orb)) >= len(orb) * minimum
+               for orb, minimum in orbs):
             passed = True
             break
         time.sleep(.25)
@@ -99,7 +139,7 @@ def account_input(qmp):
 def label_verifier(qmp, out, records):
     masks = {}
 
-    def label(name, value, x, y, light=False, centered_width=None, size=None):
+    def label(name, value, x, y, light=False, centered_width=None, size=None, dark_limit=90):
         mask_key = (value, size)
         if mask_key not in masks:
             path = out / ('font-' + str(len(masks)) + '.ppm')
@@ -127,7 +167,7 @@ def label_verifier(qmp, out, records):
                 for dx, dy in points:
                     at = ((y + dy) * 1024 + x + offset + dx) * 3
                     rgb = pixels[at:at + 3]
-                    matched += min(rgb) > 205 if light else (min(rgb) < 90 and max(rgb) < 220)
+                    matched += min(rgb) > 205 if light else (min(rgb) < dark_limit and max(rgb) < 220)
                 if matched / len(points) >= .90:
                     passed = True
                     break
@@ -167,20 +207,10 @@ def main():
         label = label_verifier(qmp, out, records)
         key, text, click = account_input(qmp)
         create_standard_account(key, text, click, label)
-        key('ctrl-alt-delete'); key('s')
-        label('switch-user-gallery', 'alice', 517, 415, True, 140)
-        click(580, 350)
-        text('wrong'); key('ret')
-        label('wrong-password-denied', 'The user name or password is incorrect.', 292, 489, True, 460)
-        key('ret')
-        wait_for_desktop(qmp, out, records)
-        key('meta_l-l')
-        label('switched-token-and-identity', 'alice', 372, 302, True, 280)
-        key('ret')
-        wait_for_desktop(qmp, out, records)
+        switch_to_standard_account(qmp, out, records, label, key, text, click)
         key('ctrl-alt-delete'); key('s'); click(430, 350); key('ret')
-        label('original-desktop-restored', 'Your changes have been saved.', 110, 619)
-        click(260, 255)  # Current Administrator account.
+        label('original-desktop-restored', 'Your changes have been saved.', 184, 534)
+        click(260, 220)  # Current Administrator account.
         click(420, 404)
         label('own-password-page', 'Change your password', 110, 196)
         text('wrong'); key('tab'); text('fixture8'); key('tab'); text('fixture8')
@@ -214,6 +244,7 @@ def main():
             qmp.call('screendump', filename=str(out / 'reboot-wrong-password.ppm'))
             before = serial.read_text(errors='replace').count('[EXPLORER] desktop frame ready')
             assert before == 1, 'Incorrect password launched Explorer after reset'
+            text(STANDARD_PASSWORD)
             key('ret')
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
