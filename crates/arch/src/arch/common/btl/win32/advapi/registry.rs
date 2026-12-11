@@ -1,5 +1,5 @@
 //! Bounded, process-private registry, never host registry or a persistent hive.
-//! No fabricated OS/version/user values are installed. Handles and values die
+//! The machine views publish the guest's provisioned Program Files paths. Handles and values die
 //! with GuestImage. ACLs, inheritance, symbolic links, HKCR's merged view,
 //! notifications, transactions, remote access and persistence are unsupported.
 //! Requested handle access is enforced; this is not a Windows security boundary.
@@ -33,6 +33,7 @@
 //! https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey
 //! https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-key-security-and-access-rights
 //! https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys
+use super::super::{PROGRAM_FILES, PROGRAM_FILES_X86};
 use crate::arch::common::btl::{
     ir::DecodeMode,
     memory::GuestMemory,
@@ -112,7 +113,7 @@ impl State {
             next: 0x5e00_0000,
             bytes: 0,
         };
-        // Structural roots only. HKCR is intentionally an isolated classes tree;
+        // HKCR is intentionally an isolated classes tree;
         // it does not silently claim the Windows user/machine merged behavior.
         for root in 0..5 {
             s.insert(root, "", 64, "");
@@ -127,6 +128,14 @@ impl State {
             if r == 2 && p == "Software" {
                 s.insert(r, p, 32, "");
             }
+        }
+        for (view, directory) in [(32, PROGRAM_FILES_X86), (64, PROGRAM_FILES)] {
+            s.insert(2, "Software\\Microsoft", view, "");
+            s.insert(2, "Software\\Microsoft\\Windows", view, "");
+            let key = s.insert(2, "Software\\Microsoft\\Windows\\CurrentVersion", view, "");
+            let data = directory.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+            s.set_value(key, "ProgramFilesDir".to_string(), 1, data)
+                .expect("initial directory fits registry limits");
         }
         s
     }

@@ -182,9 +182,9 @@ fn special_folder_path(image: &mut GuestImage, folder: u32) -> Result<Result<Vec
         0x1c => ("LOCALAPPDATA", ""),
         0x23 => ("ProgramData", ""),
         0x26 if image.thread.context.mode != DecodeMode::X86 => {
-            return Ok(Ok("C:\\Program Files".encode_utf16().collect()));
+            return Ok(Ok(PROGRAM_FILES.encode_utf16().collect()));
         }
-        0x26 | 0x2a => return Ok(Ok("C:\\Program Files (x86)".encode_utf16().collect())),
+        0x26 | 0x2a => return Ok(Ok(PROGRAM_FILES_X86.encode_utf16().collect())),
         0x28 => ("USERPROFILE", ""),
         _ => return Ok(Err(0x80070057)),
     };

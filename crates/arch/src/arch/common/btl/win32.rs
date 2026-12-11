@@ -90,6 +90,8 @@ const INVALID_PARAMETER: u32 = 87;
 const NOACCESS: u32 = 998;
 const MAX_BUFFER: usize = 1024 * 1024;
 const HEAP: u64 = 0x7f00_0000;
+const PROGRAM_FILES: &str = "C:\\Program Files";
+const PROGRAM_FILES_X86: &str = "C:\\Program Files (x86)";
 
 struct VirtualAllocation {
     base: u64,

@@ -51,6 +51,34 @@ fn registry_create(
     let x64 = image.thread.context.mode == DecodeMode::X64;
     registry_handle(image, out, x64)
 }
+
+#[test]
+fn registry_program_files_directory_follows_the_selected_view() {
+    for x64 in [false, true] {
+        let mut image = registry_image(x64);
+        let p = image.thread.context.reg(X86Reg::Rsp) - 0x1800;
+        registry_text(&mut image, p, "Software\\Microsoft\\Windows\\CurrentVersion", true);
+        registry_text(&mut image, p + 0x100, "ProgramFilesDir", true);
+        for (view_flag, native) in [(0, x64), (0x100, true), (0x200, false)] {
+            assert_eq!(
+                registry_call(&mut image, "RegOpenKeyExW", &[0x80000002, p, 0, 1 | view_flag, p + 0x300]),
+                0
+            );
+            let handle = registry_handle(&mut image, p + 0x300, x64);
+            let expected = if native { "C:\\Program Files" } else { "C:\\Program Files (x86)" };
+            let expected: Vec<u8> = expected.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+            assert!(image.memory.write_virt(p + 0x310, &128u32.to_le_bytes()));
+            assert_eq!(registry_call(&mut image, "RegQueryValueExW", &[handle, p + 0x100, 0, p + 0x308, p + 0x400, p + 0x310]), 0);
+            assert_eq!(win32_u32(&mut image, p + 0x308), 1);
+            assert_eq!(win32_u32(&mut image, p + 0x310) as usize, expected.len());
+            let mut returned = vec![0; expected.len()];
+            assert_eq!(image.memory.read_virt(p + 0x400, &mut returned), expected.len());
+            assert_eq!(returned, expected);
+            assert_eq!(registry_call(&mut image, "RegCloseKey", &[handle]), 0);
+        }
+    }
+}
+
 #[test]
 fn registry_gateway_lstatus_data_sizes_default_values_and_aw_conversion() {
     for x64 in [false, true] {
