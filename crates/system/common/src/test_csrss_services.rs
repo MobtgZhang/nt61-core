@@ -176,10 +176,25 @@ mod tests {
         let _guard = CsrssTestGuard::new();
         services::init();
 
-        // Check dependencies for a service
-        let deps_ok = services::check_dependencies("RpcSs");
-        // RpcSs typically has no dependencies or satisfied dependencies
-        assert!(deps_ok);
+        assert!(!services::check_dependencies("RpcSs"));
+
+        let handlers = ["RpcEptMapper", "DcomLaunch"].map(|name| {
+            let name: Vec<u16> = name.encode_utf16().collect();
+            services::register_service_ctrl_handler(&name, |_| 0).unwrap()
+        });
+        let running = services::ServiceStatus {
+            current_state: services::ServiceState::Running,
+            ..services::ServiceStatus::new()
+        };
+        assert!(services::set_service_status(handlers[0], running));
+        assert!(!services::check_dependencies("RpcSs"));
+        assert!(services::set_service_status(handlers[1], running));
+        assert!(services::check_dependencies("RpcSs"));
+
+        for handler in handlers {
+            assert!(services::set_service_status(handler, services::ServiceStatus::new()));
+        }
+        assert!(!services::check_dependencies("RpcSs"));
     }
 
     #[test]
@@ -236,7 +251,7 @@ mod tests {
             1 // Return success
         }
 
-        let service_name: [u16; 4] = ['T' as u16, 'e' as u16, 's' as u16, 't' as u16];
+        let service_name: Vec<u16> = "Nt61CsrssServiceControlFixture".encode_utf16().collect();
         let idx = services::register_service_ctrl_handler(&service_name, test_handler);
         assert!(idx.is_some());
 
