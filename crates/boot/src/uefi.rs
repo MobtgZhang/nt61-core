@@ -104,8 +104,6 @@ mod refs_boot;
 use alloc::string::String;
 use alloc::vec::Vec;
 use bcd::BcdStore;
-#[cfg(target_arch = "x86_64")]
-use bcd_parser::BCD_PATHS;
 use menu::BootMenu;
 use menu_screen::{
     colors, draw_gop_advanced_screen, draw_gop_main_screen, get_boot_entry_descriptions,
@@ -334,23 +332,18 @@ impl AdvancedAction {
 
 type WindowsRecoveryEntries = Vec<([u8; 16], alloc::string::String)>;
 
-fn selected_windows_recovery(_menu: &BootMenu) -> Option<WindowsRecoveryEntries> {
+fn selected_windows_recovery(_bcd: &[u8], _menu: &BootMenu) -> Option<WindowsRecoveryEntries> {
     #[cfg(target_arch = "x86_64")]
     {
-        return windows_recovery_entries(_menu.select()?.guid.0, false);
+        return windows_recovery_entries(_bcd, _menu.select()?.guid.0, false);
     }
     #[cfg(not(target_arch = "x86_64"))]
     None
 }
 
 #[cfg(target_arch = "x86_64")]
-fn windows_recovery_entries(guid: [u8; 16], automatic: bool) -> Option<WindowsRecoveryEntries> {
-    for path in BCD_PATHS {
-        let Ok(data) = read_boot_file(path) else { continue };
-        let Ok(hive) = bcd_parser::BcdHive::parse(&data) else { continue };
-        return hive.windows_recovery_entries(guid, automatic);
-    }
-    None
+fn windows_recovery_entries(bcd: &[u8], guid: [u8; 16], automatic: bool) -> Option<WindowsRecoveryEntries> {
+    bcd_parser::BcdHive::parse(bcd).ok()?.windows_recovery_entries(guid, automatic)
 }
 
 fn advanced_options(recovery: Option<&WindowsRecoveryEntries>) -> &'static [AdvancedOption] {
@@ -429,20 +422,19 @@ fn efi_main_inner() -> Status {
     // written at build time, not a hardcoded in-memory store. The BCD
     // tells bootmgr which winload.efi to chain-load and on which device.
     debug_println!("[BCD] Loading BCD store from ESP...");
-    let bcd_store = match load_bcd_from_esp() {
-        Ok(store) => {
+    let bcd = match load_bcd_from_esp() {
+        Ok(session) => {
             debug_println!("[BCD] BCD store loaded successfully");
-            store
+            session
         }
         Err(e) => {
             debug_println!("[BCD] Failed to load BCD from ESP: {}", e);
-            debug_println!("[BCD] Falling back to default in-memory store");
-            BcdStore::with_defaults()
+            return uefi::Status::LOAD_ERROR;
         }
     };
-    let mut menu = BootMenu::new(&bcd_store);
+    let mut menu = BootMenu::new(&bcd.store);
     debug_println!("[DEBUG] Boot menu created, countdown: {}", menu.countdown());
-    let entries = get_boot_entry_descriptions(&bcd_store);
+    let entries = get_boot_entry_descriptions(&bcd.store);
     debug_println!("[DEBUG] Got {} boot entries", entries.len());
 
     let mut con_in = crate::input::Keyboard::new();
@@ -516,7 +508,7 @@ fn efi_main_inner() -> Status {
             debug_println!(
                 "[BOOT] No GOP available after polling - falling back to text mode auto-boot"
             );
-            return text_mode_auto_boot(&bcd_store, &entries, con_in.take());
+            return text_mode_auto_boot(&bcd, &entries, con_in.take());
         }
     };
 
@@ -614,7 +606,7 @@ fn efi_main_inner() -> Status {
 
     fb.present();
     crate::arch::current::write_com1_marker(b"[BOOT-MENU] ready\r\n");
-    let mut clock = BootClock::new(bcd_store.timeout);
+    let mut clock = BootClock::new(bcd.store.timeout);
 
     // Main event loop - use text console for keyboard input
     loop {
@@ -664,7 +656,7 @@ fn efi_main_inner() -> Status {
                 },
                 Key::Special(ScanCode::FUNCTION_8) => match screen {
                     GraphicsScreen::Main { .. } => {
-                        windows_recovery = selected_windows_recovery(&menu);
+                        windows_recovery = selected_windows_recovery(&bcd.bytes, &menu);
                         adv_options = advanced_options(windows_recovery.as_ref());
                         screen = GraphicsScreen::Advanced { selected: 0 };
                         draw_gop_advanced_screen(&mut fb, &mut font, adv_options, 0);
@@ -713,7 +705,7 @@ fn efi_main_inner() -> Status {
                                 // Clear screen using GOP
                                 fb.fill_rect_fast(0, 0, w, h, colors::BG);
                                 if *tools_selected {
-                                    run_memory_diagnostic(&mut fb, &mut font, con_in.as_mut());
+                                    run_memory_diagnostic(&bcd.bytes, &mut fb, &mut font, con_in.as_mut());
                                 } else {
                                     // Draw loading text
                                     font.draw_text_centered(
@@ -725,7 +717,7 @@ fn efi_main_inner() -> Status {
                                         None,
                                     );
                                     fb.present();
-                                    match launch_selected(&menu) {
+                                    match launch_selected(&bcd.bytes, &menu) {
                                         Ok(()) => {} // Does not return
                                         Err(e) => {
                                             // Boot failed - cancel the auto-boot countdown
@@ -794,7 +786,7 @@ fn efi_main_inner() -> Status {
                                     &mut fb,
                                     &mut font,
                                     con_in.as_mut(),
-                                    &bcd_store,
+                                    &bcd,
                                     windows_recovery.as_ref(),
                                 ),
                                 _ => {
@@ -827,7 +819,7 @@ fn efi_main_inner() -> Status {
                                         project_low_resolution: Some(&mut set_project_video_mode),
                                         ..BootApplicationState::default()
                                     };
-                                    if let Err(error) = launch_selected_with_state(&menu, Some(action), &mut state) {
+                                    if let Err(error) = launch_selected_with_state(&bcd.bytes, &menu, Some(action), &mut state) {
                                         show_advanced_notice(
                                             &mut fb,
                                             &mut font,
@@ -883,7 +875,7 @@ fn efi_main_inner() -> Status {
                     None,
                 );
                 fb.present();
-                match launch_selected(&menu) {
+                match launch_selected(&bcd.bytes, &menu) {
                     Ok(()) => {} // Does not return
                     Err(e) => {
                         // Boot failed - cancel the auto-boot countdown so we
@@ -1374,6 +1366,8 @@ fn read_boot_file(rel_path: &str) -> Result<Vec<u8>, &'static str> {
     let normalized = rel_path.replace('\\', "/");
     let lower = normalized.trim_start_matches('/').to_ascii_lowercase();
     let is_esp_path = lower == "bcd" || lower.starts_with("efi/");
+    let boot_volume = chain_loaded_device_handle().filter(|&handle| device_has_simple_filesystem(handle));
+    let boot_volume_required = is_esp_path && boot_volume.is_some();
     if !is_esp_path {
         if let Some(data) = read_system_partition_file(normalized.trim_start_matches('/')) {
             return Ok(data);
@@ -1390,13 +1384,13 @@ fn read_boot_file(rel_path: &str) -> Result<Vec<u8>, &'static str> {
     // manager, the EFI_LOADED_IMAGE_PROTOCOL device handle is the
     // authoritative ESP. Try it first so BCD / boot files are read
     // from the volume the boot manager actually lives on.
-    if let Some(device) = chain_loaded_device_handle() {
-        if device_has_simple_filesystem(device) {
-            if let Some(pos) = handles.iter().position(|h| *h == device) {
-                let chosen = handles.remove(pos);
-                handles.insert(0, chosen);
-                debug_println!("[FILE] Using chain-loaded device handle first");
-            }
+    if let Some(device) = boot_volume {
+        if boot_volume_required {
+            handles.retain(|handle| *handle == device);
+        } else if let Some(pos) = handles.iter().position(|h| *h == device) {
+            let chosen = handles.remove(pos);
+            handles.insert(0, chosen);
+            debug_println!("[FILE] Using chain-loaded device handle first");
         }
     }
 
@@ -1476,6 +1470,10 @@ fn read_boot_file(rel_path: &str) -> Result<Vec<u8>, &'static str> {
         }
         // Try the next SFS handle
         let _ = idx;
+    }
+
+    if boot_volume_required {
+        return Err("file missing from the boot image's EFI system partition");
     }
 
     // FAT32 ESP did not contain the file. Per Windows 7 layout, winload.efi
@@ -1828,14 +1826,13 @@ fn run_scheduled_windows_application() -> Result<(), &'static str> {
             debug_println!("[BCD] Consumed one-time Windows application request: {}", path);
             Ok(())
         };
-        return launch_memory_diagnostic_and_resume(bcd_parser::MEMORY_DIAGNOSTIC_GUID, &path, Some(consume));
+        return launch_memory_diagnostic_and_resume(&bytes, bcd_parser::MEMORY_DIAGNOSTIC_GUID, &path, Some(consume));
     }
     let Some((guid, path, _)) = hive.scheduled_resume()
         .map_err(|_| "scheduled resume cannot be updated safely")?
     else { return Ok(()) };
-    drop(bytes);
     drop(directory);
-    let result = launch_application(guid, &path, "", None, None, &mut BootApplicationState::default());
+    let result = launch_application(&bytes, guid, &path, "", None, None, &mut BootApplicationState::default());
     if let Some(mut directory) = open_windows_boot_directory(device)? {
         let mut file = open_bcd_for_update(&mut directory)?;
         let bytes = read_scheduled_bcd(&mut file)?;
@@ -1864,11 +1861,16 @@ fn read_exact_bcd(file: &mut RegularFile, mut bytes: &mut [u8]) -> Result<(), &'
     Ok(())
 }
 
-fn load_bcd_from_esp() -> core::result::Result<BcdStore, &'static str> {
-    let (path, _, store) = bcd_parser::read_boot_store(|path| read_boot_file(path).ok())
+struct BootConfiguration {
+    bytes: Vec<u8>,
+    store: BcdStore,
+}
+
+fn load_bcd_from_esp() -> Result<BootConfiguration, &'static str> {
+    let (path, bytes, store) = bcd_parser::read_boot_store(|path| read_boot_file(path).ok())
         .ok_or("failed to load BCD from any path")?;
     debug_println!("[BCD] Parsed {} entries from {}", store.entry_count, path);
-    Ok(store)
+    Ok(BootConfiguration { bytes, store })
 }
 
 /// A deadline independent of key events, redraw cost, and loop frequency.
@@ -1930,14 +1932,14 @@ impl Drop for BootClock {
 }
 
 fn launch_advanced_action(
-    bcd_store: &BcdStore,
+    bcd: &BootConfiguration,
     requested_guid: bcd::Guid,
     action: AdvancedAction,
 ) -> Result<(), &'static str> {
-    let mut menu = BootMenu::new(bcd_store);
-    for _ in 0..bcd_store.entry_count {
+    let mut menu = BootMenu::new(&bcd.store);
+    for _ in 0..bcd.store.entry_count {
         if menu.select().map(|entry| entry.guid) == Some(requested_guid) {
-            return launch_selected_with_action(&menu, Some(action));
+            return launch_selected_with_action(&bcd.bytes, &menu, Some(action));
         }
         menu.move_down();
     }
@@ -1956,19 +1958,19 @@ fn run_selected_recovery(
     fb: &mut Framebuffer,
     font: &mut BitmapFont,
     input: Option<&mut crate::input::Keyboard>,
-    bcd_store: &BcdStore,
+    bcd: &BootConfiguration,
     windows_recovery: Option<&WindowsRecoveryEntries>,
 ) {
     let Some(entries) = windows_recovery else {
-        run_recovery_tools(fb, font, input, bcd_store);
+        run_recovery_tools(fb, font, input, bcd);
         return;
     };
-    if let Err(error) = launch_recovery_sequence(entries, None) {
+    if let Err(error) = launch_recovery_sequence(&bcd.bytes, entries, None) {
         show_advanced_notice(fb, font, input, error);
     }
 }
 
-fn launch_recovery_sequence(entries: &WindowsRecoveryEntries, failed_path: Option<&str>) -> Result<(), &'static str> {
+fn launch_recovery_sequence(bcd: &[u8], entries: &WindowsRecoveryEntries, failed_path: Option<&str>) -> Result<(), &'static str> {
     let action = if failed_path.is_some() { AdvancedAction::AutomaticRepair } else { AdvancedAction::Repair };
     let mut error = "The selected BCD entry has no Windows recovery application.";
     for (guid, path) in entries {
@@ -1986,6 +1988,7 @@ fn launch_recovery_sequence(entries: &WindowsRecoveryEntries, failed_path: Optio
         #[cfg(not(target_arch = "x86_64"))]
         let before_handoff = None;
         match launch_application(
+            bcd,
             *guid,
             path,
             "",
@@ -2006,7 +2009,7 @@ fn run_recovery_tools(
     fb: &mut Framebuffer,
     font: &mut BitmapFont,
     mut input: Option<&mut crate::input::Keyboard>,
-    bcd: &BcdStore,
+    bcd: &BootConfiguration,
 ) {
     let choices = [
         "Startup Diagnostics",
@@ -2119,7 +2122,7 @@ fn run_recovery_tools(
                     }
                     show_advanced_notice(fb, font, input.as_deref_mut(), &alloc::format!("Checked {} boot files; {} problems. No automatic repair was performed.", checked, problems));
                 }
-                1 => run_memory_diagnostic(fb, font, input.as_deref_mut()),
+                1 => run_memory_diagnostic(&bcd.bytes, fb, font, input.as_deref_mut()),
                 2 => {
                     if let Err(error) = launch_advanced_action(
                         bcd,
@@ -2196,31 +2199,29 @@ fn show_advanced_notice(
 
 /// Run the boot-time diagnostic before any operating-system pages are loaded.
 fn run_memory_diagnostic(
+    _bcd: &[u8],
     fb: &mut Framebuffer,
     font: &mut BitmapFont,
     con_in: Option<&mut crate::input::Keyboard>,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if let Some(data) = BCD_PATHS.iter().find_map(|path| read_boot_file(path).ok()) {
-        if let Ok(hive) = bcd_parser::BcdHive::parse(&data) {
-            let error = match hive.memory_diagnostic() {
-                Ok(Some((guid, path))) => {
-                    let run = || launch_memory_diagnostic_and_resume(guid, &path, None);
-                    let mut con_in = con_in;
-                    let result = match con_in.as_deref_mut() {
-                        Some(keyboard) => keyboard.with_released_protocols(run),
-                        None => run(),
-                    };
-                    if let Err(error) = result {
-                        show_advanced_notice(fb, font, con_in, error);
-                    }
-                    return;
+    if let Ok(hive) = bcd_parser::BcdHive::parse(_bcd) {
+        match hive.memory_diagnostic() {
+            Ok(Some((guid, path))) => {
+                let run = || launch_memory_diagnostic_and_resume(_bcd, guid, &path, None);
+                let mut con_in = con_in;
+                let result = match con_in.as_deref_mut() {
+                    Some(keyboard) => keyboard.with_released_protocols(run),
+                    None => run(),
+                };
+                if let Err(error) = result {
+                    show_advanced_notice(fb, font, con_in, error);
                 }
-                Ok(None) => None,
-                Err(_) => Some("invalid BCD memory diagnostic entry"),
-            };
-            if let Some(error) = error {
-                show_advanced_notice(fb, font, con_in, error);
+                return;
+            }
+            Ok(None) => (),
+            Err(_) => {
+                show_advanced_notice(fb, font, con_in, "invalid BCD memory diagnostic entry");
                 return;
             }
         }
@@ -2260,12 +2261,12 @@ fn diagnostic_screen(
 /// ## PE Loading Strategy
 ///
 /// UEFI's LoadImage cannot load from NTFS partitions (no SimpleFileSystem).
-fn launch_selected(menu: &BootMenu) -> core::result::Result<(), &'static str> {
-    launch_selected_with_action(menu, None)
+fn launch_selected(bcd: &[u8], menu: &BootMenu) -> core::result::Result<(), &'static str> {
+    launch_selected_with_action(bcd, menu, None)
 }
 
-fn launch_selected_with_action(menu: &BootMenu, action: Option<AdvancedAction>) -> Result<(), &'static str> {
-    launch_selected_with_state(menu, action, &mut BootApplicationState::default())
+fn launch_selected_with_action(bcd: &[u8], menu: &BootMenu, action: Option<AdvancedAction>) -> Result<(), &'static str> {
+    launch_selected_with_state(bcd, menu, action, &mut BootApplicationState::default())
 }
 
 #[derive(Default)]
@@ -2277,14 +2278,15 @@ struct BootApplicationState<'a> {
 
 #[cfg(target_arch = "x86_64")]
 fn launch_memory_diagnostic_and_resume(
+    bcd: &[u8],
     guid: [u8; 16],
     path: &str,
     before_handoff: Option<&mut dyn FnMut() -> Result<(), &'static str>>,
 ) -> Result<(), &'static str> {
     let mut state = BootApplicationState::default();
-    launch_application(guid, path, "", None, before_handoff, &mut state)?;
-    let resume = load_bcd_from_esp()
-        .and_then(|store| launch_selected_with_state(&BootMenu::new(&store), None, &mut state));
+    launch_application(bcd, guid, path, "", None, before_handoff, &mut state)?;
+    let resume = bcd_parser::BcdHive::parse(bcd).map_err(|_| "invalid retained BCD")
+        .and_then(|hive| launch_selected_with_state(bcd, &BootMenu::new(&hive.into_store()), None, &mut state));
     if let Err(error) = resume {
         debug_println!("[WINDOWS-BOOT] Cannot resume the default entry after memory diagnosis: {}", error);
     }
@@ -2292,6 +2294,7 @@ fn launch_memory_diagnostic_and_resume(
 }
 
 fn launch_selected_with_state(
+    bcd: &[u8],
     menu: &BootMenu,
     action: Option<AdvancedAction>,
     state: &mut BootApplicationState<'_>,
@@ -2303,7 +2306,7 @@ fn launch_selected_with_state(
     );
     let path = ucs2_to_string(entry.application.as_slice());
     let options = ucs2_to_string(entry.load_options.as_slice());
-    launch_application(entry.guid.0, &path, &options, action, None, state)
+    launch_application(bcd, entry.guid.0, &path, &options, action, None, state)
 }
 
 struct ApplicationImagePages(core::ptr::NonNull<u8>, usize);
@@ -2315,6 +2318,7 @@ impl Drop for ApplicationImagePages {
 }
 
 fn launch_application(
+    _bcd: &[u8],
     guid: [u8; 16],
     path: &str,
     load_options: &str,
@@ -2328,10 +2332,8 @@ fn launch_application(
     }
     let recovery = action.is_some_and(AdvancedAction::is_recovery);
     #[cfg(target_arch = "x86_64")]
-    let mut windows_application = BCD_PATHS.iter().find_map(|path| {
-        let data = read_boot_file(path).ok()?;
-        bcd_parser::BcdHive::parse(&data).ok()?.windows_application(guid)
-    });
+    let mut windows_application = bcd_parser::BcdHive::parse(_bcd).ok()
+        .and_then(|hive| hive.windows_application(guid));
     #[cfg(target_arch = "x86_64")]
     let mut recovery_ramdisk = None;
     #[cfg(target_arch = "x86_64")]
@@ -2348,9 +2350,9 @@ fn launch_application(
                     && before_windows_handoff.is_none()
                     && matches!(action, None | Some(AdvancedAction::StartNormally))
                 {
-                    if let Some(entries) = windows_recovery_entries(guid, true).filter(|entries| !entries.is_empty()) {
+                    if let Some(entries) = windows_recovery_entries(_bcd, guid, true).filter(|entries| !entries.is_empty()) {
                         debug_println!("[WINDOWS-BOOT] Loader unavailable; launching automatic recovery for {}", path);
-                        match launch_recovery_sequence(&entries, Some(path)) {
+                        match launch_recovery_sequence(_bcd, &entries, Some(path)) {
                             Ok(()) => return Ok(()),
                             Err(reason) => debug_println!("[WINDOWS-BOOT] Automatic recovery failed: {}", reason),
                         }
@@ -2548,17 +2550,17 @@ fn launch_application(
 /// honoured via Simple Text Input so the user can still pick a
 /// different entry with arrow keys + ENTER.
 fn text_mode_auto_boot(
-    bcd_store: &BcdStore,
+    bcd: &BootConfiguration,
     entries: &[String],
     mut input: Option<crate::input::Keyboard>,
 ) -> Status {
-    let mut menu = BootMenu::new(bcd_store);
+    let mut menu = BootMenu::new(&bcd.store);
     let mut advanced: Option<usize> = None;
     let mut windows_recovery = None;
     let mut adv_options = advanced_options(None);
     let mut tools = false;
     let mut redraw = true;
-    let mut clock = BootClock::new(bcd_store.timeout);
+    let mut clock = BootClock::new(bcd.store.timeout);
     let mut text_fb = Framebuffer::text_console();
     let mut font = BitmapFont::new();
     crate::arch::current::write_com1_marker(b"[BOOT-MENU] ready text\r\n");
@@ -2621,7 +2623,7 @@ fn text_mode_auto_boot(
                     }
                 }
                 Key::Special(ScanCode::FUNCTION_8) => {
-                    windows_recovery = selected_windows_recovery(&menu);
+                    windows_recovery = selected_windows_recovery(&bcd.bytes, &menu);
                     adv_options = advanced_options(windows_recovery.as_ref());
                     advanced = Some(0);
                 }
@@ -2631,15 +2633,15 @@ fn text_mode_auto_boot(
                     if let Some(selected) = advanced {
                         let action = adv_options[selected].0;
                         match action {
-                            AdvancedAction::Repair => run_selected_recovery(&mut text_fb, &mut font, input.as_mut(), bcd_store, windows_recovery.as_ref()),
+                            AdvancedAction::Repair => run_selected_recovery(&mut text_fb, &mut font, input.as_mut(), bcd, windows_recovery.as_ref()),
                             _ => {
-                                if let Err(error) = launch_selected_with_action(&menu, Some(action)) {
+                                if let Err(error) = launch_selected_with_action(&bcd.bytes, &menu, Some(action)) {
                                     show_advanced_notice(&mut text_fb, &mut font, input.as_mut(), error);
                                 }
                             },
                         }
                     } else if tools {
-                        run_memory_diagnostic(&mut text_fb, &mut font, input.as_mut());
+                        run_memory_diagnostic(&bcd.bytes, &mut text_fb, &mut font, input.as_mut());
                     } else {
                         launch = true;
                     }
@@ -2651,7 +2653,7 @@ fn text_mode_auto_boot(
             redraw = true;
         }
         if launch {
-            if let Err(error) = launch_selected(&menu) {
+            if let Err(error) = launch_selected(&bcd.bytes, &menu) {
                 menu.cancel_auto();
                 show_advanced_notice(&mut text_fb, &mut font, input.as_mut(), error);
                 redraw = true;
