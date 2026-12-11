@@ -41,6 +41,15 @@ class InstallerRunEvidence(unittest.TestCase):
         self.assertEqual(children['3']['parent_run'], 2)
         self.assertIn(f'[PE] Guest exited {path}: 0 [run=2]', children['2']['records'])
 
+    def test_only_late_terminal_record_for_the_captured_run_is_reported(self):
+        path = r'C:\tests\setup.exe'
+        launched = f'[PE] Loading {path} [run=1]'
+        late = f'[PE] Guest execution fault in {path}: UnsupportedApi [run=1]'
+        report = {'terminal_evidence_timeout': True, 'progress': [launched]}
+        earlier = f'{launched}\n[PE] Guest exited {path}: 0 [run=2]\n'
+        self.assertEqual(installers.terminal_after_capture(earlier, report), '')
+        self.assertEqual(installers.terminal_after_capture(earlier + late + '\n', report), late)
+
     def test_timeout_reports_observations_without_inventing_exit(self):
         sample = '[PE] Progress setup.exe: retired={} pc=0x1234 runnable={} waiting={} suspended=0 [run=1]'
         baseline = installers.progress_sample(sample.format(716, 0, 1))
@@ -61,6 +70,16 @@ class InstallerRunEvidence(unittest.TestCase):
         self.assertEqual(installers.progress_sample(line),
                          {'retired': 23, 'pc': 0x601234, 'runnable': 1, 'waiting': 2,
                           'suspended': 0, 'tid': 8193, 'module': 'sample dll.dll', 'rva': 0x1234})
+
+    def test_progress_sample_preserves_private_instruction_mapping(self):
+        line = ('[PE] Progress setup.exe: retired=25 pc=0x21320005 runnable=1 waiting=0 '
+                'suspended=0 tid=8192 mapping=private allocation_base=0x21320000 '
+                'code=90E9FFFF0102 last_api=kernel32.dll!VirtualProtect [run=1]')
+        self.assertEqual(installers.progress_sample(line),
+                         {'retired': 25, 'pc': 0x21320005, 'runnable': 1, 'waiting': 0,
+                          'suspended': 0, 'tid': 8192, 'mapping': 'private',
+                          'allocation_base': 0x21320000, 'code': '90E9FFFF0102',
+                          'last_api': 'kernel32.dll!VirtualProtect'})
 
 
 if __name__ == '__main__':

@@ -30,7 +30,7 @@ def load(name):
 
 def login_alice(qmp, out):
     accounts = load('desktop-accounts')
-    key, _, click = accounts.account_input(qmp)
+    key, text, click = accounts.account_input(qmp)
     checks = []
     verify = accounts.label_verifier(qmp, out, checks)
     serial = out / 'serial.log'
@@ -40,8 +40,7 @@ def login_alice(qmp, out):
         previous_logons = serial.read_text(errors='replace').count(accounts.AUTHENTICATED)
         click(580, 350)
         time.sleep(.5)
-        accounts_text = accounts.account_input(qmp)[1]
-        accounts_text('fixture7')
+        text(accounts.STANDARD_PASSWORD)
         key('ret')
         accounts.wait_for_marker(serial, accounts.AUTHENTICATED, previous_logons)
     except accounts.AccountCheckError as error:
@@ -51,6 +50,24 @@ def login_alice(qmp, out):
         report['passed'] = True
     finally:
         (out / 'reboot-authentication.json').write_text(json.dumps(report, indent=2) + '\n')
+
+
+def request_shutdown(qmp, out, screen, accounts, boot):
+    key, _, click = accounts.account_input(qmp)
+    records = []
+    verify = accounts.label_verifier(qmp, out, records)
+    key('ctrl-alt-delete')
+    verify('shutdown-logoff-option', 'Log off', 397, 342, True)
+    click(512, 350)
+    verify('shutdown-logon-gallery', 'Choose a user to log on', 352, 55, True, 320)
+    verify('shutdown-administrator-tile', 'Administrator', 367, 415, True, 140)
+    click(430, 350)
+    key('ret')
+    accounts.wait_for_desktop(qmp, out, records)
+    key('esc')
+    click(26, screen['height'] - 20)
+    qmp.call('screendump', filename=str(out / 'shutdown-menu.ppm'))
+    click(*boot.start_menu_shutdown_point(screen))
 
 
 def recorded_security(record, secure):
@@ -74,6 +91,8 @@ def verify_offline_disk(out, stage, fixtures, initial=None):
     records = []
     result = {'passed': False, 'oracle': f'dissect.ntfs {version("dissect.ntfs")}', 'directories': records}
     try:
+        with disk.open('rb') as image:
+            result['disk_sha256'] = hashlib.file_digest(image, 'sha256').hexdigest()
         table = json.loads(subprocess.check_output(['sfdisk', '--json', disk], timeout=30))['partitiontable']
         if table['label'] != 'gpt' or table['partitions'][1]['name'] != 'System':
             raise ValueError('Expected the System volume in GPT partition 2')
@@ -135,6 +154,7 @@ def main():
     boot = load('desktop-boot')
     guest = load('guest-programs')
     installers = load('windows-installers')
+    accounts = load('desktop-accounts')
     original_command = boot.command_for
     original_check = boot.check_start_menu
     installed_disk = args.output / 'install/x86_64/disk.img'
@@ -189,21 +209,25 @@ def main():
                 record['records'] = records
                 record['child_runs'] = children
                 observed = []
-                for child in children.values():
-                    for line in child['records']:
-                        if line.startswith('[PE] Guest exited '):
-                            observed.append(int(installers.RUN_SUFFIX.sub('', line).rsplit(' ', 1)[-1]))
-                record['passed'] = record['passed'] and observed == expected
+                for line in installers.pe_records(log):
+                    run = installers.RUN_SUFFIX.search(line)
+                    if run and run[1] in children and line.startswith('[PE] Guest exited '):
+                        observed.append(int(installers.RUN_SUFFIX.sub('', line).rsplit(' ', 1)[-1]))
+                record['child_exit_codes'] = observed
+                record['passed'] = record['passed'] and len(children) == len(expected) and observed == expected
             result['passed'] = result['passed'] and len(result['checks']) == len(programs) and all(
                 record['passed'] for record in result['checks'])
+            result['serial_start_offset'] = offset
             (out / 'standard-lifecycle.json').write_text(json.dumps(result, indent=2) + '\n')
+            if result['passed']:
+                request_shutdown(qmp, out, screen, accounts, boot)
             return result
 
         boot.command_for = command
         boot.check_start_menu = check
         options = SimpleNamespace(output=args.output / stage, timeout=args.timeout, cpus=4, gpu='virtio',
                                   format='ntfs', launcher='qemu', input_rounds=1, images_dir=args.images_dir,
-                                  keep_disk=True, memory_gib=4,
+                                  keep_disk=True, memory_gib=4, wait_for_shutdown=True,
                                   login_action=login_alice if stage == 'reboot' else None)
         out = options.output / 'x86_64'
         if not boot.run('x86_64', options):
@@ -213,11 +237,19 @@ def main():
                     'passed': False, 'checks': [], 'account_stage': json.loads(authentication.read_text()),
                 }, indent=2) + '\n')
             return 1
+        if '[SESSION] shutting down' not in (out / 'serial.log').read_text(errors='replace'):
+            print(f'{stage} had no guest shutdown record', flush=True)
+            return 1
         if not verify_offline_disk(out, stage, args.fixtures, initial):
             print(f'{stage} passed in the guest but failed offline verification', flush=True)
             return 1
         if stage == 'install':
             initial = json.loads((out / 'offline-files.json').read_text())
+        else:
+            boot_report = json.loads((out / 'result.json').read_text())
+            if boot_report['disk_image_sha256'] != initial['disk_sha256']:
+                print('Cold boot disk does not match the offline-verified installation disk', flush=True)
+                return 1
     return 0
 
 
