@@ -294,6 +294,7 @@ pub(super) fn create_window(
         control_font: 0,
         static_bitmap: 0,
         procedure,
+        resource_dialog: request.values[23] == w::RESOURCE_DIALOG_WINDOW,
         class: if request.values[6] == 0 { "#32770".into() } else { String::new() },
         title,
         width,

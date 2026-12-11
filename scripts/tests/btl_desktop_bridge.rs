@@ -367,6 +367,25 @@ fn dialog_templates_create_controls_and_end_through_guest_callbacks() {
     }
 }
 #[test]
+fn unhandled_dialog_paint_validates_the_update_region() {
+    for x64 in [false, true] {
+        let mut image = GuestImage::load(&dialog_resource_fixture(x64, false, false, false)).unwrap();
+        let mut services = IoServices::new(DesktopBridgeHost::new());
+        let message = image.thread.context.reg(X86Reg::Rsp) - 0x800;
+        let procedure = win32_value(&mut image, "kernel32.dll", "VirtualAlloc", &[0, 4096, 0x3000, 0x40]);
+        let code: &[u8] = if x64 { &[0x31, 0xc0, 0xc3] } else { &[0x31, 0xc0, 0xc2, 16, 0] };
+        assert!(image.memory.write_virt(procedure, code));
+        let hwnd = bridge_value(&mut image, "user32.dll", "CreateDialogParamW", &[0, 1, 0, procedure, 0], &mut services);
+        assert_ne!(hwnd, 0);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "InvalidateRect", &[hwnd, 0, 1], &mut services), 1);
+        let paint = [message, hwnd, 0x0f, 0x0f, 1];
+        assert_eq!(bridge_value(&mut image, "user32.dll", "PeekMessageW", &paint, &mut services), 1);
+        bridge_value(&mut image, "user32.dll", "DispatchMessageW", &[message], &mut services);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "PeekMessageW", &paint, &mut services), 0);
+    }
+}
+
+#[test]
 fn child_dialog_resources_create_common_controls_and_receive_filtered_messages() {
     for x64 in [false, true] {
         let mut image = GuestImage::load(&dialog_resource_fixture(x64, true, false, true)).unwrap();

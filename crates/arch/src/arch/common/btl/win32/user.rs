@@ -49,6 +49,7 @@ struct Window {
     control_font: u64,
     static_bitmap: u64,
     procedure: u64,
+    resource_dialog: bool,
     class: String,
     title: String,
     width: u32,
@@ -153,7 +154,13 @@ pub(super) enum Completion {
     EnumFont(font_enum::Enumeration),
     CrtInitializer { next: u64, end: u64 },
 }
-struct Frame { pc:u64,sp:u64,result_sp:u64,completion:Completion }
+struct Frame {
+    pc: u64,
+    sp: u64,
+    result_sp: u64,
+    completion: Completion,
+    dialog_paint: Option<u32>,
+}
 pub(super) const CALLBACK_RETURN:u32=0xfffe;
 pub(super) struct State {
     pub common_classes: u32,
@@ -397,6 +404,12 @@ fn invalidate(window: &mut Window, bounds: Option<[i32; 4]>, erase: bool) {
     });
 }
 
+fn validate_paint(image: &mut GuestImage, hwnd: u32) {
+    if let Some(window) = image.win32.user.windows.iter_mut().find(|window| window.hwnd == hwnd) {
+        window.update_region = None;
+    }
+}
+
 fn begin_paint(image: &mut GuestImage, hwnd: u64, output: u64, services: &mut dyn GuestServices) -> Result<u64, ApiError> {
     let thread = image.thread_id();
     let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
@@ -578,7 +591,14 @@ pub(super) fn enter_callback(image:&mut GuestImage,procedure:u64,args:[u64;4])->
     if x86{for(i,arg)in args.iter().take(count).enumerate(){put(&mut image.memory,sp+4+i as u64*4,*arg,4)?;}}
     else{for(reg,arg)in [X86Reg::Rcx,X86Reg::Rdx,X86Reg::R8,X86Reg::R9].into_iter().zip(args){image.thread.context.set_reg(reg,arg);}}
     let result_sp=if x86{sp+count as u64*4}else{sp};
-    image.win32.local.user.frames.push(Frame{pc,sp:old,result_sp,completion});
+    let dialog_paint = if count == 4 && args[1] == u64::from(WM_PAINT) {
+        image.win32.user.windows.iter().find(|window| {
+            window.resource_dialog && window.procedure == procedure && u64::from(window.hwnd) == args[0]
+        }).map(|window| window.hwnd)
+    } else {
+        None
+    };
+    image.win32.local.user.frames.push(Frame { pc, sp: old, result_sp, completion, dialog_paint });
     image.thread.context.set_reg(X86Reg::Rsp,sp);image.thread.context.rip=procedure;Ok(())
 }
 pub(super) fn callback_return(image:&mut GuestImage,services:&mut dyn GuestServices)->Result<Outcome,StopReason>{
@@ -588,6 +608,13 @@ pub(super) fn callback_return(image:&mut GuestImage,services:&mut dyn GuestServi
     let frame=image.win32.local.user.frames.pop().ok_or_else(failure)?;
     if sp!=frame.result_sp{return Err(failure());}
     image.thread.context.rip=frame.pc;image.thread.context.set_reg(X86Reg::Rsp,frame.sp);
+    if result == 0 {
+        if let Some(hwnd) = frame.dialog_paint {
+            // DefDlgProc handles painting when the dialog procedure returns FALSE.
+            // The desktop owns the dialog surface, so consume the update region.
+            validate_paint(image, hwnd);
+        }
+    }
     let result=match frame.completion{
         Completion::Value=>result,Completion::FreeValue(pointer)=>{heap_free(image,pointer).map_err(|_|failure())?;result},Completion::Fixed(value)=>value,
         Completion::SendMessageResult { output } => {
@@ -1528,6 +1555,7 @@ pub(super) fn invoke(
                 control_font: 0,
                 static_bitmap: 0,
                 procedure,
+                resource_dialog: false,
                 class,
                 title,
                 width: p.values[15],
@@ -1744,9 +1772,7 @@ pub(super) fn invoke(
                     if a[1] as u32 == 0x000b {
                         set_redraw(image, &window, a[2] != 0, services)
                     } else if a[1] as u32 == WM_PAINT {
-                        if let Some(entry) = image.win32.user.windows.iter_mut().find(|entry| entry.hwnd == window.hwnd) {
-                            entry.update_region = None;
-                        }
+                        validate_paint(image, window.hwnd);
                         Ok(0)
                     } else if a[1] == 0x10 {
                         invoke(image, "DestroyWindow", &a[..1], services)
