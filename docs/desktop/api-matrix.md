@@ -1,4 +1,12 @@
-# NT61 Desktop — Win32 API Matrix
+# NT61 Desktop — Historical Win32 API Matrix (a1e98ea)
+
+This is a historical source inventory, not the current shipped API status.
+Current architecture and limitations are in `architecture.md` and `known-issues.md`.
+`reports/sp1-desktop-contract-verification.json` records the current selected
+original/generated PE names and ordinals, missing exports and artifact hashes.
+A correct name/ordinal does not establish callable behavior.
+
+Standard-name corrections below do not change the historical implementation status.
 
 Status legend:
 
@@ -25,10 +33,10 @@ Source: `crates/libs/user32/src/user32/`.
 | `ShowWindow` | `INTEGRATED` | Toggles a boolean; `SW_*` semantics are partial. |
 | `UpdateWindow` | `INTEGRATED` | Sends `WM_PAINT` directly instead of marking a paint region. |
 | `GetWindowTextW` | `INTEGRATED` | Copies the stored UTF-16 text. |
-| `GetWindowRectW` | `INTEGRATED` | Returns the stored rect. |
+| `GetWindowRect` | `INTEGRATED` | Returns the stored rect. |
 | `GetWindowLongPtrW` | `INTEGRATED` | Supports `GWL_WNDPROC/HINSTANCE/HWNDPARENT/STYLE/EXSTYLE`. |
-| `GetParentW` | `INTEGRATED` | |
-| `GetMenuW` | `INTEGRATED` | |
+| `GetParent` | `INTEGRATED` | |
+| `GetMenu` | `INTEGRATED` | |
 | `GetForegroundWindow` / `SetForegroundWindow` | `INTEGRATED` | Single global slot; no per-desktop activation order. |
 | `DefWindowProcW` | `STUB` | Only acknowledges `WM_NCCREATE`; no `WM_NCHITTEST`, `WM_SIZE`, `WM_SETFOCUS`, … |
 | `GetMessageW` / `PeekMessageW` | `INTEGRATED` | User-mode queue; **does not block** when empty. |
@@ -74,15 +82,15 @@ Source: `crates/libs/gdi32/src/gdi32/`.
 | `SelectObject` / `DeleteObject` | `INTEGRATED` | Kernel object table (`GdiObject`). |
 | `CreateSolidBrush` / `CreatePen` / `CreatePenIndirect` / `CreateFontIndirectW` | `INTEGRATED` | |
 | `BitBlt` / `PatBlt` | `INTEGRATED` | `pat_blt_surface` exists; `BitBlt` is partial. |
-| `FillRect` | `INTEGRATED` | |
-| `TextOutW` / `ExtTextOutW` / `DrawTextW` | `STUB` | Renders with the **8x8 VGA dot matrix** (`crates/libs/gdi32/src/gdi32/text.rs`), not a real font. |
+| `FillRect` (internal helper) | `INTEGRATED` | Standard export belongs to USER32. |
+| `TextOutW` / `ExtTextOutW` / internal `DrawTextW` (standard export: USER32) | `STUB` | Renders with the **8x8 VGA dot matrix** (`crates/libs/gdi32/src/gdi32/text.rs`), not a real font. |
 | `GetTextExtentPoint32W` / `GetTextMetricsW` | `STUB` | Returns hard-coded `tm_height = 16`. |
 | `GetDeviceCaps` | `INTEGRATED` | |
 | `SaveDC` / `RestoreDC` | `INTEGRATED` | |
 | `CreateRectRgn` / `IntersectClipRect` | `INTEGRATED` | |
 | `GetStockObject` | `INTEGRATED` | |
 | `CreateDIBSection` | `INTEGRATED` | |
-| `AlphaBlend` / `StretchBlt` / `DrawEdge` / `Polygon` / `RoundRect` / `Ellipse` / `LineTo` / `MoveToEx` | `ABSENT` | |
+| `GdiAlphaBlend` / `StretchBlt` / internal `DrawEdge` (standard export: USER32) / `Polygon` / `RoundRect` / `Ellipse` / `LineTo` / `MoveToEx` | `ABSENT` | |
 
 ---
 
@@ -113,14 +121,12 @@ The handlers are registered with the **real Windows 7 SP1 x64 win32k
 index** (`0x1000`–`0x1FFF`), and `dispatch_shadow_service` masks the
 number with `& 0xFFF` before indexing the table.
 
-So the *numbering itself* is already Win7-correct. What is missing is
-that the **`ntdll.dll` shipped in the image does not expose the
-`NtUser*` / `NtGdi*` stubs**: `crates/tools/src/fs/build.rs::build_ntdll_pe`
-exports only 11 ntoskrnl-level symbols (`NtCreateFile`, `NtReadFile`, …).
-There is therefore no Ring-3 path into `win32k` at all.
-
-Stage C closes this by emitting a real `ntdll.dll` with the Win7
-`NtUser*` / `NtGdi*` export surface plus the `syscall` instruction stubs.
+The table numbers alone do not establish argument, object or native execution
+compatibility. The original SP1 AMD64 NTDLL exports no named `NtUser*` or
+`NtGdi*` symbols; USER32/GDI32 contain their win32k clients internally. Stage C
+must implement that boundary rather than fabricate NTDLL exports. The original
+PE capture and audit are under `baselines/win7-sp1-window-placement/` and
+`scripts/audit-sp1-desktop-contract.py`.
 
 ---
 
@@ -177,7 +183,7 @@ Stage C closes this by emitting a real `ntdll.dll` with the Win7
 |---|---|
 | `user32.dll` | Real PE32+ DLL in `C:\Windows\System32`, exports backed by real kernel objects. |
 | `gdi32.dll` | Real PE32+ DLL, `TextOutW` backed by `fontdue`. |
-| `ntdll.dll` | Real PE32+ DLL with the Win7 `NtUser*`/`NtGdi*` stub surface. |
+| `ntdll.dll` | Real PE32+ DLL with original native `Nt*`/`Zw*`, `Rtl*`, `Ldr*` contracts; no fabricated win32k exports. |
 | `uxtheme.dll` | Real PE32+ DLL, programmatic Aero non-client drawing. |
 | `dwmapi.dll` | Real PE32+ DLL. |
 | `shell32.dll` / `ole32.dll` / `oleaut32.dll` / `comctl32.dll` | Real PE32+ DLLs. |
