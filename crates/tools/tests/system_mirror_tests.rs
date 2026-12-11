@@ -76,6 +76,9 @@ mod drivers {
                 writes.push((index, offset));
                 count
             }
+            pub fn write_unflushed(index: usize, offset: u64, input: &[u8]) -> usize {
+                disk_write(index, offset, input.len(), input)
+            }
             pub fn flush(_: usize) -> bool {
                 let mut n = crate::FLUSHES.lock().unwrap();
                 *n += 1;

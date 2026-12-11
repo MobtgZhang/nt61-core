@@ -19,6 +19,10 @@ pub trait DiskBackend: Sync {
     fn disk_count(&self) -> usize;
     fn disk_read(&self, index: usize, offset: u64, byte_count: usize, buf: &mut [u8]) -> usize;
     fn disk_write(&self, index: usize, offset: u64, byte_count: usize, buf: &[u8]) -> usize;
+    /// Issue a write whose durability is established by a subsequent flush.
+    fn write_unflushed(&self, index: usize, offset: u64, buf: &[u8]) -> usize {
+        self.disk_write(index, offset, buf.len(), buf)
+    }
     /// Complete outstanding writes on persistent media. Unsupported backends
     /// return false instead of promising that volatile writes are durable.
     fn flush(&self, _index: usize) -> bool { false }
@@ -63,6 +67,10 @@ pub fn disk_write(index: usize, offset: u64, byte_count: usize, buf: &[u8]) -> u
     backend().map_or(0, |backend| {
         backend.disk_write(index, offset, byte_count, buf)
     })
+}
+
+pub fn write_unflushed(index: usize, offset: u64, buf: &[u8]) -> usize {
+    backend().map_or(0, |backend| backend.write_unflushed(index, offset, buf))
 }
 
 pub fn flush(index: usize) -> bool {

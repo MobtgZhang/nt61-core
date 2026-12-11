@@ -363,6 +363,14 @@ impl crate::drivers::storage::disk::DiskBackend for X86DiskBackend {
         disk_write(index, offset, byte_count, buf)
     }
 
+    fn write_unflushed(&self, index: usize, offset: u64, buf: &[u8]) -> usize {
+        let ata_disks = disk_count();
+        if index >= ata_disks {
+            return crate::drivers::storage::virtio_disk::write_unflushed(index - ata_disks, offset, buf);
+        }
+        disk_write(index, offset, buf.len(), buf)
+    }
+
     fn get_disk(&self, index: usize) -> Option<crate::drivers::storage::disk::DiskInfo> {
         if index>=disk_count(){return crate::drivers::storage::virtio_disk::info(index-disk_count());}
         get_disk(index).map(|disk| crate::drivers::storage::disk::DiskInfo {

@@ -299,7 +299,8 @@ pub struct NtfsData {
     total_clusters: u64,
     mft: Spinlock<Option<MftStream>>,
     record_mutations: spin::Mutex<()>,
-    cluster_bitmap_mutations: spin::Mutex<()>,
+    // First $Bitmap stream sector that can still have a free bit.
+    cluster_bitmap_mutations: spin::Mutex<u64>,
 }
 
 impl NtfsData {
@@ -319,7 +320,7 @@ impl NtfsData {
             total_clusters: 0,
             mft: Spinlock::new(None),
             record_mutations: spin::Mutex::new(()),
-            cluster_bitmap_mutations: spin::Mutex::new(()),
+            cluster_bitmap_mutations: spin::Mutex::new(0),
         }
     }
 }
@@ -3075,7 +3076,7 @@ pub fn write_file(
     }
 
     let saved_position = handle.current_position;
-    let end = saved_position + buffer.len() as u64;
+    let end = saved_position.checked_add(buffer.len() as u64).ok_or(STATUS_UNSUCCESSFUL)?;
 
     // In-place paths first: they never extend the allocation.
     if let Some(written) = write_file_resident(ntfs, handle, buffer) {
@@ -3084,10 +3085,8 @@ pub fn write_file(
         }
     }
     handle.current_position = saved_position;
-    if let Some(written) = write_file_with_runs(ntfs, handle, buffer) {
-        if written == buffer.len() {
-            return Ok(written);
-        }
+    if let Some(written) = write_file_with_runs(ntfs, handle, buffer)? {
+        return Ok(written);
     }
     handle.current_position = saved_position;
 
@@ -3096,10 +3095,8 @@ pub fn write_file(
     if end > handle.file_size {
         extend_file(ntfs, handle, end)?;
     }
-    if let Some(written) = write_file_with_runs(ntfs, handle, buffer) {
-        if written == buffer.len() {
-            return Ok(written);
-        }
+    if let Some(written) = write_file_with_runs(ntfs, handle, buffer)? {
+        return Ok(written);
     }
 
     // A file byte offset is never a disk LBA. If the mapped run path
@@ -3159,24 +3156,27 @@ fn write_file_resident(
 /// at a time. When the write extends past the last cluster of a run, the
 /// walk advances to the next run automatically.
 ///
-/// Returns Some(bytes_written) on success, None if the record has no
-/// non-resident $DATA attribute or the run list cannot be parsed.
+/// Returns `Ok(None)` if the stream is resident or needs more clusters.
 fn write_file_with_runs(
     ntfs: &mut NtfsFileSystem,
     handle: &mut NtfsHandle,
     buffer: &[u8],
-) -> Option<usize> {
-    let record = read_mft_record(&ntfs.ntfs_data, handle.mft_record)?;
+) -> Result<Option<usize>, NTSTATUS> {
+    let record = read_mft_record(&ntfs.ntfs_data, handle.mft_record).ok_or(STATUS_UNSUCCESSFUL)?;
 
-    let data_attr_offset = find_attribute_in_record(&record, AttributeHeader::TYPE_DATA)?;
+    let data_attr_offset = find_attribute_in_record(&record, AttributeHeader::TYPE_DATA)
+        .ok_or(STATUS_UNSUCCESSFUL)?;
     if data_attr_offset + 8 > record.len() {
-        return None;
+        return Err(STATUS_UNSUCCESSFUL);
     }
 
     let non_resident = record[data_attr_offset + 8];
 
     if non_resident == 0 {
-        return None;
+        return Ok(None);
+    }
+    if data_attr_offset + 0x40 > record.len() {
+        return Err(STATUS_UNSUCCESSFUL);
     }
 
     // Locate the run-list bytes within the non-resident $DATA attribute.
@@ -3197,17 +3197,24 @@ fn write_file_with_runs(
         record[data_attr_offset + 0x21],
     ]) as usize;
     if data_runs_offset == 0 || data_attr_offset + data_runs_offset > record.len() {
-        return None;
+        return Err(STATUS_UNSUCCESSFUL);
     }
 
     let run_list = &record[data_attr_offset + data_runs_offset..];
-    let mut runs = [(0u64, 0u64); 64];
+    let mut runs = [(0u64, 0u64); 256];
     let num_runs = parse_run_list(run_list, &mut runs);
     if num_runs == 0 {
-        return None;
+        return Err(STATUS_UNSUCCESSFUL);
     }
 
     let bytes_per_cluster = ntfs.ntfs_data.cluster_size as u64;
+    let end = handle.current_position.checked_add(buffer.len() as u64).ok_or(STATUS_UNSUCCESSFUL)?;
+    let capacity = runs[..num_runs].iter().try_fold(0u64, |total, &(_, count)| {
+        total.checked_add(count.checked_mul(bytes_per_cluster)?)
+    }).ok_or(STATUS_UNSUCCESSFUL)?;
+    if end > capacity {
+        return Ok(None);
+    }
     let mut file_pos = 0u64;
     let mut bytes_written = 0usize;
 
@@ -3244,24 +3251,27 @@ fn write_file_with_runs(
                 let sector = first_sector + (sector_offset / 512) as u64;
                 let offset_in_sector = sector_offset % 512;
 
-                let mut sector_buf = [0u8; 512];
-                let read_ok = read_mounted_sector(&ntfs.ntfs_data, sector, &mut sector_buf);
-                if !read_ok {
-                    return None;
-                }
-
                 let copy_len = core::cmp::min(
                     cluster_end - sector_offset,
                     core::cmp::min(512 - offset_in_sector, buffer.len() - bytes_written),
                 );
-                sector_buf[offset_in_sector..offset_in_sector + copy_len]
-                    .copy_from_slice(&buffer[bytes_written..bytes_written + copy_len]);
+                let input = &buffer[bytes_written..bytes_written + copy_len];
+                let mut sector_buf = [0u8; 512];
+                let sector_data = if copy_len == 512 {
+                    input
+                } else {
+                    if !read_mounted_sector(&ntfs.ntfs_data, sector, &mut sector_buf) {
+                        return Err(STATUS_UNSUCCESSFUL);
+                    }
+                    sector_buf[offset_in_sector..offset_in_sector + copy_len].copy_from_slice(input);
+                    &sector_buf
+                };
 
                 // Use the same mounted volume for the read and the write.
                 // A boot RAM snapshot has no legacy raw-device writer.
-                let write_ok = write_mounted_sector(&ntfs.ntfs_data, sector, &sector_buf);
+                let write_ok = write_mounted_sector(&ntfs.ntfs_data, sector, sector_data);
                 if !write_ok {
-                    return None;
+                    return Err(STATUS_UNSUCCESSFUL);
                 }
 
                 bytes_written += copy_len;
@@ -3276,70 +3286,39 @@ fn write_file_with_runs(
         }
     }
 
-    if bytes_written == 0 {
-        return None;
+    if bytes_written != buffer.len() {
+        return Err(STATUS_UNSUCCESSFUL);
     }
 
-    handle.current_position += bytes_written as u64;
-    if handle.current_position > handle.file_size {
-        handle.file_size = handle.current_position;
-        // Windows stores the authoritative size inside the $DATA
-        // attribute itself; keep the on-disk header in sync so the
-        // appended bytes survive a remount.
-        persist_nonresident_file_size(ntfs, handle.mft_record, handle.file_size);
+    if end > handle.file_size {
+        persist_nonresident_file_size(ntfs, handle.mft_record, &record, data_attr_offset, end)?;
+        handle.file_size = end;
     }
-
-    Some(bytes_written)
+    handle.current_position = end;
+    Ok(Some(bytes_written))
 }
 
-/// Persist a grown file's real size into its non-resident $DATA attribute.
-///
-/// `write_file_with_runs` only updates the in-memory `NtfsHandle.file_size`.
-/// Windows keeps the authoritative size in the $DATA attribute header
-/// (real size at +0x30, initialized size at +0x38), so a write that is not
-/// followed by an attribute update leaves the file truncated at its old
-/// size after a remount. Refuses to grow the size past the attribute's
-/// allocated run capacity; extending the run list itself needs a full
-/// attribute rewriter and is out of scope here.
-fn persist_nonresident_file_size(ntfs: &NtfsFileSystem, record_num: u64, new_size: u64) {
-    let record = match read_mft_record(&ntfs.ntfs_data, record_num) {
-        Some(value) => value,
-        None => return,
-    };
-    let data_attr_offset = match find_attribute_in_record(&record, AttributeHeader::TYPE_DATA) {
-        Some(value) => value,
-        None => return,
-    };
-    if data_attr_offset + 0x40 > record.len() {
-        return;
-    }
-    if record[data_attr_offset + 8] == 0 {
-        // Resident file: the size is implied by the value length and is
-        // updated by the attribute writer, not here.
-        return;
-    }
-    let allocated_size = u64::from_le_bytes([
-        record[data_attr_offset + 0x28],
-        record[data_attr_offset + 0x29],
-        record[data_attr_offset + 0x2A],
-        record[data_attr_offset + 0x2B],
-        record[data_attr_offset + 0x2C],
-        record[data_attr_offset + 0x2D],
-        record[data_attr_offset + 0x2E],
-        record[data_attr_offset + 0x2F],
-    ]);
+/// Publish the length of a non-resident stream within its allocated runs.
+fn persist_nonresident_file_size(
+    ntfs: &NtfsFileSystem,
+    record_num: u64,
+    original: &[u8],
+    attr: usize,
+    new_size: u64,
+) -> Result<(), NTSTATUS> {
+    let allocated_size = u64::from_le_bytes(original[attr + 0x28..attr + 0x30].try_into().unwrap());
     if new_size > allocated_size {
-        // Cannot grow past the allocated runs without rewriting the
-        // run list; leave the header untouched rather than inventing
-        // size the data does not cover.
-        return;
+        return Err(STATUS_UNSUCCESSFUL);
     }
 
-    let mut record = record.to_vec();
-    let attr = data_attr_offset;
+    let mut record = original.to_vec();
     record[attr + 0x30..attr + 0x38].copy_from_slice(&new_size.to_le_bytes());
     record[attr + 0x38..attr + 0x40].copy_from_slice(&new_size.to_le_bytes());
-    let _ = write_mft_record(&ntfs.ntfs_data, record_num, &record);
+    let result = write_mft_record(&ntfs.ntfs_data, record_num, &record);
+    if result.is_err() {
+        let _ = write_mft_record(&ntfs.ntfs_data, record_num, original);
+    }
+    result
 }
 
 /// Allocate a new cluster for NTFS by scanning the $Bitmap system file.
@@ -3351,7 +3330,7 @@ fn persist_nonresident_file_size(ntfs: &NtfsFileSystem, record_num: u64, new_siz
 /// Returns the allocated cluster number (LCN), or None if the bitmap
 /// cannot be read or the volume is full.
 pub fn allocate_cluster_ntfs(ntfs: &NtfsFileSystem) -> Option<u64> {
-    let _allocation = ntfs.ntfs_data.cluster_bitmap_mutations.lock();
+    let mut first_possible_sector = ntfs.ntfs_data.cluster_bitmap_mutations.lock();
     let cluster_size = ntfs.ntfs_data.cluster_size as u64;
     if cluster_size == 0 || !cluster_size.is_multiple_of(512) || ntfs.base.total_clusters == 0 {
         return None;
@@ -3369,27 +3348,27 @@ pub fn allocate_cluster_ntfs(ntfs: &NtfsFileSystem) -> Option<u64> {
     let mut stream_sector = 0u64;
     for &(lcn, clusters) in &runs[..count] {
         let first = ntfs.ntfs_data.hidden_sectors.checked_add(lcn.checked_mul(cluster_size / 512)?)?;
-        for sector in 0..clusters.checked_mul(cluster_size / 512)? {
-            let first_bit = stream_sector.checked_mul(4096)?;
+        let sectors = clusters.checked_mul(cluster_size / 512)?;
+        let start = first_possible_sector.saturating_sub(stream_sector);
+        for sector in start..sectors {
+            let bitmap_sector = stream_sector.checked_add(sector)?;
+            let first_bit = bitmap_sector.checked_mul(4096)?;
             if first_bit >= ntfs.base.total_clusters { return None; }
             let address = first.checked_add(sector)?;
             let mut bytes = [0u8; 512];
             // A failed bitmap read is an I/O error, never evidence of free space.
             if !read_mounted_sector(&ntfs.ntfs_data, address, &mut bytes) { return None; }
-            for byte in 0..bytes.len() {
-                if bytes[byte] == 255 { continue; }
-                for bit in 0..8u32 {
-                    let cluster = first_bit + byte as u64 * 8 + bit as u64;
-                    if cluster >= ntfs.base.total_clusters { return None; }
-                    let mask = 1u8 << bit;
-                    if bytes[byte] & mask == 0 {
-                        bytes[byte] |= mask;
-                        return write_mounted_sector(&ntfs.ntfs_data, address, &bytes).then_some(cluster);
-                    }
-                }
+            if let Some(byte) = bytes.iter().position(|&bits| bits != u8::MAX) {
+                let bit = bytes[byte].trailing_ones();
+                let cluster = first_bit + byte as u64 * 8 + u64::from(bit);
+                if cluster >= ntfs.base.total_clusters { return None; }
+                bytes[byte] |= 1 << bit;
+                if !write_mounted_sector(&ntfs.ntfs_data, address, &bytes) { return None; }
+                *first_possible_sector = bitmap_sector;
+                return Some(cluster);
             }
-            stream_sector += 1;
         }
+        stream_sector = stream_sector.checked_add(sectors)?;
     }
     None
 }
@@ -3685,23 +3664,14 @@ fn build_index_root(entries: &[DirectoryEntry]) -> Vec<u8> {
     index_root[28..32].copy_from_slice(&0u32.to_le_bytes());
     index_root[32..].copy_from_slice(&entry_bytes);
 
-    let mut attribute = alloc::vec![0u8; 24 + index_root.len()];
-    attribute[..4].copy_from_slice(&0x90u32.to_le_bytes());
-    let attribute_length = attribute.len();
-    attribute[4..8].copy_from_slice(&(attribute_length as u32).to_le_bytes());
-    attribute[8] = 0;
-    attribute[14..16].copy_from_slice(&0x90u16.to_le_bytes());
-    attribute[16..20].copy_from_slice(&(index_root.len() as u32).to_le_bytes());
-    attribute[20..22].copy_from_slice(&24u16.to_le_bytes());
-    attribute[24..].copy_from_slice(&index_root);
-    attribute
+    named_index_attribute(AttributeHeader::TYPE_INDEX_ROOT, &index_root, 0x90)
 }
 
 /// Release clusters via the mounted volume bitmap. Called only after the new
 /// directory record is committed, or when abandoning an uncommitted index.
 fn release_ntfs_runs(ntfs:&NtfsFileSystem,runs:&[(u64,u64)])->Result<(),NTSTATUS>{
     if runs.is_empty(){return Ok(());}
-    let _allocation = ntfs.ntfs_data.cluster_bitmap_mutations.lock();
+    let mut first_possible_sector = ntfs.ntfs_data.cluster_bitmap_mutations.lock();
     let record=read_mft_record(&ntfs.ntfs_data,system_records::BITMAP).ok_or(STATUS_UNSUCCESSFUL)?;
     let data=parse_attribute(&record,AttributeHeader::TYPE_DATA).ok_or(STATUS_UNSUCCESSFUL)?;
     if data.len()<64||data[8]==0{return Err(STATUS_UNSUCCESSFUL);}
@@ -3714,6 +3684,7 @@ fn release_ntfs_runs(ntfs:&NtfsFileSystem,runs:&[(u64,u64)])->Result<(),NTSTATUS
         let sector=ntfs.ntfs_data.hidden_sectors+physical*(ntfs.ntfs_data.cluster_size/512)as u64+within/512;
         let mut bytes=[0;512];if !read_mounted_sector(&ntfs.ntfs_data,sector,&mut bytes){return Err(STATUS_UNSUCCESSFUL);}
         bytes[(within%512)as usize]&=!(1<<(lcn%8));
+        *first_possible_sector = (*first_possible_sector).min(byte / 512);
         if !write_mounted_sector(&ntfs.ntfs_data,sector,&bytes){return Err(STATUS_UNSUCCESSFUL);}
     }}Ok(())
 }
@@ -3970,7 +3941,7 @@ pub(super) fn create_directory_in_parent(
     append_resident_attribute(&mut record, 0x10, &standard_security::new_value(security_id), 0);
     let file_name = build_file_name_value(parent_record, name, true);
     append_resident_attribute(&mut record, 0x30, &file_name, 1);
-    append_resident_attribute(&mut record, 0x90, &build_index_root(&[])[24..], 2);
+    record.extend_from_slice(&build_index_root(&[]));
     record.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
     let used_size = record.len();
     record[0x18..0x1C].copy_from_slice(&(used_size as u32).to_le_bytes());
@@ -4444,68 +4415,68 @@ pub fn extend_file(
     }
 
     if resident_payload.is_none() && clusters_needed <= allocated_clusters {
-        // Spare capacity: only the header sizes need to catch up. The
-        // persist helper refuses to grow past the attribute's own
-        // allocated-size field, so an inconsistent header still fails
-        // the subsequent write instead of being papered over.
+        persist_nonresident_file_size(ntfs, handle.mft_record, &record, data_offset, new_size)?;
         handle.file_size = new_size;
-        persist_nonresident_file_size(ntfs, handle.mft_record, new_size);
         return Ok(());
     }
 
-    let first_new_vcn = if resident_payload.is_some() {
-        0
-    } else {
-        allocated_clusters
-    };
-
-    // Grow the allocation from the $Bitmap, merging with the previous
-    // run when the next cluster is contiguous.
-    while allocated_clusters < clusters_needed {
-        let cluster = allocate_cluster_ntfs(ntfs).ok_or(STATUS_UNSUCCESSFUL)?;
-        match runs.last_mut() {
-            Some(last) if last.0 + last.1 == cluster => last.1 += 1,
-            _ => runs.push((cluster, 1)),
-        }
-        allocated_clusters += 1;
+    if clusters_needed > ntfs.base.total_clusters {
+        return Err(0xc000007fu32 as NTSTATUS);
     }
-
-    // Zero-fill every cluster that has no existing on-disk content:
-    // all clusters for a resident conversion, only the appended ones
-    // for a run-list extension. The resident payload seeds the first
-    // bytes of the new stream.
     let payload = resident_payload.unwrap_or_default();
-    for vcn in first_new_vcn..allocated_clusters {
-        let lcn = vcn_to_lcn(&runs, vcn).ok_or(STATUS_UNSUCCESSFUL)?;
-        let mut cluster_buf = alloc::vec![0u8; cluster_size as usize];
-        let stream_offset = (vcn * cluster_size as u64) as usize;
-        if stream_offset < payload.len() {
-            let copy = core::cmp::min(cluster_size as usize, payload.len() - stream_offset);
-            cluster_buf[..copy].copy_from_slice(&payload[stream_offset..stream_offset + copy]);
-        }
-        let first_sector = ntfs.ntfs_data.hidden_sectors + cluster_to_sector(lcn, cluster_size);
-        for sector_index in 0..(cluster_size as usize / 512) {
-            let mut sector_buf = [0u8; 512];
-            sector_buf.copy_from_slice(&cluster_buf[sector_index * 512..(sector_index + 1) * 512]);
-            let sector = first_sector + sector_index as u64;
-            if !write_mounted_sector(&ntfs.ntfs_data, sector, &sector_buf) {
-                return Err(STATUS_UNSUCCESSFUL);
+    let mut new_runs: Vec<(u64, u64)> = Vec::new();
+    let mut release_new = true;
+    let result = (|| {
+        for _ in allocated_clusters..clusters_needed {
+            let lcn = allocate_cluster_ntfs(ntfs).ok_or(STATUS_UNSUCCESSFUL)?;
+            if let Some(last) = new_runs.last_mut().filter(|run| run.0 + run.1 == lcn) {
+                last.1 += 1;
+            } else {
+                new_runs.push((lcn, 1));
             }
         }
+
+        for &(lcn, count) in &new_runs {
+            if let Some(last) = runs.last_mut().filter(|run| run.0 + run.1 == lcn) {
+                last.1 += count;
+            } else {
+                runs.push((lcn, count));
+            }
+        }
+        let replacement = build_nonresident_data_attribute(
+            attr_id, &runs, clusters_needed, cluster_size, new_size, new_size,
+        );
+        let rebuilt =
+            rebuild_record_replacing_data(&record, &replacement).ok_or(STATUS_UNSUCCESSFUL)?;
+
+        // Initialize new clusters before publishing their mapping.
+        let mut remaining_payload = payload.as_slice();
+        let mut cluster_buf = alloc::vec![0u8; cluster_size as usize];
+        for &(start, count) in &new_runs {
+            for lcn in start..start + count {
+                let copy = cluster_buf.len().min(remaining_payload.len());
+                cluster_buf[..copy].copy_from_slice(&remaining_payload[..copy]);
+                cluster_buf[copy..].fill(0);
+                remaining_payload = &remaining_payload[copy..];
+                let sector = ntfs.ntfs_data.hidden_sectors + cluster_to_sector(lcn, cluster_size);
+                for (index, bytes) in cluster_buf.chunks_exact(512).enumerate() {
+                    if !write_mounted_sector(&ntfs.ntfs_data, sector + index as u64, bytes) {
+                        return Err(STATUS_UNSUCCESSFUL);
+                    }
+                }
+            }
+        }
+        if let Err(status) = write_mft_record(&ntfs.ntfs_data, handle.mft_record, &rebuilt) {
+            // A torn record might still reference the newly allocated runs.
+            release_new = write_mft_record(&ntfs.ntfs_data, handle.mft_record, &record).is_ok();
+            return Err(status);
+        }
+        Ok(())
+    })();
+    if result.is_err() && release_new {
+        let _ = release_ntfs_runs(ntfs, &new_runs);
     }
-
-    let replacement = build_nonresident_data_attribute(
-        attr_id,
-        &runs,
-        allocated_clusters,
-        cluster_size,
-        new_size,
-        new_size,
-    );
-    let rebuilt =
-        rebuild_record_replacing_data(&record, &replacement).ok_or(STATUS_UNSUCCESSFUL)?;
-    write_mft_record(&ntfs.ntfs_data, handle.mft_record, &rebuilt)?;
-
+    result?;
     handle.file_size = new_size;
     Ok(())
 }

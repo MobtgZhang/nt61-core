@@ -14,7 +14,7 @@ class NtfsDirectoryChecks(unittest.TestCase):
                  'index_vcn_to_lcn', 'read_index_bytes', 'parse_index_allocation_runs',
                  'indx_entry_region', 'read_index_bitmap', 'parse_run_list', 'apply_fixup',
                  'parse_attribute', 'find_attribute_in_record', 'build_file_name_value',
-                 'build_index_entry', 'build_index_root', 'append_resident_attribute']
+                 'build_index_entry', 'build_index_root', 'named_index_attribute', 'append_resident_attribute']
         # New helpers are extracted too so this harness executes production code.
         names += [n for n in ['collect_directory_entries', 'list_directory_checked', 'list_raw_directory_checked']
                   if re.search(r'(?m)^(?:pub )?fn '+n+r'\(', source)]
@@ -52,7 +52,7 @@ fn entry(i:u64,name:String)->DirectoryEntry {
     DirectoryEntry{record_number:i,parent_record:42,name:name.encode_utf16().collect(),is_directory:false,file_size:i*100,creation_time:0,modification_time:0,change_time:0,access_time:0,allocated_size:i*128,file_attributes:0x20}
 }
 fn page(entries:&[DirectoryEntry])->Vec<u8> {
-    let root=build_index_root(entries);let values=&root[24+32..];
+    let root=build_index_root(entries);let values=&root[32+32..];
     let mut p=vec![0;4096];p[..4].copy_from_slice(b"INDX");
     p[4..6].copy_from_slice(&40u16.to_le_bytes());p[6..8].copy_from_slice(&9u16.to_le_bytes());
     p[24..28].copy_from_slice(&40u32.to_le_bytes());p[28..32].copy_from_slice(&((40+values.len())as u32).to_le_bytes());
@@ -98,7 +98,7 @@ fn setup() {
     original.access_time=0xfedcba9876543210;original.change_time=0x1020304050607080;
     original.allocated_size=0x8000;original.file_size=12345;original.file_attributes=0x2823;
     let attribute=build_index_root(&[original.clone()]);
-    let (parsed,_)=parse_index_entry(&attribute,24+32).unwrap();
+    let (parsed,_)=parse_index_entry(&attribute,32+32).unwrap();
     assert_eq!(parsed.creation_time,original.creation_time);assert_eq!(parsed.modification_time,original.modification_time);
     assert_eq!(parsed.access_time,original.access_time);assert_eq!(parsed.change_time,original.change_time);
     assert_eq!(parsed.allocated_size,0x8000);assert_eq!(parsed.file_size,12345);assert_eq!(parsed.file_attributes,0x2823);

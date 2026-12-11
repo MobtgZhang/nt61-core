@@ -112,6 +112,14 @@ pub fn read(index: usize, offset: u64, buffer: &mut [u8]) -> usize {
     done
 }
 pub fn write(index: usize, offset: u64, buffer: &[u8]) -> usize {
+    write_to_device(index, offset, buffer, true)
+}
+
+pub(crate) fn write_unflushed(index: usize, offset: u64, buffer: &[u8]) -> usize {
+    write_to_device(index, offset, buffer, false)
+}
+
+fn write_to_device(index: usize, offset: u64, buffer: &[u8], flush_after_write: bool) -> usize {
     WRITE_COUNT.fetch_add(1, Ordering::Relaxed);
     let mut state = STATE.lock();
     let Some(d) = state.devices.get_mut(index) else {
@@ -146,7 +154,7 @@ pub fn write(index: usize, offset: u64, buffer: &[u8]) -> usize {
         }
         done += count;
     }
-    if done != 0 && d.block.has_flush() && !unsafe { d.block.flush(d.transport.as_mut()) } {
+    if flush_after_write && done != 0 && d.block.has_flush() && !unsafe { d.block.flush(d.transport.as_mut()) } {
         return 0;
     }
     done
@@ -189,6 +197,9 @@ impl super::disk::DiskBackend for VirtioDiskBackend {
         buffer
             .get(..byte_count)
             .map_or(0, |buffer| write(index, offset, buffer))
+    }
+    fn write_unflushed(&self, index: usize, offset: u64, buffer: &[u8]) -> usize {
+        write_unflushed(index, offset, buffer)
     }
     fn flush(&self, index: usize) -> bool { flush(index) }
     fn smoke_test(&self) -> bool {

@@ -160,6 +160,8 @@ fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
 
     fn attribute(mapping: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0; 64];

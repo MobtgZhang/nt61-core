@@ -17,6 +17,8 @@ class NtfsWriteChecks(unittest.TestCase):
 #![allow(dead_code,unused_unsafe)]
 use std::sync::Mutex;
 static DISK: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+type NTSTATUS = u32;
+const STATUS_UNSUCCESSFUL: NTSTATUS = 0xc0000001;
 struct NtfsData { cluster_size:u32, hidden_sectors:u64, device_id:Option<usize> }
 struct NtfsFileSystem {ntfs_data:NtfsData}
 struct NtfsHandle {mft_record:u64,current_position:u64,file_size:u64}
@@ -39,14 +41,14 @@ fn write_mounted_sector(_: &NtfsData,lba:u64,b:&[u8])->bool {
 fn write_sector(_: *mut (),lba:u64,b:&[u8])->Result<(),()> {
     write_mounted_sector(&fs().ntfs_data,lba,b).then_some(()).ok_or(())
 }
-fn persist_nonresident_file_size(_: &NtfsFileSystem,_:u64,_:u64) {panic!("unexpected size growth")}
+fn persist_nonresident_file_size(_: &NtfsFileSystem,_:u64,_:&[u8],_:usize,_:u64) -> Result<(),NTSTATUS> {panic!("unexpected size growth")}
 FUNCTIONS
 #[test] fn offsets_and_fragments() {
     for (position,length) in [(1000,17),(3900,500),(4000,4096),(0,8192)] {
         *DISK.lock().unwrap()=vec![0x55;21*4096+1024];
         let payload:Vec<u8>=(0..length).map(|i|i as u8).collect();
         let mut h=NtfsHandle{mft_record:32,current_position:position as u64,file_size:8192};
-        assert_eq!(write_file_with_runs(&mut fs(),&mut h,&payload),Some(length));
+        assert_eq!(write_file_with_runs(&mut fs(),&mut h,&payload),Ok(Some(length)));
         assert_eq!(h.current_position,(position+length) as u64);
         let disk=DISK.lock().unwrap();
         for offset in 0..8192 {

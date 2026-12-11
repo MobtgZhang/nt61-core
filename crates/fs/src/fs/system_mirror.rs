@@ -179,7 +179,9 @@ fn writeback(pending_only: bool) -> Result<(), u32> {
                 }
             }
             let address = offset.checked_add(at as u64).ok_or(IO_ERROR)?;
-            if disk::disk_write(device, address, SECTOR, &buffer) != SECTOR {
+            // The on-disk volume stays dirty until the shared flush below
+            // completes, so data sectors need no individual cache flush.
+            if disk::write_unflushed(device, address, &buffer) != SECTOR {
                 return Err(IO_ERROR);
             }
             bits &= bits - 1;

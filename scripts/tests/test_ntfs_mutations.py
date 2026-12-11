@@ -80,7 +80,7 @@ mod security_target { #[derive(Clone, Copy, Debug)] pub struct FileSecurityTarge
 #[derive(Clone)]STRUCTS
 pub struct NtfsData{cluster_size:u32,hidden_sectors:u64,index_record_size:u32,mft_record_size:u32,mft_start:u64,
     mft_mirror_start:u64,total_sectors:u64,total_clusters:u64,device_id:Option<usize>,writable:bool,
-    mft:Lock<Option<MftStream>>,record_mutations:Lock<()>,cluster_bitmap_mutations:Lock<()>}
+    mft:Lock<Option<MftStream>>,record_mutations:Lock<()>,cluster_bitmap_mutations:Lock<u64>}
 struct Base{total_clusters:u64}
 pub struct NtfsFileSystem{ntfs_data:NtfsData,base:Base}
 fn read_mounted_sector(_: &NtfsData,lba:u64,out:&mut[u8])->bool{
@@ -122,7 +122,7 @@ fn setup()->NtfsFileSystem{
         mft_start:u64::from_le_bytes(disk[48..56].try_into().unwrap())*u64::from(cluster_size/512),
         mft_mirror_start:u64::from_le_bytes(disk[56..64].try_into().unwrap())*u64::from(cluster_size/512),
         total_sectors:total_clusters*u64::from(cluster_size/512),total_clusters,device_id:None,writable:true,mft:Lock(Mutex::new(None)),
-        record_mutations:Lock(Mutex::new(())),cluster_bitmap_mutations:Lock(Mutex::new(()))},base:Base{total_clusters}};
+        record_mutations:Lock(Mutex::new(())),cluster_bitmap_mutations:Lock(Mutex::new(0))},base:Base{total_clusters}};
     *DISK.lock().unwrap()=disk;
     *fs.ntfs_data.mft.lock()=parse_mft_layout(&fs,&read_mft_record(&fs.ntfs_data,0).unwrap());
     fs
@@ -216,12 +216,32 @@ fn setup()->NtfsFileSystem{
     let before=list_directory_checked(&fs,system32).unwrap();
     let grow_path=path("C:\\Windows\\System32\\native-write-regression.bin");
     let mut grow=create_file(&fs,&grow_path,b"").unwrap();
+    let original = read_mft_record(&fs.ntfs_data, grow.mft_record).unwrap();
+    let space = query_space_bytes(&fs);
+    let (sectors, count) = mft_record_sectors(&fs.ntfs_data, grow.mft_record).unwrap();
+    assert!(count > 1);
+    *FAIL_WRITE.lock().unwrap() = Some(sectors[1]);
+    assert!(extend_file(&mut fs, &mut grow, 9000).is_err());
+    assert!(FAIL_WRITE.lock().unwrap().is_none());
+    let restored = read_mft_record(&fs.ntfs_data, grow.mft_record).unwrap();
+    let attributes = usize::from(u16::from_le_bytes(original[20..22].try_into().unwrap()));
+    assert_eq!(&restored[attributes..], &original[attributes..]);
+    assert_eq!(query_space_bytes(&fs), space, "failed extension must free its new clusters");
+    assert_eq!((grow.file_size, grow.current_position), (0, 0));
     let payload=b"0123456789abcdef";
     for part in [&payload[..8],&payload[8..12],&payload[12..]]{
         assert_eq!(write_file(&mut fs,&mut grow,part),Ok(part.len()),"first write/append on mounted empty file");
     }
     assert_eq!(grow.current_position,16);
     assert_eq!(grow.file_size,16);
+    *FAIL_WRITE.lock().unwrap() = Some(sectors[1]);
+    assert!(write_file(&mut fs, &mut grow, b"append").is_err());
+    assert!(FAIL_WRITE.lock().unwrap().is_none());
+    assert_eq!((grow.file_size, grow.current_position), (16, 16));
+    assert_eq!(get_file_by_record(&fs, grow.mft_record).unwrap().file_size, 16);
+    assert_eq!(write_file(&mut fs, &mut grow, b"append"), Ok(6));
+    assert_eq!(get_file_by_record(&fs, grow.mft_record).unwrap().file_size, 22);
+    grow.current_position = 16;
     let grown=read_mft_record(&fs.ntfs_data,grow.mft_record).unwrap();
     let at=find_attribute_in_record(&grown,0x80).unwrap();
     let mapping=u16::from_le_bytes(grown[at+32..at+34].try_into().unwrap())as usize;
@@ -229,7 +249,7 @@ fn setup()->NtfsFileSystem{
     assert!(n>0);
     let base=runs[0].0 as usize*fs.ntfs_data.cluster_size as usize;
     assert_eq!(&DISK.lock().unwrap()[base..base+16],payload,"mounted readback");
-    assert_eq!(u64::from_le_bytes(grown[at+48..at+56].try_into().unwrap()),16,"persisted stream length");
+    assert_eq!(u64::from_le_bytes(grown[at+48..at+56].try_into().unwrap()),22,"persisted stream length");
     resize_file(&fs, &mut grow, 5).unwrap();
     assert_eq!(grow.current_position, 16);
     assert_eq!(grow.file_size, 5);
@@ -300,6 +320,13 @@ fn setup()->NtfsFileSystem{
     assert!(rename(&fs,&path("C:\\Windows\\System32\\长文件名-renamed.txt"),&path("C:\\Windows\\System32\\ntdll.dll")).is_err());
     delete_file(&fs,&path("C:\\Windows\\System32\\长文件名-renamed.txt")).unwrap();
     let directory=create_directory(&fs,&path("C:\\Windows\\System32\\vfs-test-folder")).unwrap();
+    let record = read_mft_record(&fs.ntfs_data, directory.mft_record).unwrap();
+    let index = find_attribute_in_record(&record, 0x90).unwrap();
+    let attr = &record[index..];
+    assert_eq!(attr[9], 4, "new directories must publish a named $I30 index");
+    let name_at = u16::from_le_bytes([attr[10], attr[11]]) as usize;
+    assert_eq!(&attr[name_at..name_at + 8], b"$\x00I\x003\x000\x00");
+    assert!(list_directory_checked(&fs, directory.mft_record).unwrap().is_empty());
     create_file(&fs,&path("C:\\Windows\\System32\\vfs-test-folder\\nested.txt"),b"nested").unwrap();
     assert!(delete_directory(&fs,&path("C:\\Windows\\System32\\vfs-test-folder")).is_err(),"must reject nonempty folder");
     rename(&fs,&path("C:\\Windows\\System32\\vfs-test-folder"),&path("C:\\Windows\\System32\\vfs-renamed-folder")).unwrap();
