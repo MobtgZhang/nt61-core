@@ -25,7 +25,7 @@ pub extern "C" fn nt_allocate_locally_unique_id(output: *mut u64) -> NTSTATUS {
 }
 
 /// Reserve a boot-unique identifier for a kernel object.
-pub(crate) fn allocate() -> Result<u64, NTSTATUS> {
+pub fn allocate() -> Result<u64, NTSTATUS> {
     let mut value = NEXT_LUID.load(Ordering::Relaxed);
     loop {
         let Some(next) = value.checked_add(1) else {

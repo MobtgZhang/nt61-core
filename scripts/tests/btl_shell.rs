@@ -393,24 +393,14 @@ fn shell_file_copy_uses_both_abis_and_checked_open_file_io() {
             Ok(OpenedFile { information: 1, directory: false, identity: Some(10), granted: desired, share: None })
         }
 
-        fn open_file_size(&mut self, _path: &str, identity: Option<u64>) -> Result<u64, u32> {
-            assert_eq!(identity, Some(10));
-            Ok(self.source.len() as u64)
-        }
-
-        fn read_open_file(&mut self, _path: &str, key: Option<arch::common::btl::io::FileLockKey>, offset: u64, length: usize) -> Result<Vec<u8>, u32> {
-            assert_eq!(key.unwrap().record, 10);
-            assert!(length <= 65536);
-            if self.read_error && offset > 0 { return Err(0xc0000185); }
-            Ok(self.source[offset as usize..offset as usize + length].to_vec())
-        }
-
-        fn commit_file_copy(&mut self, path: &str, overwrite: bool, contents: &[u8]) -> Result<(), u32> {
+        fn copy_open_file(&mut self, source: arch::common::btl::io::FileLockKey, path: &str, overwrite: bool) -> Result<(), u32> {
+            assert_eq!(source.record, 10);
             assert_eq!(path, "C:\\tests\\destination.txt");
+            if self.read_error { return Err(0xc0000185); }
             self.commits += 1;
             if self.share_denied { return Err(0xc0000043); }
             if !overwrite && self.destination.is_some() { return Err(0xc0000035); }
-            self.destination = Some(contents.to_vec());
+            self.destination = Some(self.source.clone());
             Ok(())
         }
 
@@ -475,5 +465,27 @@ fn shell_file_copy_uses_both_abis_and_checked_open_file_io() {
         assert_eq!(services.host.commits, 4);
         assert_eq!(services.host.closed, [10; 5]);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
+
+        // The argument block from the last call requests the same silent copy.
+        // Use a file larger than the former 64 MiB compatibility limit.
+        services.host.read_error = false;
+        let size = 65 * 1024 * 1024 + 13;
+        services.host.source.resize(size, 0xa5);
+        services.host.source[size - 1] = 0x5a;
+        assert_eq!(win32_call_with_services(&mut image, "shell32.dll", "SHFileOperationW",
+            &[operation], &mut services), ImageRunResult::Yielded);
+        assert_eq!(image.thread.context.reg(X86Reg::Rax), 0);
+        assert_eq!(services.host.destination.as_ref(), Some(&services.host.source));
+        assert_eq!(services.host.closed, [10; 6]);
+
+        for (fail_if_exists, result, last_error) in [(1, 0, 80), (0, 1, 0x1234)] {
+            win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+            assert_eq!(win32_call_with_services(&mut image, "kernel32.dll", "CopyFileW",
+                &[source, destination, fail_if_exists], &mut services), ImageRunResult::Yielded);
+            assert_eq!(image.thread.context.reg(X86Reg::Rax), result);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), last_error);
+            assert_eq!(services.host.destination.as_ref(), Some(&services.host.source));
+        }
+        assert_eq!(services.host.closed, [10; 8]);
     }
 }

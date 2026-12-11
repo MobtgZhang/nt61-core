@@ -1,10 +1,12 @@
-use super::super::{error, put, word, GuestImage};
-use crate::arch::common::btl::{ir::DecodeMode, memory::GuestMemory};
+use super::super::{error, put, status_error, word, GuestImage};
+use crate::arch::common::btl::{ir::DecodeMode, memory::GuestMemory, nt61::GuestServices};
 use alloc::vec::Vec;
 
 const HANDLE_BASE: u64 = 0x7200_0000;
 const HANDLE_END: u64 = 0x7300_0000;
 const MAX_HANDLES: usize = 4096;
+const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001;
+const TOKEN_DUPLICATE: u32 = 0x0002;
 const TOKEN_QUERY: u32 = 0x0008;
 const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
 const READ_CONTROL: u32 = 0x0002_0000;
@@ -17,8 +19,11 @@ const NOT_SUPPORTED: u32 = 50;
 const INVALID_PARAMETER: u32 = 87;
 const INSUFFICIENT_BUFFER: u32 = 122;
 const NOT_ALL_ASSIGNED: u32 = 1300;
+const PRIVILEGE_NOT_HELD: u32 = 1314;
+const NO_IMPERSONATION_TOKEN: u32 = 1309;
 const NOACCESS: u32 = 998;
 const TOKEN_PRIMARY: u32 = 1;
+const TOKEN_USER: u32 = 1;
 const TOKEN_ELEVATION_TYPE_DEFAULT: u32 = 1;
 const CHANGE_NOTIFY_LUID: u64 = 23;
 const ENABLED_BY_DEFAULT: u32 = 1;
@@ -54,6 +59,13 @@ impl State {
         Ok(())
     }
 
+    pub(in super::super) fn check_process_creation_token(&self, handle: u64) -> Result<(), u32> {
+        self.require_access(handle, TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY)?;
+        // The BTL token model exposes only SeChangeNotifyPrivilege. Do not
+        // launch with the caller's identity in place of a supplied token.
+        Err(PRIVILEGE_NOT_HELD)
+    }
+
     pub(in super::super) fn close(&mut self, handle: u64) -> Option<bool> {
         if !(HANDLE_BASE..HANDLE_END).contains(&handle) {
             return None;
@@ -75,7 +87,7 @@ fn open(image: &mut GuestImage, process: u64, access: u32, output: u64) -> Resul
         return Err(INVALID_HANDLE);
     }
     let generic_read_access = TOKEN_QUERY | READ_CONTROL;
-    let allowed = generic_read_access | TOKEN_ADJUST_PRIVILEGES;
+    let allowed = generic_read_access | TOKEN_ADJUST_PRIVILEGES | TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE;
     let requested = if access & GENERIC_READ != 0 {
         (access & !GENERIC_READ) | generic_read_access
     } else {
@@ -100,12 +112,22 @@ fn open(image: &mut GuestImage, process: u64, access: u32, output: u64) -> Resul
     Ok(1)
 }
 
-fn query(image: &mut GuestImage, args: &[u64]) -> Result<u64, u32> {
+fn query(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64]) -> Result<u64, u32> {
     let class = args[1] as u32;
     image.win32.tokens.require_access(args[0], TOKEN_QUERY)?;
-    let mut bytes = [0; PRIVILEGE_STATE_SIZE];
+    let width = if image.thread.context.mode == DecodeMode::X64 { 8 } else { 4 };
+    let user_header = width * 2;
+    let mut bytes = [0; 16 + 8 + 15 * 4];
     let size = match class {
-        3 => encode_privileges(&mut bytes, image.win32.tokens.change_notify),
+        TOKEN_USER => {
+            let (sid, attributes) = services.process_token_user().map_err(status_error)?;
+            let size = user_header + sid.len();
+            if size > bytes.len() { return Err(INVALID_PARAMETER); }
+            bytes[width..width + 4].copy_from_slice(&attributes.to_le_bytes());
+            bytes[user_header..size].copy_from_slice(&sid);
+            size
+        }
+        3 => encode_privileges(&mut bytes[..PRIVILEGE_STATE_SIZE], image.win32.tokens.change_notify),
         8 | 18 | 20 => {
             let value = match class {
                 8 => TOKEN_PRIMARY,
@@ -130,6 +152,11 @@ fn query(image: &mut GuestImage, args: &[u64]) -> Result<u64, u32> {
     if output == 0 || !image.memory.probe_write(output, size) {
         return Err(NOACCESS);
     }
+    if class == TOKEN_USER {
+        let sid = output.checked_add(user_header as u64).ok_or(NOACCESS)?;
+        if width == 4 && sid > u64::from(u32::MAX) { return Err(NOACCESS); }
+        bytes[..width].copy_from_slice(&sid.to_le_bytes()[..width]);
+    }
     if !image.memory.write_virt(output, &bytes[..size]) {
         return Err(NOACCESS);
     }
@@ -137,7 +164,7 @@ fn query(image: &mut GuestImage, args: &[u64]) -> Result<u64, u32> {
     Ok(1)
 }
 
-fn encode_privileges(bytes: &mut [u8; PRIVILEGE_STATE_SIZE], change_notify: Option<u32>) -> usize {
+fn encode_privileges(bytes: &mut [u8], change_notify: Option<u32>) -> usize {
     bytes[..4].copy_from_slice(&u32::from(change_notify.is_some()).to_le_bytes());
     if let Some(attributes) = change_notify {
         bytes[4..12].copy_from_slice(&CHANGE_NOTIFY_LUID.to_le_bytes());
@@ -207,10 +234,28 @@ fn adjust(image: &mut GuestImage, args: &[u64]) -> Result<u64, u32> {
     Ok(1)
 }
 
-pub(in super::super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> Option<Result<u64, u32>> {
+fn check_membership(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64]) -> Result<u64, u32> {
+    let handle = args[0];
+    let output = args[2];
+    if output == 0 || !image.memory.probe_write(output, 4) {
+        return Err(NOACCESS);
+    }
+    let sid = super::security::sid(&mut image.memory, args[1])?;
+    if handle != 0 {
+        image.win32.tokens.require_access(handle, TOKEN_QUERY)?;
+        // Every handle issued by OpenProcessToken refers to a primary token.
+        return Err(NO_IMPERSONATION_TOKEN);
+    }
+    let member = services.effective_token_membership(&sid).map_err(status_error)?;
+    put(&mut image.memory, output, u64::from(member), 4)?;
+    Ok(1)
+}
+
+pub(in super::super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64], services: &mut dyn GuestServices) -> Option<Result<u64, u32>> {
     Some(match name {
         "OpenProcessToken" => open(image, args[0], args[1] as u32, args[2]),
-        "GetTokenInformation" => query(image, args),
+        "GetTokenInformation" => query(image, services, args),
+        "CheckTokenMembership" => check_membership(image, services, args),
         "AdjustTokenPrivileges" => adjust(image, args),
         _ => return None,
     })

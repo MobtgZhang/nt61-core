@@ -4163,19 +4163,42 @@ pub fn set_file_times(ntfs: &NtfsFileSystem, number: u64, times: [Option<u64>; 3
 /// Replace the unnamed data stream using fresh clusters. A failed data write
 /// leaves the previous stream intact. This is not an NTFS journal transaction.
 pub fn replace_file_contents(ntfs: &mut NtfsFileSystem, path: &[u16], data: &[u8]) -> Result<(), NTSTATUS> {
+    let mut remaining = data;
+    replace_file_contents_with(ntfs, path, data.len() as u64, |_, output| {
+        let (bytes, rest) = remaining.split_at(output.len());
+        output.copy_from_slice(bytes);
+        remaining = rest;
+        Ok(())
+    })
+}
+
+pub(super) fn replace_file_contents_from_file(
+    ntfs: &NtfsFileSystem,
+    path: &[u16],
+    mut source: NtfsHandle,
+) -> Result<(), NTSTATUS> {
+    source.current_position = 0;
+    replace_file_contents_with(ntfs, path, source.file_size, |fs, output| {
+        if read_file(fs, &mut source, output)? != output.len() {
+            return Err(0xc000_0185u32 as NTSTATUS);
+        }
+        Ok(())
+    })
+}
+
+fn replace_file_contents_with(
+    ntfs: &NtfsFileSystem,
+    path: &[u16],
+    size: u64,
+    read_replacement: impl FnMut(&NtfsFileSystem, &mut [u8]) -> Result<(), NTSTATUS>,
+) -> Result<(), NTSTATUS> {
     let (parent,leaf)=parent_and_leaf(ntfs,path,false)?;
     let number=match find_file_in_directory(ntfs,parent,&leaf){
         Some(number)=>number,
         None=>create_file(ntfs,path,&[])?.mft_record,
     };
     let original=read_mft_record(&ntfs.ntfs_data,number).ok_or(STATUS_UNSUCCESSFUL)?;
-    let mut remaining = data;
-    replace_data_stream(ntfs, number, parent, &original, data.len() as u64, |output| {
-        let (bytes, rest) = remaining.split_at(output.len());
-        output.copy_from_slice(bytes);
-        remaining = rest;
-        Ok(())
-    })
+    replace_data_stream(ntfs, number, parent, &original, size, read_replacement)
 }
 
 pub fn resize_file(ntfs: &NtfsFileSystem, file: &mut NtfsHandle, size: u64) -> Result<(), NTSTATUS> {
@@ -4195,9 +4218,9 @@ pub fn resize_file(ntfs: &NtfsFileSystem, file: &mut NtfsHandle, size: u64) -> R
     }.min(file.file_size).min(size);
     let position = file.current_position;
     file.current_position = 0;
-    let result = replace_data_stream(ntfs, number, parent, &record, size, |output| {
+    let result = replace_data_stream(ntfs, number, parent, &record, size, |fs, output| {
         let retained = initialized.saturating_sub(file.current_position).min(output.len() as u64) as usize;
-        if retained != 0 && read_file(ntfs, file, &mut output[..retained])? != retained {
+        if retained != 0 && read_file(fs, file, &mut output[..retained])? != retained {
             return Err(STATUS_UNSUCCESSFUL);
         }
         output[retained..].fill(0);
@@ -4215,7 +4238,7 @@ fn replace_data_stream(
     parent: u64,
     original: &[u8],
     size: u64,
-    mut read_replacement: impl FnMut(&mut [u8]) -> Result<(), NTSTATUS>,
+    mut read_replacement: impl FnMut(&NtfsFileSystem, &mut [u8]) -> Result<(), NTSTATUS>,
 ) -> Result<(), NTSTATUS> {
     if original[22]&2!=0{return Err(0xc000000du32 as NTSTATUS);}
     let offset = find_attribute_in_record(original, AttributeHeader::TYPE_DATA).ok_or(STATUS_UNSUCCESSFUL)?;
@@ -4238,7 +4261,7 @@ fn replace_data_stream(
     } else { Vec::new() };
     let buffered = if size < original.len() as u64 {
         let mut value = vec![0; size as usize];
-        read_replacement(&mut value)?;
+        read_replacement(ntfs, &mut value)?;
         let mut attribute = Vec::new();
         append_resident_attribute(&mut attribute, AttributeHeader::TYPE_DATA, &value, id);
         if let Some(record) = rebuild_record_replacing_data(original, &attribute) {
@@ -4277,7 +4300,7 @@ fn replace_data_stream(
             if let Some(value) = &buffered {
                 buffer[..count].copy_from_slice(&value[start as usize..start as usize + count]);
             } else {
-                read_replacement(&mut buffer[..count])?;
+                read_replacement(ntfs, &mut buffer[..count])?;
             }
             buffer[count..].fill(0);
             for (index, sector) in buffer.chunks_exact(512).enumerate() {

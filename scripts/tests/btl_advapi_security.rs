@@ -29,6 +29,127 @@ fn advapi_security_sid(image: &mut GuestImage, p: u64, sub: &[u32]) {
 }
 
 #[test]
+fn build_trustee_with_sid_preserves_adjacent_bytes_and_padding() {
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let trustee = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let (width, pointer_offset) = if x64 { (8, 24) } else { (4, 16) };
+        let sid: u64 = if x64 { 0x0000_1234_5678_9000 } else { 0x7654_3210 };
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[123]);
+        assert!(image.memory.write_virt(trustee - 1, &[0x5a; 34]));
+        advapi_security_call(&mut image, "BuildTrusteeWithSidW", &[trustee, sid]);
+        let mut expected = [0x5a; 34];
+        expected[1..1 + width + 12].fill(0);
+        expected[1 + pointer_offset..1 + pointer_offset + width].copy_from_slice(&sid.to_le_bytes()[..width]);
+        let mut actual = [0; 34];
+        assert_eq!(image.memory.read_virt(trustee - 1, &mut actual), actual.len());
+        assert_eq!(actual, expected);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 123);
+    }
+}
+
+#[test]
+fn check_token_membership_uses_effective_identity_and_rejects_primary_handles() {
+    use arch::common::btl::io::{IoHost, IoServices};
+    #[derive(Default)]
+    struct Identity { lookups: Vec<Vec<u8>> }
+    impl IoHost for Identity {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+
+        fn effective_token_membership(&mut self, sid: &[u8]) -> Result<bool, u32> {
+            self.lookups.push(sid.to_vec());
+            Ok(sid.ends_with(&544u32.to_le_bytes()))
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let sid = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let result = sid + 0x100;
+        let mut services = IoServices::new(Identity::default());
+        let mut check = |image: &mut GuestImage, handle, sid, result| {
+            assert_eq!(win32_call_with_services(image, "advapi32.dll", "CheckTokenMembership",
+                &[handle, sid, result], &mut services), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let current = if x64 { u64::MAX } else { u64::from(u32::MAX) };
+        let handle_out = result + 8;
+        assert_eq!(advapi_security_call(&mut image, "OpenProcessToken", &[current, 8, handle_out]), 1);
+        let primary = advapi_security_ptr(&mut image, handle_out);
+
+        advapi_security_sid(&mut image, sid, &[32, 544]);
+        assert_eq!(check(&mut image, 0, sid, 0), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
+        assert_eq!(check(&mut image, primary, sid, result), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1309);
+        assert_eq!(check(&mut image, 1, sid, result), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 6);
+        assert_eq!(check(&mut image, 0, sid, result), 1);
+        assert_eq!(win32_u32(&mut image, result), 1);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 6);
+        advapi_security_sid(&mut image, sid, &[32, 545]);
+        assert_eq!(check(&mut image, 0, sid, result), 1);
+        assert_eq!(win32_u32(&mut image, result), 0);
+        assert_eq!(services.host.lookups, [
+            vec![1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0],
+            vec![1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 33, 2, 0, 0],
+        ]);
+    }
+}
+
+#[test]
+fn token_user_query_writes_the_launch_identity_with_a_guest_pointer() {
+    use arch::common::btl::io::{IoHost, IoServices};
+    const SID: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 233, 3, 0, 0];
+    struct Identity;
+    impl IoHost for Identity {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+
+        fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> {
+            Ok((SID.to_vec(), 7))
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let handle = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let length = handle + 8;
+        let payload = handle + 0x20;
+        let width = if x64 { 8 } else { 4 };
+        let header = 2 * width;
+        let size = header + SID.len();
+        let current = if x64 { u64::MAX } else { u64::from(u32::MAX) };
+        assert_eq!(advapi_security_call(&mut image, "OpenProcessToken", &[current, 8, handle]), 1);
+        let handle = advapi_security_ptr(&mut image, handle);
+        let query = |image: &mut GuestImage, output, capacity| {
+            assert_eq!(win32_call_with_services(image, "advapi32.dll", "GetTokenInformation",
+                &[handle, 1, output, capacity, length], &mut IoServices::new(Identity)), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+
+        assert!(image.memory.write_virt(payload, &[0x5a; 33]));
+        assert_eq!(query(&mut image, 0, 0), 0);
+        assert_eq!(win32_u32(&mut image, length), size as u32);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 122);
+        assert_eq!(query(&mut image, payload, size as u64 - 1), 0);
+        assert_eq!(win32_u32(&mut image, payload), 0x5a5a5a5a);
+        assert_eq!(query(&mut image, payload, size as u64), 1);
+        assert_eq!(advapi_security_ptr(&mut image, payload), payload + header as u64);
+        let mut actual = [0; 33];
+        assert_eq!(image.memory.read_virt(payload, &mut actual), actual.len());
+        assert_eq!(&actual[width..width + 4], &7u32.to_le_bytes());
+        assert!(actual[width + 4..header].iter().all(|&byte| byte == 0));
+        assert_eq!(&actual[header..size], &SID);
+        assert_eq!(actual[size], 0x5a);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 122);
+    }
+}
+
+#[test]
 fn advapi_security_acl_revision_updates_preserve_the_acl() {
     for x64 in [false, true] {
         let mut i = advapi_security_image(x64);
@@ -1203,5 +1324,94 @@ fn advapi_security_privilege_failures_preserve_outputs_and_reject_remote_lookup(
                 998
             );
         }
+    }
+}
+
+#[test]
+fn generic_session_credential_round_trip_through_advapi() {
+    use arch::common::btl::nt61::{CredentialRequest, SessionCredential};
+
+    #[derive(Default)]
+    struct Session(Option<SessionCredential>);
+    impl GuestServices for Session {
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+
+        fn session_credential(
+            &mut self,
+            request: CredentialRequest<'_>,
+        ) -> Result<Option<SessionCredential>, u32> {
+            match request {
+                CredentialRequest::Write(credential) => {
+                    self.0 = Some(credential);
+                    Ok(None)
+                }
+                CredentialRequest::Read(target) => {
+                    let credential = self.0.as_ref().ok_or(1168u32)?;
+                    assert_eq!(credential.target, target);
+                    Ok(Some(credential.clone()))
+                }
+                CredentialRequest::Delete(target) => {
+                    let credential = self.0.take().ok_or(1168u32)?;
+                    assert_eq!(credential.target, target);
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let header = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let target_ansi = header + 0x100;
+        let target_wide = header + 0x200;
+        let blob = header + 0x300;
+        let output = header + 0x400;
+        let (width, size, blob_size, blob_pointer, persist) = if x64 {
+            (8, 80, 32, 40, 48)
+        } else {
+            (4, 52, 24, 28, 32)
+        };
+        let mut input = vec![0u8; size];
+        input[4..8].copy_from_slice(&1u32.to_le_bytes());
+        input[8..8 + width].copy_from_slice(&target_ansi.to_le_bytes()[..width]);
+        input[blob_size..blob_size + 4].copy_from_slice(&3u32.to_le_bytes());
+        input[blob_pointer..blob_pointer + width].copy_from_slice(&blob.to_le_bytes()[..width]);
+        input[persist..persist + 4].copy_from_slice(&1u32.to_le_bytes());
+        assert!(image.memory.write_virt(header, &input));
+        assert!(image.memory.write_virt(target_ansi, b"T\xe9st\0"));
+        let wide: Vec<u8> = "Tést\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(image.memory.write_virt(target_wide, &wide));
+        assert!(image.memory.write_virt(blob, &[0, 42, 0xff]));
+
+        let mut services = Session::default();
+        let mut call = |image: &mut GuestImage, name, arguments: &[u64]| {
+            assert_eq!(win32_call_with_services(image, "advapi32.dll", name, arguments, &mut services),
+                ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+
+        assert_eq!(call(&mut image, "CredWriteA", &[header, 0]), 1);
+        assert_eq!(call(&mut image, "CredReadW", &[target_wide, 1, 0, 0]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
+        assert_eq!(call(&mut image, "CredReadW", &[target_wide, 1, 0, output]), 1);
+        let credential = advapi_security_ptr(&mut image, output);
+        let published_target = advapi_security_ptr(&mut image, credential + 8);
+        let published_blob = advapi_security_ptr(&mut image, credential + blob_pointer as u64);
+        assert_eq!(win32_u32(&mut image, credential + blob_size as u64), 3);
+        let mut read_target = vec![0; wide.len()];
+        let mut read_blob = [0; 3];
+        assert_eq!(image.memory.read_virt(published_target, &mut read_target), wide.len());
+        assert_eq!(read_target, wide);
+        assert_eq!(image.memory.read_virt(published_blob, &mut read_blob), 3);
+        assert_eq!(read_blob, [0, 42, 0xff]);
+
+        call(&mut image, "CredFree", &[credential]);
+        assert_eq!(image.memory.read_virt(published_blob, &mut read_blob), 0);
+        assert_eq!(call(&mut image, "CredDeleteA", &[target_ansi, 1, 0]), 1);
+        assert_eq!(call(&mut image, "CredReadA", &[target_ansi, 1, 0, output]), 0);
+        assert_eq!(advapi_security_ptr(&mut image, output), credential);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1168);
     }
 }

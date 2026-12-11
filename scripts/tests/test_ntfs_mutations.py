@@ -29,7 +29,7 @@ class NtfsMutationChecks(unittest.TestCase):
                'ntfs_path_components','parent_and_leaf','directory_record_for_components','create_directory_in_parent',
                'create_directory','create_file_in_parent','create_file','insert_directory_entry',
                'set_file_times','file_basic_information','basic_information_from_record',
-               'replace_file_contents','replace_data_stream','publish_data_stream','resize_file',
+               'replace_file_contents','replace_file_contents_with','replace_data_stream','publish_data_stream','resize_file',
                'read_file','read_cluster','read_file_via_runlist',
                'build_nonresident_data_attribute','rebuild_record_replacing_data','find_file_in_directory','search_index_entries','find_in_index_allocation','write_mft_record','verify_record',
                'write_file','write_file_resident','write_file_with_runs','persist_nonresident_file_size','extend_file','vcn_to_lcn',

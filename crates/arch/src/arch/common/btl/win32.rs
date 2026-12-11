@@ -338,17 +338,27 @@ fn put(m: &mut dyn GuestMemory, p: u64, v: u64, n: usize) -> Result<(), u32> {
 fn legacy_string_units(memory: &mut dyn GuestMemory, start: u64, width: usize,
                        limit: Option<usize>) -> Result<Vec<u8>, ApiError> {
     let max_units = MAX_BUFFER / width;
+    let end = limit.unwrap_or(max_units).min(max_units) * width;
     let mut bytes = Vec::new();
-    for index in 0..limit.unwrap_or(max_units).min(max_units) {
-        let pointer = start.checked_add((index * width) as u64).ok_or(NOACCESS)?;
-        let mut code_unit = [0; 2];
-        if memory.read_virt(pointer, &mut code_unit[..width]) != width {
-            return Err(NOACCESS.into());
+    let mut chunk = [0; 128];
+    while bytes.len() < end {
+        let pointer = start.checked_add(bytes.len() as u64).ok_or(NOACCESS)?;
+        let page_remaining = PAGE - (pointer as usize & (PAGE - 1));
+        let length = (end - bytes.len()).min(chunk.len()).min(page_remaining);
+        let mut length = (length / width * width).max(width);
+        if memory.read_virt(pointer, &mut chunk[..length]) != length {
+            // A string can end just before an inaccessible address. Only the
+            // next code unit must be readable when a speculative read fails.
+            length = width;
+            if memory.read_virt(pointer, &mut chunk[..length]) != length {
+                return Err(NOACCESS.into());
+            }
         }
-        if code_unit == [0; 2] {
+        if let Some(index) = chunk[..length].chunks_exact(width).position(|unit| unit == &([0; 2])[..width]) {
+            bytes.extend_from_slice(&chunk[..index * width]);
             return Ok(bytes);
         }
-        bytes.extend_from_slice(&code_unit[..width]);
+        bytes.extend_from_slice(&chunk[..length]);
     }
     if limit.is_some_and(|count| count < max_units) {
         Ok(bytes)
@@ -1426,10 +1436,25 @@ fn invoke(
         return eventlog::invoke(image, api.name, a, services);
     }
     if api.dll == "advapi32.dll" {
+        if matches!(api.name, "CreateProcessAsUserA" | "CreateProcessAsUserW") {
+            return process::create_as_user(image, a, services, api.name.ends_with('W'));
+        }
+        if api.name == "AllocateLocallyUniqueId" {
+            let output = a[0];
+            if output % 4 != 0 || !image.memory.probe_write(output, 8) {
+                return Err(NOACCESS.into());
+            }
+            let luid = services.allocate_luid().map_err(status_error)?;
+            put(&mut image.memory, output, luid, 8)?;
+            return Ok(1);
+        }
         if matches!(api.name, "GetFileSecurityW" | "SetFileSecurityW") {
             return advapi::file_security(image, api.name, a, services);
         }
-        if let Some(result) = advapi::token::invoke(image, api.name, a) {
+        if let Some(result) = advapi::credential::invoke(image, api.name, a, services) {
+            return result.map_err(ApiError::Windows);
+        }
+        if let Some(result) = advapi::token::invoke(image, api.name, a, services) {
             return result.map_err(ApiError::Windows);
         }
         return advapi::invoke(image, api.name, a)
@@ -1453,7 +1478,7 @@ fn invoke(
     if api.dll == "kernel32.dll" && matches!(name, "CreateDirectoryA" | "CreateDirectoryW" | "RemoveDirectoryA" | "RemoveDirectoryW" |
         "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" | "FindNextFileA" | "FindNextFileW" |
         "FindClose" | "GetFileAttributesA" | "GetFileAttributesW" | "GetFileAttributesExA" | "GetFileAttributesExW"
-        | "SetFileAttributesW" | "DeleteFileA" | "DeleteFileW" | "MoveFileA" | "MoveFileW") {
+        | "SetFileAttributesW" | "DeleteFileA" | "DeleteFileW" | "CopyFileW" | "MoveFileA" | "MoveFileW") {
         return directory::invoke(image, name, a, services);
     }
     if api.dll == "kernel32.dll" && nls::handles(name) {
@@ -2512,12 +2537,9 @@ fn invoke(
             if a[0] == 0 {
                 0
             } else {
-                let s = string(&mut image.memory, a[0], name.ends_with('W'))?;
-                if name.ends_with('W') {
-                    s.encode_utf16().count() as u64
-                } else {
-                    s.len() as u64
-                }
+                let width = if name.ends_with('W') { 2 } else { 1 };
+                let bytes = legacy_string_units(&mut image.memory, a[0], width, None)?;
+                (bytes.len() / width) as u64
             }
         }
         "lstrcmpA" | "lstrcmpW" | "lstrcmpiA" | "lstrcmpiW" => {
@@ -2616,6 +2638,11 @@ fn invoke(
                 error(image, if information == 2 { 0 } else { 183 });
             }
             handle
+        }
+        "CompareFileTime" => {
+            let left = word(&mut image.memory, a[0], 8)?;
+            let right = word(&mut image.memory, a[1], 8)?;
+            u64::from(left.cmp(&right) as i32 as u32)
         }
         "SetFileTime" => {
             let mut times = [None; 3];

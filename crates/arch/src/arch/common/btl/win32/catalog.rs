@@ -296,9 +296,20 @@ pub const APIS: &[Api] = &[
     Api { id: 4187, dll: "user32.dll", name: "MessageBoxIndirectA", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 4188, dll: "kernel32.dll", name: "GetCurrentDirectoryA", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 4189, dll: "kernel32.dll", name: "SetCurrentDirectoryA", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 4190, dll: "advapi32.dll", name: "AllocateLocallyUniqueId", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 4191, dll: "advapi32.dll", name: "BuildTrusteeWithSidW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4192, dll: "advapi32.dll", name: "CheckTokenMembership", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4193, dll: "advapi32.dll", name: "CreateProcessAsUserA", arguments: 11, x86_arguments: 11, cdecl: false },
+    Api { id: 4194, dll: "advapi32.dll", name: "CreateProcessAsUserW", arguments: 11, x86_arguments: 11, cdecl: false },
+    Api { id: 4195, dll: "advapi32.dll", name: "CredDeleteA", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4196, dll: "advapi32.dll", name: "CredDeleteW", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4197, dll: "advapi32.dll", name: "CredFree", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 4198, dll: "advapi32.dll", name: "CredReadA", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 4199, dll: "advapi32.dll", name: "CredReadW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 4200, dll: "advapi32.dll", name: "CredWriteA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4201, dll: "advapi32.dll", name: "CredWriteW", arguments: 2, x86_arguments: 2, cdecl: false },
     // Process/thread token gateway used by the SP1 Kernel32 API-set
-    // processthreads contract. These entries define ABI only: token handling
-    // remains explicitly unsupported until a guest-owned token backend exists.
+    // processthreads contract.
     Api { id: 3940, dll:"advapi32.dll", name:"OpenProcessToken", arguments:3, x86_arguments:3, cdecl:false },
     Api { id: 3941, dll:"advapi32.dll", name:"OpenThreadToken", arguments:4, x86_arguments:4, cdecl:false },
     Api { id: 3942, dll:"advapi32.dll", name:"SetThreadToken", arguments:2, x86_arguments:2, cdecl:false },
@@ -4806,6 +4817,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         (U, "Printer backend unavailable; declared entries return errors without opening a printer or returning driver data")
     } else if dll.eq_ignore_ascii_case("shell32.dll") {
         match name {
+            "SHFileOperationW" => (H, "Copies files through the mounted-volume backend with source sharing, byte-range locks and destination access checks; directory trees and interactive confirmation are unsupported"),
             "SHGetFileInfoW" => (H, "Checks mounted-volume path metadata in the guest file view and writes ABI-width SHFILEINFOW fields; supports no flags and the filesystem display-name and supplied-attributes flags; icon, PIDL, association and type metadata queries are unsupported"),
             "SHBrowseForFolderW" => (H, "Folder picker with Desktop, Computer, profile shortcuts and mounted-volume folders; supports a path field, selection callbacks and guest-owned PIDLs; full Shell namespace and reparse traversal unsupported"),
             _ => (H, "Current-user RoamingAppData, LocalAppData and Profile paths from the provisioned environment; default flags verify through mounted-volume directories, DONT_VERIFY supported; other tokens, flags and registry folder redirection unsupported"),
@@ -4991,7 +5003,13 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetFileSecurityW" | "SetFileSecurityW" =>
                 (H, "Mounted NTFS descriptor access under the launcher identity and guest file view; DACL updates only"),
             "OpenProcessToken" | "GetTokenInformation" | "AdjustTokenPrivileges" =>
-                (L, "Process-local unelevated primary token for the current-process pseudo-handle; token type, elevation and restricted privilege state; no host authorization changes"),
+                (L, "Current-process token with the launcher's user SID, token type, elevation and process-local privilege state"),
+            "CredDeleteA" | "CredDeleteW" | "CredFree" | "CredReadA" | "CredReadW" | "CredWriteA" | "CredWriteW" =>
+                (H, "Reads, writes and deletes generic session credentials scoped to the guest logon session, with ANSI and Unicode buffers"),
+            "AllocateLocallyUniqueId" => (H, "Allocates a boot-local LUID through the kernel allocator and writes the eight-byte guest structure"),
+            "BuildTrusteeWithSidW" => (L, "Initializes a guest TRUSTEE_W with a borrowed SID pointer"),
+            "CheckTokenMembership" => (H, "Checks enabled SID membership on the effective guest token; explicit impersonation tokens are unavailable"),
+            "CreateProcessAsUserA" | "CreateProcessAsUserW" => (H, "Starts a child under the calling process identity for a null token; explicit primary tokens require quota privileges outside the supported token model"),
             "RegisterEventSourceW" | "RegisterEventSourceA" | "DeregisterEventSource" | "ReportEventW" | "ReportEventA" =>
                 (H, "Local Application log only, bounded per-process source handles, full DWORD event IDs, checked ABI-width insertion pointers, UTF-16/CP1252 strings, SID and raw data; success requires backend commit; remote servers unsupported"),
             "SystemFunction036" => (H, "RtlGenRandom BOOLEAN API using the host cryptographic entropy backend, bounded transactional guest output and no LastError mutation; unavailable entropy fails without generated fallback bytes"),
@@ -5060,8 +5078,10 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "InitializeConditionVariable" | "WakeConditionVariable" | "WakeAllConditionVariable" => (L, "Pointer-sized condition initialization and empty wait queues only; nonempty queues and guest wait scheduling remain unsupported"),
             "CreateFileA" | "CreateFileW" => (H, "Mounted-volume open and NTFS creation or truncation; overlapped regular-file handles support inline positional completion only"),
             "DeleteFileA" | "DeleteFileW" => (H, "Unlinks a closed, writable regular file on mounted NTFS; deletion while open and reparse points are unsupported"),
+            "CopyFileW" => (H, "Copies a regular mounted NTFS data stream with WOW64 redirection, share and permission checks and a fail-if-exists option; extended metadata is unsupported"),
             "MoveFileA" | "MoveFileW" => (H, "Renames a closed regular file within its NTFS directory without replacing another file; cross-directory moves and reparse points are unsupported"),
             "SetFileTime" => (H, "Updates NTFS creation, access and write times on owned handles with FILE_WRITE_ATTRIBUTES; omitted and zero values preserve timestamps"),
+            "CompareFileTime" => (L, "Compares two guest FILETIME values and returns a signed 32-bit result"),
             "GetFileSize" | "GetFileSizeEx" | "SetFilePointer" | "SetFilePointerEx" => (H, "64-bit size and cursor for synchronous owned disk handles via GuestServices"),
             "GetFileInformationByHandle" => (H, "Basic metadata, volume serial, link count and file reference for an owned NTFS handle"),
             "ReadFile" => (H, "Regular disk reads stream in bounded 64 KiB requests; OVERLAPPED offsets and unnamed event completion are inline"),
@@ -5148,7 +5168,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "HeapAlloc" | "HeapReAlloc" | "HeapFree" | "HeapSize" => (L, "Guest heap allocations with exact block ownership and restricted flags"),
             "TlsAlloc" | "TlsFree" | "TlsSetValue" | "TlsGetValue" => (L, "Process-wide allocation of up to 1088 slots with per-thread values; direct TEB dynamic TLS slot access remains unsupported"),
             "EncodePointer" | "DecodePointer" => (L, "Identity mapping; no pointer obfuscation"),
-            "lstrlenA" | "lstrlenW" | "lstrcmpA" | "lstrcmpW" | "lstrcmpiA" | "lstrcmpiW" => (L, "Bounded checked strings; ordinal or ASCII case-insensitive comparison rather than locale collation"),
+            "lstrlenA" | "lstrlenW" => (L, "Counts ANSI bytes or UTF-16 code units up to the terminator"),
+            "lstrcmpA" | "lstrcmpW" | "lstrcmpiA" | "lstrcmpiW" => (L, "Bounded strings with ordinal or ASCII case-insensitive comparison"),
             "lstrcpyA" | "lstrcpyW" | "lstrcpynA" | "lstrcpynW" | "lstrcatA" | "lstrcatW" =>
                 (L, "Checked byte or UTF-16 code-unit copy and concatenation"),
             _ => (U, "No runtime handler; dispatch stops with UnsupportedApi"),

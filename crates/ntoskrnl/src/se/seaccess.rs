@@ -197,6 +197,13 @@ fn sid_matches_token(sid: &sid, token: &Token, restricting: bool) -> bool {
     false
 }
 
+/// Tests enabled membership, including the additional restriction on a restricted token.
+pub fn token_sid_is_enabled(token: &Token, sid: &sid) -> bool {
+    sid_matches_token(sid, token, false)
+        && (token.flags & super::token::TOKEN_IS_RESTRICTED == 0
+            || sid_matches_token(sid, token, true))
+}
+
 /// Check if a SID is present in the token (used for access check).
 fn sid_in_token(sid: &sid, token: &Token, restricting: bool) -> bool {
     if restricting {

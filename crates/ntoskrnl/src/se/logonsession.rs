@@ -17,6 +17,7 @@ use spin::{Lazy, Mutex};
 
 use super::sid::sid;
 use super::token::luid;
+use crate::arch::common::btl::nt61::{CredentialRequest, SessionCredential};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -72,6 +73,7 @@ const MAX_LOGON_SESSIONS: usize = 64;
 
 struct LogonSessionTable {
     sessions: [LogonSession; MAX_LOGON_SESSIONS],
+    credentials: [Vec<SessionCredential>; MAX_LOGON_SESSIONS],
 }
 
 impl LogonSessionTable {
@@ -79,6 +81,7 @@ impl LogonSessionTable {
         const INIT: LogonSession = LogonSession::new();
         Self {
             sessions: [INIT; MAX_LOGON_SESSIONS],
+            credentials: [const { Vec::new() }; MAX_LOGON_SESSIONS],
         }
     }
 }
@@ -135,10 +138,52 @@ pub fn se_delete_logon_session(logon_id: &luid) -> bool {
     for i in 0..MAX_LOGON_SESSIONS {
         if table.sessions[i].active && table.sessions[i].authentication_id.equals(logon_id) {
             table.sessions[i].active = false;
+            table.credentials[i].clear();
             return true;
         }
     }
     false
+}
+
+pub fn session_credential(
+    token: &super::token::Token,
+    request: CredentialRequest<'_>,
+) -> Result<Option<SessionCredential>, u32> {
+    let mut table = LOGON_SESSIONS.lock();
+    let index = table.sessions.iter().position(|session| {
+        session.active && session.authentication_id.equals(&token.authentication_id)
+            && session.user_sid.equals(&token.user)
+    }).ok_or(1312u32)?;
+    let credentials = &mut table.credentials[index];
+    let target = match &request {
+        CredentialRequest::Read(target) | CredentialRequest::Delete(target) => target,
+        CredentialRequest::Write(credential) => credential.target.as_slice(),
+    };
+    let found = credentials.iter().position(|credential| {
+        use nt61_boot_types::unicode::uppercase_unit;
+        credential.target.iter().copied().map(uppercase_unit)
+            .eq(target.iter().copied().map(uppercase_unit))
+    });
+    match request {
+        CredentialRequest::Read(_) => Ok(Some(credentials[found.ok_or(1168u32)?].clone())),
+        CredentialRequest::Delete(_) => {
+            credentials.swap_remove(found.ok_or(1168u32)?);
+            Ok(None)
+        }
+        CredentialRequest::Write(mut credential) => {
+            credential.last_written = get_system_time();
+            if let Some(index) = found {
+                credentials[index] = credential;
+            } else {
+                if credentials.len() >= 64 {
+                    return Err(8);
+                }
+                credentials.try_reserve(1).map_err(|_| 8u32)?;
+                credentials.push(credential);
+            }
+            Ok(None)
+        }
+    }
 }
 
 pub fn se_lookup_logon_session(logon_id: &luid) -> Option<LogonSession> {

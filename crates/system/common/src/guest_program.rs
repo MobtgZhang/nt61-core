@@ -551,6 +551,40 @@ impl IoHost for VolumeIo {
         }
         Ok(())
     }
+    fn allocate_luid(&mut self) -> Result<u64, u32> {
+        crate::libs::ntdll::luid::allocate().map_err(|status| status as u32)
+    }
+
+    fn effective_token_membership(&mut self, sid: &[u8]) -> Result<bool, u32> {
+        let token = self.file_identity()?;
+        // The BTL accepts valid Win32 SIDs with up to 15 subauthorities.
+        // Any SID larger than the kernel's token representation cannot match.
+        Ok(crate::se::sid::sid::from_bytes(sid)
+            .is_some_and(|sid| crate::se::seaccess::token_sid_is_enabled(token, &sid)))
+    }
+
+    fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> {
+        let token = self.file_identity()?;
+        let user = &token.user;
+        if !user.is_valid() { return Err(0xc000_0078); }
+        let mut sid = Vec::new();
+        sid.try_reserve_exact(user.size()).map_err(|_| 0xc000_0017u32)?;
+        sid.extend_from_slice(&[user.revision, user.sub_authority_count]);
+        sid.extend_from_slice(&user.identifier_authority);
+        for authority in &user.sub_authority[..user.subauthority_count()] {
+            sid.extend_from_slice(&authority.to_le_bytes());
+        }
+        Ok((sid, token.user_attributes))
+    }
+
+    fn session_credential(
+        &mut self,
+        request: crate::arch::common::btl::nt61::CredentialRequest<'_>,
+    ) -> Result<Option<crate::arch::common::btl::nt61::SessionCredential>, u32> {
+        let identity = self.file_identity().map_err(|_| 1312u32)?;
+        crate::se::logonsession::session_credential(identity, request)
+    }
+
     fn printer_available(&mut self) -> bool { true }
     fn print_document(&mut self, data: &[u8]) -> Result<u32,u32> { crate::arch::common::dialog_broker::spool(data) }
 
@@ -652,8 +686,8 @@ impl IoHost for VolumeIo {
             path, disposition, options, token, desired, share,
         )
     }
-    fn commit_file_copy(&mut self, path: &str, overwrite: bool, contents: &[u8]) -> Result<(), u32> {
-        crate::fs::system_volume::commit_guest_file_copy(path, overwrite, contents, self.file_identity()?)
+    fn copy_open_file(&mut self, source: FileLockKey, destination: &str, overwrite: bool) -> Result<(), u32> {
+        crate::fs::system_volume::copy_guest_open_file(source, destination, overwrite, self.file_identity()?)
     }
     fn retain_open_file_mapping(&mut self, path: &str, identity: Option<u64>, _writable: bool) -> Result<u64, u32> {
         match identity {

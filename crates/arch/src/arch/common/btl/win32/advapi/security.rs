@@ -123,7 +123,7 @@ fn ptr_size(image: &GuestImage) -> usize {
         8
     }
 }
-fn sid(m: &mut dyn GuestMemory, p: u64) -> Result<Vec<u8>, u32> {
+pub(super) fn sid(m: &mut dyn GuestMemory, p: u64) -> Result<Vec<u8>, u32> {
     if p == 0 {
         return Err(SID);
     }
@@ -660,6 +660,7 @@ fn set_component(image: &mut GuestImage, a: &[u64], i: usize) -> Result<u64, u32
 
 pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u64, u32>> {
     const NAMES: &[&str] = &[
+        "BuildTrusteeWithSidW",
         "MapGenericMask",
         "AreAllAccessesGranted",
         "AreAnyAccessesGranted",
@@ -735,6 +736,7 @@ pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u6
         | "IsValidSecurityDescriptor"
         | "GetSecurityDescriptorLength" => 1,
         "GetSidSubAuthority"
+        | "BuildTrusteeWithSidW"
         | "MapGenericMask"
         | "AreAllAccessesGranted"
         | "AreAnyAccessesGranted"
@@ -809,6 +811,17 @@ pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u6
     Some((|| {
         let width = ptr_size(image);
         match name {
+            "BuildTrusteeWithSidW" => {
+                // TRUSTEE_W has two pointers around three zero-valued enums:
+                // NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID and TRUSTEE_IS_UNKNOWN.
+                let pointer_offset = if width == 4 { 16 } else { 24 };
+                if a[0] == 0 || !image.memory.probe_write(a[0], pointer_offset + width) {
+                    return Err(998);
+                }
+                write(&mut image.memory, a[0], &[0; 20][..width + 12])?;
+                write(&mut image.memory, a[0] + pointer_offset as u64, &a[1].to_le_bytes()[..width])?;
+                Ok(0)
+            }
             "MapGenericMask" => {
                 let mut mask = word(&mut image.memory, a[0], 4)? as u32;
                 let mapping = read(&mut image.memory, a[1], 16)?;

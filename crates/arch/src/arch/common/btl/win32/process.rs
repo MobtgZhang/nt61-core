@@ -75,6 +75,15 @@ pub(super) fn create(
     Ok(1)
 }
 
+pub(super) fn create_as_user(
+    image: &mut GuestImage, args: &[u64], services: &mut dyn GuestServices, wide: bool,
+) -> Result<u64, ApiError> {
+    if args[0] != 0 {
+        image.win32.tokens.check_process_creation_token(args[0])?;
+    }
+    create(image, &args[1..], services, wide)
+}
+
 pub(super) fn child_info(
     image: &mut GuestImage, args: &[u64], services: &dyn GuestServices, name: &str,
 ) -> Result<u64, ApiError> {

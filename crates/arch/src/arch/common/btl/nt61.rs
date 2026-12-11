@@ -252,6 +252,22 @@ impl ChildProcess {
     }
 }
 
+#[derive(Clone)]
+pub struct SessionCredential {
+    pub target: Vec<u16>,
+    pub comment: Vec<u16>,
+    pub alias: Vec<u16>,
+    pub username: Vec<u16>,
+    pub blob: Vec<u8>,
+    pub last_written: u64,
+}
+
+pub enum CredentialRequest<'a> {
+    Read(&'a [u16]),
+    Write(SessionCredential),
+    Delete(&'a [u16]),
+}
+
 pub trait GuestServices {
     fn create_process(&mut self, _request: ChildRequest) -> Result<[u32; 4], u32> { Err(120) }
     fn child_info(&self, _handle: u64, _thread: bool) -> Result<(u32, u32, u32), u32> { Err(6) }
@@ -341,6 +357,14 @@ pub trait GuestServices {
     /// Fill a kernel-owned buffer from a cryptographic entropy source. An
     /// unavailable source must return an error rather than predictable bytes.
     fn random_bytes(&mut self, _bytes: &mut [u8]) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    fn allocate_luid(&mut self) -> Result<u64, u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    fn effective_token_membership(&mut self, _sid: &[u8]) -> Result<bool, u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    /// Generic session credentials, scoped by the backend to the effective logon token.
+    /// Errors are Win32 error codes.
+    fn session_credential(&mut self, _request: CredentialRequest<'_>) -> Result<Option<SessionCredential>, u32> {
+        Err(1312)
+    }
     /// Win32 FILE_TYPE_* of a live handle in this guest service context.
     fn file_type(&mut self, _handle: u64) -> Result<u32, u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn file_handle_flags(&mut self, _handle: u64) -> Result<u32, u32> { Err(STATUS_NOT_IMPLEMENTED) }

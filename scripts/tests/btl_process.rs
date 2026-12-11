@@ -36,7 +36,11 @@ fn child_process_apis_validate_output_and_preserve_both_handle_lifetimes() {
         }
     }
 
-    for (x64, wide) in [(false, false), (false, true), (true, false), (true, true)] {
+    for (x64, wide, as_user) in [false, true].into_iter().flat_map(|x64| {
+        [false, true].into_iter().flat_map(move |wide| {
+            [false, true].into_iter().map(move |as_user| (x64, wide, as_user))
+        })
+    }) {
         let mut image = win32_image(x64);
         let creation_flags = if wide { 0x0400_0000 } else { 0 };
         assert_eq!(win32_value(&mut image, "kernel32.dll", "SetErrorMode", &[0x8001]), 0);
@@ -62,11 +66,34 @@ fn child_process_apis_validate_output_and_preserve_both_handle_lifetimes() {
             assert_eq!(win32_call_with_services(image, "kernel32.dll", name, args, services), ImageRunResult::Yielded);
             image.thread.context.reg(X86Reg::Rax)
         };
-        let api = if wide { "CreateProcessW" } else { "CreateProcessA" };
-        assert_eq!(call(&mut image, &mut services, api, &[address, 0, 0, 0, 0, 0, env, 0, startup, 1]), 0);
+        let (dll, api) = match (as_user, wide) {
+            (false, false) => ("kernel32.dll", "CreateProcessA"),
+            (false, true) => ("kernel32.dll", "CreateProcessW"),
+            (true, false) => ("advapi32.dll", "CreateProcessAsUserA"),
+            (true, true) => ("advapi32.dll", "CreateProcessAsUserW"),
+        };
+        let start = |image: &mut GuestImage, services: &mut IoServices<ProcessHost>, token, result| {
+            let args = [token, address, 0, 0, 0, 0, creation_flags, env, 0, startup, result];
+            assert_eq!(win32_call_with_services(image, dll, api, &args[usize::from(!as_user)..], services), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        if as_user {
+            let own_process = if x64 { u64::MAX } else { u64::from(u32::MAX) };
+            assert_eq!(start(&mut image, &mut services, 0x123, output), 0);
+            assert_eq!(call(&mut image, &mut services, "GetLastError", &[]), 6);
+            for (access, expected) in [(0x8, 5), (0xb, 1314)] {
+                assert_eq!(win32_value(&mut image, "advapi32.dll", "OpenProcessToken", &[own_process, access, code]), 1);
+                let token = u64::from(win32_u32(&mut image, code));
+                assert_eq!(start(&mut image, &mut services, token, output), 0);
+                assert_eq!(call(&mut image, &mut services, "GetLastError", &[]), expected);
+                assert_eq!(win32_u32(&mut image, output), 0);
+                assert_eq!(call(&mut image, &mut services, "CloseHandle", &[token]), 1);
+            }
+        }
+        assert_eq!(start(&mut image, &mut services, 0, 1), 0);
         assert!(services.host.child.is_none());
         assert_eq!(call(&mut image, &mut services, "GetLastError", &[]), 998);
-        assert_eq!(call(&mut image, &mut services, api, &[address, 0, 0, 0, 0, creation_flags, env, 0, startup, output]), 1);
+        assert_eq!(start(&mut image, &mut services, 0, output), 1);
         let ph = u64::from(win32_u32(&mut image, output));
         let th = u64::from(win32_u32(&mut image, output + width));
         let pid = u64::from(win32_u32(&mut image, output + 2 * width));

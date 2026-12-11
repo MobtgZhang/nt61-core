@@ -8,6 +8,8 @@ use super::{directory, process, put, status_error, ApiError, GuestAbi, GuestMemo
 
 #[path = "advapi/absolute.rs"]
 mod absolute;
+#[path = "advapi/credential.rs"]
+pub(super) mod credential;
 #[path = "advapi/crypto.rs"]
 mod crypto;
 #[path = "advapi/registry.rs"]
@@ -70,6 +72,7 @@ pub(super) struct State {
     security: security::State,
     service: service::State,
     crypto: crypto::State,
+    credential_buffers: alloc::vec::Vec<u64>,
 }
 
 impl State {
@@ -79,6 +82,7 @@ impl State {
             security: security::State::new(),
             service: service::State::new(),
             crypto: crypto::State::new(),
+            credential_buffers: alloc::vec::Vec::new(),
         }
     }
 

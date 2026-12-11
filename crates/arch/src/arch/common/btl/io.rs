@@ -24,7 +24,6 @@ const INVALID_HANDLE: u32 = 0xc000_0008;
 const ACCESS_DENIED: u32 = 0xc000_0022;
 const EOF: u32 = 0xc000_0011;
 const MAX_IO: usize = 65536;
-const MAX_FILE_COPY: u64 = 64 * 1024 * 1024;
 const FILE_READ_DATA: u32 = 1;
 const FILE_WRITE_DATA: u32 = 2;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
@@ -129,6 +128,12 @@ pub trait IoHost {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
     fn random_bytes(&mut self, _bytes: &mut [u8]) -> Result<(), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
+    fn allocate_luid(&mut self) -> Result<u64, u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
+    fn effective_token_membership(&mut self, _sid: &[u8]) -> Result<bool, u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
+    fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
+    fn session_credential(&mut self, _request: nt61::CredentialRequest<'_>) -> Result<Option<nt61::SessionCredential>, u32> {
+        Err(1312)
+    }
     fn printer_available(&mut self) -> bool { false }
     fn print_document(&mut self, _data: &[u8]) -> Result<u32,u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
     fn message_beep(&mut self, _kind: u32) -> bool { false }
@@ -224,7 +229,7 @@ pub trait IoHost {
     fn write_open_file(&mut self, path: &str, _key: Option<FileLockKey>, offset: u64, bytes: &[u8]) -> Result<usize, u32> {
         self.write_at(path, offset, bytes)
     }
-    fn commit_file_copy(&mut self, _path: &str, _overwrite: bool, _contents: &[u8]) -> Result<(), u32> {
+    fn copy_open_file(&mut self, _source: FileLockKey, _destination: &str, _overwrite: bool) -> Result<(), u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
     fn read_mapped_file(&mut self, path: &str, identity: Option<u64>, offset: u64, length: usize) -> Result<Vec<u8>, u32> {
@@ -1003,24 +1008,7 @@ impl<H: IoHost> GuestServices for IoServices<H> {
                 return Err(ACCESS_DENIED);
             }
             let record = input.identity.ok_or(nt61::STATUS_NOT_IMPLEMENTED)?;
-            let source_key = Some(FileLockKey { record, owner });
-            let size = self.host.open_file_size(&source, input.identity)?;
-            if size > MAX_FILE_COPY {
-                return Err(nt61::STATUS_NOT_IMPLEMENTED);
-            }
-            let mut contents = Vec::new();
-            contents.try_reserve_exact(size as usize).map_err(|_| 0xc000_0017u32)?;
-            let mut offset = 0;
-            while offset < size {
-                let expected = (size - offset).min(MAX_IO as u64) as usize;
-                let bytes = self.host.read_open_file(&source, source_key, offset, expected)?;
-                if bytes.len() != expected {
-                    return Err(0xc000_0185);
-                }
-                contents.extend_from_slice(&bytes);
-                offset += expected as u64;
-            }
-            self.host.commit_file_copy(&destination, overwrite, &contents)
+            self.host.copy_open_file(FileLockKey { record, owner }, &destination, overwrite)
         })();
         if let Some(record) = input.identity {
             self.host.close_tracked_file(record);
@@ -1048,6 +1036,12 @@ impl<H: IoHost> GuestServices for IoServices<H> {
         self.host.time_adjustment()
     }
     fn random_bytes(&mut self, bytes: &mut [u8]) -> Result<(), u32> { self.host.random_bytes(bytes) }
+    fn allocate_luid(&mut self) -> Result<u64, u32> { self.host.allocate_luid() }
+    fn effective_token_membership(&mut self, sid: &[u8]) -> Result<bool, u32> { self.host.effective_token_membership(sid) }
+    fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> { self.host.process_token_user() }
+    fn session_credential(&mut self, request: nt61::CredentialRequest<'_>) -> Result<Option<nt61::SessionCredential>, u32> {
+        self.host.session_credential(request)
+    }
     fn file_type(&mut self, handle: u64) -> Result<u32, u32> {
         match handle {
             STD_INPUT | STD_OUTPUT | STD_ERROR => Ok(2), // this context owns console streams

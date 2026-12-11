@@ -344,8 +344,8 @@ fn output(image: &mut GuestImage, address: u64, entry: &nt61::DirectoryEntry, wi
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn GuestServices) -> Result<u64,ApiError> {
     let wide = !name.ends_with('A');
-    if matches!(name, "MoveFileA" | "MoveFileW") {
-        let move_path = |image: &mut GuestImage, address| -> Result<String, ApiError> {
+    if matches!(name, "CopyFileW" | "MoveFileA" | "MoveFileW") {
+        let file_path = |image: &mut GuestImage, address| -> Result<String, ApiError> {
             let value = input(image, address, wide)?;
             if value.is_empty() || value.ends_with(['\\', '/']) || value.chars().enumerate().any(|(index, character)| {
                 character < ' ' || "<>\"|?*".contains(character) || (character == ':' && index != 1)
@@ -358,10 +358,19 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
             }
             Ok(full)
         };
-        let source = move_path(image, a[0])?;
-        let destination = move_path(image, a[1])?;
+        let source = file_path(image, a[0])?;
+        let destination = file_path(image, a[1])?;
         let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
-        services.move_file(abi, &source, &destination).map_err(status_error)?;
+        if name == "CopyFileW" {
+            services.copy_file(abi, &source, &destination, a[2] as u32 == 0)
+                .map_err(|status| match status {
+                    0xc000_0035 => 80, // ERROR_FILE_EXISTS
+                    0xc000_00d4 => 32, // The source already has a read-only share.
+                    _ => status_error(status),
+                })?;
+        } else {
+            services.move_file(abi, &source, &destination).map_err(status_error)?;
+        }
         return Ok(1);
     }
     if matches!(name, "GetFileAttributesA" | "GetFileAttributesW" | "GetFileAttributesExA" | "GetFileAttributesExW"

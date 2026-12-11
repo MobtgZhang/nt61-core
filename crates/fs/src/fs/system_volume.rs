@@ -358,6 +358,27 @@ pub(crate) fn open_native_file(
     open_ntfs_file(fs, &path, disposition, options, token, desired, share, false, None)
 }
 
+enum InitialFileData<'a> {
+    Bytes(&'a [u8]),
+    Copy(ntfs::NtfsHandle),
+}
+
+impl InitialFileData<'_> {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Bytes(bytes) => bytes.is_empty(),
+            Self::Copy(source) => source.file_size == 0,
+        }
+    }
+
+    fn replace(self, fs: &mut ntfs::NtfsFileSystem, path: &[u16]) -> Result<(), u32> {
+        match self {
+            Self::Bytes(bytes) => ntfs::replace_file_contents(fs, path, bytes),
+            Self::Copy(source) => ntfs::replace_file_contents_from_file(fs, path, source),
+        }.map_err(|status| status as u32)
+    }
+}
+
 fn open_ntfs_file(
     fs: &mut ntfs::NtfsFileSystem,
     path: &str,
@@ -367,7 +388,7 @@ fn open_ntfs_file(
     desired: u32,
     share: u32,
     guest_overwrite: bool,
-    copy_contents: Option<&[u8]>,
+    contents: Option<InitialFileData<'_>>,
 ) -> Result<(ntfs::NtfsHandle, usize, u32, FileShareLease), u32> {
     if share & !7 != 0 {
         return Err(INVALID);
@@ -397,9 +418,9 @@ fn open_ntfs_file(
                 return Err(0xc000_00ba);
             }
             let granted = check_file_access(&descriptor(&file)?, token, desired)?;
-            if !file.is_directory && (granted & 6 != 0 || copy_contents.is_some()) {
+            if !file.is_directory && (granted & 6 != 0 || contents.is_some()) {
                 let attributes = ntfs::file_attributes(fs, file.mft_record).map_err(|status| status as u32)?;
-                if copy_contents.is_some() && attributes & 0x400 != 0 { return Err(UNSUPPORTED); }
+                if contents.is_some() && attributes & 0x400 != 0 { return Err(UNSUPPORTED); }
                 if granted & 6 != 0 && attributes & 1 != 0 { return Err(ACCESS_DENIED); }
             }
             if matches!(disposition, 4 | 5) {
@@ -410,8 +431,7 @@ fn open_ntfs_file(
                 reject_open_file(file.mft_record)?;
                 GUEST_FILE_LOCKS.lock().check(FileLockKey { record: file.mft_record, owner: 0 }, 0, u64::MAX)?;
                 let lease = reserve_share_open(file.security_target.ok_or(UNSUPPORTED)?, granted, share)?;
-                ntfs::replace_file_contents(fs, &utf16(path), copy_contents.unwrap_or_default())
-                    .map_err(|status| status as u32)?;
+                contents.unwrap_or(InitialFileData::Bytes(&[])).replace(fs, &utf16(path))?;
                 return Ok((file, 3, granted, lease));
             }
             let lease = reserve_share_open(file.security_target.ok_or(UNSUPPORTED)?, granted, share)?;
@@ -432,11 +452,11 @@ fn open_ntfs_file(
             }.map_err(|status| status as u32)?;
             let file = ntfs::get_file_by_record(fs, created.mft_record).ok_or(IO_ERROR)?;
             let lease = reserve_share_open(file.security_target.ok_or(UNSUPPORTED)?, granted, share)?;
-            if let Some(contents) = copy_contents.filter(|contents| !contents.is_empty()) {
+            if let Some(contents) = contents.filter(|contents| !contents.is_empty()) {
                 let units = utf16(path);
-                if let Err(status) = ntfs::replace_file_contents(fs, &units, contents) {
+                if let Err(status) = contents.replace(fs, &units) {
                     if ntfs::delete_file(fs, &units).is_err() { return Err(IO_ERROR); }
-                    return Err(status as u32);
+                    return Err(status);
                 }
             }
             Ok((file, 2, granted, lease))
@@ -524,18 +544,24 @@ pub fn set_file_times(path: &str, times: [Option<u64>; 3]) -> Result<(), u32> {
     ntfs::set_file_times(fs, handle.mft_record, times).map_err(|status| status as u32)
 }
 
-pub fn commit_guest_file_copy(
-    path: &str,
+pub fn copy_guest_open_file(
+    source: FileLockKey,
+    destination: &str,
     overwrite: bool,
-    contents: &[u8],
     token: &Token,
 ) -> Result<(), u32> {
-    let path = normalize(path)?;
+    let path = normalize(destination)?;
     let _guard = VolumeGuard::acquire()?;
     if super::detect_system_partition_type() != FsType::Ntfs { return Err(UNSUPPORTED); }
     let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    let file = FileAccess::Open(source).file(fs, "")?;
+    if file.is_directory { return Err(ACCESS_DENIED); }
+    if ntfs_file(fs, &path).is_ok_and(|target| target.mft_record == source.record) {
+        return Err(0xc000_00d4);
+    }
+    GUEST_FILE_LOCKS.lock().check(source, 0, file.file_size)?;
     let disposition = if overwrite { 5 } else { 2 };
-    open_ntfs_file(fs, &path, disposition, 0x60, token, 2, 0, true, Some(contents))?;
+    open_ntfs_file(fs, &path, disposition, 0x60, token, 2, 0, true, Some(InitialFileData::Copy(file)))?;
     Ok(())
 }
 
@@ -1054,7 +1080,7 @@ pub fn update_profile_hive(
         return Err(INVALID);
     }
     let disposition = if previous.is_some() { 4 } else { 2 };
-    open_ntfs_file(fs, &path, disposition, 0x60, token, 2, 0, true, Some(&contents))?;
+    open_ntfs_file(fs, &path, disposition, 0x60, token, 2, 0, true, Some(InitialFileData::Bytes(&contents)))?;
     super::system_mirror::flush()
 }
 

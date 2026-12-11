@@ -573,6 +573,74 @@ fn win32_value(image: &mut GuestImage, dll: &str, name: &str, args: &[u64]) -> u
     assert_eq!(win32_call(image, dll, name, args), ImageRunResult::Yielded, "{dll}!{name}");
     image.thread.context.reg(X86Reg::Rax)
 }
+
+#[test]
+fn compare_file_time_uses_both_dwords_and_preserves_last_error() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let left = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let right = left + 12;
+        let earlier = u64::from(u32::MAX);
+        let later = earlier + 1;
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+        for (first, second, expected) in [(earlier, later, u32::MAX), (later, earlier, 1), (later, later, 0)] {
+            assert!(image.memory.write_virt(left, &first.to_le_bytes()));
+            assert!(image.memory.write_virt(right, &second.to_le_bytes()));
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "CompareFileTime", &[left, right]), u64::from(expected));
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
+        }
+    }
+}
+
+#[test]
+fn allocate_locally_unique_id_checks_guest_output_before_allocation() {
+    use arch::common::btl::io::{IoHost, IoServices};
+    struct LuidHost { next: u64, fail: bool }
+    impl IoHost for LuidHost {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+
+        fn allocate_luid(&mut self) -> Result<u64, u32> {
+            if self.fail {
+                return Err(0xc000_0017);
+            }
+            let luid = self.next;
+            self.next += 1;
+            Ok(luid)
+        }
+    }
+
+    let mut services = IoServices::new(LuidHost { next: 0x1234_5678_ffff_ffff, fail: false });
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let address = image.thread.context.reg(X86Reg::Rsp) - 0x104;
+        let sentinel = [0x5a; 16];
+        assert!(image.memory.write_virt(address - 4, &sentinel));
+        let allocate = |image: &mut GuestImage, services: &mut IoServices<LuidHost>, output| {
+            let result = win32_call_with_services(image, "advapi32.dll", "AllocateLocallyUniqueId", &[output], services);
+            assert_eq!(result, ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let expected = services.host.next;
+        assert_eq!(allocate(&mut image, &mut services, 0), 0);
+        assert_eq!(allocate(&mut image, &mut services, address + 1), 0);
+        assert_eq!(services.host.next, expected);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
+        assert_eq!(allocate(&mut image, &mut services, address), 1);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
+        services.host.fail = true;
+        assert_eq!(allocate(&mut image, &mut services, address), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 8);
+        services.host.fail = false;
+        let mut actual = [0; 16];
+        assert_eq!(image.memory.read_virt(address - 4, &mut actual), actual.len());
+        assert_eq!(&actual[..4], &sentinel[..4]);
+        assert_eq!(&actual[4..12], &expected.to_le_bytes());
+        assert_eq!(&actual[12..], &sentinel[12..]);
+    }
+}
+
 fn win32_u32(image: &mut GuestImage, p: u64) -> u32 {
     let mut b = [0; 4];
     assert_eq!(image.memory.read_virt(p, &mut b), 4);
@@ -4123,13 +4191,16 @@ fn legacy_string_copy_and_append_preserve_code_units_in_both_abis() {
             ("W", 2, &[0x3d, 0xd8, 0x00, 0xde, 0, 0][..], &[0x3d, 0xd8, 0, 0][..]),
         ] {
             let api = &format!("lstrcpyn{suffix}");
+            let length = &format!("lstrlen{suffix}");
             assert!(image.memory.write_virt(source, input));
+            assert_eq!(win32_value(&mut image, "kernel32.dll", length, &[source]), 2);
             assert!(image.memory.write_virt(destination, &[0xa5; 8]));
             assert_eq!(win32_value(&mut image, "kernel32.dll", api, &[destination, source, 2]), destination);
             let mut actual = [0; 8];
             assert_eq!(image.memory.read_virt(destination, &mut actual), 8);
             assert_eq!(&actual[..2 * width], expected);
             assert_eq!(&actual[2 * width..], &[0xa5; 8][2 * width..]);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", length, &[destination]), 1);
             assert_eq!(win32_value(&mut image, "kernel32.dll", api, &[destination, 1, 0]), destination);
             assert_eq!(win32_value(&mut image, "kernel32.dll", api, &[destination, 1, 2]), 0);
             let mut unchanged = [0; 8];
