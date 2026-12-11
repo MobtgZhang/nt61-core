@@ -126,6 +126,7 @@ const CATALOG_LIST: &[u8] = &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 12, 1, 1];
 const CATALOG_VERSION: &[u8] = &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 12, 1, 2];
 const INDIRECT: &[u8] = &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 2, 1, 4];
 const PE_IMAGE: &[u8] = &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 2, 1, 15];
+const RAW_FILE: &[u8] = &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 2, 1, 18];
 const CABINET: &[u8] = &[0x2b, 6, 1, 4, 1, 0x82, 0x37, 2, 1, 25];
 const CONTENT_TYPE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 3];
 const MESSAGE_DIGEST: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 4];
@@ -156,6 +157,7 @@ pub struct AuthenticatedCatalog<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemberKind {
     PeImage,
+    RawFile,
     Cabinet,
     Other,
 }
@@ -427,6 +429,7 @@ fn parse_member(value: Value<'_>) -> Result<Member<'_>> {
         let mut data = Reader::new(indirect.expect(0x30)?.body);
         let kind = match data.expect(6)?.body {
             PE_IMAGE => MemberKind::PeImage,
+            RAW_FILE => MemberKind::RawFile,
             CABINET => MemberKind::Cabinet,
             _ => MemberKind::Other,
         };

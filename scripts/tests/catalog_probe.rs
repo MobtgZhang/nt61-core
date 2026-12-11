@@ -17,6 +17,9 @@ mod crypto {
 }
 #[path = "../../crates/drivers/src/drivers/ci/mod.rs"]
 mod ci;
+use nt61_driver_package as package;
+#[path = "../../crates/drivers/src/drivers/signed_package.rs"]
+mod signed_package;
 use catalog::{Catalog, EvaluationTime, RevocationStatus, TrustPolicy};
 fn read(path: &str) -> Vec<u8> {
     std::fs::read(path).expect("read fixture")
@@ -97,6 +100,51 @@ fn main() {
             allow_legacy_md5: args[6] == "legacy",
             revocation: &revocation,
         };
+        if args[1] == "package" {
+            let inf = read(&args[7]);
+            let image = read(&args[8]);
+            let resource = read(&args[9]);
+            let payloads = [
+                ci::DriverPackagePayload::PeImage(&image),
+                ci::DriverPackagePayload::RawFile(&resource),
+            ];
+            return ci::validate_driver_package(&inf, &payloads, &bytes, &policy)
+                .map(|()| "package validated".into())
+                .map_err(|error| format!("{error:?}"));
+        }
+        if args[1] == "resolved-package" {
+            let directory = std::path::Path::new(&args[7]);
+            let load = |name| std::fs::read(directory.join(name)).unwrap();
+            let root_inf = load("root.inf");
+            let base_inf = load("base.inf");
+            let base_cat = load("base.cat");
+            let image = load("driver.sys");
+            let resource = std::fs::read(directory.join("resource.bin")).ok();
+            let alternate = std::fs::read(directory.join("alternate.sys")).ok();
+            let target = package::Target::SP1_AMD64;
+            let model = package::Inf::parse(&root_inf).unwrap().models(target).unwrap().remove(0);
+            let verified = signed_package::verify(
+                &[("root.inf", &root_inf), ("base.inf", &base_inf)],
+                "root.inf", &model, target, &["ROOT\\TEST"],
+                |inf, name| match (inf, name) {
+                    ("root.inf", "root.cat") => Some(bytes.as_slice()),
+                    ("base.inf", "base.cat") => Some(base_cat.as_slice()),
+                    ("base.inf", "driver.sys") => Some(image.as_slice()),
+                    ("root.inf", "alternate.sys") => alternate.as_deref(),
+                    ("root.inf", "resource.bin") => resource.as_deref(),
+                    _ => None,
+                },
+                &policy,
+            ).map_err(|error| format!("{error:?}"))?;
+            assert_eq!(verified.copies().count(), 2);
+            assert!(verified.resolved_copies().any(|(path, _, bytes)| {
+                path.eq_ignore_ascii_case(r"\Windows\System32\drivers\driver.sys")
+                    && bytes == image.as_slice()
+            }));
+            assert!(core::ptr::eq(verified.driver_image("TEST").unwrap(), image.as_slice()));
+            assert_eq!(verified.driver_path("TEST"), Some(r"\Windows\System32\drivers\driver.sys"));
+            return Ok("resolved package validated".into());
+        }
         if args.len() > 7 && args[7] != "-" {
             let image = read(&args[7]);
             return ci::validate_pe_image_with_catalog(&image, &bytes, &policy)

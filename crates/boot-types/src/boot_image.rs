@@ -1,4 +1,4 @@
-//! Checked PE32+ layout and mapped relocation operations shared by all boot architectures.
+//! Checked PE layout and PE32+ relocation operations shared by all boot architectures.
 //!
 //! This validates file layout, not NT loader/driver ABI compatibility or image signatures.
 
@@ -69,21 +69,26 @@ pub fn optional_header_offset(data: &[u8]) -> Option<usize> {
 impl Header {
     /// Validate a raw boot image before allocating or writing any mapped memory.
     pub fn parse(data: &[u8], expected_machine: u16) -> Result<Self, &'static str> {
+        Self::parse_layout(data, expected_machine, 0x20b)
+    }
+
+    fn parse_layout(data: &[u8], expected_machine: u16, magic: u16) -> Result<Self, &'static str> {
         let optional = optional_header_offset(data).ok_or("invalid PE header")?;
         let coff = optional - 20;
         if u16_at(data, coff) != Some(expected_machine) {
             return Err("PE machine mismatch");
         }
-        if u16_at(data, optional) != Some(0x20b) {
-            return Err("boot image is not PE32+");
+        if u16_at(data, optional) != Some(magic) {
+            return Err("PE optional-header format mismatch");
         }
         let optional_size = u16_at(data, coff + 16).ok_or("missing optional size")? as usize;
-        if optional_size < 0x70 {
-            return Err("short PE32+ optional header");
+        let directory_offset = if magic == 0x10b { 0x60 } else { 0x70 };
+        if optional_size < directory_offset {
+            return Err("short PE optional header");
         }
-        let directory_count =
-            u32_at(data, optional + 0x6c).ok_or("missing directory count")? as usize;
-        if directory_count > (optional_size - 0x70) / 8 {
+        let directory_count = u32_at(data, optional + directory_offset - 4)
+            .ok_or("missing directory count")? as usize;
+        if directory_count > (optional_size - directory_offset) / 8 {
             return Err("truncated data directories");
         }
         let section_count = u16_at(data, coff + 2).ok_or("missing sections")? as usize;
@@ -111,9 +116,15 @@ impl Header {
             return Err("entry point outside image");
         }
         let characteristics = u16_at(data, coff + 18).ok_or("missing COFF characteristics")?;
+        let image_base = if magic == 0x10b {
+            u32_at(data, optional + 0x1c).map(u64::from)
+        } else {
+            u64_at(data, optional + 0x18)
+        }
+        .ok_or("missing image base")?;
         let header = Self {
             subsystem: u16_at(data, optional + 0x44).ok_or("missing subsystem")?,
-            image_base: u64_at(data, optional + 0x18).ok_or("missing image base")?,
+            image_base,
             image_size,
             headers_size,
             entry_rva,
@@ -446,6 +457,17 @@ impl Header {
     }
 }
 
+/// Check PE32/PE32+ file layout and the presence of an executable Native driver entry point.
+pub fn validate_native_driver_layout(data: &[u8], machine: u16) -> Result<(), &'static str> {
+    let magic = if machine == 0x014c { 0x10b } else { 0x20b };
+    let header = Header::parse_layout(data, machine, magic)?;
+    let characteristics = u16_at(data, header.optional_offset - 2).ok_or("missing COFF characteristics")?;
+    if characteristics & 0x0002 == 0 || header.subsystem != 1 || header.entry_rva == 0 {
+        return Err("missing Native driver entry point or executable image flag");
+    }
+    Ok(())
+}
+
 struct Section {
     virtual_size: usize,
     rva: usize,
@@ -583,6 +605,26 @@ mod tests {
             put32(&mut raw, 0xa8, 0);
             put32(&mut raw, 0x1ac, 0x4000_0040);
             assert!(Header::parse(&raw, machine).is_ok());
+        }
+    }
+
+    #[test]
+    fn native_driver_layout_checks_pe32_and_pe32_plus_without_mapping() {
+        for (machine, magic, optional_size) in [(0x014c, 0x10b, 0xe0), (0x8664, 0x20b, 0xf0)] {
+            let mut raw = image(machine);
+            put16(&mut raw, 0x96, 0x0002);
+            put16(&mut raw, 0xdc, 1);
+            if magic == 0x10b {
+                raw.copy_within(0x188..0x1b0, 0x178);
+                put32(&mut raw, 0xb4, 0x400000);
+                put32(&mut raw, 0xf4, 16);
+                put16(&mut raw, 0x94, optional_size);
+                put16(&mut raw, 0x98, magic);
+                assert!(Header::parse(&raw, machine).is_err());
+            }
+            assert_eq!(validate_native_driver_layout(&raw, machine), Ok(()));
+            put32(&mut raw, 0xa8, 0);
+            assert!(validate_native_driver_layout(&raw, machine).is_err());
         }
     }
 

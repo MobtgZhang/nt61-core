@@ -14,7 +14,7 @@ use alloc::{format, string::String, vec::Vec};
 mod inf;
 pub use inf::{Entry, Error, Inf, Section};
 mod dependency;
-pub use dependency::{DependencyPlan, InfSet, InstallContext, PlannedSection};
+pub use dependency::{CatalogMembers, DependencyPlan, InfSet, InstallContext, PlannedSection};
 mod registry;
 pub mod registry_apply;
 pub use registry::{

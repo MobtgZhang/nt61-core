@@ -43,6 +43,65 @@ pub enum CatalogImageError {
     Catalog(catalog::Error),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverPackageError {
+    EmptyPackage,
+    Catalog(catalog::Error),
+    Inf(catalog::Error),
+    Payload { index: usize, error: CatalogImageError },
+}
+
+pub enum DriverPackagePayload<'a> {
+    PeImage(&'a [u8]),
+    RawFile(&'a [u8]),
+}
+
+/// Authenticate the selected INF and every file required by the installation plan.
+/// The installer supplies the complete list, including files from resolved dependencies.
+pub fn validate_driver_package(
+    inf: &[u8],
+    payloads: &[DriverPackagePayload<'_>],
+    catalog_bytes: &[u8],
+    policy: &TrustPolicy<'_>,
+) -> Result<(), DriverPackageError> {
+    if inf.is_empty() || payloads.is_empty() {
+        return Err(DriverPackageError::EmptyPackage);
+    }
+    validate_driver_catalog_members(inf, payloads, catalog_bytes, policy)
+}
+
+pub(crate) fn validate_driver_catalog_members(
+    inf: &[u8],
+    payloads: &[DriverPackagePayload<'_>],
+    catalog_bytes: &[u8],
+    policy: &TrustPolicy<'_>,
+) -> Result<(), DriverPackageError> {
+    let authenticated = Catalog::parse(catalog_bytes)
+        .and_then(|catalog| catalog.authenticate(policy))
+        .map_err(DriverPackageError::Catalog)?;
+    validate_raw_file(inf, &authenticated).map_err(DriverPackageError::Inf)?;
+    for (index, payload) in payloads.iter().enumerate() {
+        match payload {
+            DriverPackagePayload::PeImage(bytes) => validate_catalog_member(bytes, &authenticated).map(|_| ()),
+            DriverPackagePayload::RawFile(bytes) => validate_raw_file(bytes, &authenticated)
+                .map_err(CatalogImageError::Catalog),
+        }
+        .map_err(|error| DriverPackageError::Payload { index, error })?;
+    }
+    Ok(())
+}
+
+fn validate_raw_file(bytes: &[u8], catalog: &AuthenticatedCatalog<'_>) -> Result<(), catalog::Error> {
+    for algorithm in [DigestAlgorithm::Sha256, DigestAlgorithm::Sha1] {
+        match catalog.require_member(MemberKind::RawFile, algorithm, &algorithm.hash(bytes)) {
+            Ok(()) => return Ok(()),
+            Err(catalog::Error::MemberNotFound) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(catalog::Error::MemberNotFound)
+}
+
 /// Evidence binds an authenticated catalog to a checked PE SIP digest.
 /// This does not assert that the PE implements a compatible driver ABI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

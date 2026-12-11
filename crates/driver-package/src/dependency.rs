@@ -45,6 +45,13 @@ pub struct DependencyPlan {
     pub sections: Vec<PlannedSection>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogMembers {
+    pub inf: String,
+    pub catalog: String,
+    pub copy_sources: Vec<String>,
+}
+
 /// Closed INF namespace supplied by the caller. Only documents explicitly
 /// named by a section's Include are eligible for its external Needs lookup.
 /// Merely adding an INF here does not make its sections globally visible.
@@ -83,6 +90,35 @@ impl<'a> InfSet<'a> {
             }
         }
         Ok(Self { documents })
+    }
+
+    pub fn resolve_catalog_members(
+        &self,
+        root: &str,
+        model: &Model,
+        target: Target,
+        device_ids: &[&str],
+    ) -> Result<(DependencyPlan, Vec<CatalogMembers>), Error> {
+        let plan = self.resolve(root, model, target, device_ids)?;
+        let mut groups = Vec::new();
+        for inf in core::iter::once(&plan.root_inf).chain(&plan.included_infs) {
+            let catalog = self.documents[self.document(inf)?]
+                .1
+                .version(target)?
+                .catalog
+                .ok_or(Error::MissingKey)?;
+            let mut copy_sources: Vec<String> = Vec::new();
+            for copy in plan.sections.iter()
+                .filter(|section| section.inf.eq_ignore_ascii_case(inf))
+                .flat_map(|section| &section.plan.copies)
+            {
+                if !copy_sources.iter().any(|source| source.eq_ignore_ascii_case(&copy.source)) {
+                    copy_sources.push(copy.source.clone());
+                }
+            }
+            groups.push(CatalogMembers { inf: inf.clone(), catalog, copy_sources });
+        }
+        Ok((plan, groups))
     }
 
     /// Resolve a selected model and its explicitly named Needs sections.

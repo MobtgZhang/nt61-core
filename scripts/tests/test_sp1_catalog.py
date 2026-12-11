@@ -113,11 +113,17 @@ def pe_image():
     struct.pack_into('<HHIIIHH', data, 0x84, 0x8664, 1, 0, 0, 0, 240, 0x2022)
     opt = 0x98
     struct.pack_into('<H', data, opt, 0x20b)
+    struct.pack_into('<I', data, opt+16, 0x1000)
+    struct.pack_into('<Q', data, opt+24, 0x140000000)
+    struct.pack_into('<II', data, opt+32, 0x1000, 0x200)
+    struct.pack_into('<I', data, opt+56, 0x2000)
     struct.pack_into('<I', data, opt+60, 0x200)
+    struct.pack_into('<H', data, opt+68, 1)
     struct.pack_into('<I', data, opt+108, 16)
     sec = opt+240
     data[sec:sec+5] = b'.text'
     struct.pack_into('<IIII', data, sec+8, 512, 0x1000, 512, 512)
+    struct.pack_into('<I', data, sec+36, 0x60000020)
     data[512:] = bytes(range(256))*2
     return bytes(data)
 
@@ -131,18 +137,22 @@ def sip_digest(data, alg='sha256'):
 
 def make_catalog(signer, signer_key, certs, *, image=None, kind='pe', alg=SHA256,
                  timestamp=None, tsa=None, tsa_key=None, duplicate=False,
-                 bad_signature=False, bad_counter=False, bad_content=False, raw_digest=False):
+                 bad_signature=False, bad_counter=False, bad_content=False, raw_digest=False,
+                 raw_files=()):
     image = pe_image() if image is None else image
     digest = sip_digest(image, 'sha1' if alg == SHA1 else 'sha256')
     if raw_digest:
         digest = hashlib.new('sha1' if alg == SHA1 else 'sha256', image).digest()
-    tag = (digest.hex().upper() + '\0').encode('utf-16-le')
-    sip = '1.3.6.1.4.1.311.2.1.15' if kind == 'pe' else '1.3.6.1.4.1.311.2.1.25'
-    indirect = seq(seq(oid(sip)), seq(algorithm(alg), tlv(4, digest)))
-    member = seq(tlv(4, tag), tlv(0x31, attribute('1.3.6.1.4.1.311.2.1.4', indirect)))
+    def member(sip, algorithm_id, value):
+        tag = (value.hex().upper() + '\0').encode('utf-16-le')
+        indirect = seq(seq(oid(f'1.3.6.1.4.1.311.2.1.{sip}')), seq(algorithm(algorithm_id), tlv(4, value)))
+        return seq(tlv(4, tag), tlv(0x31, attribute('1.3.6.1.4.1.311.2.1.4', indirect)))
+
+    members = [member(15 if kind == 'pe' else 25, alg, digest)]
+    members.extend(member(18, SHA256, hashlib.sha256(data).digest()) for data in raw_files)
     content_body = (seq(oid('1.3.6.1.4.1.311.12.1.1')) + tlv(4, b'TEST-CATALOG-ID0')
                     + tlv(0x17, b'200101000000Z')
-                    + algorithm('1.3.6.1.4.1.311.12.1.2') + seq(member))
+                    + algorithm('1.3.6.1.4.1.311.12.1.2') + seq(*members))
 
     def sign(cert, key, content, counter=False):
         attrs = [attribute(DIGEST, tlv(4, hashlib.sha256(content).digest()))]
@@ -180,7 +190,15 @@ class CatalogTests(unittest.TestCase):
     def setUpClass(cls):
         OUT.mkdir(parents=True, exist_ok=True)
         cls.probe = OUT / 'catalog-probe'
+        package = OUT / 'libnt61_driver_package.rlib'
+        boot_types = OUT / 'libnt61_boot_types.rlib'
+        subprocess.run(['rustc', '--edition=2021', '--crate-type=rlib', '--crate-name=nt61_driver_package',
+                        str(ROOT / 'crates/driver-package/src/lib.rs'), '-o', str(package)], check=True)
+        subprocess.run(['rustc', '--edition=2021', '--crate-type=rlib', '--crate-name=nt61_boot_types',
+                        str(ROOT / 'crates/boot-types/src/lib.rs'), '-o', str(boot_types)], check=True)
         subprocess.run(['rustc', '--edition=2021', '-O', str(ROOT / 'scripts/tests/catalog_probe.rs'),
+                        '--extern', f'nt61_driver_package={package}',
+                        '--extern', f'nt61_boot_types={boot_types}',
                         '-o', str(cls.probe)], check=True)
         cls.keys = [rsa.generate_private_key(65537, 1024) for _ in range(4)]
         cls.root_key, cls.ca_key, cls.sign_key, cls.tsa_key = cls.keys
@@ -198,10 +216,12 @@ class CatalogTests(unittest.TestCase):
         return make_catalog(signer, self.sign_key, certs, tsa=self.tsa, tsa_key=self.tsa_key, **kwargs)
 
     def run_probe(self, data, *, root='root.der', time='20260101000000Z', status='good',
-                  image=None, integrity=False, expect=None, crls=None):
+                  image=None, integrity=False, expect=None, crls=None, package=None, resolved_package=None):
         path = OUT / 'case.cat'
         path.write_bytes(data)
-        args = [str(self.probe), 'integrity' if integrity else 'auth', str(path)]
+        mode = ('resolved-package' if resolved_package is not None else
+                'package' if package is not None else 'integrity' if integrity else 'auth')
+        args = [str(self.probe), mode, str(path)]
         if not integrity:
             args += ['-' if root == '-' else str(OUT / root), time,
                      'crls' if crls is not None else status, 'strict']
@@ -214,6 +234,12 @@ class CatalogTests(unittest.TestCase):
                 path = OUT / f'case-{i}.crl'
                 path.write_bytes(data)
                 args += [str(path)]
+            for index, data in enumerate(package or []):
+                path = OUT / f'package-{index}'
+                path.write_bytes(data)
+                args.append(str(path))
+            if resolved_package is not None:
+                args.append(str(resolved_package))
         result = subprocess.run(args, capture_output=True, text=True, timeout=20)
         if expect:
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -224,6 +250,112 @@ class CatalogTests(unittest.TestCase):
 
     def test_signed_catalog_and_pe_sha256(self):
         self.assertIn('image Sha256', self.run_probe(self.catalog(), image=pe_image()))
+
+    def test_driver_package_checks_inf_image_and_raw_payload(self):
+        inf = b'[Version]\r\nSignature="$Windows NT$"\r\n'
+        resource = b'device data'
+        catalog = self.catalog(raw_files=[inf, resource])
+        self.assertIn('package validated', self.run_probe(catalog, package=[inf, pe_image(), resource]))
+        self.run_probe(catalog, package=[inf + b'\n', pe_image(), resource], expect='Inf(MemberNotFound)')
+        self.run_probe(catalog, package=[inf, pe_image(), b'changed'], expect='index: 1')
+        wrong_sip = self.catalog(raw_files=[inf, resource, pe_image()], kind='cab')
+        self.run_probe(wrong_sip, package=[inf, pe_image(), resource], expect='index: 0')
+
+    def test_resolved_package_binds_dependency_files_and_the_service_image(self):
+        version = b'''[Version]
+Signature="$Windows NT$"
+Class=Test
+ClassGuid={4d36e967-e325-11ce-bfc1-08002be10318}
+Provider=Test
+DriverVer=11/19/2010,6.1.7601.17514
+'''
+        root = version + br'''CatalogFile=root.cat
+[Manufacturer]
+v=Models,NTamd64
+[Models.NTamd64]
+x=Install,ROOT\TEST
+[Install.NT]
+Include=base.inf
+Needs=Base
+CopyFiles=@resource.bin
+[DestinationDirs]
+DefaultDestDir=12
+[Install.NT.Services]
+AddService=test,2,Test.Service
+[Test.Service]
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\driver.sys
+'''
+        base = version + b'CatalogFile=base.cat\n[Base]\nCopyFiles=@driver.sys\n[DestinationDirs]\nDefaultDestDir=12\n'
+        directory = OUT / 'resolved-package'
+        directory.mkdir(exist_ok=True)
+        resource = b'device data'
+        root_cat = self.catalog(raw_files=[root, resource], kind='cab')
+        base_cat = self.catalog(raw_files=[base])
+        for name, data in [('root.inf', root), ('base.inf', base), ('base.cat', base_cat),
+                           ('driver.sys', pe_image()), ('resource.bin', resource)]:
+            (directory / name).write_bytes(data)
+        self.assertIn('resolved package validated', self.run_probe(root_cat, resolved_package=directory))
+        (directory / 'resource.bin').unlink()
+        self.run_probe(root_cat, resolved_package=directory, expect='MissingPayload')
+        (directory / 'resource.bin').write_bytes(resource)
+        (directory / 'base.cat').write_bytes(self.catalog(raw_files=[base, pe_image()], kind='cab'))
+        self.run_probe(root_cat, resolved_package=directory, expect='RejectedCatalog { inf: "base.inf"')
+        (directory / 'base.cat').write_bytes(base_cat)
+        changed_root = root.replace(b'%12%\\driver.sys', b'%12%\\other.sys')
+        (directory / 'root.inf').write_bytes(changed_root)
+        changed_cat = self.catalog(raw_files=[changed_root, resource], kind='cab')
+        self.run_probe(changed_cat, resolved_package=directory, expect='UnresolvedDriverImage')
+        (directory / 'root.inf').write_bytes(root)
+        foreign = bytearray(pe_image())
+        struct.pack_into('<H', foreign, 0x84, 0xaa64)
+        (directory / 'driver.sys').write_bytes(foreign)
+        (directory / 'base.cat').write_bytes(self.catalog(raw_files=[base], image=foreign))
+        self.run_probe(root_cat, resolved_package=directory, expect='IncompatibleDriverImage')
+        for entry_rva in (0, 0x300, 0x1200):
+            bad_entry = bytearray(pe_image())
+            struct.pack_into('<I', bad_entry, 0x98 + 16, entry_rva)
+            (directory / 'driver.sys').write_bytes(bad_entry)
+            (directory / 'base.cat').write_bytes(self.catalog(raw_files=[base], image=bad_entry))
+            self.run_probe(root_cat, resolved_package=directory, expect='IncompatibleDriverImage')
+        (directory / 'driver.sys').write_bytes(pe_image())
+        (directory / 'base.cat').write_bytes(base_cat)
+        collision = root.replace(b'CopyFiles=@resource.bin', b'CopyFiles=@resource.bin,Collision')
+        collision += b'\n[Collision]\nDRIVER.SYS,alternate.sys\n'
+        (directory / 'root.inf').write_bytes(collision)
+        alternate = bytearray(pe_image())
+        alternate[-1] ^= 1
+        (directory / 'alternate.sys').write_bytes(alternate)
+        self.run_probe(self.catalog(raw_files=[collision, resource], image=alternate),
+                       resolved_package=directory, expect='ConflictingDestination')
+        alias_collision = collision.replace(b'DefaultDestDir=12', b'DefaultDestDir=12\nCollision=11,dRiVeRs')
+        (directory / 'root.inf').write_bytes(alias_collision)
+        self.run_probe(self.catalog(raw_files=[alias_collision, resource], image=alternate),
+                       resolved_package=directory, expect='ConflictingDestination')
+        alias_binary = root.replace(b'%12%\\driver.sys', b'%10%\\system32\\DRIVERS\\driver.sys')
+        (directory / 'root.inf').write_bytes(alias_binary)
+        self.run_probe(self.catalog(raw_files=[alias_binary, resource], kind='cab'),
+                       resolved_package=directory)
+        # Both target files use the same authenticated input slice.
+        duplicate_base = base.replace(b'CopyFiles=@driver.sys', b'CopyFiles=DriverCopies')
+        duplicate_base += b'[DriverCopies]\ndriver.sys,driver.sys\nother.sys,driver.sys\n'
+        (directory / 'base.inf').write_bytes(duplicate_base)
+        (directory / 'base.cat').write_bytes(self.catalog(raw_files=[duplicate_base], image=pe_image()))
+        duplicate_services = root.replace(b'AddService=test,2,Test.Service',
+                                          b'AddService=test,2,Test.Service\nAddService=TEST,2,Other.Service')
+        duplicate_services += root[root.index(b'[Test.Service]'):].replace(
+            b'[Test.Service]', b'[Other.Service]').replace(b'driver.sys', b'other.sys')
+        (directory / 'root.inf').write_bytes(duplicate_services)
+        self.run_probe(self.catalog(raw_files=[duplicate_services, resource], kind='cab'),
+                       resolved_package=directory, expect='ConflictingDriverImage')
+        (directory / 'base.inf').write_bytes(base)
+        (directory / 'base.cat').write_bytes(base_cat)
+        unknown = root.replace(b'DefaultDestDir=12', b'DefaultDestDir=4242')
+        (directory / 'root.inf').write_bytes(unknown)
+        self.run_probe(self.catalog(raw_files=[unknown, resource], kind='cab'),
+                       resolved_package=directory, expect='UnsupportedDestination(4242)')
 
     def test_sp1_sha1_pe_member(self):
         self.assertIn('image Sha1', self.run_probe(self.catalog(alg=SHA1), image=pe_image()))
