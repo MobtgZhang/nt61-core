@@ -6,11 +6,13 @@
 
 use super::ir::{
     AluOp, BitAction, BranchCond, ByteOperand, DecodeMode, IROp, IrInst, LockedLogicSource, MemOperand, Segment, SimdOp, SimdShuffle, SimdSrc, SimdWidth,
-    X86Reg,
+    MmxSrc, PackedIntegerOp, PackedShift, SimdConversion, X86Reg,
 };
 use super::memory::GuestMemory;
 #[path = "exec/float.rs"]
 mod float;
+#[path = "exec/packed.rs"]
+mod packed;
 #[path = "exec/x87.rs"]
 mod x87;
 pub use x87::Extended;
@@ -54,6 +56,9 @@ pub(crate) mod test_support {
         (outcome, state.reg(X86Reg::Rax))
     }
 }
+
+// The virtual CPU supports both DAZ and FTZ. All bits above bit 15 are reserved.
+const MXCSR_MASK: u32 = 0x0000_ffff;
 
 /// Architectural state owned by one guest thread, including its TEB segment bases.
 #[derive(Clone, Copy, Debug)]
@@ -356,11 +361,7 @@ fn effective_address(s: &GuestState, m: &MemOperand, i: &IrInst, segment: bool) 
                 .wrapping_mul(m.scale as u64),
         )
         .wrapping_add(m.disp as i64 as u64);
-    let offset = if i.address_width == 4 {
-        offset as u32 as u64
-    } else {
-        offset
-    };
+    let offset = offset & mask(i.address_width);
     segmented_address(s, offset, if segment { i.segment } else { Segment::Flat })
 }
 fn segmented_address(s: &GuestState, offset: u64, segment: Segment) -> u64 {
@@ -424,7 +425,10 @@ pub fn execute_block(
             // SIMD exceptions publish sticky status even though the destination
             // and instruction pointer remain at the faulting instruction.
             if matches!(out, ExecOutcome::FloatingPointError { .. })
-                && matches!(i.op, IROp::SimdArith { .. } | IROp::SimdToInteger { .. } | IROp::IntegerToSimd { .. }) {
+                && matches!(i.op,
+                    IROp::SimdArith { .. } | IROp::SimdToInteger { .. } | IROp::IntegerToSimd { .. }
+                    | IROp::SimdConvert { .. } | IROp::MmxToPackedFloat { .. }
+                    | IROp::PackedFloatToMmx { .. }) {
                 s.mxcsr = mxcsr;
             }
             if let (ExecOutcome::MemoryFault { .. }, Some(flags)) = (out, entry_flags) {
@@ -476,14 +480,43 @@ fn execute_one(
     match i.op {
         IROp::Nop => {}
         IROp::LoadMxcsr { source } => {
-            let value = mem_read(m, effective_address(s, &source, i, true), 4).ok_or(fault)?;
-            if value & !0xffff != 0 { return Err(fault); }
-            s.mxcsr = value as u32;
+            let value = mem_read(m, effective_address(s, &source, i, true), 4).ok_or(fault)? as u32;
+            if value & !MXCSR_MASK != 0 {
+                return Err(fault);
+            }
+            s.mxcsr = value;
         }
         IROp::StoreMxcsr { destination } => {
             if !mem_write(m, effective_address(s, &destination, i, true), u64::from(s.mxcsr), 4) {
                 return Err(fault);
             }
+        }
+        IROp::FxState { memory, restore, wide_pointers } => {
+            let address = effective_address(s, &memory, i, true);
+            if address & 15 != 0 {
+                return Err(fault);
+            }
+            if restore {
+                let mut image = [0; 0x1a0];
+                let size = fxsave_size(s.mode);
+                if m.read_virt(address, &mut image[..size]) != size
+                    // The saved MXCSR_MASK is informational. It cannot
+                    // authorize reserved bits or disable supported bits.
+                    || read_u32(&image, 24) & !MXCSR_MASK != 0
+                {
+                    return Err(fault);
+                }
+                fxrstor_image(s, &image, wide_pointers);
+            } else {
+                let image = fxsave_image(s, wide_pointers);
+                if !m.write_virt(address, &image[..fxsave_size(s.mode)]) {
+                    return Err(fault);
+                }
+            }
+        }
+        IROp::FlushCacheLine { memory } => {
+            // The interpreter has no guest data cache. The operand still takes a fault.
+            mem_read(m, effective_address(s, &memory, i, true), 1).ok_or(fault)?;
         }
         IROp::ClearX87Exceptions => s.x87_status &= !0x80ff,
         IROp::WaitX87 | IROp::LoadX87Control { .. } => {
@@ -983,11 +1016,9 @@ fn execute_one(
                     // and FS/GS, rather than wrapping the segment base.
                     let signed_index = ((index << (64 - w * 8)) as i64) >> (64 - w * 8);
                     let delta = (signed_index >> (w * 8).trailing_zeros()) * i64::from(w);
-                    let mut offset = effective_address(s, &mem, i, false).wrapping_add(delta as u64);
-                    if i.address_width == 4 { offset = u64::from(offset as u32); }
-                    let base = match i.segment { Segment::Flat => 0, Segment::Fs => s.fs_base, Segment::Gs => s.gs_base };
-                    let address = base.wrapping_add(offset);
-                    let address = if s.mode == DecodeMode::X86 { u64::from(address as u32) } else { address };
+                    let offset = effective_address(s, &mem, i, false).wrapping_add(delta as u64)
+                        & mask(i.address_width);
+                    let address = segmented_address(s, offset, i.segment);
                     let old = mem_read(m, address, w).ok_or(fault)?;
                     let result = match action {
                         BitAction::Test => None, BitAction::Set => Some(old | bit),
@@ -1086,13 +1117,10 @@ fn execute_one(
             }
         }
         IROp::CpuId => {
-            // Do not forward host CPUID: the guest must never select host-only
-            // SIMD, entropy or other instruction families. Advertise only CMOV
-            // and the memory backend's NX enforcement. No x87/SSE family is
-            // complete yet, so those capability bits remain clear.
+            // Expose the guest's CMOV, FXSR, SSE, SSE2 and NX capabilities.
             let values = match s.reg(X86Reg::Rax) as u32 {
                 0 => [1, u32::from_le_bytes(*b"NT61"), u32::from_le_bytes(*b"able"), u32::from_le_bytes(*b"Port")],
-                1 => [0x600, 1 << 16, 0, 1 << 15],
+                1 => [0x600, 1 << 16, 0, (1 << 15) | (1 << 24) | (1 << 25) | (1 << 26)],
                 0x8000_0000 => [0x8000_0001, 0, 0, 0],
                 0x8000_0001 => [0, 0, 0, 1 << 20],
                 _ => [0; 4],
@@ -1308,6 +1336,86 @@ fn execute_one(
             }
             h.syscall(s, m);
         }
+        IROp::SimdMaskedStore { source, mask: write_mask } => {
+            let offset = s.reg(X86Reg::Rdi) & mask(i.address_width);
+            let address = segmented_address(s, offset, i.segment);
+            let source = s.xmm[source as usize];
+            let write_mask = s.xmm[write_mask as usize];
+            // Check the whole destination before writing any selected byte.
+            if !m.probe_write(address, source.len()) {
+                return Err(fault);
+            }
+            for (index, (byte, selector)) in source.into_iter().zip(write_mask).enumerate() {
+                if selector & 0x80 != 0 && !mem_write(m, address + index as u64, u64::from(byte), 1) {
+                    return Err(fault);
+                }
+            }
+        }
+        IROp::MmxMove { mmx, xmm, to_mmx } => {
+            if to_mmx {
+                mmx_write(s, mmx, read_u64(&s.xmm[xmm as usize], 0));
+            } else {
+                let value = mmx_read(s, mmx);
+                s.xmm[xmm as usize] = [0; 16];
+                s.xmm[xmm as usize][..8].copy_from_slice(&value.to_le_bytes());
+                enter_mmx(s);
+            }
+        }
+        IROp::MmxLoad { dst, src } => {
+            let value = mmx_source(s, m, i, src).ok_or(fault)?;
+            mmx_write(s, dst, value);
+        }
+        IROp::MmxStore { dst, src } => {
+            let value = mmx_read(s, src);
+            match dst {
+                MmxSrc::Register(register) => mmx_write(s, register, value),
+                MmxSrc::Memory(memory) => {
+                    if !mem_write(m, effective_address(s, &memory, i, true), value, 8) {
+                        return Err(fault);
+                    }
+                    enter_mmx(s);
+                }
+            }
+        }
+        IROp::MmxArithmetic { dst, src, operation } => {
+            let right = mmx_source(s, m, i, src).ok_or(fault)?;
+            let mut left = mmx_read(s, dst).to_le_bytes();
+            packed::arithmetic(operation, &mut left, &right.to_le_bytes());
+            mmx_write(s, dst, u64::from_le_bytes(left));
+        }
+        IROp::MmxToPackedFloat { dst, src, double } => {
+            let value = mmx_source(s, m, i, src).ok_or(fault)?;
+            let size = if double { 8 } else { 4 };
+            let mut result = s.xmm[dst as usize];
+            let mut exceptions = 0;
+            for (index, lane) in result[..2 * size].chunks_exact_mut(size).enumerate() {
+                let dword = (value >> (32 * index)) as u32 as i32;
+                let (bits, flags) = float::from_integer(dword as u64, double, false, s.mxcsr);
+                lane.copy_from_slice(&bits.to_le_bytes()[..size]);
+                exceptions |= flags;
+            }
+            simd_exceptions(s, i, exceptions)?;
+            s.xmm[dst as usize] = result;
+            if matches!(src, MmxSrc::Register(_)) {
+                enter_mmx(s);
+            }
+        }
+        IROp::PackedFloatToMmx { dst, src, double, truncate } => {
+            let size = if double { 8 } else { 4 };
+            let input = simd_read_with_alignment(s, m, i, src, 2 * size, double).ok_or(fault)?;
+            let (low, low_status) = float::to_integer(
+                simd_lane(&input, 0, size), double, false, truncate, s.mxcsr,
+            );
+            let (high, high_status) = float::to_integer(
+                simd_lane(&input, size, size), double, false, truncate, s.mxcsr,
+            );
+            simd_exceptions(s, i, low_status | high_status)?;
+            mmx_write(s, dst, (high << 32) | u64::from(low as u32));
+        }
+        IROp::ClearMmx => {
+            s.x87_status &= !0x3800;
+            s.x87_empty = 0xff;
+        }
         IROp::SimdByteMask { dst, src } => {
             let value = s.xmm[src as usize].iter().enumerate()
                 .fold(0u64, |mask, (lane, byte)| mask | (u64::from(byte >> 7) << lane));
@@ -1320,24 +1428,16 @@ fn execute_one(
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), width).ok_or(fault)?,
             };
             let (result, exceptions) = float::from_integer(value, double, width == 8, s.mxcsr);
-            s.mxcsr |= u32::from(exceptions);
-            let unmasked = exceptions & !((s.mxcsr >> 7) as u8) & 0x3f;
-            if unmasked != 0 {
-                return Err(ExecOutcome::FloatingPointError { guest_va: i.guest_va, exceptions: unmasked });
-            }
+            simd_exceptions(s, i, exceptions)?;
             let size = if double {8} else {4};
             s.xmm[dst as usize][..size].copy_from_slice(&result.to_le_bytes()[..size]);
         }
-        IROp::SimdToInteger { dst, src, double, width } => {
+        IROp::SimdToInteger { dst, src, double, width, truncate } => {
             let source = simd_read(s, m, i, src, if double {8} else {4}).ok_or(fault)?;
             let mut bytes = [0; 8];
             bytes[..if double {8} else {4}].copy_from_slice(&source[..if double {8} else {4}]);
-            let (value, exceptions) = float::truncate_integer(u64::from_le_bytes(bytes), double, width == 8, s.mxcsr);
-            s.mxcsr |= u32::from(exceptions);
-            let unmasked = exceptions & !((s.mxcsr >> 7) as u8) & 0x3f;
-            if unmasked != 0 {
-                return Err(ExecOutcome::FloatingPointError { guest_va: i.guest_va, exceptions: unmasked });
-            }
+            let (value, exceptions) = float::to_integer(u64::from_le_bytes(bytes), double, width == 8, truncate, s.mxcsr);
+            simd_exceptions(s, i, exceptions)?;
             s.write_reg(dst, value, width);
         }
         IROp::SimdMoveInteger { dst, src, width } => {
@@ -1349,6 +1449,45 @@ fn execute_one(
             result[..width as usize].copy_from_slice(&value.to_le_bytes()[..width as usize]);
             s.xmm[dst as usize] = result;
         }
+        IROp::SimdSignMask { dst, src, lane } => {
+            let mut mask = 0u64;
+            for index in 0..(16 / lane) {
+                mask |= u64::from(s.xmm[src as usize][index * lane + lane - 1] >> 7) << index;
+            }
+            s.write_reg(dst, mask, 4);
+        }
+        IROp::SimdConvert { dst, src, kind } => {
+            let (input_lane, output_lane, lanes, scalar) = match kind {
+                SimdConversion::FloatPrecision { from_double, scalar } => {
+                    let (input, output) = if from_double { (8, 4) } else { (4, 8) };
+                    (input, output, if scalar { 1 } else { 2 }, scalar)
+                }
+                SimdConversion::DwordsToFloat { double: true } => (4, 8, 2, false),
+                SimdConversion::FloatToDwords { double: true, .. } => (8, 4, 2, false),
+                _ => (4, 4, 4, false),
+            };
+            let input_size = input_lane * lanes;
+            let source = simd_read_with_alignment(s, m, i, src, input_size, input_size == 16)
+                .ok_or(fault)?;
+            let mut result = if scalar { s.xmm[dst as usize] } else { [0; 16] };
+            let mut exceptions = 0;
+            for lane in 0..lanes {
+                let value = simd_lane(&source, lane * input_lane, input_lane);
+                let (bits, flags) = match kind {
+                    SimdConversion::FloatPrecision { from_double, .. } =>
+                        float::convert_precision(value, from_double, s.mxcsr),
+                    SimdConversion::DwordsToFloat { double } =>
+                        float::from_integer(value, double, false, s.mxcsr),
+                    SimdConversion::FloatToDwords { double, truncate } =>
+                        float::to_integer(value, double, false, truncate, s.mxcsr),
+                };
+                let start = lane * output_lane;
+                result[start..start + output_lane].copy_from_slice(&bits.to_le_bytes()[..output_lane]);
+                exceptions |= flags;
+            }
+            simd_exceptions(s, i, exceptions)?;
+            s.xmm[dst as usize] = result;
+        }
         IROp::SimdShiftBytes { dst, left, count } => {
             let register = &mut s.xmm[dst as usize];
             let value = u128::from_le_bytes(*register);
@@ -1356,10 +1495,29 @@ fn execute_one(
             let result = if left { value.checked_shl(bits) } else { value.checked_shr(bits) };
             *register = result.unwrap_or(0).to_le_bytes();
         }
+        IROp::SimdShiftLanes { dst, count, lane, shift } => {
+            let count = match count {
+                Ok(count) => u64::from(count),
+                Err(source) => {
+                    let value = simd_read_aligned(s, m, i, source, 16).ok_or(fault)?;
+                    u64::from_le_bytes(value[..8].try_into().unwrap())
+                }
+            };
+            let register = &mut s.xmm[dst as usize];
+            *register = packed::shift(*register, lane, count, shift);
+        }
         IROp::SimdExtractWord { dst, src, index } => {
             let start = usize::from(index & 7) * 2;
             let value = u16::from_le_bytes(s.xmm[src as usize][start..start + 2].try_into().unwrap());
             s.write_reg(dst, u64::from(value), 4);
+        }
+        IROp::SimdInsertWord { dst, src, index } => {
+            let value = match src {
+                Ok(reg) => s.reg(reg),
+                Err(mem) => mem_read(m, effective_address(s, &mem, i, true), 2).ok_or(fault)?,
+            };
+            let start = usize::from(index & 7) * 2;
+            s.xmm[dst as usize][start..start + 2].copy_from_slice(&(value as u16).to_le_bytes());
         }
         IROp::SimdStoreInteger { dst, src, width } => {
             let value = u64::from_le_bytes(s.xmm[src as usize][..8].try_into().unwrap());
@@ -1371,42 +1529,52 @@ fn execute_one(
             }
         }
         IROp::SimdMov { dst, src, width, aligned } => {
-            if let SimdSrc::Mem(mem) = src {
-                if aligned && effective_address(s, &mem, i, true) & 15 != 0 { return Err(fault); }
-            }
-            let n = simd_size(width);
-            let v = simd_read(s, m, i, src, n).ok_or(fault)?;
-            if n == 16 {
-                s.xmm[dst as usize] = v
-            } else {
-                if width == SimdWidth::LowQword || matches!(src, SimdSrc::Mem(_)) {
-                    s.xmm[dst as usize] = [0; 16]
+            let size = simd_size(width);
+            let value = simd_read_with_alignment(s, m, i, src, size, aligned).ok_or(fault)?;
+            let result = &mut s.xmm[dst as usize];
+            match width {
+                SimdWidth::MergeLowQword => {
+                    let offset = if matches!(src, SimdSrc::Xmm(_)) { 8 } else { 0 };
+                    result[..8].copy_from_slice(&value[offset..offset + 8]);
                 }
-                s.xmm[dst as usize][..n].copy_from_slice(&v[..n]);
+                SimdWidth::MergeHighQword => result[8..].copy_from_slice(&value[..8]),
+                _ if size == 16 => *result = value,
+                _ => {
+                    if width == SimdWidth::LowQword || matches!(src, SimdSrc::Mem(_)) {
+                        *result = [0; 16];
+                    }
+                    result[..size].copy_from_slice(&value[..size]);
+                }
             }
         }
         IROp::SimdShuffle { dst, src, kind, control } => {
-            if let SimdSrc::Mem(mem) = src {
-                if effective_address(s, &mem, i, true) & 15 != 0 { return Err(fault); }
-            }
-            let source = simd_read(s, m, i, src, 16).ok_or(fault)?;
-            let (offset, lane_width) = match kind {
-                SimdShuffle::Dwords => (0, 4),
-                SimdShuffle::LowWords => (0, 2),
-                SimdShuffle::HighWords => (8, 2),
+            let source = simd_read_aligned(s, m, i, src, 16).ok_or(fault)?;
+            let left = s.xmm[dst as usize];
+            let (offset, lane_width, lanes, select_bits) = match kind {
+                SimdShuffle::Dwords | SimdShuffle::PackedFloats { double: false } => (0, 4, 4, 2),
+                SimdShuffle::PackedFloats { double: true } => (0, 8, 2, 1),
+                SimdShuffle::LowWords => (0, 2, 4, 2),
+                SimdShuffle::HighWords => (8, 2, 4, 2),
             };
             let mut result = source;
-            for lane in 0..4 {
-                let selected = usize::from((control >> (lane * 2)) & 3);
-                let output = offset + lane * lane_width;
+            for lane in 0..lanes {
+                let selected = usize::from((control >> (lane * select_bits)) & ((1 << select_bits) - 1));
                 let input = offset + selected * lane_width;
-                result[output..output + lane_width].copy_from_slice(&source[input..input + lane_width]);
+                let output = offset + lane * lane_width;
+                let from = if matches!(kind, SimdShuffle::PackedFloats { .. }) && lane < lanes / 2 {
+                    &left
+                } else {
+                    &source
+                };
+                result[output..output + lane_width].copy_from_slice(&from[input..input + lane_width]);
             }
             s.xmm[dst as usize] = result;
         }
         IROp::SimdStore { mem, src, width, aligned } => {
-            let a = effective_address(s, &mem, i, true);
-            if (aligned && a & 15 != 0) || !m.write_virt(a, &s.xmm[src as usize][..simd_size(width)]) {
+            let address = effective_address(s, &mem, i, true);
+            let offset = if width == SimdWidth::MergeHighQword { 8 } else { 0 };
+            let source = &s.xmm[src as usize][offset..offset + simd_size(width)];
+            if (aligned && address & 15 != 0) || !m.write_virt(address, source) {
                 return Err(fault);
             }
         }
@@ -1416,127 +1584,77 @@ fn execute_one(
             src,
             width,
         } => {
-            if op == SimdOp::UnpackHighDoubles {
-                if let SimdSrc::Mem(mem) = src {
-                    if effective_address(s, &mem, i, true) & 15 != 0 { return Err(fault); }
-                }
-                let source = simd_read(s, m, i, src, 16).ok_or(fault)?;
-                let left = s.xmm[dst as usize];
-                s.xmm[dst as usize][..8].copy_from_slice(&left[8..]);
-                s.xmm[dst as usize][8..].copy_from_slice(&source[8..]);
+            if let SimdOp::PackedInteger(operation) = op {
+                let right = simd_read_aligned(s, m, i, src, 16).ok_or(fault)?;
+                let left = &mut s.xmm[dst as usize];
+                packed::arithmetic(operation, left, &right);
                 return Ok(());
             }
-            if op == SimdOp::EqualBytes {
-                let source = simd_read(s, m, i, src, 16).ok_or(fault)?;
-                for (left, right) in s.xmm[dst as usize].iter_mut().zip(source) { *left = if *left == right {255} else {0}; }
+            if let SimdOp::Unpack { lane, high } = op {
+                let right = simd_read_aligned(s, m, i, src, if high { 16 } else { 8 })
+                    .ok_or(fault)?;
+                let left = &mut s.xmm[dst as usize];
+                *left = packed::unpack(*left, right, lane, high);
                 return Ok(());
             }
-            if matches!(op, SimdOp::EqualWords | SimdOp::EqualDwords | SimdOp::GreaterDwords | SimdOp::AddDwords | SimdOp::AddQwords) {
-                if let SimdSrc::Mem(mem) = src {
-                    if effective_address(s, &mem, i, true) & 15 != 0 { return Err(fault); }
-                }
-                let source = simd_read(s, m, i, src, 16).ok_or(fault)?;
-                let result = &mut s.xmm[dst as usize];
-                if op == SimdOp::AddQwords {
-                    for (left, right) in result.chunks_exact_mut(8).zip(source.chunks_exact(8)) {
-                        let value = u64::from_le_bytes(left.try_into().unwrap()).wrapping_add(u64::from_le_bytes(right.try_into().unwrap()));
-                        left.copy_from_slice(&value.to_le_bytes());
-                    }
-                } else if op == SimdOp::EqualWords {
-                    for (left, right) in result.chunks_exact_mut(2).zip(source.chunks_exact(2)) {
-                        let value = if left == right { u16::MAX } else { 0 };
-                        left.copy_from_slice(&value.to_le_bytes());
-                    }
-                } else {
-                    for (left, right) in result.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
-                        let a = i32::from_le_bytes(left.try_into().unwrap());
-                        let b = i32::from_le_bytes(right.try_into().unwrap());
-                        let value = if op == SimdOp::AddDwords { (a as u32).wrapping_add(b as u32) }
-                            else if (op == SimdOp::EqualDwords && a == b) || (op == SimdOp::GreaterDwords && a > b) { u32::MAX }
-                            else { 0 };
-                        left.copy_from_slice(&value.to_le_bytes());
-                    }
-                }
-                return Ok(());
-            }
-            if op == SimdOp::Compare {
+            if let SimdOp::Compare { signaling } = op {
                 let size = simd_size(width);
                 let source = simd_read(s, m, i, src, size).ok_or(fault)?;
-                let mut left = [0; 8]; let mut right = [0; 8];
-                left[..size].copy_from_slice(&s.xmm[dst as usize][..size]);
-                right[..size].copy_from_slice(&source[..size]);
                 let (flags, exceptions) = float::compare(
-                    u64::from_le_bytes(left), u64::from_le_bytes(right), size == 8, s.mxcsr,
+                    simd_lane(&s.xmm[dst as usize], 0, size),
+                    simd_lane(&source, 0, size),
+                    size == 8,
+                    signaling,
+                    s.mxcsr,
                 );
-                s.mxcsr |= u32::from(exceptions);
-                let unmasked = exceptions & !((s.mxcsr >> 7) as u8) & 0x3f;
-                if unmasked != 0 {
-                    return Err(ExecOutcome::FloatingPointError { guest_va: i.guest_va, exceptions: unmasked });
-                }
+                simd_exceptions(s, i, exceptions)?;
                 s.rflags = (s.rflags & !0x8d5) | flags;
                 return Ok(());
             }
-            if matches!(op, SimdOp::UnpackLowBytes | SimdOp::UnpackLowDwords) {
-                if let SimdSrc::Mem(mem) = src {
-                    if effective_address(s, &mem, i, true) & 15 != 0 { return Err(fault); }
-                }
-                let source = simd_read(s, m, i, src, 8).ok_or(fault)?;
-                let left = s.xmm[dst as usize];
-                let lane = if op == SimdOp::UnpackLowDwords { 4 } else { 1 };
-                for n in 0..8 / lane {
-                    let from = n * lane;
-                    let to = n * 2 * lane;
-                    s.xmm[dst as usize][to..to + lane].copy_from_slice(&left[from..from + lane]);
-                    s.xmm[dst as usize][to + lane..to + 2 * lane].copy_from_slice(&source[from..from + lane]);
-                }
-                return Ok(());
-            }
-            if matches!(op, SimdOp::Add | SimdOp::Sub | SimdOp::Mul | SimdOp::Div) {
+            if matches!(op, SimdOp::Add | SimdOp::Sub | SimdOp::Mul | SimdOp::Div
+                | SimdOp::Sqrt | SimdOp::Reciprocal { .. } | SimdOp::MinMax { .. } | SimdOp::CompareMask(_))
+            {
                 let size = simd_size(width);
-                if let SimdSrc::Mem(mem) = src {
-                    if size == 16 && effective_address(s, &mem, i, true) & 15 != 0 {
-                        return Err(fault);
-                    }
-                }
-                let source = simd_read(s, m, i, src, size).ok_or(fault)?;
+                let source = simd_read_with_alignment(s, m, i, src, size, size == 16).ok_or(fault)?;
                 let mut result = s.xmm[dst as usize];
                 let lane = match width {
                     SimdWidth::PackedF32 | SimdWidth::ScalarF32 => 4,
                     SimdWidth::PackedF64 | SimdWidth::ScalarF64 => 8,
                     _ => return Err(unsupported),
                 };
+                let double = lane == 8;
                 let mut exceptions = 0;
                 for start in (0..size).step_by(lane) {
-                    let mut left = [0; 8]; let mut right = [0; 8];
-                    left[..lane].copy_from_slice(&result[start..start + lane]);
-                    right[..lane].copy_from_slice(&source[start..start + lane]);
-                    let (value, flags) = if op == SimdOp::Mul {
-                        float::multiply(u64::from_le_bytes(left), u64::from_le_bytes(right), lane == 8, s.mxcsr)
-                    } else if op == SimdOp::Div {
-                        float::divide(u64::from_le_bytes(left), u64::from_le_bytes(right), lane == 8, s.mxcsr)
-                    } else { float::add_sub(
-                        u64::from_le_bytes(left), u64::from_le_bytes(right),
-                        lane == 8, op == SimdOp::Sub, s.mxcsr,
-                    ) };
+                    let left = simd_lane(&result, start, lane);
+                    let right = simd_lane(&source, start, lane);
+                    let (value, flags) = match op {
+                        SimdOp::Mul => float::multiply(left, right, double, s.mxcsr),
+                        SimdOp::Div => float::divide(left, right, double, s.mxcsr),
+                        SimdOp::Sqrt => float::sqrt(right, double, s.mxcsr),
+                        SimdOp::Reciprocal { square_root } =>
+                            (float::reciprocal(right, square_root), 0),
+                        SimdOp::MinMax { maximum } =>
+                            float::min_max(left, right, double, maximum, s.mxcsr),
+                        SimdOp::CompareMask(predicate) =>
+                            float::compare_mask(left, right, double, predicate, s.mxcsr),
+                        _ => float::add_sub(left, right, double, op == SimdOp::Sub, s.mxcsr),
+                    };
                     result[start..start + lane].copy_from_slice(&value.to_le_bytes()[..lane]);
                     exceptions |= flags;
                 }
-                s.mxcsr |= u32::from(exceptions);
-                let unmasked = exceptions & !((s.mxcsr >> 7) as u8) & 0x3f;
-                if unmasked != 0 {
-                    return Err(ExecOutcome::FloatingPointError { guest_va: i.guest_va, exceptions: unmasked });
-                }
+                simd_exceptions(s, i, exceptions)?;
                 s.xmm[dst as usize] = result;
                 return Ok(());
             }
             // Bitwise SSE has identical semantics for integer and floating lanes.
-            if !matches!(op, SimdOp::And | SimdOp::Or | SimdOp::Xor) {
+            if !matches!(op, SimdOp::And | SimdOp::AndNot | SimdOp::Or | SimdOp::Xor) {
                 return Err(unsupported);
             }
-            let b = simd_read(s, m, i, src, simd_size(width)).ok_or(fault)?;
+            let b = simd_read_aligned(s, m, i, src, 16).ok_or(fault)?;
             for (a, b) in s.xmm[dst as usize].iter_mut().zip(b) {
                 *a = match op {
                     SimdOp::And => *a & b,
+                    SimdOp::AndNot => !*a & b,
                     SimdOp::Or => *a | b,
                     _ => *a ^ b,
                 }
@@ -1563,8 +1681,140 @@ fn push(s: &mut GuestState, m: &mut dyn GuestMemory, i: &IrInst, v: u64) -> Opti
 fn simd_size(w: SimdWidth) -> usize {
     match w {
         SimdWidth::ScalarF32 => 4,
-        SimdWidth::ScalarF64 | SimdWidth::LowQword => 8,
+        SimdWidth::ScalarF64 | SimdWidth::LowQword | SimdWidth::MergeLowQword | SimdWidth::MergeHighQword => 8,
         _ => 16,
+    }
+}
+fn simd_read_aligned(
+    s: &GuestState,
+    m: &mut dyn GuestMemory,
+    i: &IrInst,
+    src: SimdSrc,
+    n: usize,
+) -> Option<[u8; 16]> {
+    simd_read_with_alignment(s, m, i, src, n, true)
+}
+
+fn simd_read_with_alignment(
+    s: &GuestState,
+    m: &mut dyn GuestMemory,
+    i: &IrInst,
+    src: SimdSrc,
+    n: usize,
+    aligned: bool,
+) -> Option<[u8; 16]> {
+    if aligned {
+        if let SimdSrc::Mem(mem) = src {
+            if effective_address(s, &mem, i, true) & 15 != 0 {
+                return None;
+            }
+        }
+    }
+    simd_read(s, m, i, src, n)
+}
+
+fn simd_lane(bytes: &[u8; 16], offset: usize, size: usize) -> u64 {
+    let mut lane = [0; 8];
+    lane[..size].copy_from_slice(&bytes[offset..offset + size]);
+    u64::from_le_bytes(lane)
+}
+
+fn simd_exceptions(s: &mut GuestState, i: &IrInst, mut exceptions: u8) -> Result<(), ExecOutcome> {
+    let masks = (s.mxcsr >> 7) as u8 & 0x3f;
+    // Invalid, denormal and divide-by-zero are detected before rounding.
+    if exceptions & !masks & 7 != 0 {
+        exceptions &= 7;
+    }
+    s.mxcsr |= u32::from(exceptions);
+    let unmasked = exceptions & !masks;
+    if unmasked != 0 {
+        return Err(ExecOutcome::FloatingPointError { guest_va: i.guest_va, exceptions: unmasked });
+    }
+    Ok(())
+}
+
+fn mmx_read(s: &GuestState, register: u8) -> u64 {
+    s.x87_registers[usize::from(register & 7)].significand
+}
+
+fn enter_mmx(s: &mut GuestState) {
+    s.x87_status &= !0x3800;
+    s.x87_empty = 0;
+}
+
+fn mmx_write(s: &mut GuestState, register: u8, value: u64) {
+    let register = usize::from(register & 7);
+    s.x87_registers[register] = Extended { significand: value, sign_exponent: 0xffff };
+    enter_mmx(s);
+}
+
+fn mmx_source(
+    s: &GuestState,
+    m: &mut dyn GuestMemory,
+    i: &IrInst,
+    source: MmxSrc,
+) -> Option<u64> {
+    match source {
+        MmxSrc::Register(register) => Some(mmx_read(s, register)),
+        MmxSrc::Memory(memory) => mem_read(m, effective_address(s, &memory, i, true), 8),
+    }
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+}
+
+fn fxsave_size(mode: DecodeMode) -> usize {
+    if mode == DecodeMode::X64 { 0x1a0 } else { 0x120 }
+}
+
+pub(super) fn fxsave_image(s: &GuestState, wide_pointers: bool) -> [u8; 0x1a0] {
+    let mut image = [0; 0x1a0];
+    image[0..2].copy_from_slice(&s.x87_control.to_le_bytes());
+    image[2..4].copy_from_slice(&s.x87_status.to_le_bytes());
+    image[4] = !s.x87_empty;
+    let pointer_end = if wide_pointers { 16 } else { 12 };
+    image[8..pointer_end].copy_from_slice(&s.x87_instruction_pointer.to_le_bytes()[..pointer_end - 8]);
+    image[24..28].copy_from_slice(&s.mxcsr.to_le_bytes());
+    image[28..32].copy_from_slice(&MXCSR_MASK.to_le_bytes());
+    let top = usize::from((s.x87_status >> 11) & 7);
+    for logical in 0..8 {
+        let value = s.x87_registers[(top + logical) & 7];
+        let offset = 32 + logical * 16;
+        image[offset..offset + 8].copy_from_slice(&value.significand.to_le_bytes());
+        image[offset + 8..offset + 10].copy_from_slice(&value.sign_exponent.to_le_bytes());
+    }
+    for (slot, register) in image[0xa0..fxsave_size(s.mode)].chunks_exact_mut(16).zip(s.xmm.iter()) {
+        slot.copy_from_slice(register);
+    }
+    image
+}
+
+fn fxrstor_image(s: &mut GuestState, image: &[u8; 0x1a0], wide_pointers: bool) {
+    s.x87_control = read_u16(image, 0) & 0x1f3f | 0x40;
+    s.x87_status = read_u16(image, 2);
+    s.x87_instruction_pointer = if wide_pointers { read_u64(image, 8) } else { u64::from(read_u32(image, 8)) };
+    s.mxcsr = read_u32(image, 24);
+    s.x87_empty = !image[4];
+    let top = usize::from((s.x87_status >> 11) & 7);
+    for logical in 0..8 {
+        let offset = 32 + logical * 16;
+        let physical = (top + logical) & 7;
+        s.x87_registers[physical] = Extended {
+            significand: read_u64(image, offset),
+            sign_exponent: read_u16(image, offset + 8),
+        };
+    }
+    for (slot, register) in image[0xa0..fxsave_size(s.mode)].chunks_exact(16).zip(s.xmm.iter_mut()) {
+        register.copy_from_slice(slot);
     }
 }
 fn simd_read(

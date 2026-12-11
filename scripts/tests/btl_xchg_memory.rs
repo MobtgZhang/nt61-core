@@ -903,9 +903,9 @@ fn cmov_all_conditions_widths_and_false_memory_faults() {
 }
 
 #[test]
-fn cpuid_exposes_only_portable_guest_features_and_never_host_simd_or_entropy() {
+fn cpuid_exposes_implemented_sse2_without_forwarding_host_features() {
     for mode in [DecodeMode::X86,DecodeMode::X64] {
-        for (leaf,expected) in [(0u32,[1,u32::from_le_bytes(*b"NT61"),u32::from_le_bytes(*b"able"),u32::from_le_bytes(*b"Port")]),(1,[0x600,1<<16,0,1<<15]),(7,[0,0,0,0]),(0x80000000,[0x80000001,0,0,0]),(0x80000001,[0,0,0,1<<20]),(0xffffffff,[0,0,0,0])] {
+        for (leaf,expected) in [(0u32,[1,u32::from_le_bytes(*b"NT61"),u32::from_le_bytes(*b"able"),u32::from_le_bytes(*b"Port")]),(1,[0x600,1<<16,0,(1<<15)|(1<<24)|(1<<25)|(1<<26)]),(7,[0,0,0,0]),(0x80000000,[0x80000001,0,0,0]),(0x80000001,[0,0,0,1<<20]),(0xffffffff,[0,0,0,0])] {
             let mut memory=XchgMemory::new(&[0x0f,0xa2]);let mut guest=xchg_thread(mode);
             guest.context.set_reg(X86Reg::Rax,leaf as u64);guest.context.set_reg(X86Reg::Rcx,0xffffffff);guest.context.set_reg(X86Reg::Rbx,u64::MAX);guest.context.set_reg(X86Reg::Rdx,u64::MAX);guest.context.rflags=0xed7;
             assert_eq!(guest.run(&mut memory,1).retired,1);

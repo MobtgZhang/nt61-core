@@ -125,6 +125,18 @@ pub(super) fn add_sub(
     )
 }
 
+fn round_significand(value: u128, negative: bool, rounding: u32) -> u128 {
+    let tail = value & 7;
+    let significand = value >> 3;
+    let increment = match rounding {
+        0 => tail > 4 || (tail == 4 && significand & 1 != 0),
+        1 => negative && tail != 0,
+        2 => !negative && tail != 0,
+        _ => false,
+    };
+    significand + u128::from(increment)
+}
+
 pub(super) fn round_pack(
     mut value: u128,
     mut exponent: i32,
@@ -142,15 +154,7 @@ pub(super) fn round_pack(
         value = jam(value, (1 - exponent) as u32);
         exponent = 1;
     }
-    let tail = value & 7;
-    let mut rounded = value >> 3;
-    let increment = match rounding {
-        0 => tail > 4 || (tail == 4 && rounded & 1 != 0),
-        1 => negative && tail != 0,
-        2 => !negative && tail != 0,
-        _ => false,
-    };
-    rounded += u128::from(increment);
+    let mut rounded = round_significand(value, negative, rounding);
     if rounded >= 1u128 << (fraction + 1) {
         rounded >>= 1;
         exponent += 1;
@@ -165,7 +169,7 @@ pub(super) fn round_pack(
         );
     }
     let subnormal = exponent == 1 && rounded < 1u128 << fraction;
-    if tail != 0 {
+    if value & 7 != 0 {
         flags |= 32;
         if subnormal {
             flags |= 16;
@@ -412,7 +416,7 @@ mod tests {
                         let subtract = operation == 1;
                         let software = |a, b| {
                             if operation == 4 {
-                                compare(a, b, double, control)
+                                compare(a, b, double, false, control)
                             } else if operation == 3 {
                                 multiply(a, b, double, control)
                             } else if operation == 2 {
@@ -449,37 +453,72 @@ mod tests {
     }
 }
 
-/// UCOMISS/UCOMISD comparison as integer sign/magnitude, with quiet-NaN rules.
-pub(super) fn compare(mut a: u64, mut b: u64, double: bool, mxcsr: u32) -> (u64, u8) {
-    let fraction = if double { 52 } else { 23 };
-    let sign = 1u64 << (fraction + if double { 11 } else { 8 });
-    let infinity = if double {
-        0x7ff0000000000000
-    } else {
-        0x7f800000
-    };
-    let quiet = 1u64 << (fraction - 1);
-    let mag = |v: u64| v & !sign;
-    if mag(a) > infinity || mag(b) > infinity {
-        let invalid =
-            (mag(a) > infinity && a & quiet == 0) || (mag(b) > infinity && b & quiet == 0);
-        return (0x45, u8::from(invalid));
+/// Unpack a binary32 or binary64 operand and apply DAZ to input subnormals.
+struct FloatFormat {
+    fraction: u32,
+    bias: i32,
+    sign: u64,
+    infinity: u64,
+    quiet: u64,
+}
+
+impl FloatFormat {
+    fn new(double: bool) -> Self {
+        let (fraction, bias, sign) = if double { (52, 1023, 1 << 63) } else { (23, 127, 1 << 31) };
+        Self { fraction, bias, sign, infinity: (2 * bias as u64 + 1) << fraction, quiet: 1 << (fraction - 1) }
     }
-    let mut flags = 0;
-    for value in [&mut a, &mut b] {
-        if mag(*value) != 0 && mag(*value) < 1u64 << fraction {
-            if mxcsr & 0x40 != 0 {
-                *value &= sign;
-            } else {
-                flags |= 2;
-            }
+
+    fn magnitude(&self, value: u64) -> u64 {
+        value & !self.sign
+    }
+
+    fn denormal(&self, value: u64) -> bool {
+        let magnitude = self.magnitude(value);
+        magnitude != 0 && magnitude < 1 << self.fraction
+    }
+
+    fn apply_daz(&self, value: u64, mxcsr: u32) -> (u64, u8) {
+        if !self.denormal(value) {
+            (value, 0)
+        } else if mxcsr & 0x40 != 0 {
+            (value & self.sign, 0)
+        } else {
+            (value, 2)
         }
     }
+
+    fn normalize(&self, value: u64) -> (u64, i32) {
+        let magnitude = self.magnitude(value);
+        let exponent = (magnitude >> self.fraction) as i32;
+        let fraction = magnitude & ((1 << self.fraction) - 1);
+        if exponent == 0 {
+            let shift = self.fraction - (63 - fraction.leading_zeros());
+            (fraction << shift, 1 - self.bias - shift as i32)
+        } else {
+            (fraction | (1 << self.fraction), exponent - self.bias)
+        }
+    }
+
+    fn nan(&self, value: u64) -> bool {
+        self.magnitude(value) > self.infinity
+    }
+}
+
+/// COMIS and UCOMIS use the same flags, with distinct NaN signaling rules.
+pub(super) fn compare(a: u64, b: u64, double: bool, signaling: bool, mxcsr: u32) -> (u64, u8) {
+    let format = FloatFormat::new(double);
+    if format.nan(a) || format.nan(b) {
+        let invalid = signaling || (format.nan(a) && a & format.quiet == 0)
+            || (format.nan(b) && b & format.quiet == 0);
+        return (0x45, u8::from(invalid));
+    }
+    let ((a, left_flags), (b, right_flags)) = (format.apply_daz(a, mxcsr), format.apply_daz(b, mxcsr));
+    let mag = |value| format.magnitude(value);
     let relation = if a == b || (mag(a) == 0 && mag(b) == 0) {
         0x40
-    } else if if (a ^ b) & sign != 0 {
-        a & sign != 0
-    } else if a & sign != 0 {
+    } else if if (a ^ b) & format.sign != 0 {
+        a & format.sign != 0
+    } else if a & format.sign != 0 {
         mag(a) > mag(b)
     } else {
         mag(a) < mag(b)
@@ -488,52 +527,151 @@ pub(super) fn compare(mut a: u64, mut b: u64, double: bool, mxcsr: u32) -> (u64,
     } else {
         0
     };
-    (relation, flags)
+    (relation, left_flags | right_flags)
 }
 
-/// CVTTSS2SI/CVTTSD2SI truncate independently of MXCSR's rounding mode.
-/// These conversions signal invalid/precision, never denormal-operand.
-pub(super) fn truncate_integer(value: u64, double: bool, wide: bool, mxcsr: u32) -> (u64, u8) {
-    let fraction = if double { 52 } else { 23 };
-    let exponent_mask = if double { 2047 } else { 255 };
-    let exponent = (value >> fraction) & exponent_mask;
-    let mantissa = value & ((1u64 << fraction) - 1);
-    let negative = value & (1u64 << (fraction + if double { 11 } else { 8 })) != 0;
+pub(super) fn compare_mask(a: u64, b: u64, double: bool, predicate: u8, mxcsr: u32) -> (u64, u8) {
+    let signaling = matches!(predicate, 1 | 2 | 5 | 6);
+    let (relation, flags) = compare(a, b, double, signaling, mxcsr);
+    let yes = match predicate {
+        0 => relation == 0x40,
+        1 => relation == 1,
+        2 => matches!(relation, 1 | 0x40),
+        3 => relation == 0x45,
+        4 => relation != 0x40,
+        5 => relation != 1,
+        6 => !matches!(relation, 1 | 0x40),
+        _ => relation != 0x45,
+    };
+    (if yes { u64::MAX } else { 0 }, flags)
+}
+
+pub(super) fn min_max(a: u64, b: u64, double: bool, maximum: bool, mxcsr: u32) -> (u64, u8) {
+    let format = FloatFormat::new(double);
+    let (relation, flags) = compare(a, b, double, true, mxcsr);
+    let a = format.apply_daz(a, mxcsr).0;
+    let b = format.apply_daz(b, mxcsr).0;
+    (if relation == if maximum { 0 } else { 1 } { a } else { b }, flags)
+}
+
+pub(super) fn sqrt(value: u64, double: bool, mxcsr: u32) -> (u64, u8) {
+    let format = FloatFormat::new(double);
+    if format.nan(value) {
+        return (value | format.quiet, u8::from(value & format.quiet == 0));
+    }
+    let (value, flags) = format.apply_daz(value, mxcsr);
+    if format.magnitude(value) == 0 {
+        return (value, flags);
+    }
+    if value & format.sign != 0 {
+        return (format.sign | format.infinity | format.quiet, 1);
+    }
+    if value == format.infinity {
+        return (value, flags);
+    }
+
+    let (significand, exponent) = format.normalize(value);
+    let radicand = u128::from(significand) << (format.fraction + 6 + exponent.rem_euclid(2) as u32);
+    let root = radicand.isqrt();
+    let sticky = u128::from(root * root != radicand);
+    round_pack(root | sticky, exponent.div_euclid(2) + format.bias, false,
+        format.fraction, 2 * format.bias as u64 + 1, mxcsr, flags)
+}
+
+pub(super) fn reciprocal(value: u64, square_root: bool) -> u64 {
+    let format = FloatFormat::new(false);
+    let sign = value & format.sign;
+    let magnitude = format.magnitude(value);
+    if format.nan(value) {
+        return value | format.quiet;
+    }
+    if magnitude < (1 << format.fraction) {
+        return sign | format.infinity;
+    }
+    if square_root && sign != 0 {
+        return format.sign | format.infinity | format.quiet;
+    }
+
+    // RCP and RSQRT allow an approximation and ignore MXCSR rounding and
+    // exception controls. Round to nearest and flush tiny outputs to zero.
+    const NEAREST_FLUSH: u32 = 0x9f80;
+    let denominator = if square_root { sqrt(value, false, NEAREST_FLUSH).0 } else { value };
+    divide(0x3f80_0000, denominator, false, NEAREST_FLUSH).0
+}
+
+pub(super) fn convert_precision(value: u64, from_double: bool, mxcsr: u32) -> (u64, u8) {
+    let source = FloatFormat::new(from_double);
+    let destination = FloatFormat::new(!from_double);
+    let (value, flags) = source.apply_daz(value, mxcsr);
+    let negative = value & source.sign != 0;
+    let sign = if negative { destination.sign } else { 0 };
+    let magnitude = source.magnitude(value);
+    if magnitude == 0 {
+        return (sign, flags);
+    }
+    if magnitude == source.infinity {
+        return (sign | destination.infinity, flags);
+    }
+    if source.nan(value) {
+        let payload = magnitude - source.infinity;
+        let payload = if from_double { payload >> 29 } else { payload << 29 };
+        return (sign | destination.infinity | destination.quiet | payload, u8::from(value & source.quiet == 0));
+    }
+    let (significand, exponent) = source.normalize(value);
+    let significand = if from_double { jam(u128::from(significand), 26) } else { u128::from(significand) << 32 };
+    let exponent = exponent + destination.bias;
+    let (result, flags) = round_pack(
+        significand, exponent, negative, destination.fraction, 2 * destination.bias as u64 + 1,
+        mxcsr, flags,
+    );
+    // A value can round up to the smallest normal when packed even though it
+    // stays tiny when rounded at the normal precision with an unbounded exponent.
+    let smallest_normal = 1u64 << destination.fraction;
+    if exponent == 0 && result & !destination.sign == smallest_normal
+        && round_significand(significand, negative, (mxcsr >> 13) & 3) < u128::from(smallest_normal) * 2
+    {
+        const MASK_UNDERFLOW_AND_FLUSH: u32 = (1 << 11) | (1 << 15);
+        let output = if mxcsr & MASK_UNDERFLOW_AND_FLUSH == MASK_UNDERFLOW_AND_FLUSH { sign } else { result };
+        return (output, flags | 16 | 32);
+    }
+    (result, flags)
+}
+
+/// Float-to-integer conversions signal invalid and precision, with DAZ for inputs.
+pub(super) fn to_integer(value: u64, double: bool, wide: bool, truncate: bool, mxcsr: u32) -> (u64, u8) {
+    let format = FloatFormat::new(double);
     let limit = 1u64 << if wide { 63 } else { 31 };
-    if exponent == exponent_mask {
+    if format.magnitude(value) >= format.infinity {
         return (limit, 1);
     }
-    if exponent == 0 && (mantissa == 0 || mxcsr & 0x40 != 0) {
+    let (value, _) = format.apply_daz(value, mxcsr);
+    if format.magnitude(value) == 0 {
         return (0, 0);
     }
-    let binary_exponent = exponent.max(1) as i32 - (exponent_mask / 2) as i32;
-    if binary_exponent < 0 {
-        return (0, 32);
-    }
-    if binary_exponent > if wide { 63 } else { 31 } {
+    let (significand, exponent) = format.normalize(value);
+    if exponent > if wide { 63 } else { 31 } {
         return (limit, 1);
     }
-    let significant = u128::from(mantissa | if exponent != 0 { 1u64 << fraction } else { 0 });
-    let shift = binary_exponent - fraction as i32;
-    let (integer, inexact) = if shift >= 0 {
-        (significant << shift, false)
-    } else {
-        let n = (-shift) as u32;
-        (significant >> n, significant & ((1u128 << n) - 1) != 0)
+    let shift = exponent - format.fraction as i32 + 3;
+    let significant = u128::from(significand);
+    let extended = if shift >= 0 { significant << shift } else { jam(significant, (-shift) as u32) };
+    let negative = value & format.sign != 0;
+    let rounding = if truncate { 3 } else { (mxcsr >> 13) & 3 };
+    let tail = extended & 7;
+    let mut integer = extended >> 3;
+    let increment = match rounding {
+        0 => tail > 4 || (tail == 4 && integer & 1 != 0),
+        1 => negative && tail != 0,
+        2 => !negative && tail != 0,
+        _ => false,
     };
+    integer += u128::from(increment);
     if integer > u128::from(limit) || (!negative && integer == u128::from(limit)) {
         return (limit, 1);
     }
     let integer = integer as u64;
-    let result = if negative {
-        integer.wrapping_neg()
-    } else {
-        integer
-    };
-    (
-        if wide { result } else { result as u32 as u64 },
-        if inexact { 32 } else { 0 },
-    )
+    let result = if negative { integer.wrapping_neg() } else { integer };
+    (if wide { result } else { result as u32 as u64 }, if tail != 0 { 32 } else { 0 })
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -651,7 +789,7 @@ mod conversion_tests {
                         };
                         for &value in values {
                             assert_eq!(
-                                truncate_integer(value, double, wide, control),
+                                to_integer(value, double, wide, true, control),
                                 hardware(value, double, wide, control),
                                 "value={value:x} double={double} wide={wide} control={control:x}"
                             );
@@ -662,7 +800,7 @@ mod conversion_tests {
                             seed ^= seed << 17;
                             let value = if double { seed } else { seed as u32 as u64 };
                             assert_eq!(
-                                truncate_integer(value, double, wide, control),
+                                to_integer(value, double, wide, true, control),
                                 hardware(value, double, wide, control),
                                 "value={value:x} double={double} wide={wide} control={control:x}"
                             );

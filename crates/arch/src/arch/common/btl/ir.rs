@@ -129,6 +129,8 @@ pub enum SimdWidth {
     /// Scalar double-precision (lower f64).
     ScalarF64,
     LowQword,
+    MergeLowQword,
+    MergeHighQword,
     /// 128-bit integer (packed i8/i16/i32/i64 lanes).
     PackedI128,
 }
@@ -138,6 +140,14 @@ pub enum SimdShuffle {
     Dwords,
     LowWords,
     HighWords,
+    PackedFloats { double: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimdConversion {
+    FloatPrecision { from_double: bool, scalar: bool },
+    DwordsToFloat { double: bool },
+    FloatToDwords { double: bool, truncate: bool },
 }
 
 /// SIMD arithmetic / data-movement operation.
@@ -148,19 +158,43 @@ pub enum SimdOp {
     Sub,
     Mul,
     Div,
+    Sqrt,
+    Reciprocal { square_root: bool },
+    MinMax { maximum: bool },
     And,
+    AndNot,
     Or,
     Xor,
-    Compare,
-    UnpackLowBytes,
-    UnpackLowDwords,
-    UnpackHighDoubles,
-    EqualBytes,
-    EqualDwords,
-    EqualWords,
-    GreaterDwords,
-    AddDwords,
-    AddQwords,
+    Compare { signaling: bool },
+    CompareMask(u8),
+    Unpack { lane: usize, high: bool },
+    PackedInteger(PackedIntegerOp),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackedIntegerOp {
+    Add(usize),
+    Subtract(usize),
+    SaturatingAdd { lane: usize, signed: bool },
+    SaturatingSubtract { lane: usize, signed: bool },
+    Equal(usize),
+    Greater(usize),
+    Average(usize),
+    Min { signed: bool },
+    Max { signed: bool },
+    Pack { lane: usize, signed: bool },
+    MultiplyLowWords,
+    MultiplyHighWords { signed: bool },
+    MultiplyEvenDwords,
+    MultiplyAddWords,
+    SumAbsoluteDifferences,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackedShift {
+    Left,
+    LogicalRight,
+    ArithmeticRight,
 }
 
 impl X86Reg {
@@ -291,6 +325,16 @@ pub enum IROp {
     StoreX87Integer { destination: MemOperand, width: u8, pop: bool },
     LoadMxcsr { source: MemOperand },
     StoreMxcsr { destination: MemOperand },
+    FxState { memory: MemOperand, restore: bool, wide_pointers: bool },
+    FlushCacheLine { memory: MemOperand },
+    SimdMaskedStore { source: X86Xmm, mask: X86Xmm },
+    MmxMove { mmx: u8, xmm: X86Xmm, to_mmx: bool },
+    MmxLoad { dst: u8, src: MmxSrc },
+    MmxStore { dst: MmxSrc, src: u8 },
+    MmxArithmetic { dst: u8, src: MmxSrc, operation: PackedIntegerOp },
+    MmxToPackedFloat { dst: X86Xmm, src: MmxSrc, double: bool },
+    PackedFloatToMmx { dst: u8, src: SimdSrc, double: bool, truncate: bool },
+    ClearMmx,
     Scan {
         repeat: u8,
     },
@@ -493,9 +537,18 @@ pub enum IROp {
     SimdMoveInteger { dst: X86Xmm, src: Result<X86Reg, MemOperand>, width: u8 },
     SimdShuffle { dst: X86Xmm, src: SimdSrc, kind: SimdShuffle, control: u8 },
     SimdShiftBytes { dst: X86Xmm, left: bool, count: u8 },
+    SimdShiftLanes {
+        dst: X86Xmm,
+        count: Result<u8, SimdSrc>,
+        lane: usize,
+        shift: PackedShift,
+    },
     SimdExtractWord { dst: X86Reg, src: X86Xmm, index: u8 },
+    SimdInsertWord { dst: X86Xmm, src: Result<X86Reg, MemOperand>, index: u8 },
     SimdStoreInteger { dst: Result<X86Reg, MemOperand>, src: X86Xmm, width: u8 },
-    SimdToInteger { dst: X86Reg, src: SimdSrc, double: bool, width: u8 },
+    SimdToInteger { dst: X86Reg, src: SimdSrc, double: bool, width: u8, truncate: bool },
+    SimdConvert { dst: X86Xmm, src: SimdSrc, kind: SimdConversion },
+    SimdSignMask { dst: X86Reg, src: X86Xmm, lane: usize },
     IntegerToSimd { dst: X86Xmm, src: Result<X86Reg, MemOperand>, double: bool, width: u8 },
     /// SIMD store: mem = src_xmm.
     SimdStore {
@@ -519,6 +572,12 @@ pub enum IROp {
 pub enum SimdSrc {
     Xmm(X86Xmm),
     Mem(MemOperand),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MmxSrc {
+    Register(u8),
+    Memory(MemOperand),
 }
 
 /// Guest instruction-set mode. This belongs to a thread, never a global CPU.
