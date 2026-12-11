@@ -3,7 +3,7 @@ use core::cell::RefCell;
 
 use nt61_fonts::{FontFace, FontLineMetrics, GlyphMetrics, RasterizedGlyph};
 
-use crate::graphics::Surface;
+use crate::graphics::{Rect, Surface};
 
 pub const UI_FONT: &[u8] = nt61_fonts::UI_FONT;
 pub const MONOSPACE_FONT: &[u8] = nt61_fonts::TERMINAL_FONT;
@@ -252,6 +252,41 @@ impl FontLib {
             baseline += vertical.line_height as i32;
         }
         Ok(())
+    }
+
+    pub(crate) fn draw_centered_line(
+        &self,
+        target: &mut Surface,
+        text: &str,
+        bounds: Rect,
+        pixel_size: u32,
+        color: u32,
+    ) {
+        let previous = target.drawing_bounds();
+        let Some(clip) = previous.intersection(&bounds) else { return };
+        let Some(text) = self.fitting_prefix(text, pixel_size, bounds.width) else { return };
+        let Some(vertical) = self.line_metrics(pixel_size) else { return };
+        let mut ink = None::<(i32, i32, i32, i32)>;
+        let mut pen = 0;
+        for character in text.chars() {
+            let Some(metrics) = self.glyph_metrics(character, pixel_size) else { return };
+            if metrics.width != 0 && metrics.height != 0 {
+                let left = pen + metrics.xmin;
+                let right = left + metrics.width as i32;
+                let bottom = vertical.ascent - metrics.ymin;
+                let top = bottom - metrics.height as i32;
+                ink = Some(ink.map_or((left, top, right, bottom), |(x0, y0, x1, y1)| {
+                    (x0.min(left), y0.min(top), x1.max(right), y1.max(bottom))
+                }));
+            }
+            pen += advance_pixels(metrics.advance_width) as i32;
+        }
+        let Some((left, top, right, bottom)) = ink else { return };
+        let x = bounds.x + (bounds.width as i32 - (right - left)).div_euclid(2) - left;
+        let y = bounds.y + (bounds.height as i32 - (bottom - top)).div_euclid(2) - top;
+        target.set_draw_clip(Some(clip));
+        let _ = self.draw_text(target, text, x, y, pixel_size, color);
+        target.set_draw_clip(Some(previous));
     }
 }
 

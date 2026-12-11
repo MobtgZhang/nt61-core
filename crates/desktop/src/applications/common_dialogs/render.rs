@@ -1,6 +1,7 @@
 use super::*;
 use alloc::format;
 use crate::compositor::aero;
+use crate::{graphics::font::{FontLib, UI_FONT}, shell::layout::UI_FONT_SIZE};
 const INK: u32 = 0xff000000;
 const GRAY: u32 = 0xff6d6d6d;
 
@@ -85,9 +86,9 @@ fn label<F: Fn(&mut Surface, &str, Rect, u32)>(
 ) {
     f(frame, s, Rect::new(r.x + x, r.y + y, w, 20), INK);
 }
-fn button<F: Fn(&mut Surface, &str, Rect, u32)>(
+fn button(
     frame: &mut Surface,
-    f: &F,
+    font: Option<&FontLib>,
     r: Rect,
     s: &str,
     enabled: bool,
@@ -100,12 +101,10 @@ fn button<F: Fn(&mut Surface, &str, Rect, u32)>(
         if default { 0xff3c7fb1 } else { 0xffacacac },
     );
     frame.fill_rect(r.x + 2, r.y + 2, r.width.saturating_sub(4), 10, 0xfffafafa);
-    f(
-        frame,
-        s,
-        Rect::new(r.x + 7, r.y + 5, r.width.saturating_sub(12), 20),
-        if enabled { INK } else { GRAY },
-    );
+    if let Some(font) = font {
+        let label = Rect::new(r.x + 2, r.y + 2, r.width.saturating_sub(4), r.height.saturating_sub(4));
+        font.draw_centered_line(frame, s, label, UI_FONT_SIZE, if enabled { INK } else { GRAY });
+    }
 }
 fn scroll_arrow(frame: &mut Surface, r: Rect, direction: usize, enabled: bool) {
     box_rect(frame, r, 0xfff4f4f4, 0xffacacac);
@@ -222,6 +221,7 @@ fn color<F: Fn(&mut Surface, &str, Rect, u32)>(
     frame: &mut Surface,
     r: Rect,
     f: &F,
+    button_font: Option<&FontLib>,
 ) {
     label(frame, f, r, 14, 36, 220, "Basic colors:");
     label(frame, f, r, 14, 228, 220, "Custom colors:");
@@ -314,7 +314,7 @@ fn color<F: Fn(&mut Surface, &str, Rect, u32)>(
     }
     button(
         frame,
-        f,
+        button_font,
         Rect::new(r.x + 286, r.y + 300, 238, 27),
         "Add to Custom Colors",
         true,
@@ -522,11 +522,12 @@ fn page<F: Fn(&mut Surface, &str, Rect, u32)>(
     frame: &mut Surface,
     r: Rect,
     f: &F,
+    button_font: Option<&FontLib>,
 ) {
     label(frame, f, r, 16, 39, 200, "Paper size:");
     button(
         frame,
-        f,
+        button_font,
         Rect::new(r.x + 18, r.y + 62, 190, 26),
         if d.letter {
             "Letter (8.5 x 11 in)"
@@ -637,8 +638,9 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             .unwrap_or(Rect::new(0, 0, 0, 0)),
     ));
     let content = super::content_rect(app, dialog, body);
+    let button_font = app.notepad.fonts.get(UI_FONT).ok();
     match dialog {
-        Dialog::Color { draft, .. } => color(draft, frame, content, f),
+        Dialog::Color { draft, .. } => color(draft, frame, content, f, button_font.as_deref()),
         Dialog::Font(draft) => font(app, draft, frame, content, f),
         Dialog::Print(draft) => print(draft, frame, content, f),
         Dialog::Page {
@@ -647,7 +649,7 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             select,
             error,
             ..
-        } => page(draft, *focus, *select, error, frame, content, f),
+        } => page(draft, *focus, *select, error, frame, content, f, button_font.as_deref()),
     }
     frame.set_draw_clip(Some(old_clip));
     let limits = super::scroll_limits(dialog, body);
@@ -672,13 +674,13 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     let printing = matches!(dialog, Dialog::Print(_));
     button(
         frame,
-        f,
+        button_font.as_deref(),
         ok_button(r),
         if printing { "Print" } else { "OK" },
         true,
         true,
     );
-    button(frame, f, cancel_button(r), "Cancel", true, false);
+    button(frame, button_font.as_deref(), cancel_button(r), "Cancel", true, false);
     if let Dialog::Page { popup, .. } = dialog {
         popup.draw(frame, f);
     }

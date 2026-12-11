@@ -937,13 +937,26 @@ mod tests {
             }
             let before = app.common_dialog.clone();
             let mut surface = Surface::new(640, 480);
-            let labels = core::cell::RefCell::new(alloc::vec::Vec::new());
-            draw(&app, &mut surface, body, &|_, label, _, _| {
-                labels.borrow_mut().push(label.to_string())
-            });
+            draw(&app, &mut surface, body, &|_, _, _, _| {});
             assert_eq!(app.common_dialog, before);
             assert!(surface.pixels().iter().any(|v| *v == 0xfff0f0f0));
-            assert!(labels.borrow().iter().any(|v| v == "Cancel"));
+            let window = bounds(before.as_ref().unwrap(), body);
+            for button in [render::ok_button(window), render::cancel_button(window)] {
+                let mut ink = None::<(u32, u32, u32, u32)>;
+                for row in 2..button.height - 2 {
+                    for column in 2..button.width - 2 {
+                        let pixel = surface.pixel(button.x as u32 + column, button.y as u32 + row).unwrap();
+                        if pixel & 0x00ff_ffff < 0x0080_8080 {
+                            ink = Some(ink.map_or((column, row, column, row), |(left, top, right, bottom)| {
+                                (left.min(column), top.min(row), right.max(column), bottom.max(row))
+                            }));
+                        }
+                    }
+                }
+                let (left, top, right, bottom) = ink.expect("button label must be visible");
+                assert!(left.abs_diff(button.width - 1 - right) <= 2, "horizontal margins: {ink:?}");
+                assert!(top.abs_diff(button.height - 1 - bottom) <= 2, "vertical margins: {ink:?}");
+            }
         }
     }
 }

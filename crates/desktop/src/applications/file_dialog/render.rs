@@ -3,7 +3,8 @@ use super::{encoding_label, layout::Layout, FileDialog, Focus, Mode};
 use crate::{
     applications::explorer::theme,
     compositor::aero,
-    graphics::{Rect, Surface},
+    graphics::{font::UI_FONT, Rect, Surface},
+    shell::layout::UI_FONT_SIZE,
 };
 use alloc::format;
 
@@ -328,6 +329,7 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         );
         label(text, frame, &d.status, l.status, 0xFF8A411A);
     }
+    let button_font = d.fonts.get(UI_FONT).ok();
     for (r, value, default) in [
         (
             l.accept,
@@ -363,13 +365,10 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             r.height / 2,
             0xFFFAFAFA,
         );
-        label(
-            text,
-            frame,
-            value,
-            Rect::new(r.x + 12, r.y + 1, r.width.saturating_sub(18), r.height),
-            0xFF172635,
-        );
+        if let Some(font) = &button_font {
+            let label = Rect::new(r.x + 2, r.y + 2, r.width.saturating_sub(4), r.height.saturating_sub(4));
+            font.draw_centered_line(frame, value, label, UI_FONT_SIZE, 0xFF172635);
+        }
     }
     d.popup.draw(frame, text);
 }

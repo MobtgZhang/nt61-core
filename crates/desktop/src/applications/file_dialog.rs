@@ -3,7 +3,7 @@ use super::{document::Encoding, explorer::input};
 use crate::{
     controls::{CommonKey, ListView, Modifiers},
     file::{FileSystem, NodeKind},
-    graphics::Rect,
+    graphics::{font::FontLibrary, Rect},
     widgets::popup_menu::{PopupItem, PopupKey, PopupMenu, PopupResult},
 };
 use alloc::{format, string::String, vec::Vec};
@@ -130,6 +130,7 @@ pub struct FileDialog {
     /// A filename wildcard temporarily narrows the current folder's view.
     pattern: String,
     overwrite_path: Option<String>,
+    fonts: FontLibrary,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Result {
@@ -188,6 +189,7 @@ impl FileDialog {
             popup_kind: None,
             pattern: String::new(),
             overwrite_path: None,
+            fonts: FontLibrary::default(),
         };
         if mode == Mode::SaveAs && filter == Filter::Documents {
             dialog.filter = if name.to_ascii_lowercase().ends_with(".docx") {
@@ -1010,6 +1012,36 @@ fn wildcard_matches(patterns: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_labels_are_centered_on_both_axes() {
+        for (mode, overwrite) in [(Mode::Open, false), (Mode::SaveAs, false), (Mode::SaveAs, true)] {
+            let mut fs = FileSystem::new();
+            let mut dialog = FileDialog::new(&mut fs, mode, None, "", Filter::Text);
+            dialog.overwrite = overwrite.then_some(1);
+            let body = Rect::new(0, 0, 640, 460);
+            let layout = layout::Layout::new(body);
+            let mut surface = crate::graphics::Surface::new(640, 460);
+            render::draw(&dialog, &mut surface, body, &|_, _, _, _| {});
+            for button in [layout.accept, layout.cancel] {
+                let mut ink = None::<(u32, u32, u32, u32)>;
+                for row in 2..button.height - 2 {
+                    for column in 2..button.width - 2 {
+                        let pixel = surface.pixel(button.x as u32 + column, button.y as u32 + row).unwrap();
+                        if pixel & 0x00ff_ffff < 0x0080_8080 {
+                            ink = Some(ink.map_or((column, row, column, row), |(left, top, right, bottom)| {
+                                (left.min(column), top.min(row), right.max(column), bottom.max(row))
+                            }));
+                        }
+                    }
+                }
+                let (left, top, right, bottom) = ink.expect("button label must be visible");
+                assert!(left.abs_diff(button.width - 1 - right) <= 2, "horizontal margins: {ink:?}");
+                assert!(top.abs_diff(button.height - 1 - bottom) <= 2, "vertical margins: {ink:?}");
+            }
+        }
+    }
+
     #[test]
     fn sorting_and_refresh_preserve_selected_file_identity_with_folders_first() {
         let mut fs = FileSystem::new();
