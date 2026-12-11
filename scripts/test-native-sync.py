@@ -17,6 +17,8 @@ import subprocess
 import tempfile
 import time
 
+from win7_tls import thread_fixture_exited
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ARCH_TOOLS = {
     'x86_64': ('x86_64-linux-gnu-', 0x8664),
@@ -320,6 +322,10 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
     # Keep disposable staging beside the results, on the workspace filesystem.
     staging_root = (staging_root or ROOT / 'build' / arch / 'ntfs').resolve()
     result['staging_source'] = str(staging_root)
+    source_disk = staging_root / 'images/disk.img'
+    if source_disk.is_file():
+        with source_disk.open('rb') as disk:
+            result['source_disk_sha256'] = hashlib.file_digest(disk, 'sha256').hexdigest()
     with (tempfile.TemporaryDirectory(prefix='image-', dir=out) as directory,
           tempfile.TemporaryDirectory(prefix='nt61-qmp-', dir='/tmp') as monitor_directory):
         staging = pathlib.Path(directory)
@@ -387,6 +393,9 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
             command[command.index('-m')+1] = str(memory_mb)
         result['guest_memory'] = command[command.index('-m')+1]
         (out / 'command.json').write_text(json.dumps(command, indent=2)+'\n')
+        result['execution_identity'] = boot.execution_identity(command)
+        with (staging / 'images/disk.img').open('rb') as disk:
+            result['boot_disk_sha256'] = hashlib.file_digest(disk, 'sha256').hexdigest()
         with (out / 'qemu.log').open('w') as log:
             process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             started = time.monotonic()
@@ -410,7 +419,7 @@ def run(out, timeout, cpus, fixture_name='native-sync', arch='x86_64', staging_r
                         if not result['passed']:
                             result['error'] = 'Unexpected bootstrap image rejection'
                         break
-                    if f'{marker} PASS' in serial:
+                    if f'{marker} PASS' in serial and (not thread_boundary or thread_fixture_exited(serial)):
                         result['passed'] = not rejections and '[LOGONUI] enter ring3' in serial
                         result['checks'] = [name for name in checks
                                             if f'{marker} {name} passed' in serial]

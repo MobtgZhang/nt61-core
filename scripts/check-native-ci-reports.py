@@ -2,6 +2,7 @@
 """Bind native CI runtime and differential reports to the audited build."""
 
 import argparse
+from collections import Counter
 import hashlib
 import importlib.util
 import io
@@ -10,8 +11,10 @@ from pathlib import Path
 import subprocess
 import zipfile
 
-from build_source import worktree_source
-from win7_tls import REFERENCE_METHOD, TLS_CASES, guest_observations, reference_hashes
+from build_source import SP1_INPUTS, SP1_OUTPUTS, desktop_icon_paths, folder_picker_paths, worktree_source
+from sp1_reference import WIM_HASH
+from qemu_command import acceleration
+from win7_tls import REFERENCE_METHOD, TLS_CASES, guest_observations, reference_hashes, thread_fixture_exited
 
 
 PE_SPEC = importlib.util.spec_from_file_location(
@@ -68,12 +71,135 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def file_sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_build_inputs(root, inputs, *, allow_dirty=False):
+    require(inputs["schema_version"] == 1, "Unknown build-input schema")
+    reference = inputs["sp1"]["reference"]
+    require(reference == {"version": "6.1.7601.17514", "architecture": "amd64", "index": 4,
+                         "sku": "Ultimate", "language": "zh-CN", "sha256": WIM_HASH},
+            "Build inputs do not identify the pinned SP1 reference")
+    source = inputs["source"]
+    current = worktree_source(root)
+    require(bool(current) and all(source[key] == current[key] for key in current),
+            "The Git worktree changed since build input preparation or has no Git provenance")
+    require(allow_dirty or source["dirty"] is False, "Native CI requires a clean Git worktree")
+    icons = list(desktop_icon_paths(root))
+    picker = folder_picker_paths(root)
+    require(icons and picker, "Required desktop icon inputs are missing from the checkout")
+    expected = {
+        ("source", "inputs"): {"Cargo.lock", "rust-toolchain.toml"},
+        ("sp1", "inputs"): set(SP1_INPUTS),
+        ("sp1", "outputs"): set(SP1_OUTPUTS),
+        ("desktop_icons", "inputs"): {"scripts/generate-application-icons.py",
+                                      *(path.relative_to(root).as_posix() for path, _ in icons)},
+        ("desktop_icons", "outputs"): {path.relative_to(root).as_posix()
+                                       for _, rasters in icons for path, _ in rasters},
+        ("folder_picker_icons", "inputs"): {path.relative_to(root).as_posix() for path in picker},
+    }
+    for (group, kind), mandatory in expected.items():
+        records = inputs[group][kind]
+        paths = {record["path"] for record in records}
+        require(len(paths) == len(records) and paths == mandatory,
+                f"Incomplete, unexpected or duplicate {group} {kind} records")
+        for record in records:
+            relative = Path(record["path"])
+            path = (root / relative).resolve()
+            require(not relative.is_absolute() and ".." not in relative.parts and path.is_relative_to(root),
+                    f"Build input outside the checkout: {relative}")
+            require(path.stat().st_size == record["bytes"] and file_sha256(path) == record["sha256"],
+                    f"Build input changed: {relative}")
+    for _, rasters in icons:
+        for path, size in rasters:
+            require(path.stat().st_size == size * size * 4, f"Invalid {size}x{size} RGBA input: {path}")
+    return source
+
+
 def verify_archive(reports, arch):
     path = reports / f"nt61-native-{arch}.zip"
     manifest = (reports / "native-pe.json").read_bytes().decode("utf-8")
     NATIVE_PE.audit_archive(path, manifest)
     with path.open("rb") as artifact:
         return hashlib.file_digest(artifact, "sha256").hexdigest()
+
+
+def verify_guest_identity(directory, report):
+    command = read_json(directory / "command.json")
+    execution = report["execution_identity"]
+    require(execution["qemu"].startswith("QEMU emulator version "), "Missing QEMU version")
+    for field, flag in (("machine", "-machine"), ("cpu", "-cpu"), ("cpus", "-smp"), ("memory", "-m")):
+        require(flag in command and execution[field] == command[command.index(flag) + 1],
+                f"Guest {field} differs from the recorded command")
+    require(execution["cpus"] == str(report["cpus"]), "Guest CPU count differs from the result")
+    require(execution["acceleration"] == acceleration(command), "Guest acceleration differs from the command")
+    firmware = {command[index + 1] for index, argument in enumerate(command[:-1]) if argument == "-bios"}
+    firmware.update(field[5:] for drive in command if drive.startswith("if=pflash,")
+                    for field in drive.split(",") if field.startswith("file="))
+    require(firmware and firmware == {record["path"] for record in execution["firmware"]},
+            "Guest firmware differs from the recorded command")
+    for record in execution["firmware"]:
+        digest = record["sha256"]
+        require(len(digest) == 64 and all(char in "0123456789abcdef" for char in digest),
+                "Missing firmware digest")
+    return execution
+
+
+def verify_guest_provenance(reports, arch, disk):
+    if arch == "mips64el":
+        directories = [reports / "mips64el-desktop", reports / "mips64el-imports"]
+        return {directory.name: verify_guest_identity(directory, read_json(directory / "result.json"))
+                for directory in directories}
+    directories = [reports / "smp" / arch, reports / "native-thread"]
+    fixtures = [reports / "native-thread"]
+    if arch == "x86_64":
+        fixtures.append(reports / "native-vm")
+        notepad = reports / "original-notepad"
+        directories.extend((notepad / arch, notepad / "reboot" / arch, reports / "native-vm"))
+    else:
+        for mode in FIXTURES:
+            directory = reports / "native-imports" / mode
+            fixtures.append(directory)
+            if mode not in FOREIGN_MACHINES:
+                directories.append(directory)
+    for directory in fixtures:
+        report = read_json(directory / "result.json")
+        require(report["source_disk_sha256"] == disk, "Fixture does not reference the audited source disk")
+        if directory in directories:
+            require(len(report["boot_disk_sha256"]) == 64 and report["boot_disk_sha256"] != disk,
+                    "Missing disposable fixture disk identity")
+    return {directory.relative_to(reports).as_posix(): verify_guest_identity(directory, read_json(directory / "result.json"))
+            for directory in directories}
+
+
+def required_guest_checks(arch):
+    if arch == "mips64el":
+        return {"mips64el-desktop", "mips64el-imports"}
+    if arch == "x86_64":
+        return {"native-thread", "native-vm", "win7-tls", "original-notepad", "smp"}
+    return {"native-thread", "smp", *(f"native-imports/{mode}" for mode in FIXTURES)}
+
+
+def verify_guest_status(reports, arch):
+    status = read_json(reports / "guest-checks.json")
+    require(status.keys() == required_guest_checks(arch) and all(value == "passed" for value in status.values()),
+            "Required guest checks failed, were skipped, or are missing")
+    return status
+
+
+def evidence_hashes(reports):
+    return {path.relative_to(reports).as_posix(): file_sha256(path)
+            for path in sorted(reports.rglob("*")) if path.is_file() and path.suffix in (".json", ".log")
+            and path.relative_to(reports).as_posix() not in {"validated.json", "build.log"}
+            and not any(part.startswith(".") for part in path.relative_to(reports).parts)}
+
+
+def input_identity(inputs):
+    shared = {key: inputs[key] for key in (
+        "schema_version", "source", "sp1", "desktop_icons", "folder_picker_icons")}
+    return hashlib.sha256(json.dumps(shared, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def verify_win7_behavior(behavior, kernel):
@@ -163,6 +289,28 @@ def verify_original_notepad(report, disk, checks=NOTEPAD_CHECKS, *, fixtures_inj
     return list(NOTEPAD_IMAGES)
 
 
+def verify_notepad_imports(report, disk, runtime_catalogs):
+    require(report["schema_version"] == 1 and report["disk_sha256"] == disk,
+            "Notepad import audit used a different disk or schema")
+    summaries = {}
+    for sample, (abi, image, directory) in zip(report["samples"], (
+        ("amd64", "notepad64.exe", "system/windows/system32"),
+        ("i386", "notepad32.exe", "system/windows/syswow64"),
+    ), strict=True):
+        require(sample["abi"] == abi and sample["sha256"] == NOTEPAD_IMAGES[image][0],
+                "Notepad import audit used a different SP1 sample")
+        require(sample["runtime_catalog_sha256"] == runtime_catalogs[directory],
+                "Notepad import audit used a different runtime catalog")
+        imports = sample["imports"]
+        require(imports and all(entry["kind"] in ("ordinary", "delay") and entry["chain"]
+                                for entry in imports), "Notepad import records are incomplete")
+        counts = Counter(entry["status"] for entry in imports)
+        require(counts == sample["counts"] and sample["dynamic_imports"] == "not_measured"
+                and sample["differential"] == "not_measured", "Inconsistent Notepad import coverage")
+        summaries[abi] = sample["counts"]
+    return summaries
+
+
 def verify_notepad_persistence(directory, disk):
     run = directory / "x86_64"
     save = read_json(run / "result.json")
@@ -200,7 +348,8 @@ def verify(reports, arch):
         require(desktop["architecture"] == arch and desktop["cpus"] == 4 and desktop["format"] == "ntfs"
                 and desktop["passed"] and desktop["disk_image_sha256"] == disk,
                 "MIPS64EL four-CPU desktop did not pass against the PE-audited disk")
-        require(imports["passed"] and imports["audited_disk_sha256"] == disk
+        require(imports["architecture"] == arch and imports["cpus"] == 4 and imports["passed"]
+                and imports["audited_disk_sha256"] == disk
                 and imports["boot_disk_sha256"] != disk,
                 "MIPS64EL native imports did not pass on a disposable copy of the PE-audited disk")
         return {"architecture": arch, "disk_sha256": disk, "native_counts": manifest["native_counts"],
@@ -222,12 +371,24 @@ def verify(reports, arch):
             and thread["checks"] == list(THREAD_CHECKS),
             "native thread boundary checks did not pass against the audited kernel")
     verify_fixture_sources(thread, reports / "native-thread", arch, "thread_boundary.c")
-    tls = guest_observations(reports / "native-thread" / "serial.log")
+    thread_serial = reports / "native-thread" / "serial.log"
+    thread_log = thread_serial.read_text(errors="replace")
+    require(thread_fixture_exited(thread_log),
+            "The Ring 3 thread fixture did not exit and reclaim its process")
+    tls = guest_observations(thread_serial)
     summary = {"architecture": arch, "disk_sha256": disk, "native_counts": manifest["native_counts"],
                "kernel_sha256": kernel, "boot_cpus": boot["cpus"], "desktop_backend": boot["gpu"],
                "native_thread_checks": thread["checks"]}
     if arch == "x86_64":
         summary["native_vm_checks"] = verify_native_vm(reports, arch, kernel)
+        assets = read_json(reports / "packed-assets.json")
+        require(assets["schema_version"] == 1 and assets["disk_sha256"] == disk and assets["files"],
+                "Packed resource inventory is missing or belongs to a different disk")
+        require(assets["distribution_approved"] is False,
+                "Resource audit does not implement redistribution approval")
+        summary["distribution_approved"] = False
+        summary["notepad_static_import_counts"] = verify_notepad_imports(
+            read_json(reports / "btl-notepad-imports.json"), disk, manifest["disk"]["runtime_catalogs"])
         summary["original_notepad"] = verify_notepad_persistence(reports / "original-notepad", disk)
         difference = read_json(reports / "win7-api.json")
         contracts = read_json(Path(__file__).with_name("win7-api-contracts.json"))
@@ -266,23 +427,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reports", type=Path)
     parser.add_argument("arch", choices=MACHINES)
+    parser.add_argument("--allow-dirty", action="store_true", help="validate a local run, not a clean CI candidate")
+    parser.add_argument("--inputs-only", action="store_true", help="validate provenance before building")
+    parser.add_argument("--disk", type=Path, help="raw disk audited before the guest runs")
+    parser.add_argument("--run-id", default="local")
+    parser.add_argument("--run-attempt", default="local")
     args = parser.parse_args()
     try:
         summary_path = args.reports / "validated.json"
         summary_path.unlink(missing_ok=True)
-        summary = verify(args.reports, args.arch)
-        summary["native_archive_sha256"] = verify_archive(args.reports, args.arch)
         build_inputs = (args.reports / "build-inputs.json").read_bytes()
+        source = verify_build_inputs(Path(__file__).resolve().parents[1], json.loads(build_inputs),
+                                     allow_dirty=args.allow_dirty)
+        if args.inputs_only:
+            return
+        require(args.disk is not None, "Final validation requires the raw disk")
+        summary = verify(args.reports, args.arch)
+        require(file_sha256(args.disk) == summary["disk_sha256"],
+                "The final disk differs from the PE-audited disk")
+        summary["guest_checks"] = verify_guest_status(args.reports, args.arch)
+        summary["guest_execution"] = verify_guest_provenance(args.reports, args.arch, summary["disk_sha256"])
+        summary["native_archive_sha256"] = verify_archive(args.reports, args.arch)
         summary["build_inputs_sha256"] = hashlib.sha256(build_inputs).hexdigest()
-        source = json.loads(build_inputs)["source"]
-        if "revision" in source:
-            current = worktree_source(Path(__file__).resolve().parents[1])
-            require(source.get("worktree_sha256") == current.get("worktree_sha256")
-                    and source["revision"] == current.get("revision"),
-                    "The Git worktree changed since build input preparation")
-            summary["source_revision"] = source["revision"]
-            summary["source_dirty"] = source["dirty"]
-            summary["source_worktree_sha256"] = source["worktree_sha256"]
+        summary["shared_inputs_sha256"] = input_identity(json.loads(build_inputs))
+        summary["run_id"] = args.run_id
+        summary["run_attempt"] = args.run_attempt
+        summary["source_revision"] = source["revision"]
+        summary["source_dirty"] = source["dirty"]
+        summary["source_worktree_sha256"] = source["worktree_sha256"]
+        summary["evidence_sha256"] = evidence_hashes(args.reports)
         result = json.dumps(summary, indent=2) + "\n"
         summary_path.write_text(result, encoding="utf-8")
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as failure:

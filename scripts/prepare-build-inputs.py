@@ -5,6 +5,7 @@ import argparse
 import hashlib
 from importlib import metadata
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -13,16 +14,11 @@ import sys
 import tempfile
 
 from sp1_reference import WIM_HASH
-from build_source import worktree_source
+from build_source import SP1_INPUTS, SP1_OUTPUTS, desktop_icon_paths, folder_picker_paths, worktree_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("pefile", "pycdlib", "Pillow")
-ICON_SIZES = (16, 24, 32, 48, 64, 256)
-SP1_OUTPUTS = (
-    "crates/tools/src/fs/sp1_reference.rs",
-    "docs/desktop/baselines/win7-sp1-window-placement/original-fingerprints.json",
-)
 
 
 def file_record(path):
@@ -60,10 +56,8 @@ def prepare(wim):
 
     icon_sources = []
     icon_outputs = []
-    for svg in sorted((ROOT / "crates/desktop/src/applications").glob("*/resources/icon.svg")):
-        icon_sources.append(file_record(svg.with_suffix(".ico")))
-        rasters = [(svg.parent / f"icon-{size}.rgba", size) for size in ICON_SIZES]
-        rasters.append((svg.parent / "icon.rgba", 64))
+    for source_icon, rasters in desktop_icon_paths(ROOT):
+        icon_sources.append(file_record(source_icon))
         for raster, size in rasters:
             record = file_record(raster)
             if record["bytes"] != size * size * 4:
@@ -74,12 +68,14 @@ def prepare(wim):
     return {
         "schema_version": 1,
         "tools": records,
+        "cache": {"cargo_registry": "runner-local", "cargo_artifacts": "runner-local",
+                  "cargo_target_dir": os.environ.get("CARGO_TARGET_DIR") or "target",
+                  "firmware": "isolated image staging", "generated_icons": "reuse if present"},
         "source": source,
         "sp1": {
             "reference": {"version": "6.1.7601.17514", "architecture": "amd64", "index": 4,
                           "sku": "Ultimate", "language": "zh-CN", "sha256": WIM_HASH},
-            "inputs": [file_record(ROOT / path) for path in
-                       (sp1, "scripts/sp1_reference.py", "scripts/sp1-runtime-members.txt")],
+            "inputs": [file_record(ROOT / path) for path in SP1_INPUTS],
             "outputs": [file_record(ROOT / path) for path in SP1_OUTPUTS],
             "command": ["python3", *sp1_command],
             "provenance": "README.md#prepare-build-inputs",
@@ -91,7 +87,7 @@ def prepare(wim):
             "provenance": "docs/desktop/theme-license.md",
         },
         "folder_picker_icons": {
-            "inputs": [file_record(path) for path in sorted(folder_picker.glob("*.png"))],
+            "inputs": [file_record(path) for path in folder_picker_paths(ROOT)],
             "provenance": (folder_picker / "README.md").relative_to(ROOT).as_posix(),
         },
     }

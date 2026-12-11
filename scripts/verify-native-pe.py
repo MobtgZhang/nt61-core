@@ -110,14 +110,15 @@ def audit(root, architecture, with_btl=False):
     return {"architecture": architecture, "native_counts": counts, "files": records}
 
 
-def extract_ntfs_partition(seven_zip, disk, ntfs_extractor, destination):
+def extract_ntfs_partition(seven_zip, disk, ntfs_extractor, destination, *, all_files=False):
+    extensions = [""] if all_files else sorted(EXTENSIONS | {".json"})
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
         [seven_zip, "x", "-so", "-y", str(disk), "System.img"],
         stdout=subprocess.PIPE, stderr=errors,
     ) as partition:
         try:
             result = subprocess.run(
-                [str(ntfs_extractor.resolve()), "-", str(destination), *sorted(EXTENSIONS)],
+                [str(ntfs_extractor.resolve()), "-", str(destination), *extensions],
                 stdin=partition.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
         finally:
@@ -129,7 +130,48 @@ def extract_ntfs_partition(seven_zip, disk, ntfs_extractor, destination):
             raise ValueError(f"GPT System extraction failed: {errors.read().decode(errors='replace').strip()}")
 
 
-def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor, system_fs="ntfs"):
+def audit_assets(destination):
+    root = Path(__file__).resolve().parents[1]
+    sources = (
+        ("crates/desktop/assets/windows7", "docs/desktop/theme-license.md"),
+        ("crates/desktop/src/applications/explorer/resources/shell",
+         "crates/desktop/src/applications/explorer/resources/shell/sources.json"),
+    )
+    inventory = []
+    by_digest = collections.defaultdict(list)
+    for path in sorted(destination.rglob("*")):
+        relative = path.relative_to(destination).as_posix()
+        if not path.is_file() or relative.split("/", 1)[0] not in ("esp", "system"):
+            continue
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        inventory.append({"path": relative, "bytes": path.stat().st_size, "sha256": digest})
+        by_digest[digest].append(relative)
+    binaries = {entry["path"]: (destination / entry["path"]).read_bytes() for entry in inventory
+                if Path(entry["path"]).name.lower() in ("explorer.exe", "logonui.exe")}
+    matches = []
+    for directory, provenance in sources:
+        for path in sorted((root / directory).rglob("*")):
+            if not path.is_file() or path.suffix.lower() in (".md", ".json", ".txt"):
+                continue
+            data = path.read_bytes()
+            if not data:
+                continue
+            digest = hashlib.sha256(data).hexdigest()
+            direct = by_digest.get(digest, [])
+            embedded = [name for name, binary in binaries.items() if data in binary]
+            if direct or embedded:
+                matches.append({"source": path.relative_to(root).as_posix(), "sha256": digest,
+                                "provenance": provenance, "files": direct, "embedded_in": embedded,
+                                "redistribution_basis": None})
+    return {"schema_version": 1, "distribution_approved": False,
+            "reason": "Redistribution basis and complete embedded resource coverage are pending review",
+            "files": inventory, "known_resource_matches": matches,
+            "embedded_exact_match_scope": sorted(binaries)}
+
+
+def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor, system_fs="ntfs", *,
+               stage=None, asset_report=None):
     seven_zip = shutil.which("7z") or shutil.which("7zz")
     if seven_zip is None:
         raise ValueError("7-Zip is required to extract the GPT partitions")
@@ -154,8 +196,18 @@ def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor, system_fs
             system.mkdir()
             extract("mcopy", "-s", "-i", str(system_image), "::/*", str(system))
         else:
-            extract_ntfs_partition(seven_zip, disk, ntfs_extractor, system)
+            extract_ntfs_partition(seven_zip, disk, ntfs_extractor, system, all_files=asset_report is not None)
         actual = audit(destination, architecture, with_btl)["files"]
+        runtime_catalogs = {}
+        if architecture == "x86_64" and stage is not None:
+            for view in ("System32", "SysWOW64"):
+                directory = Path("system", "Windows", view)
+                relative = directory / "nt61-runtime-exports.json"
+                packed = (destination / relative).read_bytes()
+                if packed != (stage / relative).read_bytes():
+                    raise ValueError(f"packed runtime catalog differs from staging: {relative}")
+                runtime_catalogs[directory.as_posix().lower()] = hashlib.sha256(packed).hexdigest()
+        assets = audit_assets(destination) if asset_report is not None else None
 
     def by_path(records):
         indexed = {record["path"].casefold(): {key: value for key, value in record.items() if key != "path"}
@@ -170,7 +222,11 @@ def audit_disk(disk, architecture, expected, with_btl, ntfs_extractor, system_fs
     if differences:
         raise ValueError(f"packed PE files differ from staging: {', '.join(differences)}")
     with disk.open("rb") as stream:
-        return {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(), "pe_count": len(actual)}
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if assets is not None:
+        assets["disk_sha256"] = digest
+        asset_report.write_text(json.dumps(assets, indent=2) + "\n", encoding="utf-8")
+    return {"sha256": digest, "pe_count": len(actual), "runtime_catalogs": runtime_catalogs}
 
 
 def audit_archive(path, manifest):
@@ -216,15 +272,19 @@ def main():
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--disk", type=Path, help="Audit packed GPT FAT/NTFS PE contents against staging")
+    parser.add_argument("--asset-report", type=Path, help="Inventory the packed disk and known resource matches")
     parser.add_argument("--system-fs", choices=("ntfs", "fat32"), default="ntfs")
     parser.add_argument("--ntfs-extractor", type=Path, default=Path("target/debug/extract-native-pe"))
     parser.add_argument("--with-btl-runtime", action="store_true")
     args = parser.parse_args()
     try:
+        if args.asset_report and not args.disk:
+            raise ValueError("Asset inventory requires the packed disk")
         report = audit(args.stage, args.arch, args.with_btl_runtime)
         if args.disk:
             report["disk"] = audit_disk(args.disk, args.arch, report["files"], args.with_btl_runtime,
-                                        args.ntfs_extractor, args.system_fs)
+                                        args.ntfs_extractor, args.system_fs, stage=args.stage,
+                                        asset_report=args.asset_report)
         manifest = json.dumps(report, indent=2) + "\n"
         if args.archive:
             write_archive(args.archive, args.stage, manifest, report["files"])

@@ -71,7 +71,8 @@ def main():
         boot_hash = digest(disk_copy)
         serial = work / "images/serial_mips64el_ntfs.log"
         env = dict(os.environ, MIPS64EL_BUILD_DIR=str(work), MIPS64EL_FORMAT="ntfs",
-                   MIPS64EL_MEMORY_GIB="4", MIPS64EL_DISPLAY="none", QEMU_AUDIO_BACKEND="none")
+                   MIPS64EL_MEMORY_GIB="4", MIPS64EL_DISPLAY="none", QEMU_AUDIO_BACKEND="none",
+                   MIPS64EL_COMMAND_REPORT=str(output / "command.json"))
         with (output / "qemu.log").open("w") as console:
             with subprocess.Popen(["bash", "scripts/boot-mips64el-probe.sh", "run-system"], cwd=ROOT,
                                   env=env, stdout=console, stderr=subprocess.STDOUT) as guest:
@@ -90,7 +91,13 @@ def main():
                     guest.wait(timeout=15)
         passed = "[LOGONUI] enter ring3" in log and "[MIPS64EL-IMPORTS] PASS" in log
         (output / "serial.log").write_text(log)
-        result = dict(passed=passed, audited_disk_sha256=base_hash, boot_disk_sha256=boot_hash,
+        spec = importlib.util.spec_from_file_location("desktop_boot", ROOT / "scripts/test-desktop-boot.py")
+        desktop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(desktop)
+        command = json.loads((output / "command.json").read_text())
+        result = dict(passed=passed, architecture="mips64el", cpus=4,
+                      execution_identity=desktop.execution_identity(command),
+                      audited_disk_sha256=base_hash, boot_disk_sha256=boot_hash,
                       fixture_sha256=digest(probe), imports=["ntdll.dll!#223", "kernel32.dll!GetLastError",
                           "kernel32.dll!SetLastError", "kernel32.dll!TlsAlloc", "kernel32.dll!TlsSetValue",
                           "kernel32.dll!TlsGetValue", "kernel32.dll!TlsFree"])

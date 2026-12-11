@@ -24,13 +24,45 @@ jobs:
           persist-credentials: false
       - name: Build, test, and verify native PE files
         run: bash scripts/run-native-ci.sh '${{ matrix.arch }}' "$RUNNER_TEMP/nt61-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.arch }}"
-      - name: Upload native PE and verification reports
+      - name: Upload verification reports
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: nt61-native-${{ matrix.arch }}
+          name: nt61-native-${{ matrix.arch }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/*
-            !${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/original-notepad/x86_64/disk.img
+            ${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/validated.json
+            ${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/**/*.json
+            ${{ runner.temp }}/nt61-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}/reports/**/*.log
           if-no-files-found: error
+
+  release-gate:
+    if: ${{ always() }}
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download architecture reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nt61-native-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-reports
+          merge-multiple: false
+      - name: Require a complete validated matrix
+        if: ${{ needs.native.result == 'success' }}
+        run: >-
+          python3 scripts/check-native-ci-matrix.py '${{ runner.temp }}/native-reports'
+          --revision '${{ github.sha }}' --run-id '${{ github.run_id }}'
+          --run-attempt '${{ github.run_attempt }}' --output '${{ runner.temp }}/native-matrix.json'
+      - name: Upload matrix gate report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nt61-native-release-gate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-matrix.json
+          if-no-files-found: warn
+      - name: Fail when any architecture job failed
+        if: ${{ always() && needs.native.result != 'success' }}
+        run: exit 1
 

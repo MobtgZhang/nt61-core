@@ -161,8 +161,13 @@ case "$action" in
         if [[ -n ${MIPS64EL_QMP_SOCKET:-} ]]; then
             qemu_args+=(-qmp "unix:$MIPS64EL_QMP_SOCKET,server=on,wait=off")
         fi
-        exec "$qemu" "${qemu_args[@]}" -display "${MIPS64EL_DISPLAY:-default}" \
-            -chardev "stdio,id=nt61serial,logfile=$serial_log,logappend=off" -serial chardev:nt61serial
+        qemu_args+=(-display "${MIPS64EL_DISPLAY:-default}"
+            -chardev "stdio,id=nt61serial,logfile=$serial_log,logappend=off" -serial chardev:nt61serial)
+        if [[ -n ${MIPS64EL_COMMAND_REPORT:-} ]]; then
+            python3 -c 'import json, sys; print(json.dumps(sys.argv[1:], indent=2))' \
+                "$qemu" "${qemu_args[@]}" > "$MIPS64EL_COMMAND_REPORT"
+        fi
+        exec "$qemu" "${qemu_args[@]}"
         ;;
     test)
         build_disk

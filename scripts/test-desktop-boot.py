@@ -603,6 +603,27 @@ def command_for(arch, out, qmp_path, cpus, gpu="ramfb", disk_copy=None, image_fo
     return command
 
 
+def execution_identity(command):
+    from qemu_command import acceleration
+
+    def option(name, default=None):
+        return command[command.index(name) + 1] if name in command else default
+
+    firmware = []
+    for index, argument in enumerate(command[:-1]):
+        if argument == '-bios':
+            firmware.append(command[index + 1])
+        elif argument == '-drive' and command[index + 1].startswith('if=pflash,'):
+            firmware.append(next(field[5:] for field in command[index + 1].split(',') if field.startswith('file=')))
+    records = []
+    for name in firmware:
+        with open(name, 'rb') as image:
+            records.append({'path': name, 'sha256': hashlib.file_digest(image, 'sha256').hexdigest()})
+    return {'qemu': subprocess.check_output([command[0], '--version'], text=True).splitlines()[0],
+            'machine': option('-machine'), 'cpu': option('-cpu'), 'cpus': option('-smp'),
+            'memory': option('-m'), 'acceleration': acceleration(command), 'firmware': records}
+
+
 def run(arch, options):
     out = options.output.resolve() / arch
     out.mkdir(parents=True, exist_ok=False)
@@ -666,6 +687,8 @@ def run(arch, options):
                     command += ["-drive", f"if=none,format=raw,file={scratch},id=appcheck",
                                 "-device", "virtio-blk-pci,drive=appcheck"]
             (out / "command.json").write_text(json.dumps(command, indent=2) + "\n")
+            if not make_launcher:
+                result["execution_identity"] = execution_identity(command)
             with (out / "qemu.log").open("w") as log:
                 boot_started = time.monotonic()
                 process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=log)

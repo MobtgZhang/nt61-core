@@ -6,6 +6,25 @@ import stat
 import subprocess
 
 
+ICON_SIZES = (16, 24, 32, 48, 64, 256)
+SP1_INPUTS = ("scripts/audit-sp1-foundation.py", "scripts/sp1_reference.py", "scripts/sp1-runtime-members.txt")
+SP1_OUTPUTS = (
+    "crates/tools/src/fs/sp1_reference.rs",
+    "docs/desktop/baselines/win7-sp1-window-placement/original-fingerprints.json",
+)
+
+
+def desktop_icon_paths(root):
+    for svg in sorted((root / "crates/desktop/src/applications").glob("*/resources/icon.svg")):
+        rasters = [(svg.parent / f"icon-{size}.rgba", size) for size in ICON_SIZES]
+        yield svg.with_suffix(".ico"), [*rasters, (svg.parent / "icon.rgba", 64)]
+
+
+def folder_picker_paths(root):
+    directory = root / "crates/desktop/assets/folder-picker"
+    return sorted(directory.glob("*.png"))
+
+
 def worktree_source(root):
     if not (root / ".git").exists():
         return {}

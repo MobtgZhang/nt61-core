@@ -220,7 +220,8 @@ def main():
         serial = build / f"images/serial_mips64el_{args.format}.log"
         audio = output / "hda-output.wav"
         env = dict(os.environ, MIPS64EL_MEMORY_GIB="4", MIPS64EL_DISPLAY="none", MIPS64EL_QMP_SOCKET=str(socket),
-                   MIPS64EL_RTC_BASE=RTC_BASE, QEMU_AUDIO_BACKEND="wav", QEMU_AUDIO_OPTIONS=f",path={audio}")
+                   MIPS64EL_RTC_BASE=RTC_BASE, QEMU_AUDIO_BACKEND="wav", QEMU_AUDIO_OPTIONS=f",path={audio}",
+                   MIPS64EL_COMMAND_REPORT=str(output / "command.json"))
         disk_sha256 = None
         if args.staging_root:
             with (build / "images/disk.img").open("rb") as disk:
@@ -253,6 +254,9 @@ def main():
         peak = check_sound(audio)
         result.update(passed=True, architecture="mips64el", cpus=4, format=args.format,
                       disk_image_sha256=disk_sha256, audio_peak=peak)
+        command_report = output / "command.json"
+        if args.staging_root or command_report.is_file():
+            result["execution_identity"] = desktop.execution_identity(json.loads(command_report.read_text()))
         (output / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         print(f"Disk-loaded kernel and HAL, platform RTC, and HDA playback verified (WAV peak={peak})")
 

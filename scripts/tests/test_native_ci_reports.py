@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 from test_native_pe_archive import NATIVE_PE, pe_header
 
@@ -15,6 +16,94 @@ sys.path.insert(0, str(SCRIPTS))
 SPEC = importlib.util.spec_from_file_location("ci_reports", SCRIPTS / "check-native-ci-reports.py")
 CI_REPORTS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CI_REPORTS)
+
+
+class BuildInputReports(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.source = {"revision": "candidate", "dirty": False, "worktree_sha256": "source"}
+        icon = self.root / "crates/desktop/src/applications/sample/resources/icon.ico"
+        raster = icon.with_name("icon-16.rgba")
+        picker = self.root / "crates/desktop/assets/folder-picker/folder.png"
+        self.inputs = {"schema_version": 1, "source": dict(self.source),
+                       "sp1": {"reference": {"version": "6.1.7601.17514", "architecture": "amd64",
+                               "index": 4, "sku": "Ultimate", "language": "zh-CN",
+                               "sha256": CI_REPORTS.WIM_HASH}}}
+        groups = {
+            ("source", "inputs"): [self.root / path for path in ("Cargo.lock", "rust-toolchain.toml")],
+            ("sp1", "inputs"): [self.root / path for path in CI_REPORTS.SP1_INPUTS],
+            ("sp1", "outputs"): [self.root / path for path in CI_REPORTS.SP1_OUTPUTS],
+            ("desktop_icons", "inputs"): [self.root / "scripts/generate-application-icons.py", icon],
+            ("desktop_icons", "outputs"): [raster],
+            ("folder_picker_icons", "inputs"): [picker],
+        }
+        for (group, kind), paths in groups.items():
+            records = []
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                data = bytes(16 * 16 * 4) if path == raster else b"fixture"
+                path.write_bytes(data)
+                records.append({"path": path.relative_to(self.root).as_posix(), "bytes": len(data),
+                                "sha256": hashlib.sha256(data).hexdigest()})
+            self.inputs.setdefault(group, {})[kind] = records
+        for name, value in (("worktree_source", self.source),
+                            ("desktop_icon_paths", [(icon, [(raster, 16)])]),
+                            ("folder_picker_paths", [picker])):
+            replacement = patch.object(CI_REPORTS, name, return_value=value)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+    def test_accepts_complete_inputs(self):
+        self.assertEqual(CI_REPORTS.verify_build_inputs(self.root, self.inputs), self.inputs["source"])
+
+    def test_requires_every_manifest_record(self):
+        for group, kind in (("source", "inputs"), ("sp1", "inputs"), ("sp1", "outputs"),
+                            ("desktop_icons", "inputs"), ("desktop_icons", "outputs"),
+                            ("folder_picker_icons", "inputs")):
+            with self.subTest(group=group, kind=kind):
+                records = self.inputs[group][kind]
+                omitted = records.pop()
+                try:
+                    with self.assertRaisesRegex(ValueError, "Incomplete"):
+                        CI_REPORTS.verify_build_inputs(self.root, self.inputs)
+                finally:
+                    records.append(omitted)
+
+    def test_rejects_duplicate_and_unexpected_records(self):
+        records = self.inputs["folder_picker_icons"]["inputs"]
+        for path in (records[0]["path"], "../outside.png", "/outside.png"):
+            with self.subTest(path=path):
+                records.append({**records[0], "path": path})
+                try:
+                    with self.assertRaisesRegex(ValueError, "Incomplete"):
+                        CI_REPORTS.verify_build_inputs(self.root, self.inputs)
+                finally:
+                    records.pop()
+
+    def test_rejects_changed_size_and_digest(self):
+        record = self.inputs["folder_picker_icons"]["inputs"][0]
+        path = self.root / record["path"]
+        for data in (b"changed", b"longer fixture"):
+            with self.subTest(data=data):
+                path.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "Build input changed"):
+                    CI_REPORTS.verify_build_inputs(self.root, self.inputs)
+
+    def test_requires_explicit_dirty_opt_in(self):
+        self.source["dirty"] = True
+        self.inputs["source"]["dirty"] = True
+        with self.assertRaisesRegex(ValueError, "clean Git worktree"):
+            CI_REPORTS.verify_build_inputs(self.root, self.inputs)
+        self.assertEqual(
+            CI_REPORTS.verify_build_inputs(self.root, self.inputs, allow_dirty=True), self.inputs["source"]
+        )
+
+    def test_rejects_changed_source(self):
+        self.inputs["source"]["worktree_sha256"] = "previous"
+        with self.assertRaisesRegex(ValueError, "worktree changed"):
+            CI_REPORTS.verify_build_inputs(self.root, self.inputs)
 
 
 class NativeCiReports(unittest.TestCase):
@@ -49,7 +138,9 @@ class NativeCiReports(unittest.TestCase):
         self.write("native-thread/result.json", self.thread)
         self.tls_log = thread_dir / "serial.log"
         self.tls_log.write_text("".join(f"[NATIVE-TLS] {index:02x} {0:016x} {0:08x}\n"
-                                        for index, _ in enumerate(CI_REPORTS.TLS_CASES)))
+                                        for index, _ in enumerate(CI_REPORTS.TLS_CASES))
+                                + "[NATIVE-THREAD] PASS\nK:exit-code=0x000000000061E117\n"
+                                "PS: process exit pid=0x0000000000000100\n")
         self.imports = {}
         for mode in CI_REPORTS.FIXTURES:
             directory = self.reports / "native-imports" / mode
@@ -84,7 +175,8 @@ class NativeCiReports(unittest.TestCase):
         arch = "mips64el"
         self.write("native-pe.json", {"architecture": arch, "disk": {"sha256": "disk"}, "native_counts": {}})
         desktop = {"architecture": arch, "cpus": 4, "format": "ntfs", "passed": True, "disk_image_sha256": "disk"}
-        imports = {"passed": True, "audited_disk_sha256": "disk", "boot_disk_sha256": "fixture",
+        imports = {"architecture": arch, "cpus": 4, "passed": True,
+                   "audited_disk_sha256": "disk", "boot_disk_sha256": "fixture",
                    "imports": ["ntdll.dll!#223"]}
         self.write("mips64el-desktop/result.json", desktop)
         self.write("mips64el-imports/result.json", imports)
@@ -239,8 +331,8 @@ class NativeCiReports(unittest.TestCase):
 
     def test_tls_log_rejects_repeated_or_missing_observations(self):
         lines = self.tls_log.read_text().splitlines(keepends=True)
-        self.tls_log.write_text("".join(lines[:-1]))
-        with self.assertRaisesRegex(ValueError, "incomplete"):
+        self.tls_log.write_text("".join(lines[1:]))
+        with self.assertRaisesRegex(ValueError, "missing"):
             CI_REPORTS.guest_observations(self.tls_log)
         self.tls_log.write_text("".join(lines[:1] + lines))
         with self.assertRaisesRegex(ValueError, "repeated"):

@@ -20,10 +20,75 @@ exec > >(tee "$output/reports/build.log") 2>&1
 wim=$(realpath -- "${SP1_WIM:?Set SP1_WIM to the audited Windows 7 SP1 install.wim}")
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
+declare -A guest_status
+if [[ $arch == mips64el ]]; then
+    guest_checks=(mips64el-desktop mips64el-imports)
+elif [[ $arch == x86_64 ]]; then
+    guest_checks=(native-thread native-vm win7-tls original-notepad smp)
+else
+    guest_checks=(native-thread native-imports/{valid,machine,machine-i386,missing,overlap,tls} smp)
+fi
+for check in "${guest_checks[@]}"; do
+    guest_status[$check]=not_run
+done
+reference=
+write_guest_status() {
+    local check separator=
+    printf '{\n'
+    for check in "${guest_checks[@]}"; do
+        printf '%s  "%s": "%s"' "$separator" "$check" "${guest_status[$check]}"
+        separator=$',\n'
+    done
+    printf '\n}\n'
+}
+finish() {
+    if [[ ! -f $output/reports/validated.json ]]; then
+        write_guest_status > "$output/reports/guest-checks.json"
+    fi
+    if [[ -n $reference ]]; then
+        rm -rf -- "$reference"
+    fi
+}
+trap finish EXIT
+
+provenance_args=()
+if [[ ${NT61_CI_ALLOW_DIRTY:-0} == 1 ]]; then
+    provenance_args+=(--allow-dirty)
+elif [[ -n $(git status --porcelain --untracked-files=normal) ]]; then
+    echo 'Native CI requires a clean checkout. Use NT61_CI_ALLOW_DIRTY=1 only for local testing.' >&2
+    exit 1
+fi
+
+guest_failed=0
+run_guest_check() {
+    local check=$1
+    shift
+    if "$@"; then
+        guest_status[$check]=passed
+    else
+        guest_status[$check]=failed
+        printf 'Guest check failed: %s (%s)\n' "$check" "$arch" >&2
+        guest_failed=1
+    fi
+}
+
 python3 -m venv "$output/venv"
 source "$output/venv/bin/activate"
 python -m pip install pefile==2024.8.26 pycdlib==1.22.0 Pillow==12.3.0 unicorn==2.1.4
 python scripts/prepare-build-inputs.py --wim "$wim" --output "$output/reports/build-inputs.json"
+python scripts/check-native-ci-reports.py "$output/reports" "$arch" --inputs-only "${provenance_args[@]}"
+if [[ $arch == x86_64 ]]; then
+    make check-host
+    cargo build --locked -p nt61-desktop --features resource-gen --bin application-preview
+fi
+make check-targets CHECK_ARCH="$arch"
+
+validate_reports() {
+    write_guest_status > "$output/reports/guest-checks.json"
+    python scripts/check-native-ci-reports.py "$output/reports" "$arch" \
+        --disk "$output/stage/images/disk.img" --run-id "${GITHUB_RUN_ID:-local}" \
+        --run-attempt "${GITHUB_RUN_ATTEMPT:-local}" "${provenance_args[@]}"
+}
 
 cargo build --locked -p nt61-tools --bin build-tool --bin extract-native-pe
 size_mb=1024
@@ -32,22 +97,28 @@ if [[ $arch == mips64el ]]; then
 fi
 cargo run --locked -p nt61-tools --bin build-tool -- \
     --build all --arch "$arch" --format-flag ntfs --size-mb "$size_mb" --build-dir "$output/stage"
+asset_args=()
+if [[ $arch == x86_64 ]]; then
+    asset_args=(--asset-report "$output/reports/packed-assets.json")
+fi
 python scripts/verify-native-pe.py --arch "$arch" --stage "$output/stage" \
     --disk "$output/stage/images/disk.img" --ntfs-extractor "${CARGO_TARGET_DIR:-target}/debug/extract-native-pe" \
     --manifest "$output/reports/native-pe.json" \
-    --archive "$output/reports/nt61-native-$arch.zip"
+    --archive "$output/reports/nt61-native-$arch.zip" "${asset_args[@]}"
 if [[ $arch == mips64el ]]; then
-    python scripts/test-mips64el-desktop.py --staging-root "$output/stage" --format ntfs \
+    run_guest_check mips64el-desktop python scripts/test-mips64el-desktop.py --staging-root "$output/stage" --format ntfs \
         --manifest "$output/reports/native-pe.json" --output "$output/reports/mips64el-desktop"
-    python scripts/test-mips64el-imports.py --disk "$output/stage/images/disk.img" \
+    run_guest_check mips64el-imports python scripts/test-mips64el-imports.py --disk "$output/stage/images/disk.img" \
         --manifest "$output/reports/native-pe.json" --output "$output/reports/mips64el-imports"
-    python scripts/check-native-ci-reports.py "$output/reports" "$arch"
+    if (( guest_failed )); then
+        exit 1
+    fi
+    validate_reports
     exit
 fi
 if [[ $arch == x86_64 ]]; then
     seven_zip=$(command -v 7z || command -v 7zz)
     reference=$(mktemp -d "$output/sp1-reference.XXXXXXXX")
-    trap 'rm -rf -- "$reference"' EXIT
     "$seven_zip" x -y "-o$reference" "$wim" \
         4/Windows/System32/ntoskrnl.exe 4/Windows/System32/ntdll.dll \
         4/Windows/System32/kernel32.dll 4/Windows/System32/advapi32.dll \
@@ -59,6 +130,9 @@ if [[ $arch == x86_64 ]]; then
         4/Windows/System32/drivers/partmgr.sys 4/Windows/System32/drivers/volmgr.sys \
         4/Windows/System32/notepad.exe 4/Windows/SysWOW64/notepad.exe \
         4/Windows/System32/zh-CN/notepad.exe.mui 4/Windows/SysWOW64/zh-CN/notepad.exe.mui
+    python scripts/audit-btl-imports.py --stage "$output/stage" --manifest "$output/reports/native-pe.json" \
+        --x64 "$reference/4/Windows/System32/notepad.exe" --x86 "$reference/4/Windows/SysWOW64/notepad.exe" \
+        --output "$output/reports/btl-notepad-imports.json"
     python scripts/tests/test_sp1_driver_imports.py
     python scripts/audit-sp1-driver-imports.py --reference "$reference/4/Windows/System32/drivers" \
         --candidate "$output/stage/system/Windows/System32" --output "$output/reports/sp1-driver-imports.json" \
@@ -88,6 +162,7 @@ if [[ $arch == x86_64 ]]; then
     cargo test --locked -p nt61-tools --bin build-tool native_staging
     cargo test --locked -p nt61-tools --bin build-tool subsystem_images_have_
     python scripts/tests/test_native_pe_archive.py
+    python -m unittest discover -s scripts/tests -p 'test_native_ci_matrix.py'
     python scripts/tests/test_native_ci_reports.py
     python scripts/tests/test_native_fixture.py
     python scripts/tests/test_smp_boot.py
@@ -103,15 +178,6 @@ if [[ $arch == x86_64 ]]; then
 fi
 
 make prepare-firmware ARCH="$arch" IMAGES_DIR="$output/stage/images"
-guest_failed=0
-run_guest_check() {
-    local check=$1
-    shift
-    if ! "$@"; then
-        printf 'Guest check failed: %s (%s)\n' "$check" "$arch" >&2
-        guest_failed=1
-    fi
-}
 run_guest_check native-thread python scripts/test-native-sync.py --fixture native-thread --arch "$arch" \
     --staging-root "$output/stage" --output "$output/reports/native-thread" \
     --cpus 4 --memory-mb 4096 --timeout 240
@@ -145,4 +211,4 @@ run_guest_check smp python scripts/test-smp-boot.py "$arch" --images-dir "$outpu
 if (( guest_failed )); then
     exit 1
 fi
-python scripts/check-native-ci-reports.py "$output/reports" "$arch"
+validate_reports
