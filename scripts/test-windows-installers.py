@@ -25,6 +25,9 @@ SYSTEM_DLLS = frozenset(('ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'advapi3
                         'crypt32.dll', 'wintrust.dll', 'user32.dll', 'gdi32.dll', 'shell32.dll',
                         'ole32.dll', 'oleaut32.dll', 'ws2_32.dll', 'wsock32.dll', 'secur32.dll',
                         'rpcrt4.dll', 'comdlg32.dll', 'comctl32.dll', 'shlwapi.dll'))
+CMD_KEY = {' ': 'spc', '\\': 'backslash', ':': 'shift-semicolon', '.': 'dot',
+           '-': 'minus', '/': 'slash', '"': 'shift-apostrophe', '=': 'equal',
+           '_': 'shift-minus', '(': 'shift-9', ')': 'shift-0', ',': 'comma'}
 RUN_SUFFIX = re.compile(r' \[run=([0-9]+)\]$')
 SCHED_SWITCH = re.compile(r'\[SCHED-SWITCH\] n=0x[0-9a-fA-F]{16} cur=0x[0-9a-fA-F]{16} '
                          r'next=0x[0-9a-fA-F]{16} nrsp=0x[0-9a-fA-F]{16}\r?\n')
@@ -141,7 +144,7 @@ def timeout_observation(observations):
         return 'retiring-instructions'
     if current['retired'] != previous['retired']:
         return 'undetermined'
-    if previous.get('runnable') == current.get('runnable') == 0 and current['waiting'] > 0:
+    if previous.get('runnable') == current.get('runnable') == 0 and current.get('waiting', 0) > 0:
         return 'no-runnable-thread-with-waiters'
     if current.get('runnable', 0) > 0:
         return 'runnable-without-observed-retirement'
@@ -178,6 +181,8 @@ def main(probe_interaction=None):
                         help='pass /S to each NSIS inner installer')
     parser.add_argument('--silent-firefox', action='store_true',
                         help='pass /S to the original Firefox installer')
+    parser.add_argument('--installer-arg', action='append', default=[], metavar='ARG',
+                        help='pass one argument to a single positional installer; repeat as needed and use = for flags')
     parser.add_argument('--verify-firefox', nargs=2, metavar=('PACKAGE_ARCH', 'CORE_DIR'),
                         help='check Firefox installation on the normally shut down NTFS disk')
     parser.add_argument('--probe-exit-code', type=int,
@@ -209,6 +214,13 @@ def main(probe_interaction=None):
         parser.error('--silent-nsis requires --inner-installers')
     if args.silent_firefox and (len(args.installers) != 1 or args.probe_exit_code is not None):
         parser.error('--silent-firefox requires one positional Firefox installer')
+    if args.installer_arg:
+        if (len(args.installers) != 1 or args.inner_installers or args.payloads
+                or args.probe_exit_code is not None or args.silent_firefox):
+            parser.error('--installer-arg requires a single positional installer')
+        if any(not re.fullmatch(r'[a-zA-Z0-9 .\\/:"=_(),-]+', argument)
+               for argument in args.installer_arg):
+            parser.error('--installer-arg contains characters unsupported by the QMP keyboard')
     firefox = None
     if args.verify_firefox:
         package_arch, core = args.verify_firefox
@@ -337,8 +349,7 @@ def main(probe_interaction=None):
                 if 'A' <= character <= 'Z':
                     key('shift-' + character.lower())
                 else:
-                    key({' ': 'spc', '\\': 'backslash', ':': 'shift-semicolon', '.': 'dot',
-                         '-': 'minus', '/': 'slash', '"': 'shift-apostrophe'}.get(character, character))
+                    key(CMD_KEY.get(character, character))
         def click(x, y):
             width, height = screen['width'], screen['height']
             qmp.call('input-send-event', events=[
@@ -383,7 +394,7 @@ def main(probe_interaction=None):
             guest = 'C:' + command
             silent = (args.silent_nsis and role == 'inner-installer'
                       or args.silent_firefox and role == 'installer')
-            arguments = ['/S'] if silent else []
+            arguments = ['/S'] if silent else args.installer_arg if role == 'installer' else []
             serial_path = out / 'serial.log'
             before = len(serial_path.read_text(errors='replace'))
             click(*focus)
