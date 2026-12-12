@@ -17,6 +17,7 @@ pub mod explorer;
 pub mod file_dialog;
 pub mod host;
 pub mod icons;
+pub mod games;
 pub mod minesweeper;
 pub mod media_player;
 pub mod photo_viewer;
@@ -31,6 +32,9 @@ pub mod task_manager;
 pub mod resource_monitor;
 pub mod view;
 pub mod wordpad;
+pub mod snipping_tool;
+pub mod math_input;
+pub mod sound_recorder;
 pub(crate) mod shared {
     pub mod scrollbar;
     pub mod toolbar;
@@ -60,11 +64,16 @@ pub enum AppAction {
     Manage(task_manager::Action),
     Media(media_player::Request),
     Photo(photo_viewer::Request),
+    Mobility(i8),
+    Recording(sound_recorder::Command),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppState {
     CommandPrompt(command_prompt::CommandPrompt),
     Calculator(Calculator),
+    MathInput(math_input::Panel),
+    Mobility,
+    SoundRecorder(sound_recorder::Recorder),
     MediaPlayer(Box<media_player::Player>),
     PhotoViewer(Box<photo_viewer::Viewer>),
     DeviceManager(Box<device_manager::Manager>),
@@ -93,6 +102,7 @@ pub enum AppState {
         image: Option<Surface>,
     },
     Minesweeper(Box<Minesweeper>),
+    Game(Box<games::Game>),
     ResourceMonitor(resource_monitor::Monitor),
     Information {
         page: usize,
@@ -141,6 +151,8 @@ pub struct Environment {
     pub height: u32,
     pub network_adapters: u32,
     pub audio: bool,
+    pub volume: u8,
+    pub muted: bool,
     pub tasks: Vec<Task>,
     pub processes: Option<processes::Snapshot>,
     pub monitor: Option<system_monitor::Sample>,
@@ -157,6 +169,9 @@ impl ApplicationSession {
             AppId::PhotoViewer => AppState::PhotoViewer(Box::default()),
             AppId::DeviceManager => AppState::DeviceManager(Box::default()),
             AppId::Calculator => AppState::Calculator(Calculator::default()),
+            AppId::MathInputPanel => AppState::MathInput(math_input::Panel::default()),
+            AppId::MobilityCenter => AppState::Mobility,
+            AppId::SoundRecorder => AppState::SoundRecorder(sound_recorder::Recorder::default()),
             AppId::Paint => AppState::Paint(Box::new(Paint::new(480, 240))),
             AppId::StickyNotes | AppId::WordPad | AppId::Notepad => {
                 AppState::Document(Document::new(if id == AppId::WordPad {
@@ -186,6 +201,8 @@ impl ApplicationSession {
             },
             AppId::SnippingTool => AppState::Snipping { image: None },
             AppId::Minesweeper => AppState::Minesweeper(Box::new(Minesweeper::new(seed))),
+            AppId::Solitaire | AppId::SpiderSolitaire | AppId::FreeCell | AppId::Hearts
+            | AppId::Chess | AppId::Mahjong => AppState::Game(Box::new(games::Game::new(id, seed))),
             AppId::ResourceMonitor => {
                 AppState::ResourceMonitor(resource_monitor::Monitor::default())
             }
@@ -303,8 +320,9 @@ impl ApplicationSession {
                 _ => {}
             },
             AppState::Minesweeper(g) if key == b'n' || key == b'N' => {
-                **g = Minesweeper::new(g.mines.iter().filter(|m| **m).count() as u64 + 77);
+                g.reset(g.difficulty);
             }
+            AppState::Game(game) => game.key(key),
             _ => {}
         }
         AppAction::None
@@ -338,6 +356,8 @@ impl ApplicationSession {
             AppState::Snipping { image: Some(image) } => {
                 AppAction::Save("Capture.bmp".into(), paint::encode_bmp(image))
             }
+            AppState::SoundRecorder(recorder) => recorder.wav().map_or(AppAction::None,
+                |bytes| AppAction::Save("Recording.wav".into(), bytes)),
             _ => AppAction::None,
         }
     }
@@ -345,6 +365,7 @@ impl ApplicationSession {
         match &self.state {
             AppState::Document(d) => d.dirty,
             AppState::Paint(p) => p.dirty,
+            AppState::SoundRecorder(recorder) => recorder.has_audio(),
             _ => false,
         }
     }
@@ -361,6 +382,8 @@ impl ApplicationSession {
         match &self.state {
             AppState::Document(d) => &d.filename,
             AppState::Paint(p) => &p.filename,
+            AppState::Snipping { .. } => "Capture.bmp",
+            AppState::SoundRecorder(_) => "Recording.wav",
             AppState::MediaPlayer(p) => p.name(),
             AppState::PhotoViewer(p) => &p.name,
             _ => "Capture.bmp",
@@ -369,6 +392,7 @@ impl ApplicationSession {
     pub fn saved(&mut self, id: u32, name: String) {
         match &mut self.state {
             AppState::PhotoViewer(p) => {p.current=Some(id);p.name=name;},
+            AppState::SoundRecorder(recorder) => recorder.clear(),
             AppState::MediaPlayer(p) => {p.playlist_file=Some(id);p.playlist_name=name;},
             AppState::Document(d) => {
                 d.file_id = Some(id);

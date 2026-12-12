@@ -328,6 +328,8 @@ fn main() {
         height: 768,
         network_adapters: 0,
         audio: false,
+        volume: 0,
+        muted: false,
         processes: None,
         monitor: None,
         services: vec![],

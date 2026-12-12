@@ -17,6 +17,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / 'crates/desktop/src/applications/explorer/resources/shell'
+NETWORK_ICONS = {'tray-network-connected': 3048, 'tray-network-disconnected': 3035}
 
 
 def payload(pe, kind, name):
@@ -59,9 +60,28 @@ def icon_image(source, size):
     return image
 
 
+def group_icon(pe, group, size):
+    data = payload(pe, 14, group)
+    count = struct.unpack_from('<H', data, 4)[0]
+    entries = [struct.unpack_from('<BBBBHHIH', data, 6 + 14*i) for i in range(count)]
+    width, height, colors, reserved, planes, depth, length, resource = max(
+        (entry for entry in entries if entry[:2] == (size, size)),
+        key=lambda entry: entry[5],
+    )
+    pixels = payload(pe, 3, resource)
+    if len(pixels) != length:
+        raise ValueError(f'RT_ICON/{resource} length differs from group {group}')
+    directory = struct.pack('<HHHBBBBHHII', 0, 1, 1, width, height, colors,
+                            reserved, planes, depth, length, 22)
+    with Image.open(io.BytesIO(directory + pixels)) as image:
+        return image.convert('RGBA')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('reference', type=Path)
+    parser.add_argument('--network-only', action='store_true',
+                        help='update the network tray icons and preserve other assets')
     args = parser.parse_args()
     DEST.mkdir(parents=True, exist_ok=True)
     records = []
@@ -71,6 +91,21 @@ def main():
         (DEST/(name+'.rgba')).write_bytes(raw)
         records.append(dict(name=name, size=list(image.size), source=source,
                             sha256=hashlib.sha256(raw).hexdigest()))
+
+    network_path = args.reference/'Windows/System32/pnidui.dll'
+    inputs = {str(network_path.relative_to(args.reference)):
+              hashlib.sha256(network_path.read_bytes()).hexdigest()}
+    with pefile.PE(str(network_path)) as network:
+        for name, group in NETWORK_ICONS.items():
+            save(name, group_icon(network, group, 16), f'pnidui.dll RT_GROUP_ICON/{group}')
+    if args.network_only:
+        path = DEST/'sources.json'
+        manifest = json.loads(path.read_text())
+        manifest['inputs'].update(inputs)
+        manifest['assets'] = [asset for asset in manifest['assets']
+                              if asset['name'] not in NETWORK_ICONS] + records
+        path.write_text(json.dumps(manifest, indent=2)+'\n')
+        return
 
     frame_path = args.reference/'Windows/System32/ExplorerFrame.dll'
     frame = pefile.PE(str(frame_path))
@@ -104,9 +139,10 @@ def main():
     brand = pefile.PE(str(brand_path))
     save('windows-brand', bitmap(payload(brand, 2, 1000)), 'shellbrd.dll RT_BITMAP/1000')
     save('system-logo', bitmap(payload(brand, 2, 1050)), 'shellbrd.dll RT_BITMAP/1050')
+    inputs.update({str(p.relative_to(args.reference)): hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in [frame_path, brand_path]})
     manifest = dict(reference='Windows 7 Ultimate SP1 x64, 6.1.7601',
-                    inputs={str(p.relative_to(args.reference)): hashlib.sha256(p.read_bytes()).hexdigest()
-                            for p in [frame_path, brand_path]}, assets=records)
+                    inputs=inputs, assets=records)
     (DEST/'sources.json').write_text(json.dumps(manifest, indent=2)+'\n')
 
 

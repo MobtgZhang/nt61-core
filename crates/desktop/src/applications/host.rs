@@ -12,6 +12,8 @@ impl ShellModel {
             height: self.viewport.1,
             network_adapters: self.network_adapters,
             audio: self.audio_available,
+            volume: self.volume,
+            muted: self.muted,
             processes: self.process_snapshot.clone(),
             monitor: self.monitor_sample.clone(),
             services: self.service_snapshot.clone(),
@@ -33,7 +35,7 @@ impl ShellModel {
         self.applications.iter().find(|a| a.window_id == id)
     }
     pub fn launch_application(&mut self, id: AppId) -> u32 {
-        if matches!(id,AppId::TaskManager|AppId::MediaPlayer|AppId::DeviceManager) {if let Some(window)=self.applications.iter().find(|a|a.id==id).map(|a|a.window_id){if let Some(w)=self.taskbar.windows.iter_mut().find(|w|w.id==window){w.minimized=false;}self.select_window(window);return window;}}
+        if matches!(id,AppId::TaskManager|AppId::MediaPlayer|AppId::DeviceManager|AppId::SoundRecorder) {if let Some(window)=self.applications.iter().find(|a|a.id==id).map(|a|a.window_id){if let Some(w)=self.taskbar.windows.iter_mut().find(|w|w.id==window){w.minimized=false;}self.select_window(window);return window;}}
         if id == AppId::Explorer {
             return self.open_window_with_kind(
                 "Windows Explorer",
@@ -49,11 +51,16 @@ impl ShellModel {
             AppId::DeviceManager => (790, 580),
             AppId::MediaPlayer => (780, 540),
             AppId::WordPad => (800, 600),
-            AppId::Calculator => (350, 430),
+            AppId::Calculator => (350, 490),
+            AppId::MathInputPanel => (540, 370),
+            AppId::MobilityCenter => (452, 258),
+            AppId::SoundRecorder => (410, 170),
             AppId::StickyNotes => (430, 350),
             AppId::Run => (540, 240),
             AppId::TaskManager => (480, 440),
             AppId::Minesweeper => (510, 420),
+            AppId::Solitaire | AppId::SpiderSolitaire | AppId::FreeCell | AppId::Hearts
+            | AppId::Chess | AppId::Mahjong => (790, 570),
             AppId::OnScreenKeyboard => (520, 340),
             _ => (640, 460),
         };
@@ -74,6 +81,7 @@ impl ShellModel {
         app.notepad.fonts = self.fonts.clone();
         if let AppState::DeviceManager(m)=&mut app.state {m.refresh();}
         self.applications.push(app);
+        if id == AppId::MobilityCenter { self.refresh_audio(); }
         if id==AppId::MediaPlayer {self.media_action(window,super::media_player::Request::Refresh);}
         if id == AppId::Notepad {
             self.update_application_title(window);
@@ -209,6 +217,24 @@ impl ShellModel {
         let mut changed = !expired.is_empty();
         let mut closed=alloc::vec::Vec::new();
         for app in &mut self.applications {
+            if let AppState::Minesweeper(game) = &mut app.state { changed |= game.tick(now); }
+            if let AppState::Game(game) = &mut app.state { changed |= game.tick(now); }
+            if let AppState::SoundRecorder(recorder) = &mut app.state {
+                if let Some(result) = recorder.poll(now) {
+                    match result {
+                        Ok(updated) => {
+                            changed |= updated;
+                            if !recorder.running && recorder.has_audio() {
+                                app.status = "Recording limit reached. Save your recording.".into();
+                            }
+                        }
+                        Err(_) => {
+                            app.status = "Audio input stopped unexpectedly.".into();
+                            changed = true;
+                        }
+                    }
+                }
+            }
             if let AppState::MediaPlayer(p)=&mut app.state {changed|=p.poll(now);}
             if let AppState::CommandPrompt(console)=&mut app.state {
                 let (updated,exit)=console.poll_command();changed|=updated;
@@ -231,6 +257,13 @@ impl ShellModel {
         changed
     }
     pub fn request_application_close(&mut self, id: u32) {
+        if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+            if let AppState::SoundRecorder(recorder) = &mut app.state {
+                if app.dialog.is_none() && recorder.running {
+                    let _ = recorder.finish();
+                }
+            }
+        }
         self.request_pending(id, super::Pending::Close);
     }
     fn request_pending(&mut self, id: u32, pending: super::Pending) {
@@ -316,6 +349,7 @@ impl ShellModel {
         let filter = match app.state {
             AppState::PhotoViewer(_) => super::file_dialog::Filter::Images,
             AppState::Paint(_) | AppState::Snipping { .. } => super::file_dialog::Filter::Bitmap,
+            AppState::SoundRecorder(_) => super::file_dialog::Filter::Wave,
             AppState::MediaPlayer(_) => if mode==super::file_dialog::Mode::SaveAs {super::file_dialog::Filter::Playlist}else{super::file_dialog::Filter::Media},
             _ if app.id == AppId::WordPad => super::file_dialog::Filter::Documents,
             _ => super::file_dialog::Filter::Text,
@@ -543,7 +577,11 @@ impl ShellModel {
     }
     /// A dragged thumb keeps receiving motion outside its window until release.
     pub fn captured_pointer_window(&self) -> Option<u32> {
+        if let Some(app) = self.applications.iter().find(|a| matches!(&a.state, AppState::MathInput(panel) if panel.active)) {
+            return Some(app.window_id);
+        }
         self.explorers.iter().find(|e| e.captures_pointer()).map(|e| e.window_id)
+            .or_else(|| self.applications.iter().find(|app| matches!(&app.state, AppState::Game(g) if g.captures_pointer())).map(|app| app.window_id))
             .or_else(|| self.applications.iter().find(|app| (matches!(&app.state,AppState::PhotoViewer(v) if v.captures_pointer()) || matches!(&app.state,AppState::DeviceManager(m) if m.captures_pointer())) || app.manager.scroll_grab.is_some() || app.dialog.as_ref().is_some_and(|d| d.captures_pointer()) || super::common_dialogs::captures_pointer(app) || app.guest_window.as_ref().is_some_and(|s|s.captures_pointer())).map(|app| app.window_id))
     }
 
@@ -607,11 +645,23 @@ impl ShellModel {
                 }
                 return true;
             }
+            if let AppState::Game(game) = &mut app.state {
+                return super::games::pointer(game, body, x, y, down, held, right);
+            }
         }
         let dialog_capture = self.applications.iter().find(|app| app.window_id == id)
             .is_some_and(|app| (matches!(&app.state,AppState::PhotoViewer(v) if v.captures_pointer()) || matches!(&app.state,AppState::DeviceManager(m) if m.captures_pointer())) || app.manager.scroll_grab.is_some() || app.dialog.as_ref().is_some_and(|d| d.captures_pointer()) || super::common_dialogs::captures_pointer(app) || app.guest_window.as_ref().is_some_and(|s|s.captures_pointer()));
         let menu_capture = self.applications.iter().find(|a|a.window_id==id && a.id==AppId::TaskManager)
             .is_some_and(|a|super::task_manager::popup_contains(a,body,x,y));
+        if !right {
+            if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+                if let AppState::MathInput(panel) = &mut app.state {
+                    if panel.pointer(super::math_input::pad(body), (x, y), down, held) {
+                        return true;
+                    }
+                }
+            }
+        }
         if !body.contains(x, y) && !dialog_capture && !menu_capture {
             if !held {
                 if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
@@ -743,6 +793,47 @@ impl ShellModel {
         match action {
             AppAction::Photo(request)=>self.photo_action(id,request),
             AppAction::None | AppAction::Capture => {}
+            AppAction::Recording(command) => {
+                use super::sound_recorder::Command;
+                let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) else { return; };
+                let AppState::SoundRecorder(recorder) = &mut app.state else { return; };
+                match command {
+                    Command::Start if !recorder.running && !recorder.has_audio() => {
+                        app.status = match recorder.start(app.input_time) {
+                            Ok(()) => "Recording".into(),
+                            Err(nt61_abi::desktop_bridge::STATUS_NOT_SUPPORTED) => "No supported recording device.".into(),
+                            Err(_) => "Unable to start audio input.".into(),
+                        };
+                    }
+                    Command::Stop if recorder.running => {
+                        let result = recorder.finish();
+                        app.status = match (result, recorder.has_audio()) {
+                            (Err(_), _) => "Audio input stopped unexpectedly.".into(),
+                            (Ok(_), false) => "No audio frames were received.".into(),
+                            (Ok(_), true) => "Recording stopped.".into(),
+                        };
+                        if recorder.has_audio() {
+                            self.begin_file_dialog(id, super::file_dialog::Mode::SaveAs);
+                        }
+                    }
+                    Command::Start | Command::Stop => {}
+                }
+            }
+            AppAction::Mobility(command) => {
+                match command {
+                    0 => {
+                        self.muted = !self.muted;
+                        self.sound_settings.muted = self.muted;
+                    }
+                    1 => {
+                        self.open_window_with_kind("Screen Resolution", 150, 70, 700, 500, WindowKind::DisplaySettings);
+                    }
+                    delta => {
+                        self.volume = (i16::from(self.volume) + i16::from(delta)).clamp(0, 100) as u8;
+                        self.sound_settings.volume = self.volume;
+                    }
+                }
+            }
             AppAction::InsertTime => {
                 let value = if let Some(date) = self.taskbar.date {
                     format!(
@@ -1044,15 +1135,23 @@ impl ShellModel {
         }
     }
     pub fn needs_capture(&self, id: u32, x: i32, y: i32) -> bool {
-        let Some(app) = self.application(id) else {
-            return false;
-        };
-        let Some(body) = self.application_body(id) else {
-            return false;
-        };
+        self.capture_mode_at(id, x, y).is_some()
+    }
+    /// `Some(true)` selects a desktop rectangle, `Some(false)` captures the whole desktop.
+    pub fn capture_mode_at(&self, id: u32, x: i32, y: i32) -> Option<bool> {
+        let app = self.application(id)?;
+        if app.dialog.is_some() || app.confirm {
+            return None;
+        }
+        let body = self.application_body(id)?;
         super::view::buttons(app, body, &self.application_environment())
             .iter()
-            .any(|b| b.bounds.contains(x, y) && b.command == super::view::Command::Capture)
+            .filter(|b| b.bounds.contains(x, y))
+            .find_map(|b| match b.command {
+                super::view::Command::Capture => Some(false),
+                super::view::Command::CaptureRectangle => Some(true),
+                _ => None,
+            })
     }
 }
 #[cfg(test)]

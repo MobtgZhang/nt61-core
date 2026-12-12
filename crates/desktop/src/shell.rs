@@ -2114,6 +2114,9 @@ impl ShellModel {
             scene.close_request();return;
         }
         if let Some(app) = self.applications.iter_mut().find(|a|a.window_id==id) {
+            if let crate::applications::AppState::SoundRecorder(recorder) = &mut app.state {
+                recorder.clear();
+            }
             if let Some(request) = &mut app.guest_dialog {
                 if request.packet.values[1] == nt61_abi::dialog_bridge::PENDING {
                     request.packet.values[1] = nt61_abi::dialog_bridge::CANCELLED;

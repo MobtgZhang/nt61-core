@@ -28,6 +28,15 @@ pub enum AppId {
     MediaPlayer,
     PhotoViewer,
     DeviceManager,
+    Solitaire,
+    SpiderSolitaire,
+    FreeCell,
+    Hearts,
+    Chess,
+    Mahjong,
+    MathInputPanel,
+    MobilityCenter,
+    SoundRecorder,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Application {
@@ -59,7 +68,16 @@ apps! {
     (OnScreenKeyboard,"On-Screen Keyboard","屏幕键盘","osk.exe","Ease of Access","on_screen_keyboard"),
     (Magnifier,"Magnifier","放大镜","Magnify.exe","Ease of Access","magnifier"),
     (SnippingTool,"Snipping Tool","截图工具","SnippingTool.exe","Accessories","snipping_tool"),
+    (SoundRecorder,"Sound Recorder","录音机","SoundRecorder.exe","Accessories","media_player"),
+    (MathInputPanel,"Math Input Panel","数学输入面板","mip.exe","Accessories","on_screen_keyboard"),
+    (MobilityCenter,"Windows Mobility Center","Windows 移动中心","mblctr.exe","Accessories","system_information"),
     (Minesweeper,"Minesweeper","扫雷","Minesweeper.exe","Games","minesweeper"),
+    (Solitaire,"Solitaire","纸牌","Solitaire.exe","Games","games/solitaire"),
+    (SpiderSolitaire,"Spider Solitaire","蜘蛛纸牌","SpiderSolitaire.exe","Games","games/spider_solitaire"),
+    (FreeCell,"FreeCell","空当接龙","FreeCell.exe","Games","games/freecell"),
+    (Hearts,"Hearts","红心大战","Hearts.exe","Games","games/hearts"),
+    (Chess,"Chess Titans","国际象棋","Chess.exe","Games","games/chess"),
+    (Mahjong,"Mahjong Titans","麻将","Mahjong.exe","Games","games/mahjong"),
     (GettingStarted,"Getting Started","入门","control.exe","Accessories","getting_started"),
     (Help,"Help and Support","帮助和支持","HelpPane.exe","Maintenance","help"),
     (DefaultPrograms,"Default Programs","默认程序","control.exe","Programs","default_programs"),
@@ -93,6 +111,12 @@ impl Application {
             AppId::MediaPlayer => "Program Files/Windows Media Player/wmplayer.exe",
             AppId::WordPad => "Program Files/Windows NT/Accessories/wordpad.exe",
             AppId::Minesweeper => "Program Files/Microsoft Games/Minesweeper/Minesweeper.exe",
+            AppId::Solitaire => "Program Files/Microsoft Games/Solitaire/Solitaire.exe",
+            AppId::SpiderSolitaire => "Program Files/Microsoft Games/SpiderSolitaire/SpiderSolitaire.exe",
+            AppId::FreeCell => "Program Files/Microsoft Games/FreeCell/FreeCell.exe",
+            AppId::Hearts => "Program Files/Microsoft Games/Hearts/Hearts.exe",
+            AppId::Chess => "Program Files/Microsoft Games/Chess/Chess.exe",
+            AppId::Mahjong => "Program Files/Microsoft Games/Mahjong/Mahjong.exe",
             AppId::Explorer => "Windows/explorer.exe",
             AppId::Calculator => "Windows/System32/calc.exe",
             AppId::Paint => "Windows/System32/mspaint.exe",
@@ -103,6 +127,9 @@ impl Application {
             AppId::OnScreenKeyboard => "Windows/System32/osk.exe",
             AppId::Magnifier => "Windows/System32/Magnify.exe",
             AppId::SnippingTool => "Windows/System32/SnippingTool.exe",
+            AppId::SoundRecorder => "Windows/System32/SoundRecorder.exe",
+            AppId::MathInputPanel => "Program Files/Common Files/Microsoft Shared/Ink/mip.exe",
+            AppId::MobilityCenter => "Windows/System32/mblctr.exe",
             AppId::Help => "Windows/HelpPane.exe",
             AppId::DefaultPrograms => "Windows/System32/control.exe",
             AppId::Notepad => "Windows/System32/notepad.exe",
@@ -114,6 +141,11 @@ impl Application {
     }
 }
 impl AppId {
+    pub const GAMES: [Self; 7] = [
+        Self::Chess, Self::FreeCell, Self::Hearts, Self::Mahjong,
+        Self::Minesweeper, Self::Solitaire, Self::SpiderSolitaire,
+    ];
+
     pub fn from_raw(value: u32) -> Option<Self> {
         APPLICATIONS
             .iter()
@@ -204,9 +236,8 @@ pub const DEFERRED: &[(&str, &str)] = &[
         "Connect to a Projector / Network Projector",
         "display topology and network projection",
     ),
-    ("Sound Recorder", "audio capture device and encoding"),
     (
-        "Math Input Panel / Tablet PC Input Panel / Handwriting",
+        "Tablet PC Input Panel / General Handwriting",
         "recognition engines",
     ),
     ("Sync Center", "offline files and synchronization services"),
@@ -238,16 +269,12 @@ pub const DEFERRED: &[(&str, &str)] = &[
     ("Windows Journal", "ink documents and tablet input"),
     ("Windows PowerShell / ISE", "CLR and PowerShell runtime"),
     (
-        "Chess Titans / Mahjong Titans / Purble Place",
+        "Purble Place",
         "game rules, assets and 3D rendering",
     ),
     (
         "Internet Backgammon / Checkers / Spades",
         "online game protocol and services",
-    ),
-    (
-        "Hearts / FreeCell / Solitaire / Spider Solitaire",
-        "card game rules and interaction",
     ),
 ];
 #[cfg(test)]

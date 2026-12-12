@@ -391,6 +391,8 @@ fn empty() -> Environment {
         height: 0,
         network_adapters: 0,
         audio: false,
+        volume: 0,
+        muted: false,
         tasks: Vec::new(),
         processes: None,
         monitor: None,

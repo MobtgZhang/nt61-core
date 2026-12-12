@@ -155,6 +155,7 @@ fn desktop_main() -> ! {
     shell.model.update_clock(arch::shell_time());
     let devices = arch::shell_devices();
     shell.model.network_adapters = (devices >> 8) as u32;
+    shell.model.network_settings.poll_adapters();
     shell.model.audio_available = devices & 1 != 0;
     let mut next_status = 0u64;
     let mut mouse = arch::DesktopMouseState::default();
@@ -184,8 +185,13 @@ fn desktop_main() -> ! {
         .model
         .refresh_controls(framebuffer.width, framebuffer.height);
     arch::debug_str("[EXPLORER] desktop frame ready\r\n");
+    let mut snip: Option<nt61_desktop::applications::snipping_tool::Selection> = None;
     loop {
         let mut redraw = core::mem::take(&mut telemetry_dirty);
+        if shell.model.session.screen != nt61_desktop::session::Screen::Desktop && snip.take().is_some() {
+            shell.scene_dirty.set(true);
+            redraw = true;
+        }
         let ticks = arch::shell_ticks();
         let previous_display_second = shell.model.display.now / 1000;
         if shell.model.display_tick(ticks) || shell.model.display.previous.is_some() && ticks / 1000 != previous_display_second {
@@ -237,6 +243,12 @@ fn desktop_main() -> ! {
         }
         if ticks >= next_status {
             redraw |= shell.model.update_clock(arch::shell_time());
+            if shell.model.session.screen == nt61_desktop::session::Screen::Desktop
+                && shell.model.network_settings.poll_adapters()
+            {
+                shell.scene_dirty.set(true);
+                redraw = true;
+            }
             next_status = ticks.saturating_add(1000);
         }
         let old_audio = (shell.model.volume, shell.model.muted);
@@ -253,6 +265,25 @@ fn desktop_main() -> ! {
             cursor_x = mouse.x.clamp(0, framebuffer.width.saturating_sub(1) as i32);
             cursor_y = mouse.y.clamp(0, framebuffer.height.saturating_sub(1) as i32);
             shell.model.set_pointer_position(cursor_x, cursor_y);
+            if let Some(selection) = &mut snip {
+                let pressed = mouse.buttons & 1 != 0 && previous_buttons & 1 == 0;
+                let released = mouse.buttons & 1 == 0 && previous_buttons & 1 != 0;
+                let cancel = mouse.buttons & 2 != 0 && previous_buttons & 2 == 0;
+                selection.pointer((cursor_x, cursor_y), pressed);
+                if cancel || released && selection.dragging() {
+                    let selection = snip.take().unwrap();
+                    let window = selection.window;
+                    if !cancel {
+                        if let Some(image) = selection.capture() {
+                            shell.model.capture_application(window, image);
+                        }
+                    }
+                    shell.scene_dirty.set(true);
+                }
+                pointer_full = true;
+                previous_buttons = mouse.buttons;
+                continue;
+            }
             if shell.model.session.screen!=nt61_desktop::session::Screen::Desktop {
                 if mouse.buttons&1!=0 && previous_buttons&1==0 {let intent=shell.model.session.hit(cursor_x,cursor_y,framebuffer.width,framebuffer.height);shell.model.session_intent(intent);shell.scene_dirty.set(true);pointer_full=true;}
                 pointer_moved|=cursor_x!=previous_cursor_x||cursor_y!=previous_cursor_y;previous_buttons=mouse.buttons;continue;
@@ -411,14 +442,18 @@ fn desktop_main() -> ! {
                 if action == PointerAction::Down && over_window && shell.model.drag_window.is_none()
                 {
                     if let Some(id) = shell.model.window_hit_test(cursor_x, cursor_y) {
-                        if shell.model.needs_capture(id, cursor_x, cursor_y) {
+                        if let Some(rectangular) = shell.model.capture_mode_at(id, cursor_x, cursor_y) {
                             let hidden =
                                 shell.model.taskbar.windows.iter().position(|w| w.id == id);
                             if let Some(index) = hidden {
                                 shell.model.taskbar.windows[index].minimized = true;
                                 shell.scene_dirty.set(true);
-                                shell.draw_desktop(&framebuffer, &mut frame, &mut frame_rgba);
-                                shell.model.capture_application(id, frame.clone());
+                                shell.compose_desktop(&framebuffer, &mut frame);
+                                if rectangular {
+                                    snip = Some(nt61_desktop::applications::snipping_tool::Selection::new(id, frame.clone()));
+                                } else {
+                                    shell.model.capture_application(id, frame.clone());
+                                }
                                 shell.model.taskbar.windows[index].minimized = false;
                                 shell.scene_dirty.set(true);
                             }
@@ -605,6 +640,12 @@ fn desktop_main() -> ! {
             let changed = if shell.model.session.screen!=nt61_desktop::session::Screen::Desktop {
                 if let Some(decoded)=session_decoder.feed(key,ticks){let decoded=match decoded{nt61_desktop::applications::explorer::input::UP=>0x26,nt61_desktop::applications::explorer::input::DOWN=>0x28,_=>decoded};let intent=shell.model.session.key(decoded);shell.model.session_intent(intent);}
                 shell.scene_dirty.set(true);true
+            } else if snip.is_some() {
+                if key == 27 {
+                    snip = None;
+                    shell.scene_dirty.set(true);
+                }
+                true
             } else if display_focused && shell.model.context_menu.is_none()
                 && !shell.model.start_menu.open && shell.model.flyout.is_none() {
                 if let Some(decoded) = display_decoder.feed(key, ticks) {
@@ -720,6 +761,7 @@ fn desktop_main() -> ! {
         let mut updated = arch::DesktopFramebufferInfo::default();
         arch::desktop_info(&mut updated);
         if updated.width != 0 && updated.height != 0 && (updated.width,updated.height)!=(framebuffer.width,framebuffer.height) {
+            snip = None;
             framebuffer = updated;
             frame = nt61_desktop::graphics::Surface::new(framebuffer.width,framebuffer.height);
             frame_rgba.resize(frame.pixels().len()*4,0);
@@ -735,7 +777,12 @@ fn desktop_main() -> ! {
             redraw=true;
         }
         if redraw {
-            shell.draw_desktop(&framebuffer, &mut frame, &mut frame_rgba);
+            if let Some(selection) = &snip {
+                selection.draw(&mut frame);
+                present_surface_with(&frame, &mut frame_rgba);
+            } else {
+                shell.draw_desktop(&framebuffer, &mut frame, &mut frame_rgba);
+            }
             present_surface_region(&frame, &mut frame_rgba, previous_cursor_bounds);
             shell.draw_cursor(&frame, cursor_x, cursor_y, &mut cursor_rgba);
         } else if pointer_moved {

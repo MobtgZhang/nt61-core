@@ -58,13 +58,26 @@ pub struct Settings {
     pub message: String,
 }
 impl Settings {
+    pub fn link_up(&self) -> bool {
+        self.adapters.iter().any(|adapter| adapter.enabled)
+    }
+
+    fn refresh_adapters(&mut self) -> Result<bool, u32> {
+        let bytes = services::transfer(NETWORK, "", &[])?;
+        let adapters = decode(&bytes)?;
+        let changed = adapters != self.adapters;
+        self.adapters = adapters;
+        self.selected = self.selected.min(self.adapters.len().saturating_sub(1));
+        Ok(changed)
+    }
+
+    pub fn poll_adapters(&mut self) -> bool {
+        self.refresh_adapters().unwrap_or(false)
+    }
+
     pub fn refresh(&mut self) {
-        match services::transfer(NETWORK, "", &[]).and_then(|bytes| decode(&bytes)) {
-            Ok(adapters) => {
-                self.adapters = adapters;
-                self.selected = self.selected.min(self.adapters.len().saturating_sub(1));
-                self.message.clear();
-            }
+        match self.refresh_adapters() {
+            Ok(_) => self.message.clear(),
             Err(code) => {
                 self.message = format!("Cannot read network configuration (0x{code:08X}).")
             }

@@ -58,6 +58,15 @@ pub fn printer(frame: &mut Surface, at: Rect) {
     draw(frame, asset!("printer-32"), (32, 32), at);
 }
 
+pub fn network_tray(frame: &mut Surface, at: Rect, link_up: bool) {
+    let pixels = if link_up {
+        asset!("tray-network-connected")
+    } else {
+        asset!("tray-network-disconnected")
+    };
+    draw(frame, pixels, (16, 16), at);
+}
+
 pub fn control_category(frame: &mut Surface, index: usize, at: Rect) {
     let pixels=match index {
         0=>asset!("control-category-0"),1=>asset!("control-category-1"),

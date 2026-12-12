@@ -1,6 +1,6 @@
 //! Shared application chrome, rendering and hit geometry. Text is supplied by the host font renderer.
 use super::{
-    minesweeper::Outcome,
+    minesweeper::{Difficulty, Outcome},
     paint::{Tool, COLORS},
     AppAction, AppId, AppState, ApplicationSession, Environment,
 };
@@ -17,6 +17,11 @@ pub enum Command {
     Media(super::media_player::Command),
     WordPad(super::wordpad::Command),
     Notepad(super::notepad::Command),
+    Calculator(super::calculator::Function),
+    Recognize(usize),
+    EraseInk,
+    BackspaceExpression,
+    Mobility(i8),
     Key(u8),
     File,
     EditorMenu(u8),
@@ -62,7 +67,11 @@ pub enum Command {
     Type(u8),
     Zoom(i32),
     Capture,
+    CaptureRectangle,
+    Recording(super::sound_recorder::Command),
+    DiscardRecording,
     Game(usize),
+    Difficulty(Difficulty),
     Flag(usize),
     Launch(AppId),
     Topic(usize),
@@ -127,10 +136,49 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
     }
     match &app.state {
         AppState::CommandPrompt(_) | AppState::MediaPlayer(_) | AppState::PhotoViewer(_) | AppState::DeviceManager(_) => {}
-        AppState::Calculator(_) => {
+        AppState::MathInput(panel) => {
+            button(&mut out, b, 12, 8, 84, 26, "Erase Ink", Command::EraseInk);
+            button(&mut out, b, 100, 8, 84, 26, "Backspace", Command::BackspaceExpression);
+            if !panel.expression.is_empty() {
+                button(&mut out, b, 188, 8, 108, 26, "Copy Equation", Command::Copy);
+            }
+            let candidate_width = b.width.saturating_sub(36) / 3;
+            for (i, candidate) in panel.candidates.iter().enumerate() {
+                button(&mut out, b, 12 + (candidate_width + 6) as i32 * i as i32,
+                    b.height.saturating_sub(62) as i32, candidate_width, 28,
+                    candidate, Command::Recognize(i));
+            }
+        }
+        AppState::SoundRecorder(recorder) => {
+            use super::sound_recorder::Command as Recording;
+            if recorder.running {
+                button(&mut out, b, 12, 20, 132, 30, "Stop Recording", Command::Recording(Recording::Stop));
+            } else if recorder.has_audio() {
+                button(&mut out, b, 12, 20, 132, 30, "Save As", Command::SaveAs);
+                button(&mut out, b, 12, 58, 132, 28, "Discard Recording", Command::DiscardRecording);
+            } else {
+                button(&mut out, b, 12, 20, 132, 30, "Start Recording", Command::Recording(Recording::Start));
+            }
+        }
+        AppState::Mobility => {
+            let mute = if env.muted { "Unmute" } else { "Mute" };
+            if env.audio {
+                for (i, (label, value)) in [("−", -5), ("+", 5), (mute, 0)].into_iter().enumerate() {
+                    button(&mut out, b, 18 + i as i32 * 54, 72, 50, 28, label, Command::Mobility(value));
+                }
+            }
+            button(&mut out, b, 226, 72, 136, 28, "Screen Resolution", Command::Mobility(1));
+        }
+        AppState::Calculator(calc) => {
+            use super::calculator::{Function as Calc, Mode, MODES};
+            for (i, (mode, label)) in MODES.into_iter().enumerate() {
+                button(&mut out, b, 12 + 75 * i as i32, 8, 73, 24, label,
+                    Command::Calculator(Calc::Mode(mode)));
+            }
             let rows: [&[(&str, u8)]; 6] = [
                 &[("MC", b'x'), ("MR", b'p'), ("MS", b'm'), ("M+", b'a')],
-                &[("Back", 8), ("CE", b'e'), ("C", b'c'), ("+/-", b'n')],
+                &[("Back", 8), ("CE", if calc.mode == Mode::Programmer { b'k' } else { b'e' }),
+                    ("C", b'c'), ("+/-", b'n')],
                 &[("7", b'7'), ("8", b'8'), ("9", b'9'), ("/", b'/')],
                 &[("4", b'4'), ("5", b'5'), ("6", b'6'), ("*", b'*')],
                 &[("1", b'1'), ("2", b'2'), ("3", b'3'), ("-", b'-')],
@@ -138,17 +186,63 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
             ];
             for (y, row) in rows.iter().enumerate() {
                 for (x, (label, key)) in row.iter().enumerate() {
+                    if calc.mode == Mode::Programmer && (*key == b'.'
+                        || key.is_ascii_digit() && u32::from(*key - b'0') >= calc.base) {
+                        continue;
+                    }
                     button(
                         &mut out,
                         b,
                         16 + x as i32 * 68,
-                        88 + y as i32 * 43,
+                        92 + y as i32 * 43,
                         62,
                         36,
                         label,
                         Command::Key(*key),
                     );
                 }
+            }
+            let mut controls = Vec::new();
+            match calc.mode {
+                Mode::Standard => controls.extend([
+                    ("%", Command::Key(b'%')), ("√", Command::Key(b's')),
+                    ("1/x", Command::Key(b'r')),
+                ]),
+                Mode::Scientific => {
+                    controls.push((if calc.radians { "Radians" } else { "Degrees" },
+                        Command::Calculator(Calc::Radians)));
+                    controls.extend([("sin", b's'), ("cos", b'c'), ("tan", b't'),
+                        ("log", b'l'), ("ln", b'n'), ("x²", b'q'), ("n!", b'!'), ("π", b'p')]
+                        .map(|(name, op)| (name, Command::Calculator(Calc::Scientific(op)))));
+                    controls.extend([("xʸ", Command::Key(b'^')), ("√", Command::Key(b's'))]);
+                }
+                Mode::Programmer => {
+                    for (label, base) in [("Hex", 16), ("Dec", 10), ("Oct", 8), ("Bin", 2)] {
+                        controls.push((label, Command::Calculator(Calc::Base(base))));
+                    }
+                    controls.push((match calc.bits { 8 => "Byte", 16 => "Word", 32 => "DWORD", _ => "QWORD" },
+                        Command::Calculator(Calc::WordSize)));
+                    controls.extend([("And", b'&'), ("Or", b'|'), ("Xor", b'^'), ("Not", b'~'),
+                        ("<<", b'<'), (">>", b'>')].map(|(name, key)| (name, Command::Key(key))));
+                    if calc.base == 16 {
+                        controls.extend([("A", b'A'), ("B", b'B'), ("C", b'C'),
+                            ("D", b'D'), ("E", b'E'), ("F", b'F')]
+                            .map(|(name, key)| (name, Command::Key(key))));
+                    }
+                }
+                Mode::Statistics => controls.extend([
+                    ("Add", Command::Calculator(Calc::AddSample)),
+                    ("Remove", Command::Calculator(Calc::RemoveSample)),
+                    ("Clear", Command::Calculator(Calc::ClearSamples)),
+                    ("Mean", Command::Calculator(Calc::Statistic(b'a'))),
+                    ("Sum", Command::Calculator(Calc::Statistic(b's'))),
+                    ("Σx²", Command::Calculator(Calc::Statistic(b'q'))),
+                    ("s", Command::Calculator(Calc::Statistic(b'd'))),
+                ]),
+            }
+            for (i, (label, command)) in controls.into_iter().enumerate() {
+                button(&mut out, b, 16 + i as i32 % 6 * 50, 354 + i as i32 / 6 * 29,
+                    48, 26, label, command);
             }
         }
         AppState::Paint(_) => out = super::paint::ui::buttons(app, b),
@@ -392,36 +486,45 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
                 Command::Capture,
             );
         }
-        AppState::Snipping { .. } => {
-            button(&mut out, b, 10, 8, 100, 28, "New capture", Command::Capture);
-            button(&mut out, b, 120, 8, 90, 28, "Save BMP", Command::Save);
+        AppState::Snipping { image } => {
+            button(&mut out, b, 10, 8, 100, 28, "Rectangular", Command::CaptureRectangle);
+            button(&mut out, b, 116, 8, 100, 28, "Full-screen", Command::Capture);
+            if image.is_some() {
+                button(&mut out, b, 222, 8, 90, 28, "Save As", Command::SaveAs);
+            }
         }
-        AppState::Minesweeper(_) => {
+        AppState::Game(_) => {}
+        AppState::Minesweeper(game) => {
             button(&mut out, b, 12, 8, 100, 28, "New game", Command::New);
-            for i in 0..81 {
+            for (i, difficulty) in Difficulty::ALL.into_iter().enumerate() {
+                button(&mut out, b, 117 + 112 * i as i32, 8, 108, 28, difficulty.label(),
+                    Command::Difficulty(difficulty));
+            }
+            let cell = (b.width.saturating_sub(36) / game.width as u32)
+                .min(b.height.saturating_sub(89) / game.height as u32).min(29);
+            for i in 0..game.mines.len() {
                 button(
                     &mut out,
                     b,
-                    18 + (i % 9) as i32 * 29,
-                    60 + (i / 9) as i32 * 29,
-                    28,
-                    28,
+                    18 + (i % game.width) as i32 * cell as i32,
+                    60 + (i / game.width) as i32 * cell as i32,
+                    cell.saturating_sub(1),
+                    cell.saturating_sub(1),
                     "",
                     Command::Game(i),
                 );
             }
         }
         AppState::Information { .. } => match app.id {
-            AppId::GamesExplorer => button(
-                &mut out,
-                b,
-                20,
-                80,
-                220,
-                42,
-                "Play Minesweeper",
-                Command::Launch(AppId::Minesweeper),
-            ),
+            AppId::GamesExplorer => {
+                for (index, id) in AppId::GAMES.into_iter().enumerate() {
+                    button(
+                        &mut out, b, 20 + 174 * (index % 3) as i32,
+                        57 + 44 * (index / 3) as i32, 166, 36,
+                        id.application().title, Command::Launch(id),
+                    );
+                }
+            }
             AppId::DefaultPrograms => {
                 for (i, (label, id)) in [
                     ("Text documents: Notepad", AppId::Notepad),
@@ -543,6 +646,10 @@ pub fn click(
     y: i32,
     right: bool,
 ) -> AppAction {
+    if let AppState::Game(game) = &mut app.state {
+        super::games::click(game, body, x, y, right);
+        return AppAction::None;
+    }
     if app.id==AppId::PhotoViewer {return super::photo_viewer::pointer(app,body,x,y,true,true,right).1;}
     if app.id==AppId::DeviceManager {return super::device_manager::click(app,body,x,y,right);}
     if app.id==AppId::MediaPlayer {return super::media_player::click(app,body,x,y);}
@@ -605,6 +712,13 @@ pub fn click(
         Command::About => app.status = "Notepad — NT61, version 6.1.7601".into(),
         Command::Open => return AppAction::Open,
         Command::SaveAs => return AppAction::SaveAs,
+        Command::Recording(command) => return AppAction::Recording(command),
+        Command::DiscardRecording => {
+            if let AppState::SoundRecorder(recorder) = &mut app.state {
+                recorder.clear();
+                app.status.clear();
+            }
+        }
         Command::NewDocument => return AppAction::NewDocument,
         Command::Exit => return AppAction::RequestClose,
         Command::Cut => {
@@ -667,11 +781,27 @@ pub fn click(
             }
         }
         Command::Key(key) => return app.key(key),
+        Command::Calculator(function) => {
+            if let AppState::Calculator(calc) = &mut app.state {
+                calc.function(function);
+            }
+        }
+        Command::Recognize(index) => {
+            if let AppState::MathInput(panel) = &mut app.state { panel.accept(index); }
+        }
+        Command::EraseInk => {
+            if let AppState::MathInput(panel) = &mut app.state { panel.clear_ink(); }
+        }
+        Command::BackspaceExpression => {
+            if let AppState::MathInput(panel) = &mut app.state { panel.expression.pop(); }
+        }
+        Command::Mobility(command) => return AppAction::Mobility(command),
         Command::Save => return app.save(),
         Command::Launch(id) => return AppAction::Launch(id),
         Command::Run => return app.run(),
-        Command::Capture => return AppAction::Capture,
+        Command::Capture | Command::CaptureRectangle => return AppAction::Capture,
         Command::Copy => match &app.state {
+            AppState::MathInput(panel) => return AppAction::Copy(panel.expression.clone()),
             AppState::Document(d) => return AppAction::Copy(d.selected_text()),
             AppState::CharacterMap { selected, .. } => {
                 return AppAction::Copy(char::from_u32(*selected).unwrap_or(' ').to_string())
@@ -681,11 +811,7 @@ pub fn click(
         Command::Paste => return AppAction::Paste,
         Command::New => match &mut app.state {
             AppState::Paint(p) => p.clear(),
-            AppState::Minesweeper(g) => {
-                **g = super::minesweeper::Minesweeper::new(
-                    73 + g.revealed.iter().filter(|v| **v).count() as u64,
-                )
-            }
+            AppState::Minesweeper(g) => g.reset(g.difficulty),
             _ => {}
         },
         Command::Undo => match &mut app.state {
@@ -779,7 +905,12 @@ pub fn click(
         }
         Command::Game(index) => {
             if let AppState::Minesweeper(g) = &mut app.state {
-                g.reveal(index);
+                g.click(index, app.input_time);
+            }
+        }
+        Command::Difficulty(difficulty) => {
+            if let AppState::Minesweeper(g) = &mut app.state {
+                if difficulty != g.difficulty { g.reset(difficulty); }
             }
         }
         Command::Topic(value) => {
@@ -824,6 +955,10 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     env: &Environment,
     text: F,
 ) {
+    if let AppState::Game(game) = &app.state {
+        super::games::draw(game, frame, b, &text);
+        return;
+    }
     if app.id==AppId::PhotoViewer {super::photo_viewer::draw(app,frame,b,&text);if let Some(dialog)=&app.dialog {super::file_dialog::draw(dialog,frame,b,&text);}super::common_dialogs::draw(app,frame,b,&text);return;}
     if app.id==AppId::DeviceManager {super::device_manager::draw(app,frame,b,&text);return;}
     if app.id==AppId::MediaPlayer {super::media_player::draw(app,frame,b,&text);if let Some(dialog)=&app.dialog {super::file_dialog::draw(dialog,frame,b,&text);}return;}
@@ -881,20 +1016,55 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             );
         }
         AppState::MediaPlayer(_) | AppState::PhotoViewer(_) | AppState::DeviceManager(_) => {},
+        AppState::MathInput(panel) => {
+            let field = Rect::new(b.x + 12, b.y + 44, b.width.saturating_sub(24), 32);
+            frame.fill_rect(field.x, field.y, field.width, field.height, 0xFFF4F7FC);
+            text(frame, &panel.expression, Rect::new(field.x + 5, field.y + 6,
+                field.width.saturating_sub(10), 20), 0xFF16263B);
+            panel.draw_ink(frame, super::math_input::pad(b));
+        }
+        AppState::Mobility => {
+            let volume = if env.audio { format!("{}%", env.volume) } else { "No audio device".into() };
+            for (x, y, label) in [
+                (18, 16, "Volume"), (226, 16, "Display"),
+                (18, 44, volume.as_str()),
+            ] {
+                text(frame, label, Rect::new(b.x + x, b.y + y, 180, 20), 0xFF16263B);
+            }
+            text(frame, &format!("{} × {}", env.width, env.height),
+                Rect::new(b.x + 226, b.y + 44, 180, 20), 0xFF16263B);
+        }
+        AppState::SoundRecorder(recorder) => {
+            let seconds = recorder.duration();
+            text(frame, &format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60),
+                Rect::new(b.x + 160, b.y + 26, 108, 24), 0xFF16263B);
+            let width = b.width.saturating_sub(180);
+            frame.fill_rect(b.x + 160, b.y + 62, width, 10, 0xFFC8D0D8);
+            frame.fill_rect(b.x + 160, b.y + 62, width * u32::from(recorder.level) / 32,
+                10, 0xFF3C9C40);
+        }
         AppState::Calculator(c) => {
-            let r = Rect::new(b.x + 14, b.y + 18, 272, 54);
+            let r = Rect::new(b.x + 14, b.y + 37, 300, 48);
             aero::menu_item(frame, r, true);
-            text(
-                frame,
-                &c.display,
-                Rect::new(r.x + 8, r.y + 18, r.width - 16, 24),
-                0xFF132A42,
-            );
-            if c.memory != 0.0 {
+            if c.mode == super::calculator::Mode::Programmer && c.display.len() > 32 {
+                for (row, part) in c.display.as_bytes().chunks(32).enumerate() {
+                    if let Ok(bits) = core::str::from_utf8(part) {
+                        text(frame, bits, Rect::new(r.x + 8, r.y + 5 + row as i32 * 18,
+                            r.width - 16, 18), 0xFF132A42);
+                    }
+                }
+            } else {
+                text(frame, &c.display, Rect::new(r.x + 8, r.y + 18, r.width - 16, 24),
+                    0xFF132A42);
+            }
+            if c.has_memory() {
+                text(frame, "M", Rect::new(r.x + 8, r.y + 1, 18, 16), 0xFF243A52);
+            }
+            if c.mode == super::calculator::Mode::Statistics {
                 text(
                     frame,
-                    "M",
-                    Rect::new(b.x + 292, b.y + 30, 30, 18),
+                    &format!("n = {}", c.samples.len()),
+                    Rect::new(b.x + 215, b.y + 40, 90, 18),
                     0xFF243A52,
                 );
             }
@@ -1117,24 +1287,19 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
                     ),
                     1,
                 );
-            } else {
-                text(
-                    frame,
-                    "Capture the desktop beneath this window; save as BMP.",
-                    Rect::new(b.x + 12, b.y + 65, b.width - 24, 40),
-                    0xFF182534,
-                );
             }
         }
+        AppState::Game(_) => {}
         AppState::Minesweeper(g) => {
             text(
                 frame,
                 &format!(
-                    "Mines: 10    Flags: {}    {:?}",
-                    g.flags.iter().filter(|f| **f).count(),
-                    g.outcome
+                    "Mines: {}    Time: {}    {}",
+                    g.mine_count as isize - g.flags.iter().filter(|f| **f).count() as isize,
+                    g.elapsed,
+                    match g.outcome { Outcome::Playing => "", Outcome::Won => "You won!", Outcome::Lost => "Game over" },
                 ),
-                Rect::new(b.x + 130, b.y + 15, b.width.saturating_sub(142), 22),
+                Rect::new(b.x + 18, b.y + 39, b.width.saturating_sub(36), 20),
                 0xFF182534,
             );
         }
@@ -1163,11 +1328,7 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
                         ),
                         "Win32 binary compatibility: incomplete".into()
                     ],
-                    AppId::GamesExplorer => alloc::vec![
-                        "Games".into(),
-                        "Minesweeper: Beginner, 9 x 9, 10 mines".into(),
-                        "Additional games are unavailable.".into()
-                    ],
+                    AppId::GamesExplorer => alloc::vec!["Games".into()],
                     AppId::EaseOfAccessCenter => alloc::vec![
                         "Ease of Access Center".into(),
                         "Quick access to common tools".into(),
@@ -1237,6 +1398,8 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             continue;
         }
         let selected = match (&app.state, &button.command) {
+            (AppState::Calculator(calc), Command::Calculator(super::calculator::Function::Mode(mode))) => calc.mode == *mode,
+            (AppState::Calculator(calc), Command::Calculator(super::calculator::Function::Base(base))) => calc.base == *base,
             (AppState::CharacterMap { selected, .. }, Command::Character(c)) => selected == c,
             (AppState::TaskManager { selected, .. }, Command::SelectTask(id)) => {
                 *selected == Some(*id)
@@ -1245,6 +1408,7 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             (AppState::ResourceMonitor(monitor), Command::TaskPage(id)) => monitor.page == *id,
             (AppState::Paint(p), Command::Tool(tool)) => p.tool == *tool,
             (AppState::Paint(p), Command::Color(i)) => p.color == COLORS[*i],
+            (AppState::Minesweeper(g), Command::Difficulty(d)) => g.difficulty == *d,
             (AppState::Document(d), Command::Bold) => d.bold,
             (AppState::Document(d), Command::Italic) => d.italic,
             (AppState::Document(d), Command::WordWrap) => d.word_wrap,
@@ -1303,7 +1467,6 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             AppId::Minesweeper => "Left click: reveal   Right click: flag   N: new game",
             AppId::Paint => "Pencil / Eraser / Fill   |   BMP export",
             AppId::WordPad => "RTF export with document-wide bold and italic",
-            AppId::SnippingTool => "Desktop capture; rectangular selection is pending",
             _ => "Ready",
         }
     } else {
@@ -1391,7 +1554,7 @@ mod tests {
         let mut app = ApplicationSession::new(1, AppId::Paint, 1);
         app.status = "Saved C:\\Users\\Administrator\\Documents\\Untitled.bmp".into();
         let env = Environment {
-            width: 1024, height: 768, network_adapters: 0, audio: false,
+            width: 1024, height: 768, network_adapters: 0, audio: false, volume: 0, muted: false,
             tasks: Vec::new(), processes: None, monitor: None,
             services: Vec::new(), users: Vec::new(),
         };

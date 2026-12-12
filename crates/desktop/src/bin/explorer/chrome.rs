@@ -287,11 +287,9 @@ impl Shell {
                 frame.fill_rect(b.x + 10, b.y + 8, 4, 3, white);
             }
             Flyout::Network => {
-                frame.fill_rect(b.x + 1, b.y + 2, 14, 10, dark);
-                frame.fill_rect(b.x + 2, b.y + 3, 12, 8, white);
-                frame.fill_rect(b.x + 3, b.y + 4, 10, 6, 0xFF498DC1);
-                frame.fill_rect(b.x + 7, b.y + 12, 2, 2, white);
-                frame.fill_rect(b.x + 4, b.y + 14, 8, 1, white);
+                nt61_desktop::applications::explorer::theme::network_tray(
+                    frame, b, self.model.network_settings.link_up(),
+                );
             }
             Flyout::Volume => {
                 frame.fill_rect(b.x + 1, b.y + 6, 4, 6, white);

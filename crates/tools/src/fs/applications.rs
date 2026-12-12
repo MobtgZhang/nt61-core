@@ -226,7 +226,7 @@ pub fn package(root: &Path, arch: &str, target: &str) -> Vec<SystemImage> {
         put32(&mut image, pos, app.id as u32);
         let header = u32_at(&image, 0x3C);
         put16(&mut image, header + 24 + 68, app.pe_subsystem()); // Windows GUI or console, never EFI.
-        let icon = if app.id==catalog::AppId::MediaPlayer {media_icon::ico()}else{
+        let icon = if matches!(app.id, catalog::AppId::MediaPlayer | catalog::AppId::SoundRecorder) {media_icon::ico()}else{
             std::fs::read(root.join("crates/desktop/src/applications").join(app.icon).join("resources/icon.ico")).expect("application-owned multi-resolution icon")
         };
         let mut entries=ico_resources(&icon);
