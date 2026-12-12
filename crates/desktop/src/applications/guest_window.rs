@@ -182,6 +182,11 @@ struct Control {
     label_font: Option<EditFont>,
     fills: Vec<(Rect, u32)>,
 }
+impl Control {
+    fn is_group_box(&self) -> bool {
+        self.button_style == w::BS_GROUPBOX && matches!(self.model, Model::Button(_))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scene {
     pub client: u32,
@@ -504,6 +509,27 @@ impl Scene {
                         frame.set_draw_clip(Some(clip));
                     }
                 }
+                Model::Button(s) if c.is_group_box() => {
+                    let caption = button_caption(s);
+                    let font = c.label_font.and_then(|font| {
+                        let (face, _) = font.resolve(&self.fonts)?;
+                        Some((face, font.pixels))
+                    });
+                    let measured = font.as_ref().map(|(face, pixels)| (face, *pixels))
+                        .or_else(|| ui_font.as_ref().map(|face| (face, 12)))
+                        .and_then(|(face, pixels)| face.measure(&caption, pixels));
+                    let height = measured.as_ref().map_or(12, |layout| layout.height).min(r.height);
+                    let top = if caption.is_empty() { 0 } else { height / 2 };
+                    let outline = Rect::new(r.x, r.y + top as i32, r.width, r.height - top);
+                    frame.stroke_rounded_rect(outline, 2, 1, 0xffa5adb4);
+                    if !caption.is_empty() {
+                        let text_width = measured.map_or(r.width, |layout| layout.width);
+                        let width = text_width.saturating_add(4).min(r.width.saturating_sub(12));
+                        frame.fill_rect(r.x + 6, r.y + top as i32, width, 1, 0xfff0f0f0);
+                        let caption_bounds = Rect::new(r.x + 8, r.y, width.saturating_sub(4), height + 2);
+                        label(frame, &caption, caption_bounds, if c.enabled { 0xff000000 } else { 0xff777777 });
+                    }
+                }
                 Model::Button(s) => {
                     let caption = button_caption(s);
                     let hovered = r.contains(self.pointer_position.0, self.pointer_position.1);
@@ -587,7 +613,9 @@ impl Scene {
         let target = popup.or(capture).or_else(|| {
             self.controls
                 .iter()
-                .rposition(|c| self.control_visible(c) && c.enabled && (!self.folder_picker || !matches!(c.model, Model::Text(_))) && self.bounds(c, body).contains(x, y))
+                .rposition(|c| self.control_visible(c) && c.enabled && !c.is_group_box()
+                    && (!self.folder_picker || !matches!(c.model, Model::Text(_)))
+                    && self.bounds(c, body).contains(x, y))
         });
         let Some(index) = target else {
             return;
@@ -741,7 +769,7 @@ impl Scene {
         if key == 9 || (key == input::SHIFT_TAB && self.dialog) {
             if self.dialog {
                 let controls = self.controls.iter().filter(|c| {
-                    self.control_visible(c) && c.enabled && if self.folder_picker {
+                    self.control_visible(c) && c.enabled && !c.is_group_box() && if self.folder_picker {
                         !matches!(c.model, Model::Text(_))
                     } else {
                         c.tab_stop
@@ -763,7 +791,8 @@ impl Scene {
                 .map_or(0, |i| i + 1);
             self.focus = self
                 .controls
-                .get(next % self.controls.len().max(1))
+                .iter().skip(next).chain(self.controls.iter().take(next))
+                .find(|control| !control.is_group_box())
                 .map(|c| c.hwnd);
             return;
         }
@@ -2455,6 +2484,53 @@ mod tests {
     scene.key(27);
     assert_eq!(scene.events.iter().map(|event| (event.values[8], event.values[9], event.values[11]))
         .collect::<Vec<_>>(), [(0x111, 1, 43), (0x111, 2, 44), (0x111, 1, 43), (0x111, 2, 0)]);
+ }
+ #[test]
+ fn dialog_group_box_leaves_overlapping_controls_visible_and_interactive() {
+    let mut shell = ShellModel::new(Theme::aero());
+    let mut dialog = w::EMPTY;
+    dialog.values[4] = 1;
+    dialog.values[5] = 100;
+    dialog.values[15] = 150;
+    dialog.values[16] = 90;
+    dialog.values[18] = 0x1000_0000;
+    dialog.values[23] = w::RESOURCE_DIALOG_WINDOW;
+    dialog.values[63] = 41;
+    execute(&mut shell, &mut dialog);
+
+    for (hwnd, id, style, rect, caption) in [
+        (101, 1, w::BS_DEFPUSHBUTTON, [35, 37, 55, 22], "Browse"),
+        (102, 2, w::BS_GROUPBOX, [10, 8, 130, 72], "Destination Folder"),
+    ] {
+        let mut control = w::EMPTY;
+        control.values[4] = 1;
+        control.values[5] = hwnd;
+        control.values[6] = 100;
+        control.values[7] = 6;
+        control.values[13..17].copy_from_slice(&rect);
+        control.values[17] = id;
+        control.values[18] = 0x1001_0000 | style;
+        control.values[63] = 41;
+        control.set_string(0, caption);
+        execute(&mut shell, &mut control);
+        assert_eq!(control.values[19], 0);
+    }
+
+    let scene = shell.applications.iter_mut().find_map(|app| app.guest_window.as_mut()).unwrap();
+    let body = Rect::new(0, 0, 150, 90);
+    let mut frame = Surface::new(150, 90);
+    scene.draw(&mut frame, body, &|_, _, _, _| {});
+    assert_eq!(frame.pixel(115, 40), Some(0xfff0f0f0));
+    assert_ne!(frame.pixel(10, 40), Some(0xfff0f0f0));
+    assert_ne!(frame.pixel(39, 40), Some(0xfff0f0f0));
+
+    scene.key(9);
+    scene.key(9);
+    assert_eq!(scene.focus, Some(101));
+    scene.pointer(body, 115, 40, true, false, 0);
+    assert!(scene.events.is_empty());
+    scene.pointer(body, 60, 45, true, false, 1);
+    assert_eq!(scene.events[0].values[11], 101);
  }
  #[test]
  fn button_style_message_switches_default_button() {

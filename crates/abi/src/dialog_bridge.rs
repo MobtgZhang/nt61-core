@@ -115,6 +115,7 @@ pub const BST_PUSHED: u32 = 0x0004;
 pub const BST_FOCUS: u32 = 0x0008;
 pub const BS_TYPEMASK: u32 = 0x0f;
 pub const BS_DEFPUSHBUTTON: u32 = 0x01;
+pub const BS_GROUPBOX: u32 = 0x07;
 pub const SWP_NOSIZE: u32 = 0x0001;
 pub const SWP_NOMOVE: u32 = 0x0002;
 pub const SWP_SHOWWINDOW: u32 = 0x0040;
