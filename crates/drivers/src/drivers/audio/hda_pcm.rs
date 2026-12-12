@@ -7,6 +7,8 @@ use crate::{
     mm::pool::{self, PoolType},
 };
 use alloc::{collections::VecDeque, vec::Vec};
+#[path = "hda_capture.rs"]
+pub mod capture;
 const BLOCK: usize = 4096;
 const BLOCKS: usize = 8;
 struct Output {
@@ -151,11 +153,23 @@ fn route(mmio: u64, codec: u8) -> bool {
     false
 }
 fn find_dac(mmio: u64, c: u8, node: u8, path: &mut Vec<(u8, u8)>, depth: usize) -> bool {
+    find_route(mmio, c, node, path, depth, &|node| {
+        get(mmio, c, node, 9).unwrap_or(u32::MAX) >> 20 & 15 == 0
+    })
+}
+
+fn find_route(
+    mmio: u64,
+    c: u8,
+    node: u8,
+    path: &mut Vec<(u8, u8)>,
+    depth: usize,
+    is_endpoint: &impl Fn(u8) -> bool,
+) -> bool {
     if depth > 8 || path.iter().any(|&(n, _)| n == node) {
         return false;
     }
-    let caps = get(mmio, c, node, 9).unwrap_or(u32::MAX);
-    if caps >> 20 & 15 == 0 {
+    if is_endpoint(node) {
         path.push((node, 0));
         return true;
     }
@@ -176,7 +190,9 @@ fn find_dac(mmio: u64, c: u8, node: u8, path: &mut Vec<(u8, u8)>, depth: usize) 
             (response >> ((i % per) * 8)) & 255
         };
         let range = raw & if long { 0x8000 } else { 0x80 } != 0;
-        let next = (raw & if long { 0x7fff } else { 0x7f }) as u8;
+        let Ok(next) = u8::try_from(raw & if long { 0x7fff } else { 0x7f }) else {
+            continue;
+        };
         let begin = if range {
             previous.saturating_add(1)
         } else {
@@ -184,7 +200,7 @@ fn find_dac(mmio: u64, c: u8, node: u8, path: &mut Vec<(u8, u8)>, depth: usize) 
         };
         for child in begin..=next {
             path.push((node, selector));
-            if find_dac(mmio, c, child, path, depth + 1) {
+            if find_route(mmio, c, child, path, depth + 1, is_endpoint) {
                 return true;
             }
             path.pop();
@@ -314,6 +330,9 @@ pub fn init() -> bool {
                 volume: 75,
                 muted: false,
             });
+            if (gcap >> 8) & 15 != 0 {
+                capture::init(mmio, codecs);
+            }
             crate::hal::serial::write_string_always(
                 "[AUDIO] HDA PCM DMA ready: 48000 Hz stereo 16-bit\r\n",
             );

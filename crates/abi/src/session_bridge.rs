@@ -39,3 +39,7 @@ pub const MEDIA_MAX_SAMPLES: usize = 9600;
 /// Record: bus, address, function, state, reserved, driver-bound (u32 LE each),
 /// hardware ID and compatible ID (32 ASCII bytes, NUL padded each). No pointers.
 pub const DEVICES: u32 = 77;
+
+/// Desktop audio input control. Reads return interleaved 48 kHz PCM16 stereo.
+pub const RECORDING: u32 = 78;
+pub const RECORDING_READ_BYTES: usize = 32 * 1024;

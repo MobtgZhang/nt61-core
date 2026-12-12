@@ -24,6 +24,14 @@ fn execute(request:&mut Request)->Result<Vec<u8>,u32>{
             super::session_service::media(path,&input)
         },
         nt61_abi::session_bridge::SOUND=>super::session_service::sound(path),
+        nt61_abi::session_bridge::RECORDING=>{
+            if path=="read" {
+                let size=nt61_abi::session_bridge::RECORDING_READ_BYTES;
+                if request.capacity != size as u64 {return Err(STATUS_INVALID_PARAMETER);}
+                crate::mm::user_copy::probe_user_write(request.data,size).map_err(|e|e as u32)?;
+            }
+            super::session_service::recording(path)
+        },
         nt61_abi::session_bridge::NETWORK=>super::session_service::network(path),
         nt61_abi::session_bridge::DISPLAY_SET=>super::session_service::display_set(path),
         nt61_abi::session_bridge::HOTKEYS=>super::session_service::hotkeys(),

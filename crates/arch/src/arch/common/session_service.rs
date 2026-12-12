@@ -56,9 +56,9 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
             })?;
             Ok(Vec::new())
         },
-        "secure"=>{SECURE.store(true,Ordering::Release);Ok(Vec::new())},
+        "secure"=>{SECURE.store(true,Ordering::Release);crate::drivers::audio::hda_pcm::capture::stop();Ok(Vec::new())},
         "unsecure"=>{if LOCKED.load(Ordering::Acquire){return Err(STATUS_ACCESS_DENIED);}SECURE.store(false,Ordering::Release);Ok(Vec::new())},
-        "lock"=>{LOCKED.store(true,Ordering::Release);Ok(Vec::new())},
+        "lock"=>{LOCKED.store(true,Ordering::Release);crate::drivers::audio::hda_pcm::capture::stop();Ok(Vec::new())},
         "logoff"=>{
             let caller=user()?;
             crate::ps::process::iterate_processes(|id,p|{
@@ -69,7 +69,9 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
                 }true
             });
             let _ = crate::drivers::audio::system_sounds::play("logoff");
-            LOCKED.store(true,Ordering::Release);Ok(Vec::new())
+            LOCKED.store(true,Ordering::Release);
+            crate::drivers::audio::hda_pcm::capture::stop();
+            Ok(Vec::new())
         },
         "unlock"=>{
             let name=user()?;
@@ -84,6 +86,7 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
                 unsafe { crate::mm::pool::free(token.cast()) };
                 return Err(STATUS_NOT_FOUND);
             }
+            crate::drivers::audio::hda_pcm::capture::stop();
             crate::drivers::audio::system_sounds::load_for(name);LOCKED.store(false,Ordering::Release);
             let _ = crate::drivers::audio::system_sounds::play("logon");Ok(Vec::new())
         },
@@ -104,6 +107,7 @@ pub fn session(action:&str, input:&[u8])->Result<Vec<u8>,u32>{
             // Let the real DMA drain before cutting power. A missing output
             // device must not prevent a shutdown.
             crate::drivers::audio::hda_pcm::stop();
+            crate::drivers::audio::hda_pcm::capture::stop();
             if let Ok(ms) = crate::drivers::audio::system_sounds::play("shutdown") {
                 let start = crate::hal::pit::get_system_time_ms();
                 while crate::hal::pit::get_system_time_ms().saturating_sub(start) < ms + 200 {
@@ -354,6 +358,23 @@ pub fn media(action:&str,input:&[u8])->Result<Vec<u8>,u32>{
     let length=u32::from_le_bytes(input.get(..4).ok_or(STATUS_INVALID_PARAMETER)?.try_into().map_err(|_|STATUS_INVALID_PARAMETER)?) as usize;
     let input=input.get(4..4usize.checked_add(length).ok_or(STATUS_INVALID_PARAMETER)?).ok_or(STATUS_INVALID_PARAMETER)?;
     Ok(crate::drivers::audio::hda_pcm::media(action,input)?.into_iter().flat_map(u32::to_le_bytes).collect())
+}
+
+pub fn recording(action: &str) -> Result<Vec<u8>, u32> {
+    use crate::drivers::audio::hda_pcm::capture;
+    desktop()?;
+    if action == "stop" {
+        capture::stop();
+        return Ok(Vec::new());
+    }
+    if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    match action {
+        "start" => capture::start().map(|()| Vec::new()),
+        "read" => capture::read(),
+        _ => Err(STATUS_INVALID_PARAMETER),
+    }
 }
 
 /// Export registered device identities only, never kernel object addresses.

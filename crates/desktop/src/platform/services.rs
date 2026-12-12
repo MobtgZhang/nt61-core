@@ -50,6 +50,8 @@ fn exchange_with(
     } else if operation == nt61_abi::session_bridge::DISPLAY_MODES {256
     } else if operation == nt61_abi::session_bridge::HOTKEYS {4
     } else if operation == nt61_abi::session_bridge::MEDIA {input.len().max(16)
+    } else if operation == nt61_abi::session_bridge::RECORDING && path == "read" {
+        nt61_abi::session_bridge::RECORDING_READ_BYTES
     } else if operation == nt61_abi::session_bridge::SOUND {16
     } else if operation == nt61_abi::session_bridge::SESSION && path=="user" {128
     } else if operation == nt61_abi::session_bridge::SESSION && path=="wallpaper-get" {512
@@ -270,4 +272,8 @@ pub fn media(action:&str,input:&[u8])->Result<[u32;4],u32>{
     let (bytes,_)=exchange(nt61_abi::session_bridge::MEDIA,action,&packet)?;
     if bytes.len()!=16 {return Err(STATUS_INVALID_PARAMETER);}
     Ok(core::array::from_fn(|i|u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap())))
+}
+
+pub fn recording(action: &str) -> Result<Vec<u8>, u32> {
+    transfer(nt61_abi::session_bridge::RECORDING, action, &[])
 }
