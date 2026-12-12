@@ -28,6 +28,10 @@ pub fn logon_user(name: &str) -> Option<*mut Token> {
     if !account.enabled {
         return None;
     }
+    Some(crate::se::token::persist_token(&primary_token(account)))
+}
+
+fn primary_token(account: users::AccountEntry) -> Token {
     let mut token = Token::new_primary(account.sid);
     // Add the standard user groups (Everyone, Users).
     token.add_group(TokenGroup {
@@ -69,27 +73,75 @@ pub fn logon_user(name: &str) -> Option<*mut Token> {
         });
         token.flags |= TOKEN_HAS_IMPERSONATE_PRIVILEGE;
     }
-    Some(crate::se::token::persist_token(&token))
+    token
 }
 
 /// Authenticate a local interactive user and create a real logon session and
 /// primary token. The caller owns the returned token reference.
 pub fn interactive_logon(name: &str, password: &[u8], session_id: u32) -> Option<*mut Token> {
-    if !users::verify_interactive_password(name,password) {return None;}
-    let account=users::lookup_by_name(name)?;
+    let account = users::authenticate_interactive(name, password)?;
     if account.rid >= users::FIRST_DYNAMIC_RID {
         crate::fs::system_volume::prepare_interactive_profile(name, &account.sid).ok()?;
     }
-    let mut id=super::token::luid::new();
-    // SAFETY: id is writable stack storage and account.sid lives for the call.
-    if !unsafe {super::logonsession::se_create_logon_session(
-        &mut id,&account.sid,super::logonsession::LogonType::Interactive,session_id)} {return None;}
-    let Some(token)=logon_user(name).filter(|token|!token.is_null()) else {
-        super::logonsession::se_delete_logon_session(&id);return None;
-    };
-    // SAFETY: logon_user returned an exclusively owned pool allocation.
-    unsafe {(*token).authentication_id=id;(*token).session_id=session_id;}
-    Some(token)
+    create_interactive_token(account, session_id).ok().map(core::ptr::NonNull::as_ptr)
+}
+
+fn create_interactive_token(account: users::AccountEntry, session_id: u32)
+    -> Result<core::ptr::NonNull<Token>, u32>
+{
+    let mut id = super::token::luid::new();
+    // SAFETY: id and account.sid are valid for the call.
+    if !unsafe { super::logonsession::se_create_logon_session(
+        &mut id, &account.sid, super::logonsession::LogonType::Interactive, session_id,
+    ) } {
+        return Err(8);
+    }
+    let mut token = primary_token(account);
+    token.authentication_id = id;
+    token.session_id = session_id;
+    core::ptr::NonNull::new(crate::se::token::persist_token(&token)).ok_or_else(|| {
+        super::logonsession::se_delete_logon_session(&id);
+        8
+    })
+}
+
+/// Owns a local logon token and its session for the lifetime of the guest's
+/// token handles. Explicit logon does not load the interactive desktop profile.
+pub struct LocalLogonToken(core::ptr::NonNull<Token>);
+
+// SAFETY: the pool token and DACL are immutable after publication. The sole
+// owner can release them on any thread once its last shared reference is gone.
+unsafe impl Send for LocalLogonToken {}
+unsafe impl Sync for LocalLogonToken {}
+
+impl LocalLogonToken {
+    pub fn authenticate(name: &str, password: &[u8], session_id: u32) -> Result<Self, u32> {
+        // The console's blank-password policy is not available to applications.
+        if password.is_empty() {
+            return Err(1326);
+        }
+        let account = users::authenticate_interactive(name, password).ok_or(1326u32)?;
+        Ok(Self(create_interactive_token(account, session_id)?))
+    }
+
+    pub fn token(&self) -> &Token {
+        // SAFETY: self owns the token and does not expose mutable access.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for LocalLogonToken {
+    fn drop(&mut self) {
+        let token = self.token();
+        super::logonsession::se_delete_logon_session(&token.authentication_id);
+        // SAFETY: this object exclusively owns the pool allocations.
+        unsafe {
+            if !token.default_dacl.is_null() {
+                crate::mm::pool::free(token.default_dacl.cast());
+            }
+            crate::mm::pool::free(self.0.as_ptr().cast());
+        }
+    }
 }
 
 /// Build an impersonation token from a primary token. Used by

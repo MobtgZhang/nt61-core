@@ -106,6 +106,7 @@ pub(super) const FIRST_DYNAMIC_RID: u32 = 0x1002;
 static NEXT_DYNAMIC_RID: AtomicU32 = AtomicU32::new(FIRST_DYNAMIC_RID);
 
 const MAX_NAME_LENGTH: usize = 64;
+const LOCAL_COMPUTER: &str = "NT61";
 
 /// Errors returned when creating a runtime account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +125,12 @@ fn password_hash(password: &[u8], salt: &[u8; 16]) -> [u8; 32] {
     let mut salted = alloc::vec::Vec::with_capacity(salt.len() + password.len());
     salted.extend_from_slice(salt);
     salted.extend_from_slice(password);
-    sha256(&salted)
+    let hash = sha256(&salted);
+    for byte in &mut salted {
+        // SAFETY: the byte is exclusively borrowed from this live buffer.
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
+    hash
 }
 
 /// Look up an account by SID.
@@ -153,6 +159,43 @@ fn builtin_name(entry: &AccountEntry) -> &'static str {
         AccountKind::User => "nt61test",
         AccountKind::Guest => "Guest",
     }
+}
+
+/// Resolve names in the local SAM and selected well-known namespaces.
+pub fn resolve_account_name(system: &str, name: &str) -> Result<(sid, &'static str, u32), u32> {
+    const NONE_MAPPED: u32 = 1332;
+    const RPC_SERVER_UNAVAILABLE: u32 = 1722;
+    const SID_TYPE_USER: u32 = 1;
+    const SID_TYPE_ALIAS: u32 = 4;
+    const SID_TYPE_WELL_KNOWN_GROUP: u32 = 5;
+
+    if !matches!(system, "" | ".") && !system.eq_ignore_ascii_case(LOCAL_COMPUTER) {
+        return Err(RPC_SERVER_UNAVAILABLE);
+    }
+    let (qualifier, name) = match name.split_once('\\') {
+        Some(("", _)) => return Err(NONE_MAPPED),
+        Some((".", name)) => (LOCAL_COMPUTER, name),
+        Some(parts) => parts,
+        None => ("", name),
+    };
+    let matches_domain = |domain: &str| qualifier.is_empty() || qualifier.eq_ignore_ascii_case(domain);
+    for (account, domain, identity, kind) in [
+        ("Everyone", "", WellKnownSid::World, SID_TYPE_WELL_KNOWN_GROUP),
+        ("Users", "BUILTIN", WellKnownSid::Users, SID_TYPE_ALIAS),
+        ("LOCAL SERVICE", "NT AUTHORITY", WellKnownSid::LocalService, SID_TYPE_WELL_KNOWN_GROUP),
+        ("NETWORK SERVICE", "NT AUTHORITY", WellKnownSid::NetworkService, SID_TYPE_WELL_KNOWN_GROUP),
+    ] {
+        if name.eq_ignore_ascii_case(account) && matches_domain(domain) {
+            return Ok((sid::well_known(identity), domain, kind));
+        }
+    }
+    let entry = lookup_by_name(name).ok_or(NONE_MAPPED)?;
+    let (domain, kind) = match entry.rid {
+        18 => ("NT AUTHORITY", SID_TYPE_WELL_KNOWN_GROUP),
+        544 | 546 => ("BUILTIN", SID_TYPE_ALIAS),
+        _ => (LOCAL_COMPUTER, SID_TYPE_USER),
+    };
+    matches_domain(domain).then_some((entry.sid, domain, kind)).ok_or(NONE_MAPPED)
 }
 
 /// Return an iterator over the account table. Used by
@@ -287,19 +330,35 @@ pub fn verify_runtime_password(name: &str, password: &[u8]) -> bool {
 /// Interactive credential verification; never accepts a built-in group as a
 /// login account. Blank Administrator passwords are local-interactive only.
 pub fn verify_interactive_password(name: &str, password: &[u8]) -> bool {
-    verify_interactive_with_policy(name, password, crate::registry::cm::allow_blank_interactive_password())
+    authenticate_interactive(name, password).is_some()
 }
 
+pub(super) fn authenticate_interactive(name: &str, password: &[u8]) -> Option<AccountEntry> {
+    authenticate_interactive_with_policy(name, password, crate::registry::cm::allow_blank_interactive_password())
+}
+
+#[cfg(test)]
 fn verify_interactive_with_policy(name: &str, password: &[u8], allow_blank: bool) -> bool {
-    if password.is_empty() && !allow_blank { return false; }
+    authenticate_interactive_with_policy(name, password, allow_blank).is_some()
+}
+
+fn authenticate_interactive_with_policy(name: &str, password: &[u8], allow_blank: bool) -> Option<AccountEntry> {
+    if password.is_empty() && !allow_blank {
+        return None;
+    }
     let normalized = name.trim().trim_end_matches('\0');
     let accounts = RUNTIME_ACCOUNTS.lock();
     if let Some(record) = accounts.iter().find(|record| record.name.eq_ignore_ascii_case(normalized)) {
-        return record.entry.enabled && matches!(record.entry.rid, 500 | 501 | 1000..)
-            && constant_time_eq(&record.password_hash, &password_hash(password, &record.salt));
+        return (record.entry.enabled && matches!(record.entry.rid, 500 | 501 | 1000..)
+            && constant_time_eq(&record.password_hash, &password_hash(password, &record.salt)))
+            .then_some(record.entry);
     }
-    allow_blank && password.is_empty() && normalized.eq_ignore_ascii_case("Administrator")
+    if allow_blank && password.is_empty() && normalized.eq_ignore_ascii_case("Administrator")
         && !accounts.iter().any(|record| record.entry.rid == 500)
+    {
+        return BUILTIN.iter().find(|account| account.rid == 500).copied();
+    }
+    None
 }
 
 fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
@@ -357,6 +416,25 @@ mod tests {
     #[test]
     fn lookup_unknown_returns_none() {
         assert!(lookup_by_name("nobody").is_none());
+    }
+
+    #[test]
+    fn account_name_resolves_local_qualifiers_and_rejects_other_domains() {
+        for (name, domain, kind, expected) in [
+            (".\\Administrator", "NT61", 1, ADMINISTRATOR.sid),
+            ("NT61\\Guest", "NT61", 1, GUEST.sid),
+            ("builtin\\USERS", "BUILTIN", 4, sid::well_known(WellKnownSid::Users)),
+            ("NT AUTHORITY\\system", "NT AUTHORITY", 5, SYSTEM.sid),
+            ("Everyone", "", 5, sid::well_known(WellKnownSid::World)),
+        ] {
+            let (identity, actual_domain, actual_kind) = resolve_account_name("nt61", name).unwrap();
+            assert!(identity.equals(&expected));
+            assert_eq!((actual_domain, actual_kind), (domain, kind));
+        }
+        for name in ["other\\Guest", "NT61\\Everyone", "\\Guest", "NT61\\", "unknown"] {
+            assert_eq!(resolve_account_name(".", name).unwrap_err(), 1332);
+        }
+        assert_eq!(resolve_account_name("remote", "Guest").unwrap_err(), 1722);
     }
 
     #[test]
