@@ -18,17 +18,18 @@ class NtfsMutationChecks(unittest.TestCase):
         image=stage/'images/disk.img'
         if not image.exists():self.skipTest('build the x86_64 NTFS image first')
         source=(ROOT/'crates/fs/src/fs/ntfs/mod.rs').read_text()
-        names=['list_directory','list_directory_checked','collect_directory_entries','parse_index_entry',
+        names=['list_directory','list_directory_checked','directory_name','directory_entries_checked','collect_directory_entries','parse_index_entry',
                'index_vcn_to_lcn','read_index_bytes','parse_index_allocation_runs','indx_entry_region','read_index_bitmap',
                'parse_run_list','encode_run_list','apply_fixup','prepare_fixup_for_write','parse_attribute','find_attribute_in_record',
                'build_file_name_value','build_index_entry','build_index_root','append_resident_attribute','utf16_ascii_upper',
                'allocate_cluster_ntfs','cluster_to_sector','parse_mft_layout','mft_record_sectors',
                'mft_bitmap_byte','set_mft_record_bit','write_mft_metadata','extend_mft','allocate_mft_record',
                'read_mft_slot','next_mft_sequence','delete_entry','release_ntfs_runs','named_index_attribute',
-               'index_node_entry','index_end','persist_directory_entries','rename','delete_file','delete_directory',
+               'index_node_entry','index_end','persist_directory_entries','replace_directory_index',
+               'rename','renamed_file_record','delete_file','delete_directory',
                'ntfs_path_components','parent_and_leaf','directory_record_for_components','create_directory_in_parent',
                'create_directory','create_file_in_parent','create_file','insert_directory_entry',
-               'set_file_times','file_basic_information','basic_information_from_record',
+               'set_file_times','set_file_basic_information','file_basic_information','basic_information_from_record','file_attribute_offset',
                'replace_file_contents','replace_file_contents_with','replace_data_stream','publish_data_stream','resize_file',
                'read_file','read_cluster','read_file_via_runlist',
                'build_nonresident_data_attribute','rebuild_record_replacing_data','find_file_in_directory','search_index_entries','find_in_index_allocation','write_mft_record','verify_record',
@@ -267,6 +268,14 @@ fn setup()->NtfsFileSystem{
     assert_eq!(get_file_by_record(&fs, grow.mft_record).unwrap().file_size, 9000);
     resize_file(&fs, &mut grow, 0).unwrap();
     assert_eq!(get_file_by_record(&fs, grow.mft_record).unwrap().file_size, 0);
+    grow.current_position = 0;
+    let large: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+    assert_eq!(write_file(&mut fs, &mut grow, &large), Ok(large.len()));
+    let mut reopened = get_file_by_record(&fs, grow.mft_record).unwrap();
+    assert_eq!(reopened.file_size, large.len() as u64);
+    let mut saved = vec![0; large.len()];
+    assert_eq!(read_file(&fs, &mut reopened, &mut saved), Ok(large.len()));
+    assert_eq!(saved, large);
     delete_file(&fs,&grow_path).unwrap();
     for entry in &before {
         if !entry.is_directory {
@@ -319,7 +328,14 @@ fn setup()->NtfsFileSystem{
     let renamed:Vec<_>="长文件名-renamed.txt".encode_utf16().collect();assert_eq!(find_file(&fs,system32,&renamed),Some(file.mft_record));
     assert!(rename(&fs,&path("C:\\Windows\\System32\\长文件名-renamed.txt"),&path("C:\\Windows\\System32\\ntdll.dll")).is_err());
     delete_file(&fs,&path("C:\\Windows\\System32\\长文件名-renamed.txt")).unwrap();
-    let directory=create_directory(&fs,&path("C:\\Windows\\System32\\vfs-test-folder")).unwrap();
+    let directory_path = path("C:\\Windows\\System32\\vfs-test-folder");
+    let mft_before = read_mft_record(&fs.ntfs_data, 0).unwrap();
+    fs.ntfs_data.writable = false;
+    assert!(matches!(create_directory(&fs, &directory_path), Err(STATUS_MEDIA_WRITE_PROTECTED)));
+    assert_eq!(read_mft_record(&fs.ntfs_data, 0).unwrap(), mft_before);
+    assert_eq!(find_file_in_directory(&fs, system32, &path("vfs-test-folder")), None);
+    fs.ntfs_data.writable = true;
+    let directory = create_directory(&fs, &directory_path).unwrap();
     let record = read_mft_record(&fs.ntfs_data, directory.mft_record).unwrap();
     let index = find_attribute_in_record(&record, 0x90).unwrap();
     let attr = &record[index..];
@@ -327,7 +343,63 @@ fn setup()->NtfsFileSystem{
     let name_at = u16::from_le_bytes([attr[10], attr[11]]) as usize;
     assert_eq!(&attr[name_at..name_at + 8], b"$\x00I\x003\x000\x00");
     assert!(list_directory_checked(&fs, directory.mft_record).unwrap().is_empty());
-    create_file(&fs,&path("C:\\Windows\\System32\\vfs-test-folder\\nested.txt"),b"nested").unwrap();
+    // Supply an existing long name and its separate DOS index key, as found
+    // on NTFS volumes with 8.3 name generation enabled.
+    let long = path("C:\\Windows\\System32\\vfs-test-folder\\Long filename.dat");
+    let alias: Vec<_> = "LONGFI~1.DAT".encode_utf16().collect();
+    let aliased = create_file(&fs, &long, b"original").unwrap();
+    let mut entries = directory_entries_checked(&fs, directory.mft_record, true).unwrap();
+    entries[0].name_namespace = 1;
+    let mut dos = entries[0].clone();
+    dos.name_namespace = 2;
+    dos.name = alias.clone();
+    entries.push(dos);
+    persist_directory_entries(&fs, directory.mft_record, &entries).unwrap();
+    let long_name: Vec<_> = "Long filename.dat".encode_utf16().collect();
+    let verify_alias = || {
+        assert_eq!(directory_name(&fs, directory.mft_record, &long_name, true), Ok((aliased.mft_record, alias.clone())));
+        assert_eq!(directory_name(&fs, directory.mft_record, &alias, false), Ok((aliased.mft_record, long_name.clone())));
+        assert_eq!(find_file_in_directory(&fs, directory.mft_record, &alias), Some(aliased.mft_record));
+        assert!(list_directory_checked(&fs, directory.mft_record).unwrap().iter().all(|entry| entry.name != alias));
+    };
+    verify_alias();
+    let sibling = path("C:\\Windows\\System32\\vfs-test-folder\\another.dat");
+    create_file(&fs, &sibling, b"neighbour").unwrap();
+    verify_alias();
+    let mut same_file = get_file_by_record(&fs, aliased.mft_record).unwrap();
+    resize_file(&fs, &mut same_file, 1200).unwrap();
+    verify_alias();
+    delete_file(&fs, &sibling).unwrap();
+    verify_alias();
+    delete_file(&fs, &long).unwrap();
+    assert!(list_directory_checked(&fs, directory.mft_record).unwrap().is_empty());
+    let source = path("C:\\Windows\\System32\\cross-parent.txt");
+    let destination = path("C:\\Windows\\System32\\vfs-test-folder\\nested.txt");
+    let payload = b"preserve the moved stream";
+    let file = create_file(&fs, &source, payload).unwrap();
+    let old_file = read_mft_record(&fs.ntfs_data, file.mft_record).unwrap();
+    let space = query_space_bytes(&fs);
+    for number in [system32, directory.mft_record, file.mft_record] {
+        let (sectors, count) = mft_record_sectors(&fs.ntfs_data, number).unwrap();
+        assert!(count > 1);
+        *FAIL_WRITE.lock().unwrap() = Some(sectors[1]);
+        assert!(rename(&fs, &source, &destination).is_err());
+        assert!(FAIL_WRITE.lock().unwrap().is_none(), "must exercise the selected write");
+        assert_eq!(find_file_in_directory(&fs, system32, &path("cross-parent.txt")), Some(file.mft_record));
+        assert!(list_directory_checked(&fs, directory.mft_record).unwrap().is_empty());
+        let restored = read_mft_record(&fs.ntfs_data, file.mft_record).unwrap();
+        assert_eq!(parse_attribute(&restored, 0x30), parse_attribute(&old_file, 0x30));
+        assert_eq!(query_space_bytes(&fs), space);
+    }
+    rename(&fs, &source, &destination).unwrap();
+    assert!(!list_directory_checked(&fs, system32).unwrap().iter().any(|entry| entry.record_number == file.mft_record));
+    let nested = list_directory_checked(&fs, directory.mft_record).unwrap();
+    assert_eq!(nested[0].record_number, file.mft_record);
+    let moved = read_mft_record(&fs.ntfs_data, file.mft_record).unwrap();
+    let name = parse_attribute(&moved, 0x30).unwrap();
+    assert_eq!(u64::from_le_bytes(name[..8].try_into().unwrap()) & 0x0000_ffff_ffff_ffff, directory.mft_record);
+    assert_eq!(parse_attribute(&old_file, 0x10), parse_attribute(&moved, 0x10));
+    assert_eq!(parse_attribute(&moved, 0x80).unwrap(), payload);
     assert!(delete_directory(&fs,&path("C:\\Windows\\System32\\vfs-test-folder")).is_err(),"must reject nonempty folder");
     rename(&fs,&path("C:\\Windows\\System32\\vfs-test-folder"),&path("C:\\Windows\\System32\\vfs-renamed-folder")).unwrap();
     assert_eq!(list_directory_checked(&fs,directory.mft_record).unwrap().len(),1);

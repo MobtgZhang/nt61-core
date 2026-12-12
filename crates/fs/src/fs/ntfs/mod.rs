@@ -1652,6 +1652,7 @@ pub struct DirectoryEntry {
     pub parent_record: u64,
     /// File name
     pub name: Vec<u16>,
+    name_namespace: u8,
     /// Is directory?
     pub is_directory: bool,
     /// File size in bytes
@@ -1673,6 +1674,7 @@ impl DirectoryEntry {
             record_number: 0,
             parent_record: 0,
             name: Vec::new(),
+            name_namespace: 0,
             is_directory: false,
             file_size: 0,
             creation_time: 0,
@@ -1865,6 +1867,7 @@ pub fn parse_index_entry(buffer: &[u8], offset: usize) -> Option<(DirectoryEntry
     entry.record_number = mft_ref & 0x0000_FFFF_FFFF_FFFF;
     entry.parent_record = parent_ref & 0x0000_FFFF_FFFF_FFFF;
     entry.name = name;
+    entry.name_namespace = buffer[fn_off + 0x41];
     entry.is_directory = is_directory;
     entry.file_size = file_size;
     entry.creation_time = creation_time;
@@ -2616,6 +2619,38 @@ pub fn list_directory(ntfs: &NtfsFileSystem, dir_record: u64) -> Vec<DirectoryEn
 /// Fallible enumeration for VFS clients: damaged or unreadable indexes must
 /// report an error, rather than masquerading as an empty directory.
 pub fn list_directory_checked(ntfs: &NtfsFileSystem, dir_record: u64) -> Result<Vec<DirectoryEntry>, NTSTATUS> {
+    directory_entries_checked(ntfs, dir_record, false)
+}
+
+pub(super) fn directory_name(
+    ntfs: &NtfsFileSystem,
+    directory: u64,
+    name: &[u16],
+    short: bool,
+) -> Result<(u64, Vec<u16>), NTSTATUS> {
+    let entries = directory_entries_checked(ntfs, directory, true)?;
+    let entry = entries.iter().find(|entry| entry.name.iter().copied().map(utf16_ascii_upper)
+        .eq(name.iter().copied().map(utf16_ascii_upper)))
+        .ok_or(0xc0000034u32 as NTSTATUS)?;
+    let record = entry.record_number;
+    if entry.name_namespace == 3 || short == (entry.name_namespace == 2) {
+        return Ok((record, entry.name.clone()));
+    }
+    let mut links = entries.iter().filter(|candidate| candidate.record_number == record);
+    let alias = links.clone().find(|candidate| short == (candidate.name_namespace == 2));
+    if alias.is_some() && links.nth(2).is_some() {
+        // The index identifies a file record, but cannot pair an alias with
+        // one specific long name when multiple links share a parent.
+        return Err(0xc00000bbu32 as NTSTATUS);
+    }
+    match alias {
+        Some(alias) => Ok((record, alias.name.clone())),
+        None if short => Ok((record, entry.name.clone())),
+        None => Err(0xc0000034u32 as NTSTATUS),
+    }
+}
+
+fn directory_entries_checked(ntfs: &NtfsFileSystem, dir_record: u64, include_aliases: bool) -> Result<Vec<DirectoryEntry>, NTSTATUS> {
     let record = read_mft_record(&ntfs.ntfs_data, dir_record).ok_or(STATUS_UNSUCCESSFUL)?;
     if record.len() < 24 || u16::from_le_bytes([record[22], record[23]]) & MftRecordHeader::IS_DIRECTORY == 0 {
         return Err(STATUS_UNSUCCESSFUL);
@@ -2626,7 +2661,7 @@ pub fn list_directory_checked(ntfs: &NtfsFileSystem, dir_record: u64) -> Result<
     let size = u32::from_le_bytes(root[20..24].try_into().unwrap()) as usize;
     if first < 16 || first > size || size > root.len() - 16 { return Err(STATUS_UNSUCCESSFUL); }
     let mut entries = Vec::new();
-    collect_directory_entries(&root[16 + first..16 + size], &mut entries)?;
+    collect_directory_entries(&root[16 + first..16 + size], &mut entries, include_aliases)?;
     if let Some(allocation) = parse_attribute(&record, AttributeHeader::TYPE_INDEX_ALLOCATION) {
         let (runs, allocated) = parse_index_allocation_runs(allocation).ok_or(STATUS_UNSUCCESSFUL)?;
         let record_size = ntfs.ntfs_data.index_record_size as usize;
@@ -2642,13 +2677,13 @@ pub fn list_directory_checked(ntfs: &NtfsFileSystem, dir_record: u64) -> Result<
                 .ok_or(STATUS_UNSUCCESSFUL)?;
             if !apply_fixup(&mut page) { return Err(STATUS_UNSUCCESSFUL); }
             let region = indx_entry_region(&page).ok_or(STATUS_UNSUCCESSFUL)?;
-            collect_directory_entries(region, &mut entries)?;
+            collect_directory_entries(region, &mut entries, include_aliases)?;
         }
     }
     Ok(entries)
 }
 
-fn collect_directory_entries(region: &[u8], entries: &mut Vec<DirectoryEntry>) -> Result<(), NTSTATUS> {
+fn collect_directory_entries(region: &[u8], entries: &mut Vec<DirectoryEntry>, include_aliases: bool) -> Result<(), NTSTATUS> {
     let mut offset = 0;
     while offset < region.len() {
         let header = region.get(offset..offset + 16).ok_or(STATUS_UNSUCCESSFUL)?;
@@ -2656,8 +2691,9 @@ fn collect_directory_entries(region: &[u8], entries: &mut Vec<DirectoryEntry>) -
         if flags & 2 != 0 { return Ok(()); }
         let (entry, next) = parse_index_entry(region, offset).ok_or(STATUS_UNSUCCESSFUL)?;
         // DOS aliases are separate index keys, not separate Explorer objects.
-        let namespace = region[offset + 16 + 65];
-        if namespace != 2 && !entries.iter().any(|old| old.record_number == entry.record_number && old.name == entry.name) {
+        if (include_aliases || entry.name_namespace != 2) && !entries.iter().any(|old|
+            old.record_number == entry.record_number && old.name == entry.name
+                && (!include_aliases || old.name_namespace == entry.name_namespace)) {
             entries.push(entry);
         }
         offset = next;
@@ -3711,6 +3747,19 @@ fn index_end(child:Option<u64>)->Vec<u8>{
 /// index pages are overwritten before the parent MFT record is committed.
 fn persist_directory_entries(ntfs:&NtfsFileSystem,number:u64,entries:&[DirectoryEntry])->Result<(),NTSTATUS>{
     let current=read_mft_record(&ntfs.ntfs_data,number).ok_or(STATUS_UNSUCCESSFUL)?;
+    let (old_runs, _) = replace_directory_index(ntfs, number, entries, &current)?;
+    let _ = release_ntfs_runs(ntfs, &old_runs);
+    Ok(())
+}
+
+// Keep the old index allocated until the caller has committed every record
+// in the mutation. A rollback restores these mappings without allocating.
+fn replace_directory_index(
+    ntfs: &NtfsFileSystem,
+    number: u64,
+    entries: &[DirectoryEntry],
+    current: &[u8],
+) -> Result<(Vec<(u64, u64)>, Vec<(u64, u64)>), NTSTATUS> {
     let start=u16::from_le_bytes([current[20],current[21]])as usize;
     let mut other=Vec::new();let mut at=start;
     while at+8<=current.len(){
@@ -3726,6 +3775,8 @@ fn persist_directory_entries(ntfs:&NtfsFileSystem,number:u64,entries:&[Directory
     let mut sorted=entries.to_vec();sorted.sort_by(|a,b|a.name.iter().copied().map(utf16_ascii_upper).cmp(b.name.iter().copied().map(utf16_ascii_upper)));
     let mut keys:Vec<Vec<u8>>=sorted.iter().map(|e|{
         let mut key=build_index_entry(e.record_number,e.parent_record,&e.name,e.is_directory,false);
+        key[22..24].copy_from_slice(&current[16..18]);
+        key[81] = e.name_namespace;
         for (at,value)in [(24,e.creation_time),(32,e.modification_time),(40,e.change_time),(48,e.access_time),(56,e.allocated_size),(64,e.file_size)]{key[at..at+8].copy_from_slice(&value.to_le_bytes());}
         key[72..76].copy_from_slice(&(e.file_attributes | if e.is_directory { 0x10 } else { 0 }).to_le_bytes());
         // The upper 16 reference bits are the record's sequence number.
@@ -3799,8 +3850,8 @@ fn persist_directory_entries(ntfs:&NtfsFileSystem,number:u64,entries:&[Directory
         }
         committed
     })();
-    if result.is_err(){if release_new{let _=release_ntfs_runs(ntfs,&runs);}}else{let _=release_ntfs_runs(ntfs,&old_runs);}
-    result
+    if result.is_err() && release_new { let _ = release_ntfs_runs(ntfs, &runs); }
+    result.map(|()| (old_runs, runs))
 }
 
 /// Normalize a Win32-style NTFS path into UTF-16 components.
@@ -3912,6 +3963,9 @@ pub(super) fn create_directory_in_parent(
     validate_creation_name(name)?;
     if find_file_in_directory(ntfs, parent_record, name).is_some() {
         return Err(0xc0000035u32 as NTSTATUS);
+    }
+    if !ntfs.ntfs_data.writable {
+        return Err(STATUS_MEDIA_WRITE_PROTECTED);
     }
 
     let record_number = allocate_mft_record(ntfs).ok_or(STATUS_UNSUCCESSFUL)?;
@@ -4105,6 +4159,34 @@ pub fn file_attributes(ntfs: &NtfsFileSystem, number: u64) -> Result<u32, NTSTAT
     Ok(u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap()))
 }
 
+pub(super) fn file_reparse_data(fs: &NtfsFileSystem, number: u64) -> Result<Vec<u8>, NTSTATUS> {
+    const NOT_A_REPARSE_POINT: NTSTATUS = 0xc000_0275u32 as NTSTATUS;
+    const INVALID_REPARSE_DATA: NTSTATUS = 0xc000_0278u32 as NTSTATUS;
+    const MAX_REPARSE_DATA: usize = 16 * 1024;
+    let record = read_mft_record(&fs.ntfs_data, number).ok_or(STATUS_UNSUCCESSFUL)?;
+    let kind = AttributeHeader::TYPE_REPARSE;
+    if find_attribute_in_record(&record, kind).is_none() {
+        return Err(NOT_A_REPARSE_POINT);
+    }
+    let (nonresident, length) = get_attribute_info(&record, kind).ok_or(INVALID_REPARSE_DATA)?;
+    if !(8..=MAX_REPARSE_DATA as u64).contains(&length) {
+        return Err(INVALID_REPARSE_DATA);
+    }
+    let attribute = parse_attribute(&record, kind).ok_or(INVALID_REPARSE_DATA)?;
+    let data = if nonresident {
+        read_nonresident_attribute(&fs.ntfs_data, attribute, length as usize).ok_or(INVALID_REPARSE_DATA)?
+    } else {
+        attribute.to_vec()
+    };
+    let header = data.get(..8).ok_or(INVALID_REPARSE_DATA)?;
+    let payload_length = usize::from(u16::from_le_bytes([header[4], header[5]]));
+    let header_length = if header[3] & 0x80 == 0 { 24 } else { 8 };
+    if data.len() != length as usize || data.len() != header_length + payload_length {
+        return Err(INVALID_REPARSE_DATA);
+    }
+    Ok(data)
+}
+
 pub(super) fn check_directory_component(ntfs: &NtfsFileSystem, number: u64) -> Result<(), NTSTATUS> {
     let record = read_mft_record(&ntfs.ntfs_data, number).ok_or(STATUS_UNSUCCESSFUL)?;
     if standard_security::has_reparse_point(&record).ok_or(STATUS_UNSUCCESSFUL)? {
@@ -4138,6 +4220,16 @@ pub fn set_file_attributes(ntfs: &NtfsFileSystem, number: u64, mask: u32, attrib
 }
 
 pub fn set_file_times(ntfs: &NtfsFileSystem, number: u64, times: [Option<u64>; 3]) -> Result<(), NTSTATUS> {
+    let [created, accessed, written] = times;
+    set_file_basic_information(ntfs, number, [created, accessed, written, None], None)
+}
+
+pub(super) fn set_file_basic_information(
+    ntfs: &NtfsFileSystem,
+    number: u64,
+    times: [Option<u64>; 4],
+    attributes: Option<(u32, u32)>,
+) -> Result<(), NTSTATUS> {
     let mut record = read_mft_record(&ntfs.ntfs_data, number).ok_or(STATUS_UNSUCCESSFUL)?;
     let attribute = find_attribute_in_record(&record, AttributeHeader::TYPE_STANDARD_INFO)
         .ok_or(STATUS_UNSUCCESSFUL)?;
@@ -4151,11 +4243,17 @@ pub fn set_file_times(ntfs: &NtfsFileSystem, number: u64, times: [Option<u64>; 3
         return Err(STATUS_UNSUCCESSFUL);
     }
     let offset = attribute + value_offset;
-    for (field, time) in [0, 24, 8].into_iter().zip(times) {
+    for (field, time) in [0, 24, 8, 16].into_iter().zip(times) {
         if let Some(time) = time {
             let start = offset + field;
             record[start..start + 8].copy_from_slice(&time.to_le_bytes());
         }
+    }
+    if let Some((mask, attributes)) = attributes {
+        let offset = file_attribute_offset(&record)?;
+        let field = &mut record[offset..offset + 4];
+        let original = u32::from_le_bytes(field.try_into().unwrap());
+        field.copy_from_slice(&((original & !mask & !0x80) | (attributes & mask)).to_le_bytes());
     }
     write_mft_record(&ntfs.ntfs_data, number, &record)
 }
@@ -4339,10 +4437,15 @@ fn publish_data_stream(
         sizes[..8].copy_from_slice(&allocated.to_le_bytes());
         sizes[8..].copy_from_slice(&size.to_le_bytes());
     }
-    let mut entries = list_directory_checked(ntfs, parent).map_err(|status| (status, true))?;
-    let entry = entries.iter_mut().find(|entry| entry.record_number == number).ok_or((STATUS_UNSUCCESSFUL, true))?;
-    entry.file_size = size;
-    entry.allocated_size = allocated;
+    let mut entries = directory_entries_checked(ntfs, parent, true).map_err(|status| (status, true))?;
+    let mut matching = entries.iter_mut().filter(|entry| entry.record_number == number).peekable();
+    if matching.peek().is_none() {
+        return Err((STATUS_UNSUCCESSFUL, true));
+    }
+    for entry in matching {
+        entry.file_size = size;
+        entry.allocated_size = allocated;
+    }
     write_mft_record(&ntfs.ntfs_data, number, &record)
         .and_then(|_| persist_directory_entries(ntfs, parent, &entries))
         .map_err(|status| (status, write_mft_record(&ntfs.ntfs_data, number, original).is_ok()))
@@ -4356,12 +4459,12 @@ pub fn insert_directory_entry(
     name: &[u16],
     is_directory: bool,
 ) -> Result<(), NTSTATUS> {
-    let current_entries = list_directory_checked(ntfs, parent_record)?;
-    let mut entries = current_entries;
+    let mut entries = directory_entries_checked(ntfs, parent_record, true)?;
     let mut directory_entry = DirectoryEntry::new();
     directory_entry.record_number = record_number;
     directory_entry.parent_record = parent_record;
     directory_entry.name = name.to_vec();
+    directory_entry.name_namespace = 3;
     directory_entry.is_directory = is_directory;
     entries.push(directory_entry);
 
@@ -4722,44 +4825,113 @@ fn read_volume_label(ntfs: &NtfsFileSystem, out: &mut [u16; 64]) -> bool {
     true
 }
 
-/// Rename one link in its existing parent, retaining the MFT identity and
-/// directory children. Moving across parents requires a volume transaction.
-pub fn rename(ntfs:&NtfsFileSystem,source:&[u16],destination:&[u16])->Result<(),NTSTATUS>{
-    let (parent,old_name)=parent_and_leaf(ntfs,source,false)?;
-    let (new_parent,new_name)=parent_and_leaf(ntfs,destination,false)?;
-    if parent!=new_parent{return Err(0xc00000bbu32 as NTSTATUS);}
-    if new_name.is_empty()||new_name.len()>255||new_name.iter().any(|c|matches!(*c,0|34|42|47|58|60|62|63|92|124))||matches!(new_name.last(),Some(32|46)){return Err(0xc000000du32 as NTSTATUS);}
-    let mut entries=list_directory_checked(ntfs,parent)?;
-    let selected=entries.iter().position(|e|e.name.iter().copied().map(utf16_ascii_upper).eq(old_name.iter().copied().map(utf16_ascii_upper))).ok_or(STATUS_UNSUCCESSFUL)?;
-    if entries.iter().enumerate().any(|(i,e)|i!=selected&&e.name.iter().copied().map(utf16_ascii_upper).eq(new_name.iter().copied().map(utf16_ascii_upper))){return Err(0xc0000035u32 as NTSTATUS);}
-    let number=entries[selected].record_number;
-    if number<32{return Err(0xc0000022u32 as NTSTATUS);}
-    let original=read_mft_record(&ntfs.ntfs_data,number).ok_or(STATUS_UNSUCCESSFUL)?;
-    if u16::from_le_bytes([original[18],original[19]])!=1{return Err(0xc00000bbu32 as NTSTATUS);}
-    let start=u16::from_le_bytes([original[20],original[21]])as usize;
-    let mut rebuilt=original[..start].to_vec();let mut at=start;let mut found=false;
-    while at+8<=original.len(){
-        let kind=u32::from_le_bytes(original[at..at+4].try_into().unwrap());if kind==u32::MAX{break;}
-        let length=u32::from_le_bytes(original[at+4..at+8].try_into().unwrap())as usize;
-        if length<24||at+length>original.len(){return Err(STATUS_UNSUCCESSFUL);}
-        if kind==AttributeHeader::TYPE_FILE_NAME{
-            if found{return Err(0xc00000bbu32 as NTSTATUS);}
-            let value=parse_attribute(&original,kind).ok_or(STATUS_UNSUCCESSFUL)?;
-            if value.len()<66{return Err(STATUS_UNSUCCESSFUL);}
-            let mut name=value[..66].to_vec();name[64]=new_name.len()as u8;name[65]=1;
-            for c in &new_name{name.extend_from_slice(&c.to_le_bytes());}
-            let id=u16::from_le_bytes([original[at+14],original[at+15]]);
-            append_resident_attribute(&mut rebuilt,kind,&name,id);found=true;
-        }else{rebuilt.extend_from_slice(&original[at..at+length]);}at+=length;
+/// Rename a single-link file within the mounted volume. Directories may be
+/// renamed in place, where their children retain the same parent identity.
+pub fn rename(ntfs: &NtfsFileSystem, source: &[u16], destination: &[u16]) -> Result<(), NTSTATUS> {
+    let data = &ntfs.ntfs_data;
+    let _mutation = data.record_mutations.lock();
+    let (parent, old_name) = parent_and_leaf(ntfs, source, false)?;
+    let (new_parent, new_name) = parent_and_leaf(ntfs, destination, false)?;
+    let cross_parent = parent != new_parent;
+    let names_match = |a: &[u16], b: &[u16]| {
+        a.iter().copied().map(utf16_ascii_upper).eq(b.iter().copied().map(utf16_ascii_upper))
+    };
+    let mut entries = directory_entries_checked(ntfs, parent, true)?;
+    let selected = entries.iter().position(|entry| names_match(&entry.name, &old_name))
+        .ok_or(0xc000_0034u32 as NTSTATUS)?;
+    let mut entry = entries.swap_remove(selected);
+    let number = entry.record_number;
+    if number < system_records::FIRST_USER_RECORD { return Err(0xc000_0022u32 as NTSTATUS); }
+    if cross_parent && entry.is_directory { return Err(0xc000_00bbu32 as NTSTATUS); }
+    let mut destination_entries = if cross_parent {
+        directory_entries_checked(ntfs, new_parent, true)?
+    } else {
+        core::mem::take(&mut entries)
+    };
+    if destination_entries.iter().any(|other| names_match(&other.name, &new_name)) {
+        return Err(0xc000_0035u32 as NTSTATUS);
     }
-    if !found||rebuilt.len()+8>original.len(){return Err(STATUS_UNSUCCESSFUL);}
-    let used=rebuilt.len()+8;rebuilt.extend_from_slice(&u32::MAX.to_le_bytes());rebuilt.resize(original.len(),0);rebuilt[24..28].copy_from_slice(&(used as u32).to_le_bytes());
-    entries[selected].name=new_name;
-    write_mft_record(&ntfs.ntfs_data,number,&rebuilt)?;
-    if let Err(error)=persist_directory_entries(ntfs,parent,&entries){
-        write_mft_record(&ntfs.ntfs_data,number,&original)?;return Err(error);
+    let original = read_mft_record(data, number).ok_or(STATUS_UNSUCCESSFUL)?;
+    let destination_record = read_mft_record(data, new_parent).ok_or(STATUS_UNSUCCESSFUL)?;
+    let parent_sequence = u16::from_le_bytes([destination_record[16], destination_record[17]]);
+    let parent_reference = new_parent | (u64::from(parent_sequence) << 48);
+    let rebuilt = renamed_file_record(&original, parent_reference, &new_name)?;
+    entry.name = new_name;
+    entry.name_namespace = 1;
+    entry.parent_record = new_parent;
+    destination_entries.push(entry);
+
+    // Retain both old B-trees until the file record commits. On I/O failure
+    // restore the previous records without rebuilding either directory.
+    let source_index = if cross_parent {
+        let record = read_mft_record(data, parent).ok_or(STATUS_UNSUCCESSFUL)?;
+        let (old, new) = replace_directory_index(ntfs, parent, &entries, &record)?;
+        Some((record, old, new))
+    } else {
+        None
+    };
+    let result = (|| {
+        let (old, new) = replace_directory_index(ntfs, new_parent, &destination_entries, &destination_record)?;
+        if let Err(status) = write_mft_record(data, number, &rebuilt) {
+            let _ = write_mft_record(data, number, &original);
+            if write_mft_record(data, new_parent, &destination_record).is_ok() {
+                let _ = release_ntfs_runs(ntfs, &new);
+            }
+            return Err(status);
+        }
+        let _ = release_ntfs_runs(ntfs, &old);
+        Ok(())
+    })();
+    if let Some((record, old, new)) = source_index {
+        if result.is_ok() {
+            let _ = release_ntfs_runs(ntfs, &old);
+        } else if write_mft_record(data, parent, &record).is_ok() {
+            let _ = release_ntfs_runs(ntfs, &new);
+        }
     }
-    Ok(())
+    result
+}
+
+fn renamed_file_record(original: &[u8], parent_reference: u64, new_name: &[u16]) -> Result<Vec<u8>, NTSTATUS> {
+    if u16::from_le_bytes([original[18], original[19]]) != 1 {
+        return Err(0xc000_00bbu32 as NTSTATUS);
+    }
+    let start = u16::from_le_bytes([original[20], original[21]]) as usize;
+    let mut rebuilt = original.get(..start).ok_or(STATUS_UNSUCCESSFUL)?.to_vec();
+    let mut at = start;
+    let mut found = false;
+    let mut terminated = false;
+    while let Some(header) = original.get(at..at + 8) {
+        let kind = u32::from_le_bytes(header[..4].try_into().unwrap());
+        if kind == u32::MAX {
+            terminated = true;
+            break;
+        }
+        let length = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+        if length < 24 || at + length > original.len() { return Err(STATUS_UNSUCCESSFUL); }
+        if kind == 0x20 { return Err(0xc000_00bbu32 as NTSTATUS); } // $ATTRIBUTE_LIST
+        if kind == AttributeHeader::TYPE_FILE_NAME {
+            if found { return Err(0xc000_00bbu32 as NTSTATUS); }
+            let value = parse_attribute(original, kind).ok_or(STATUS_UNSUCCESSFUL)?;
+            let mut name = value.get(..66).ok_or(STATUS_UNSUCCESSFUL)?.to_vec();
+            name[..8].copy_from_slice(&parent_reference.to_le_bytes());
+            name[64] = new_name.len() as u8;
+            name[65] = 1; // Win32 namespace, no separate DOS alias.
+            for unit in new_name { name.extend_from_slice(&unit.to_le_bytes()); }
+            let id = u16::from_le_bytes([original[at + 14], original[at + 15]]);
+            append_resident_attribute(&mut rebuilt, kind, &name, id);
+            found = true;
+        } else {
+            rebuilt.extend_from_slice(&original[at..at + length]);
+        }
+        at += length;
+    }
+    let used = rebuilt.len() + 8;
+    if !found || !terminated || used > original.len() { return Err(STATUS_UNSUCCESSFUL); }
+    rebuilt.extend_from_slice(&u32::MAX.to_le_bytes());
+    rebuilt.resize(original.len(), 0);
+    rebuilt[24..28].copy_from_slice(&(used as u32).to_le_bytes());
+    Ok(rebuilt)
 }
 
 /// Delete an empty directory; nonempty deletion requires explicit traversal by
@@ -4781,7 +4953,8 @@ fn delete_entry(ntfs:&NtfsFileSystem,path:&[u16],directory:bool)->Result<(),NTST
     if (original[22]&2!=0)!=directory{return Err(STATUS_UNSUCCESSFUL);}
     if u16::from_le_bytes([original[18],original[19]])!=1{return Err(0xc00000bbu32 as NTSTATUS);}
     if directory&&!list_directory_checked(ntfs,number)?.is_empty(){return Err(0xc0000101u32 as NTSTATUS);}
-    let entries:Vec<_>=list_directory_checked(ntfs,parent)?.into_iter().filter(|e|e.record_number!=number).collect();
+    let mut entries = directory_entries_checked(ntfs, parent, true)?;
+    entries.retain(|entry| entry.record_number != number);
     let mut deleted=original.to_vec();deleted[22..24].copy_from_slice(&0u16.to_le_bytes());deleted[18..20].copy_from_slice(&0u16.to_le_bytes());
     write_mft_record(&ntfs.ntfs_data,number,&deleted)?;
     if let Err(error)=persist_directory_entries(ntfs,parent,&entries){
