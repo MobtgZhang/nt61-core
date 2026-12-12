@@ -544,6 +544,12 @@ class Qmp:
             self.socket.close()
 
 
+def block_io_error(qmp):
+    if qmp.call("query-status")["status"] == "io-error":
+        return qmp.call("query-block")
+    return None
+
+
 def record_monitor_replies(qmp, requests, destination):
     commands = json.loads(requests.read_text())
     if not isinstance(commands, list) or any(not isinstance(command, str) for command in commands):
@@ -865,7 +871,8 @@ def run(arch, options):
                             result["pointer_stress"] = module.check(qmp, out, result["screens"]["desktop"])
                             result["passed"] = result["pointer_stress"]["passed"]
                         if not result["passed"]:
-                            result["error"] = "Desktop reached, but animation, login, full-frame, or input checks failed"
+                            result["error"] = result.get("interaction", {}).get(
+                                "error", "Desktop reached, but animation, login, full-frame, or input checks failed")
                         break
                     # Optional diagnostic requests, useful during platform bring-up.
                     requests = out / "monitor-commands.json"
@@ -887,9 +894,18 @@ def run(arch, options):
                         result["qemu_shutdown_returncode"] = process.wait(timeout=30)
                     except subprocess.TimeoutExpired as error:
                         try:
+                            block_error = block_io_error(qmp)
+                        except (OSError, RuntimeError, ValueError) as query_error:
+                            result["shutdown_block_query_error"] = str(query_error)
+                        else:
+                            if block_error is not None:
+                                result["qemu_shutdown_block_io_error"] = block_error
+                        try:
                             qmp.call("screendump", filename=str(out / "shutdown-timeout.ppm"))
                         except (OSError, RuntimeError, ValueError) as capture_error:
                             result["shutdown_capture_error"] = str(capture_error)
+                        if "qemu_shutdown_block_io_error" in result:
+                            raise RuntimeError("QEMU paused after a host block I/O error during guest shutdown") from error
                         raise RuntimeError("Guest did not power off after the shutdown request") from error
                     if result["qemu_shutdown_returncode"] != 0:
                         raise RuntimeError("QEMU exited unsuccessfully during guest shutdown")

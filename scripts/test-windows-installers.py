@@ -22,7 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # supplied package. The OS runtime must always come from our production image.
 SYSTEM_DLLS = frozenset(('ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'advapi32.dll',
                         'bcrypt.dll', 'cryptbase.dll', 'ktmw32.dll', 'propsys.dll',
-                        'crypt32.dll', 'user32.dll', 'gdi32.dll', 'shell32.dll',
+                        'crypt32.dll', 'wintrust.dll', 'user32.dll', 'gdi32.dll', 'shell32.dll',
                         'ole32.dll', 'oleaut32.dll', 'ws2_32.dll', 'wsock32.dll', 'secur32.dll',
                         'rpcrt4.dll', 'comdlg32.dll', 'comctl32.dll', 'shlwapi.dll'))
 RUN_SUFFIX = re.compile(r' \[run=([0-9]+)\]$')
@@ -83,17 +83,45 @@ def terminal_after_capture(serial, attempt):
 def child_records(serial, parent_records):
     if not parent_records or not (root := RUN_SUFFIX.search(parent_records[0])):
         return {}
+    records = pe_records(serial)
+    links = {}
+    for line in records:
+        if link := CHILD_LINK.fullmatch(line):
+            links.setdefault(link[2], []).append(link[1])
+    pending = [root[1]]
     descendants = {root[1]}
     children = {}
-    records = pe_records(serial)
-    for line in records:
-        if (link := CHILD_LINK.fullmatch(line)) and link[2] in descendants:
-            descendants.add(link[1])
-            children[link[1]] = {'parent_run': int(link[2]), 'records': []}
+    while pending:
+        parent = pending.pop()
+        for child in links.get(parent, ()):
+            if child in descendants:
+                continue
+            descendants.add(child)
+            pending.append(child)
+            children[child] = {'parent_run': int(parent), 'records': []}
     for line in records:
         if (run := RUN_SUFFIX.search(line)) and run[1] in children:
             children[run[1]]['records'].append(line)
     return children
+
+
+def firefox_install_exited(attempt):
+    if attempt['exit_code'] != 0:
+        return False
+    children = [child['records'] for child in attempt['child_runs'].values()]
+    if any(not terminal_record(records) for records in children):
+        return False
+    if attempt['role'] == 'inner-installer':
+        return pathlib.PureWindowsPath(attempt['command']).name.casefold() == 'setup.exe'
+    for records in children:
+        for record in records:
+            line = RUN_SUFFIX.sub('', record)
+            if line.startswith('[PE] Loading '):
+                path = line.removeprefix('[PE] Loading ')
+                if (pathlib.PureWindowsPath(path).name.casefold() == 'setup.exe'
+                        and exit_code(terminal_record(records), path) == 0):
+                    return True
+    return False
 
 
 def progress_sample(line):
@@ -148,6 +176,10 @@ def main(probe_interaction=None):
                         help='try both main executables before slow self-extracting installers')
     parser.add_argument('--silent-nsis', action='store_true',
                         help='pass /S to each NSIS inner installer')
+    parser.add_argument('--silent-firefox', action='store_true',
+                        help='pass /S to the original Firefox installer')
+    parser.add_argument('--verify-firefox', nargs=2, metavar=('PACKAGE_ARCH', 'CORE_DIR'),
+                        help='check Firefox installation on the normally shut down NTFS disk')
     parser.add_argument('--probe-exit-code', type=int,
                         help='treat positional EXEs as runtime probes, not installers, and require this exit code')
     parser.add_argument('--arch', default='x86_64', choices=['x86_64', 'aarch64', 'loongarch64', 'riscv64'])
@@ -175,6 +207,19 @@ def main(probe_interaction=None):
         parser.error('provide at least one installer or payload')
     if args.silent_nsis and not args.inner_installers:
         parser.error('--silent-nsis requires --inner-installers')
+    if args.silent_firefox and (len(args.installers) != 1 or args.probe_exit_code is not None):
+        parser.error('--silent-firefox requires one positional Firefox installer')
+    firefox = None
+    if args.verify_firefox:
+        package_arch, core = args.verify_firefox
+        core = pathlib.Path(core).resolve()
+        if (package_arch not in ('x86', 'amd64') or not (core / 'application.ini').is_file()
+                or args.arch != 'x86_64' or args.payloads or args.probe_exit_code is not None
+                or len(args.installers) + len(args.inner_installers) != 1):
+            parser.error('--verify-firefox requires a single Firefox installer, an x86_64 guest, and matching x86/amd64 core files')
+        if not (args.keep_disk and args.shutdown_after_capture):
+            parser.error('--verify-firefox requires --keep-disk and --shutdown-after-capture')
+        firefox = module('firefox_installation', ROOT / 'scripts/check-firefox-installation.py')
     if args.probe_exit_code is not None and (args.inner_installers or args.payloads or not 0 <= args.probe_exit_code <= 0xffffffff):
         parser.error('--probe-exit-code requires only positional EXEs and an unsigned 32-bit code')
     if probe_interaction is not None and args.probe_exit_code is None:
@@ -253,6 +298,8 @@ def main(probe_interaction=None):
     def command(*positional, **keywords):
         result = original_command(*positional, **keywords)
         result[result.index('-m') + 1] = str(args.memory_mb)
+        drive = next(index for index, option in enumerate(result) if ',id=hd0,' in option)
+        result[drive] += ',werror=stop'
         if args.accel == 'kvm':
             result += ['-accel', 'kvm']
             result[result.index('-cpu') + 1] = 'host'
@@ -330,10 +377,13 @@ def main(probe_interaction=None):
             time.sleep(4 if name == 'icmp' else 1)
             qmp.call('screendump', filename=str(out / f'preflight-{name}.ppm'))
         attempts = []
+        block_io_error = None
         for index, (installer, relative, role) in enumerate(programs):
             command = '\\' + relative.replace('/', '\\').lower()
             guest = 'C:' + command
-            arguments = ['/S'] if args.silent_nsis and role == 'inner-installer' else []
+            silent = (args.silent_nsis and role == 'inner-installer'
+                      or args.silent_firefox and role == 'installer')
+            arguments = ['/S'] if silent else []
             serial_path = out / 'serial.log'
             before = len(serial_path.read_text(errors='replace'))
             click(*focus)
@@ -351,16 +401,26 @@ def main(probe_interaction=None):
             captures = []
             capture_error = None
             previous_frame = None
+            terminal_observed_at = None
+            next_block_check = 0
             while time.monotonic() < deadline:
                 delta = serial_path.read_text(errors='replace')[before:]
                 progress = program_records(delta, guest)
                 diagnostic = terminal_record(progress)
-                if diagnostic:
-                    # The runtime emits fault context after the terminal line.
-                    # Allow that serial write to finish before recording it.
-                    time.sleep(.75)
-                    break
                 now = time.monotonic()
+                if now >= next_block_check:
+                    next_block_check = now + 1
+                    block_io_error = boot.block_io_error(qmp)
+                    if block_io_error is not None:
+                        break
+                if diagnostic:
+                    if terminal_observed_at is None:
+                        # Allow the runtime to emit trailing fault context and child records.
+                        terminal_observed_at = now
+                    if now - terminal_observed_at >= .75 and all(
+                        terminal_record(child['records']) for child in child_records(delta, progress).values()
+                    ):
+                        break
                 if args.capture_interval and progress and capture_error is None and now >= next_capture:
                     next_capture = now + args.capture_interval
                     frame = out / f'installer{index}-running-{len(captures):03d}.ppm'
@@ -385,6 +445,8 @@ def main(probe_interaction=None):
             diagnostic = diagnostic or terminal_record(progress)
             samples = [sample for line in progress if (sample := progress_sample(line)) is not None]
             code = exit_code(diagnostic, guest)
+            children = child_records(delta, progress)
+            pending_children = [run for run, child in children.items() if not terminal_record(child['records'])]
             attempts.append({'source': str(installer), 'command': guest,
                              'arguments': arguments,
                              'role': role,
@@ -397,7 +459,7 @@ def main(probe_interaction=None):
                              'guest_wall_clock_timeout': 'Guest wall-clock deadline exceeded ' in diagnostic,
                              'progress': progress,
                              'last_progress_sample': samples[-1] if samples else None,
-                             'child_runs': child_records(delta, progress),
+                             'child_runs': children,
                              'diagnostic': diagnostic,
                              'installation_verified': False})
             if screenshot_error is not None:
@@ -408,17 +470,26 @@ def main(probe_interaction=None):
                     attempts[-1]['running_screenshot_error'] = capture_error
             if role == 'probe':
                 attempts[-1]['probe_passed'] = code == args.probe_exit_code
-            if not diagnostic:
+            if block_io_error is not None:
+                attempts[-1]['qemu_block_io_error'] = block_io_error
+            elif not diagnostic:
                 attempts[-1]['terminal_evidence_timeout'] = True
                 attempts[-1]['last_observed_progress'] = progress[-1] if progress else None
                 attempts[-1]['timeout_observation'] = timeout_observation(samples) if progress else 'invocation-not-observed'
+            if pending_children:
+                attempts[-1]['child_runs_without_terminal_evidence'] = pending_children
+            if block_io_error is not None or not diagnostic or pending_children:
                 break
         probes_passed = (args.probe_exit_code is not None and len(attempts) == len(programs)
                          and all(attempt['probe_passed'] for attempt in attempts))
-        result = {'passed': probes_passed, 'installation_verified': False,
+        firefox_exited = firefox is not None and len(attempts) == 1 and firefox_install_exited(attempts[0])
+        result = {'passed': block_io_error is None and (probes_passed or firefox_exited), 'installation_verified': False,
                   'scope': 'real guest CMD invocation on disposable NTFS disk', 'attempts': attempts}
+        if block_io_error is not None:
+            result['error'] = 'QEMU paused after a host block I/O error'
+            result['qemu_block_io_error'] = block_io_error
         (out / 'installation-results.json').write_text(json.dumps(result, indent=2) + '\n')
-        if args.shutdown_after_capture:
+        if args.shutdown_after_capture and block_io_error is None:
             key('esc')
             click(26, height - 20)
             qmp.call('screendump', filename=str(out / 'shutdown-menu.ppm'))
@@ -441,6 +512,7 @@ def main(probe_interaction=None):
     passed = boot.run(args.arch, options)
     result_path = args.output.resolve() / args.arch / 'result.json'
     result = json.loads(result_path.read_text())
+    evidence_path = result_path.parent / 'installation-results.json'
     if args.shutdown_after_capture:
         serial = (result_path.parent / 'serial.log').read_text(errors='replace')
         result['guest_shutdown_verified'] = (
@@ -450,10 +522,31 @@ def main(probe_interaction=None):
         attempts = interaction.get('attempts', [])
         if attempts and (late := terminal_after_capture(serial, attempts[-1])):
             attempts[-1]['terminal_after_capture'] = late
-            installations = result_path.parent / 'installation-results.json'
-            evidence = json.loads(installations.read_text())
-            evidence['attempts'] = attempts
-            installations.write_text(json.dumps(evidence, indent=2) + '\n')
+        if evidence_path.is_file() and interaction:
+            if 'qemu_shutdown_block_io_error' in result:
+                interaction.update(passed=False, error=result['error'],
+                                   qemu_shutdown_block_io_error=result['qemu_shutdown_block_io_error'])
+            evidence_path.write_text(json.dumps(interaction, indent=2) + '\n')
+    if firefox is not None and evidence_path.is_file():
+        evidence = json.loads(evidence_path.read_text())
+        offline_path = result_path.parent / 'firefox-offline.json'
+        offline = None
+        if result['guest_shutdown_verified']:
+            try:
+                offline = firefox.inspect(pathlib.Path(result['retained_disk']), core, package_arch, 'installed')
+            except Exception as error:
+                offline = {'passed': False, 'error': f'{type(error).__name__}: {error}'}
+            offline_path.write_text(json.dumps(offline, indent=2) + '\n')
+        passed = bool(passed and offline and offline['passed'])
+        evidence.update(passed=passed, installation_verified=passed)
+        evidence['attempts'][0]['installation_verified'] = passed
+        if offline is not None:
+            evidence['offline_report'] = str(offline_path)
+        evidence_path.write_text(json.dumps(evidence, indent=2) + '\n')
+        result['interaction'].update(evidence)
+        result['passed'] = passed
+        if not passed and (result['guest_shutdown_verified'] or 'error' not in result):
+            result['error'] = 'Firefox installation verification failed (see installation-results.json)'
     if (args.probe_exit_code is None and result.get('interaction', {}).get('attempts')
             and result.get('error') == 'Desktop reached, but animation, login, full-frame, or input checks failed'):
         result['error'] = 'Installer attempts completed; installation remains unverified (see installation-results.json)'

@@ -50,6 +50,33 @@ class InstallerRunEvidence(unittest.TestCase):
         self.assertEqual(installers.terminal_after_capture(earlier, report), '')
         self.assertEqual(installers.terminal_after_capture(earlier + late + '\n', report), late)
 
+    def test_child_links_can_arrive_in_reverse_order(self):
+        outer = r'C:\tests\firefox.exe'
+        serial = '\n'.join((
+            f'[PE] Loading {outer} [run=1]',
+            '[PE] Child run=3 [run=2]',
+            '[PE] Child run=2 [run=1]',
+            '[PE] Child run=2 [run=3]',
+            '[PE] Child run=5 [run=4]',
+            '',
+        ))
+        children = installers.child_records(serial, installers.program_records(serial, outer))
+        self.assertEqual({run: child['parent_run'] for run, child in children.items()}, {'2': 1, '3': 2})
+
+    def test_firefox_requires_successful_inner_setup_and_terminal_children(self):
+        attempt = {'role': 'installer', 'exit_code': 0, 'child_runs': {}}
+        self.assertFalse(installers.firefox_install_exited(attempt))
+        path = r'C:\Temp\7z012\setup.exe'
+        setup = {'records': [f'[PE] Loading {path} [run=2]']}
+        attempt['child_runs']['2'] = setup
+        self.assertFalse(installers.firefox_install_exited(attempt))
+        setup['records'].append(f'[PE] Guest exited {path}: 2 [run=2]')
+        self.assertFalse(installers.firefox_install_exited(attempt))
+        setup['records'][-1] = f'[PE] Guest exited {path}: 0 [run=2]'
+        self.assertTrue(installers.firefox_install_exited(attempt))
+        attempt['child_runs']['3'] = {'records': ['[PE] Loading C:\\Temp\\action.exe [run=3]']}
+        self.assertFalse(installers.firefox_install_exited(attempt))
+
     def test_timeout_reports_observations_without_inventing_exit(self):
         sample = '[PE] Progress setup.exe: retired={} pc=0x1234 runnable={} waiting={} suspended=0 [run=1]'
         baseline = installers.progress_sample(sample.format(716, 0, 1))
