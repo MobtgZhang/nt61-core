@@ -254,6 +254,38 @@ fn result_word(image: &mut GuestImage, offset: u64, n: usize) -> u64 {
 }
 
 #[test]
+fn delay_load_failure_hook_resolves_and_calls_the_wmv_fallback() {
+    use Arg::{Slot as S, Value as V};
+    for x64 in [false, true] {
+        let mut p = Program::new(x64);
+        p.text(0x300, "kernel32.dll", true);
+        p.text(0x340, "WMVCore.DLL", false);
+        p.text(0x380, "WMCreateSyncReader", false);
+        p.text(0x3c0, "UnrelatedExport", false);
+        p.data32(16, 0xdead_beef);
+        p.data32(20, 0x1234_5678);
+        p.call("kernel32.dll", "GetModuleHandleW", &[V(p.address(0x300))], Some(0));
+        p.call("kernel32.dll", "GetProcAddress", &[S(0), V(208)], Some(8));
+        p.indirect_call(8, &[V(p.address(0x340)), V(p.address(0x3c0))]);
+        p.require_result(0);
+        p.indirect_call(8, &[V(p.address(0x340)), V(1)]);
+        p.require_result(0);
+        p.call(
+            "kernel32.dll", "DelayLoadFailureHook",
+            &[V(p.address(0x340)), V(p.address(0x380))], Some(24),
+        );
+        p.indirect_call(24, &[V(0), V(0), V(p.address(16))]);
+        p.require_result(0x8000_4005);
+        p.require_data32(16, 0);
+        p.require_data32(20, if x64 { 0 } else { 0x1234_5678 });
+        p.call("kernel32.dll", "ExitProcess", &[V(0)], None);
+        let mut image = GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(0));
+        assert!(image.win32.failures.is_empty());
+    }
+}
+
+#[test]
 fn gdi_memory_dc_gateways_copy_guest_data_and_own_backend_handles() {
     use arch::common::btl::io::{IoHost, IoServices};
     use arch::common::btl::nt61::DcExtent;
@@ -2322,6 +2354,9 @@ fn runtime_support_database_is_conservative_and_matches_unsupported_dispatch() {
                     continue;
                 }
                 let fallback = match (api.dll, api.name) {
+                    ("kernel32.dll", "SetProcessWorkingSetSize") => Some((0, Some(50))),
+                    ("wintrust.dll", "WinVerifyTrust" | "WinVerifyTrustEx") => Some((0x800b0001, None)),
+                    ("wintrust.dll", "WTHelperProvDataFromStateData") => Some((0, None)),
                     ("advapi32.dll", "RegCreateKeyTransactedA" | "RegCreateKeyTransactedW") => Some((6700, None)),
                     ("ktmw32.dll", "CreateTransaction") =>
                         Some((if x64 { u64::MAX } else { u32::MAX.into() }, Some(50))),
@@ -2555,6 +2590,62 @@ fn missing_getprocaddress_forward_target_returns_127_without_changing_existing_m
         );
         assert_eq!(&sentinel, b"existing memory\0");
     }
+}
+
+#[test]
+fn msvcrt_heap_and_thread_exports_execute_in_both_guest_abis() {
+    use Arg::{Slot as S, Value as V};
+    for x64 in [false, true] {
+        let mut p = Program::new(x64);
+        let start = p.base + 0x1800;
+        p.cdecl_call("msvcrt.dll", "malloc", &[V(16)], Some(0));
+        if x64 {
+            p.code.extend_from_slice(&[0x48, 0x8b, 0x05]);
+            p.loads.push((0, p.code.len()));
+            p.code.extend_from_slice(&[0; 4]);
+        } else {
+            p.code.push(0xa1);
+            p.code.extend_from_slice(&(p.address(0) as u32).to_le_bytes());
+        }
+        p.code.extend_from_slice(&[0xc6, 0x00, 0x61]); // mov byte ptr [eax/rax], 0x61
+        p.cdecl_call("msvcrt.dll", "free", &[S(0)], None);
+        p.cdecl_call("msvcrt.dll", "_beginthreadex", &[V(0), V(0), V(start), V(0), V(0), V(p.address(24))], Some(8));
+        p.call("kernel32.dll", "WaitForSingleObject", &[S(8), V(0xffff_ffff)], None);
+        p.require_result(0);
+        p.call("kernel32.dll", "GetExitCodeThread", &[S(8), V(p.address(28))], None);
+        p.require_result(1);
+        p.require_data32(28, 53);
+        p.call("kernel32.dll", "CloseHandle", &[S(8)], None);
+        p.require_result(1);
+        p.call("kernel32.dll", "ExitProcess", &[V(37)], None);
+        p.code.resize(0x800, 0xcc);
+        if x64 { p.code.extend_from_slice(&[0x48, 0x83, 0xec, 0x28]); }
+        p.cdecl_call("msvcrt.dll", "_endthreadex", &[V(53)], None);
+        p.code.extend_from_slice(&[0x0f, 0x0b]);
+        let mut image = GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37));
+        assert_ne!(result_word(&mut image, 24, 4), 0);
+    }
+}
+
+#[test]
+fn msvcrt_x86_eh_prologue_links_the_frame_and_retains_caller_ebp() {
+    let mut p = Program::new(false);
+    p.code.push(0xbd); // mov ebp, saved frame pointer
+    p.code.extend_from_slice(&0x12345678u32.to_le_bytes());
+    p.code.push(0xb8); // mov eax, exception handler
+    p.code.extend_from_slice(&0x00401800u32.to_le_bytes());
+    p.call("msvcrt.dll", "_EH_prolog", &[], None);
+    p.code.extend_from_slice(&[0x64, 0xa1, 0, 0, 0, 0]); // mov eax, fs:[0]
+    p.code.extend_from_slice(&[0x39, 0xe0, 0x74, 2, 0x0f, 0x0b]); // require eax == esp
+    for (offset, expected) in [(0, u32::MAX), (4, 0x00401800), (8, u32::MAX), (12, 0x12345678)] {
+        p.code.extend_from_slice(&[0x8b, 0x44, 0x24, offset]);
+        p.require_result(expected);
+    }
+    p.code.extend_from_slice(&[0x8d, 0x44, 0x24, 12, 0x39, 0xe8, 0x74, 2, 0x0f, 0x0b]); // require esp + 12 == ebp
+    p.call("kernel32.dll", "ExitProcess", &[Arg::Value(37)], None);
+    let mut image = GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64: false }).unwrap();
+    assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37));
 }
 
 #[test]

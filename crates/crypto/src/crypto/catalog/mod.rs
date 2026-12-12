@@ -43,6 +43,7 @@ pub enum Error {
 pub enum DigestAlgorithm {
     Sha1,
     Sha256,
+    Sha384,
     LegacyMd5,
 }
 impl DigestAlgorithm {
@@ -51,6 +52,7 @@ impl DigestAlgorithm {
             MD5 => Ok(Self::LegacyMd5),
             SHA1 => Ok(Self::Sha1),
             SHA256 => Ok(Self::Sha256),
+            SHA384 => Ok(Self::Sha384),
             _ => Err(Error::UnsupportedAlgorithm),
         }
     }
@@ -71,12 +73,14 @@ impl DigestAlgorithm {
                 h.update(bytes);
                 h.finalize().to_vec()
             }
+            Self::Sha384 => crate::crypto::hash::sha384(bytes).to_vec(),
         }
     }
     fn len(self) -> usize {
         match self {
             Self::Sha1 => 20,
             Self::Sha256 => 32,
+            Self::Sha384 => 48,
             Self::LegacyMd5 => 16,
         }
     }
@@ -135,16 +139,16 @@ const COUNTERSIGN: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 6];
 const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1];
 const SHA1_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 5];
 const SHA256_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 11];
+const SHA384_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 12];
 const MD5: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 2, 5];
 const SHA1: &[u8] = &[0x2b, 0x0e, 3, 2, 26];
 const SHA256: &[u8] = &[0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 1];
+const SHA384: &[u8] = &[0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 2];
 
 /// Parsed metadata is untrusted until authenticate succeeds.
 pub struct Catalog<'a> {
-    content: Value<'a>,
+    signed: SignedContent<'a>,
     entries: &'a [u8],
-    certificates: Vec<Certificate<'a>>,
-    signer: Signer<'a>,
 }
 /// Token can only be constructed after signature, path and time checks pass.
 /// It borrows immutable catalog bytes, so checks cannot be invalidated by
@@ -176,8 +180,14 @@ pub struct SignatureEvidence {
     pub certificate_count: usize,
     pub member_count: usize,
 }
-impl<'a> Catalog<'a> {
-    pub fn parse(bytes: &'a [u8]) -> Result<Self> {
+struct SignedContent<'a> {
+    content: Value<'a>,
+    certificates: Vec<Certificate<'a>>,
+    signer: Signer<'a>,
+}
+
+impl<'a> SignedContent<'a> {
+    fn parse(bytes: &'a [u8], content_type: &[u8]) -> Result<Self> {
         if bytes.len() > 32 * 1024 * 1024 {
             return Err(Error::Limit);
         }
@@ -197,7 +207,7 @@ impl<'a> Catalog<'a> {
             return Err(Error::UnsupportedAlgorithm);
         }
         let mut ci = Reader::new(sd.expect(0x30)?.body);
-        if ci.expect(6)?.body != CTL {
+        if ci.expect(6)?.body != content_type {
             return Err(Error::UnsupportedPolicy);
         }
         let content = der::one(ci.expect(0xa0)?.body, 0x30)?;
@@ -222,7 +232,132 @@ impl<'a> Catalog<'a> {
         if signer.algorithm != algorithm {
             return Err(Error::Attributes);
         }
-        let mut ctl = Reader::new(content.body);
+        Ok(Self { content, certificates, signer })
+    }
+
+    fn signing_certificate(&self, signer: &Signer<'a>) -> Result<&Certificate<'a>> {
+        let mut matching = self.certificates.iter()
+            .filter(|cert| cert.serial == signer.serial && cert.issuer == signer.issuer);
+        let cert = matching.next().ok_or(Error::Certificate)?;
+        if matching.next().is_some() {
+            return Err(Error::Certificate);
+        }
+        Ok(cert)
+    }
+
+    fn signature(&self, content_type: &[u8]) -> Result<(&Certificate<'a>, Option<(&Certificate<'a>, u64)>)> {
+        // PKCS#7 ANY content hashes the value octets of the SEQUENCE.
+        let cert = self.signing_certificate(&self.signer)?;
+        self.signer.verify(cert, self.content.body, content_type)?;
+        let timestamp = if let Some(counter) = self.signer.counter {
+            let signer = Signer::parse(counter)?;
+            if signer.counter.is_some() {
+                return Err(Error::Timestamp);
+            }
+            let tsa = self.signing_certificate(&signer)?;
+            signer.verify(tsa, self.signer.signature, DATA)?;
+            Some((tsa, signer.time.ok_or(Error::Timestamp)?))
+        } else {
+            None
+        };
+        Ok((cert, timestamp))
+    }
+
+    fn authenticate(&self, content_type: &[u8], policy: &TrustPolicy<'_>) -> Result<([u8; 32], Option<u64>)> {
+        if policy.anchors.is_empty() {
+            return Err(Error::Untrusted);
+        }
+        if policy.anchors.len() > 16 {
+            return Err(Error::Limit);
+        }
+        let (cert, stamp) = self.signature(content_type)?;
+        if let Some(counter) = self.signer.counter {
+            if Signer::parse(counter)?.algorithm == DigestAlgorithm::LegacyMd5
+                && !policy.allow_legacy_md5
+            {
+                return Err(Error::UnsupportedAlgorithm);
+            }
+        }
+        let time = if let Some((tsa, time)) = stamp {
+            if time > policy.evaluation_time.0 {
+                return Err(Error::Timestamp);
+            }
+            x509::chain(tsa, &self.certificates, policy, time, Purpose::Timestamp)?;
+            time
+        } else {
+            policy.evaluation_time.0
+        };
+        x509::chain(cert, &self.certificates, policy, time, Purpose::CodeSigning)?;
+        Ok((crate::crypto::hash::sha256(cert.der), stamp.map(|(_, t)| t)))
+    }
+}
+
+/// A signed PE's SpcIndirectDataContent. No publisher trust is implied by parsing.
+pub struct PeSignature<'a> {
+    signed: SignedContent<'a>,
+    algorithm: DigestAlgorithm,
+    digest: &'a [u8],
+}
+
+impl<'a> PeSignature<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        let envelope = reader.expect(0x30)?;
+        let padding = bytes.get(envelope.full.len()..).ok_or(Error::Der)?;
+        if padding.len() > 7 || padding.iter().any(|&byte| byte != 0) {
+            return Err(Error::Der);
+        }
+        let signed = SignedContent::parse(envelope.full, INDIRECT)?;
+        let mut indirect = Reader::new(signed.content.body);
+        let mut subject = Reader::new(indirect.expect(0x30)?.body);
+        if subject.expect(6)?.body != PE_IMAGE {
+            return Err(Error::UnsupportedPolicy);
+        }
+        if !subject.empty() {
+            subject.expect(0x30)?;
+        }
+        subject.finish()?;
+        let mut digest_info = Reader::new(indirect.expect(0x30)?.body);
+        let algorithm = DigestAlgorithm::from_oid(der::algorithm(digest_info.expect(0x30)?)?)?;
+        if algorithm == DigestAlgorithm::LegacyMd5 {
+            return Err(Error::UnsupportedAlgorithm);
+        }
+        let digest = digest_info.expect(4)?.body;
+        digest_info.finish()?;
+        indirect.finish()?;
+        if digest.len() != algorithm.len() {
+            return Err(Error::ContentDigest);
+        }
+        Ok(Self { signed, algorithm, digest })
+    }
+
+    pub fn algorithm(&self) -> DigestAlgorithm {
+        self.algorithm
+    }
+
+    /// The caller computes the PE Authenticode digest using the indicated algorithm.
+    pub fn verify_integrity(&self, image_digest: &[u8]) -> Result<()> {
+        self.check_image_digest(image_digest)?;
+        self.signed.signature(INDIRECT).map(|_| ())
+    }
+
+    pub fn authenticate(&self, image_digest: &[u8], policy: &TrustPolicy<'_>) -> Result<[u8; 32]> {
+        self.check_image_digest(image_digest)?;
+        self.signed.authenticate(INDIRECT, policy).map(|(signer, _)| signer)
+    }
+
+    fn check_image_digest(&self, image_digest: &[u8]) -> Result<()> {
+        if image_digest != self.digest {
+            return Err(Error::ContentDigest);
+        }
+        Ok(())
+    }
+}
+
+impl<'a> Catalog<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self> {
+        let signed = SignedContent::parse(bytes, CTL)?;
+        let mut ctl = Reader::new(signed.content.body);
         let mut usage = Reader::new(ctl.expect(0x30)?.body);
         if usage.expect(6)?.body != CATALOG_LIST {
             return Err(Error::UnsupportedPolicy);
@@ -256,12 +391,7 @@ impl<'a> Catalog<'a> {
             }
         }
         ctl.finish()?;
-        let result = Self {
-            content,
-            entries,
-            certificates,
-            signer,
-        };
+        let result = Self { signed, entries };
         result.member_count()?; // Validate every member before any lookup.
         Ok(result)
     }
@@ -274,43 +404,14 @@ impl<'a> Catalog<'a> {
     pub fn member_count(&self) -> Result<usize> {
         self.members().try_fold(0, |n, m| m.map(|_| n + 1))
     }
-    fn signing_certificate(&self, signer: &Signer<'a>) -> Result<&Certificate<'a>> {
-        let mut matching = self
-            .certificates
-            .iter()
-            .filter(|c| c.serial == signer.serial && c.issuer == signer.issuer);
-        let cert = matching.next().ok_or(Error::Certificate)?;
-        if matching.next().is_some() {
-            return Err(Error::Certificate);
-        }
-        Ok(cert)
-    }
-    fn signature(&self) -> Result<(&Certificate<'a>, Option<(&Certificate<'a>, u64)>)> {
-        // RFC 2315's ANY content hashes value octets, excluding the CTL
-        // SEQUENCE tag/length. This differs from hashing the entire TLV.
-        let cert = self.signing_certificate(&self.signer)?;
-        self.signer.verify(cert, self.content.body, CTL)?;
-        let timestamp = if let Some(counter) = self.signer.counter {
-            let signer = Signer::parse(counter)?;
-            if signer.counter.is_some() {
-                return Err(Error::Timestamp);
-            }
-            let tsa = self.signing_certificate(&signer)?;
-            signer.verify(tsa, self.signer.signature, DATA)?;
-            Some((tsa, signer.time.ok_or(Error::Timestamp)?))
-        } else {
-            None
-        };
-        Ok((cert, timestamp))
-    }
     /// Check cryptographic integrity without granting trust or checking expiry.
     /// Intended for diagnostics; it cannot produce AuthenticatedCatalog.
     pub fn verify_signatures(&self) -> Result<SignatureEvidence> {
-        let (cert, stamp) = self.signature()?;
+        let (cert, stamp) = self.signed.signature(CTL)?;
         Ok(SignatureEvidence {
             signer_sha256: crate::crypto::hash::sha256(cert.der),
             timestamp: stamp.map(|(_, t)| t),
-            certificate_count: self.certificates.len(),
+            certificate_count: self.signed.certificates.len(),
             member_count: self.member_count()?,
         })
     }
@@ -318,34 +419,11 @@ impl<'a> Catalog<'a> {
     /// certificate validity and caller-provided revocation status. The signed
     /// signingTime of the primary signer alone never extends its validity.
     pub fn authenticate(&self, policy: &TrustPolicy<'_>) -> Result<AuthenticatedCatalog<'a>> {
-        if policy.anchors.is_empty() {
-            return Err(Error::Untrusted);
-        }
-        if policy.anchors.len() > 16 {
-            return Err(Error::Limit);
-        }
-        let (cert, stamp) = self.signature()?;
-        if let Some(counter) = self.signer.counter {
-            if Signer::parse(counter)?.algorithm == DigestAlgorithm::LegacyMd5
-                && !policy.allow_legacy_md5
-            {
-                return Err(Error::UnsupportedAlgorithm);
-            }
-        }
-        let time = if let Some((tsa, time)) = stamp {
-            if time > policy.evaluation_time.0 {
-                return Err(Error::Timestamp);
-            }
-            x509::chain(tsa, &self.certificates, policy, time, Purpose::Timestamp)?;
-            time
-        } else {
-            policy.evaluation_time.0
-        };
-        x509::chain(cert, &self.certificates, policy, time, Purpose::CodeSigning)?;
+        let (signer_sha256, timestamp) = self.signed.authenticate(CTL, policy)?;
         Ok(AuthenticatedCatalog {
             entries: self.entries,
-            signer_sha256: crate::crypto::hash::sha256(cert.der),
-            timestamp: stamp.map(|(_, t)| t),
+            signer_sha256,
+            timestamp,
         })
     }
 }
@@ -493,6 +571,7 @@ impl<'a> Signer<'a> {
             && !matches!(
                 (algorithm, signature_algorithm),
                 (DigestAlgorithm::Sha1, SHA1_RSA) | (DigestAlgorithm::Sha256, SHA256_RSA)
+                    | (DigestAlgorithm::Sha384, SHA384_RSA)
             )
         {
             return Err(Error::UnsupportedAlgorithm);

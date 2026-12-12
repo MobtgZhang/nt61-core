@@ -41,7 +41,7 @@ pub fn compute_pe_sha1(image: &[u8]) -> Result<[u8; 20], ImageHashError> {
     Ok(hash.finalize())
 }
 
-fn hash_pe_content(image: &[u8], mut update: impl FnMut(&[u8])) -> Result<(), ImageHashError> {
+pub(super) fn hash_pe_content(image: &[u8], mut update: impl FnMut(&[u8])) -> Result<(), ImageHashError> {
     use ImageHashError::*;
     if image.get(..2) != Some(b"MZ") {
         return Err(Header);

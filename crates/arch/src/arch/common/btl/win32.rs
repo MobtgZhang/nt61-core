@@ -72,6 +72,8 @@ mod shell;
 mod resources;
 #[path = "win32/version.rs"]
 mod version;
+#[path = "win32/wintrust.rs"]
+mod wintrust;
 #[path = "win32/crt.rs"]
 mod crt;
 #[path = "win32/crt_startup.rs"]
@@ -135,6 +137,7 @@ pub struct Runtime {
     pub(super) local: ThreadLocal,
     ui_language: u16,
     next_address: u64,
+    delay_reader_fallback: Option<u64>,
     pub last_api: Option<u32>,
     pub last_arguments: Vec<u64>,
     /// Bounded diagnostics for failed runtime calls; never changes guest results.
@@ -203,6 +206,7 @@ impl Runtime {
             local: ThreadLocal::default(),
             ui_language: nls::DEFAULT_UI_LANGUAGE,
             next_address: 0x2000_0000,
+            delay_reader_fallback: None,
             last_api: None,
             last_arguments: Vec::new(),
             failures: Vec::new(),
@@ -1025,6 +1029,7 @@ pub fn dispatch(
     if api.dll == "msvcrt.dll" {
         match api.name {
             "exit" | "_exit" => return Ok(Outcome::ExitWithDetach(a[0] as u32)),
+            "_endthreadex" => return Ok(Outcome::ExitThread(a[0] as u32)),
             "_amsg_exit" => return Ok(Outcome::Exit(255)),
             _ => {}
         }
@@ -1110,6 +1115,7 @@ pub fn dispatch(
                 "SetAbortProc" => u32::MAX as u64,
                 "GetFileSize" | "SetFilePointer" | "GetFileAttributesA" | "GetFileAttributesW" => u32::MAX as u64,
                 "GetMenuState" | "EnableMenuItem" | "CheckMenuItem" => u32::MAX as u64,
+                "GetTimeZoneInformation" | "GetDynamicTimeZoneInformation" => u32::MAX as u64,
                 "TlsAlloc" | "ResumeThread" | "SuspendThread" | "WaitForSingleObject" | "WaitForSingleObjectEx"
                 | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" | "FindNLSString" => u32::MAX as u64,
                 "GlobalFree" | "LocalFree" | "FreeSid" => a[0],
@@ -1236,12 +1242,7 @@ fn invoke(
         }
         ("ws2_32.dll", _) => return winsock::invoke(image, services, api.name, a),
         ("version.dll", _) => return version::invoke(image, api.name, a, services),
-        ("wintrust.dll", "WinVerifyTrust") => {
-            // WinTrust providers are separate from kernel driver CAT policy.
-            const TRUST_E_PROVIDER_UNKNOWN: u32 = 0x800B_0001;
-            return Err(ApiError::Hresult(TRUST_E_PROVIDER_UNKNOWN, "no WinTrust policy provider"));
-        }
-        ("wintrust.dll", "WTHelperProvDataFromStateData") => return Ok(0),
+        ("wintrust.dll", _) => return wintrust::invoke(image, services, api.name, a),
         ("ntdll.dll", "WinSqmAddToStream" | "WinSqmIncrementDWORD") => return Ok(0),
         ("comctl32.dll", "TaskDialogIndirect") | ("comdlg32.dll", "PrintDlgExW") => {
             return Err(ApiError::Hresult(0x80004001, "dialog backend unavailable"));
@@ -1571,6 +1572,9 @@ fn invoke(
     if api.dll == "kernel32.dll" && matches!(name, "GetFullPathNameA" | "GetFullPathNameW") {
         return directory::full_path_name(image, a, name.ends_with('W'));
     }
+    if api.dll == "kernel32.dll" && name == "GetFinalPathNameByHandleW" {
+        return directory::final_path_name(image, services, a);
+    }
     if api.dll == "kernel32.dll" && matches!(name, "GetShortPathNameW" | "GetLongPathNameW") {
         return directory::path_name(image, services, abi, a, name == "GetShortPathNameW");
     }
@@ -1581,8 +1585,11 @@ fn invoke(
         | "CopyFileW" | "CopyFileExW" | "MoveFileA" | "MoveFileW" | "MoveFileExW") {
         return directory::invoke(image, name, a, services);
     }
+    if api.dll == "kernel32.dll" && matches!(name, "GetTimeZoneInformation" | "GetDynamicTimeZoneInformation") {
+        return nls::utc_zone(image, a[0], name == "GetDynamicTimeZoneInformation");
+    }
     if api.dll == "kernel32.dll" && nls::handles(name) {
-        return nls::invoke(image, name, a);
+        return nls::invoke(image, name, a, services);
     }
     if sync::handles(name) {
         return sync::invoke(image, name, a, services);
@@ -2095,6 +2102,7 @@ fn invoke(
             if output != 0 { put(&mut image.memory, output, position, 8)?; }
             1
         }
+        "GetConsoleScreenBufferInfo" => return Err(nt61_abi::error::ERROR_INVALID_HANDLE.into()),
         "GetStdHandle" | "SetStdHandle" | "AllocConsole" => {
             use crate::arch::common::btl::io::{STD_ERROR, STD_INPUT, STD_OUTPUT};
             const STREAMS: [u64; 3] = [STD_INPUT, STD_OUTPUT, STD_ERROR];
@@ -2519,6 +2527,34 @@ fn invoke(
             1
         }
         "FreeLibrary" => return library::free(image, a[0], None),
+        "DelayLoadFailureHook" => {
+            // Win7 consults a fixed fallback table without attempting to load
+            // a DLL or doing an ordinary export lookup.
+            if a[0] == 0 || a[1] <= 0xffff
+                || !string(&mut image.memory, a[0], false)?.eq_ignore_ascii_case("wmvcore.dll")
+                || string(&mut image.memory, a[1], false)? != "WMCreateSyncReader"
+            {
+                return Ok(0);
+            }
+            if let Some(address) = image.win32.delay_reader_fallback {
+                return Ok(address);
+            }
+            // Clear the caller's reader pointer and return E_FAIL. This is a
+            // callable fallback, with the signature and stack cleanup of the
+            // delayed function in each ABI.
+            let code: &[u8] = if image.thread.context.mode == DecodeMode::X64 {
+                &[0x49, 0x83, 0x20, 0, 0xb8, 5, 0x40, 0, 0x80, 0xc3]
+            } else {
+                &[0x8b, 0x44, 0x24, 0x0c, 0x83, 0x20, 0, 0xb8, 5, 0x40, 0, 0x80, 0xc2, 12, 0]
+            };
+            let address = allocate(image, 0, PAGE as u64, READ | EXECUTE)?;
+            let region = image.memory.regions.last_mut().ok_or(8u32)?;
+            region.bytes[..code.len()].copy_from_slice(code);
+            // A loader-owned code page does not participate in heap frees.
+            image.win32.allocations.pop();
+            image.win32.delay_reader_fallback = Some(address);
+            address
+        }
         "GetProcAddress" => {
             let by_ordinal = a[1] <= 0xffff;
             let ordinal_failure = by_ordinal && image.win32.modules.iter().any(|m| m.1 == a[0]);

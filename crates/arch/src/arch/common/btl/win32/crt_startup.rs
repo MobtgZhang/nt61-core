@@ -1,4 +1,5 @@
-use super::{catalog, environment, heap_allocate, put, string, user, word, ApiError, GuestImage, GuestMemory, Outcome, NOACCESS};
+use super::{catalog, environment, heap_allocate, heap_free, put, string, user, word, ApiError, GuestImage, GuestMemory, Outcome, NOACCESS};
+use crate::arch::common::btl::ir::X86Reg;
 use crate::arch::common::btl::ir::DecodeMode;
 use alloc::{string::String, vec, vec::Vec};
 
@@ -141,6 +142,20 @@ pub(super) fn resume(image: &mut GuestImage, next: u64, end: u64) -> Result<Outc
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> Result<u64, ApiError> {
     match name {
+        "malloc" => Ok(heap_allocate(image, args[0]).unwrap_or(0)),
+        "free" => {
+            heap_free(image, args[0]).map_err(|_| ApiError::CorruptHeap)?;
+            Ok(0)
+        }
+        "_beginthreadex" => super::super::threads::create(image, args).map_err(ApiError::Windows),
+        "??1type_info@@UAE@XZ" => {
+            let address = image.thread.context.reg(X86Reg::Rcx) + 4;
+            let name = word(&mut image.memory, address, 4)?;
+            if !image.memory.probe_write(address, 4) { return Err(ApiError::MemoryFault); }
+            heap_free(image, name).map_err(|_| ApiError::CorruptHeap)?;
+            put(&mut image.memory, address, 0, 4)?;
+            Ok(0)
+        }
         "__getmainargs" => main_args(image, args),
         "_wtol" => wide_to_long(image, args[0]),
         "iswctype" => Ok(u64::from(super::nls::ctype1(args[0] as u16)? & args[1] as u16)),

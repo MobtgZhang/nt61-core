@@ -581,7 +581,8 @@ fn guest_runtime_catalog_preserves_bitness_calling_convention_and_stable_service
                     (x64, api.name),
                     (false, "__C_specific_handler" | "RtlAddFunctionTable"
                         | "RtlDeleteFunctionTable" | "RtlInstallFunctionTableCallback")
-                        | (true, "_except_handler4_common")
+                        | (true, "_except_handler4_common" | "_except_handler3" | "_EH_prolog"
+                            | "??1type_info@@UAE@XZ")
                 ) {
                     assert!(!image.exports_by_name.contains_key(api.name));
                     continue;
@@ -618,6 +619,14 @@ fn guest_runtime_catalog_preserves_bitness_calling_convention_and_stable_service
                 });
                 let offset = (rva - section.virtual_address + section.pointer_to_raw_data) as usize;
                 let code = &bytes[offset..offset + 16];
+                if api.name == "_EH_prolog" {
+                    assert!(!x64);
+                    assert_eq!(code[0], 0xe9);
+                    let displacement = i32::from_le_bytes(code[1..5].try_into().unwrap());
+                    let target = (offset as i64 + 5 + i64::from(displacement)) as usize;
+                    assert_eq!(&bytes[target..target + 10], &[0x6a, 0xff, 0x50, 0x64, 0xff, 0x35, 0, 0, 0, 0]);
+                    continue;
+                }
                 if api.name == "RtlCaptureContext" {
                     assert_eq!(code[0],0xe9);
                     let delta=i32::from_le_bytes(code[1..5].try_into().unwrap());

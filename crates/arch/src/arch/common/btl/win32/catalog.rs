@@ -24,6 +24,29 @@ pub struct Api {
     pub cdecl: bool,
 }
 pub const APIS: &[Api] = &[
+    Api { id: 5228, dll: "user32.dll", name: "GetWindowLongA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5229, dll: "user32.dll", name: "SetWindowLongA", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 5230, dll: "kernel32.dll", name: "GetConsoleScreenBufferInfo", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5231, dll: "kernel32.dll", name: "GetCurrencyFormatEx", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 5232, dll: "kernel32.dll", name: "GetNumberFormatEx", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 5233, dll: "kernel32.dll", name: "GetDateFormatA", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 5234, dll: "kernel32.dll", name: "GetDateFormatEx", arguments: 7, x86_arguments: 7, cdecl: false },
+    Api { id: 5235, dll: "kernel32.dll", name: "GetTimeFormatA", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 5236, dll: "kernel32.dll", name: "GetTimeFormatEx", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 5237, dll: "kernel32.dll", name: "GetDynamicTimeZoneInformation", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 5238, dll: "kernel32.dll", name: "GetFinalPathNameByHandleW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 5239, dll: "kernel32.dll", name: "GetGeoInfoW", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 5240, dll: "kernel32.dll", name: "GetUserGeoID", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 5218, dll: "msvcrt.dll", name: "malloc", arguments: 1, x86_arguments: 1, cdecl: true },
+    Api { id: 5219, dll: "msvcrt.dll", name: "free", arguments: 1, x86_arguments: 1, cdecl: true },
+    Api { id: 5220, dll: "msvcrt.dll", name: "_beginthreadex", arguments: 6, x86_arguments: 6, cdecl: true },
+    Api { id: 5221, dll: "msvcrt.dll", name: "_endthreadex", arguments: 1, x86_arguments: 1, cdecl: true },
+    Api { id: 5222, dll: "msvcrt.dll", name: "_EH_prolog", arguments: 0, x86_arguments: 0, cdecl: true },
+    Api { id: 5223, dll: "msvcrt.dll", name: "_CxxThrowException", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5224, dll: "msvcrt.dll", name: "__CxxFrameHandler", arguments: 4, x86_arguments: 4, cdecl: true },
+    Api { id: 5225, dll: "msvcrt.dll", name: "_except_handler3", arguments: 4, x86_arguments: 4, cdecl: true },
+    Api { id: 5226, dll: "msvcrt.dll", name: "??1type_info@@UAE@XZ", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 5227, dll: "msvcrt.dll", name: "_purecall", arguments: 0, x86_arguments: 0, cdecl: true },
     Api { id: 5214, dll: "kernel32.dll", name: "GetComputerNameA", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 5215, dll: "kernel32.dll", name: "GetComputerNameW", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 5216, dll: "kernel32.dll", name: "GetComputerNameExA", arguments: 3, x86_arguments: 3, cdecl: false },
@@ -2819,6 +2842,7 @@ pub const APIS: &[Api] = &[
     Api { id: 2014, dll: "crypt32.dll", name: "CertOpenStore", arguments: 5, x86_arguments: 5, cdecl: false },
     Api { id: 2015, dll: "wintrust.dll", name: "WinVerifyTrust", arguments: 3, x86_arguments: 3, cdecl: false },
     Api { id: 2016, dll: "wintrust.dll", name: "WTHelperProvDataFromStateData", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 2017, dll: "wintrust.dll", name: "WinVerifyTrustEx", arguments: 3, x86_arguments: 3, cdecl: false },
     Api {
         id: 222,
         dll: "kernel32.dll",
@@ -4786,6 +4810,7 @@ pub const APIS: &[Api] = &[
     Api { id: 3525, dll: "propsys.dll", name: "PSCreateMemoryPropertyStore", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 3526, dll: "propsys.dll", name: "PropVariantToString", arguments: 3, x86_arguments: 3, cdecl: false },
     Api { id: 3527, dll: "kernel32.dll", name: "SetEnvironmentVariableA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 3528, dll: "kernel32.dll", name: "DelayLoadFailureHook", arguments: 2, x86_arguments: 2, cdecl: false },
 ];
 
 pub fn resolve(id: u32) -> Option<&'static Api> {
@@ -4871,6 +4896,12 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "exit" | "_exit" | "_amsg_exit" => (L, "Terminates the guest with an exit status; no CRT stream flushing or termination callbacks"),
             "__set_app_type" | "__setusermatherr" => (U, "Compatibility fallback records state but does not change application behavior or dispatch math-error callbacks"),
             "_cexit" => (U, "Compatibility no-op; CRT stream cleanup and termination callbacks are not implemented"),
+            "malloc" | "free" => (L, "Allocates and frees blocks owned by the guest process heap"),
+            "_beginthreadex" | "_endthreadex" => (L, "Creates and exits guest threads; CRT errno and CRT per-thread cleanup are unsupported"),
+            "_EH_prolog" => (L, "PE32 thunk links an exception registration record through FS and sets up the caller frame"),
+            "??1type_info@@UAE@XZ" => (L, "PE32 thiscall destructor frees the cached undecorated name"),
+            "_CxxThrowException" | "__CxxFrameHandler" | "_except_handler3" | "_purecall" =>
+                (U, "Import identity reserved; invoking the handler reports an unsupported API"),
             _ => (U, "No CRT runtime implementation"),
         }
     } else if dll.eq_ignore_ascii_case("ws2_32.dll") {
@@ -4989,7 +5020,11 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             _ => (U, "No runtime handler; dispatch stops with UnsupportedApi"),
         }
     } else if dll.eq_ignore_ascii_case("wintrust.dll") {
-        (U, "No WinTrust policy provider or verification state; calls return TRUST_E_PROVIDER_UNKNOWN or NULL")
+        match name {
+            "WinVerifyTrust" | "WinVerifyTrustEx" =>
+                (H, "Generic Verify V2 file subject and bounded PE signature integrity; system publisher trust and provider state are unavailable"),
+            _ => (U, "Provider state lookup returns NULL because no provider state is allocated"),
+        }
     } else if dll.eq_ignore_ascii_case("crypt32.dll") {
         match name {
             "CryptBinaryToStringA" | "CryptBinaryToStringW" => (L, "Base64, certificate-text wrapping and raw hex encoding only; bounded buffers; no certificate semantics"),
@@ -5019,7 +5054,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "LoadBitmapW" => (H, "Loads uncompressed indexed or 24-bit PE bitmap resources as process-owned bitmap handles"),
             "LoadIconW" | "LoadCursorW" | "SetCursor" => (L, "Validated module icon/cursor resources and process-owned handles"),
             "LoadAcceleratorsW" | "TranslateAcceleratorW" => (L, "Validated module accelerator tables and synchronous command callbacks for matching guest messages; desktop modifier routing and menu-state integration are not connected"),
-            "GetWindowLongW" | "SetWindowLongW" => (L, "Process-owned window metadata and class extra bytes; changes to visual styles and owner relationships are unsupported"),
+            "GetWindowLongA" | "GetWindowLongW" | "SetWindowLongA" | "SetWindowLongW" =>
+                (L, "Process-owned window metadata and extra bytes; style changes, subclassing and owner changes are unsupported"),
             "RegisterWindowMessageW" => (L, "Case-insensitive message registration within the guest process"),
             "GetAncestor" => (L, "Parent and root lookup on process-owned window records"),
             "SetScrollPos" => (L, "Process-owned standard scrollbar position in the default range; thumb rendering is unsupported"),
@@ -5161,8 +5197,16 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
                 (H, "Mounted-volume attributes with scoped Win32 paths and WoW64 view selection; ANSI paths use CP1252"),
             "GetShortPathNameW" => (H, "Mounted NTFS DOS aliases with WOW64 path selection; preserves the volume name where no alias exists, supports absolute paths and simple relative paths"),
             "GetLongPathNameW" => (H, "Mounted NTFS spelling and DOS alias expansion with WOW64 path selection; supports absolute and simple relative paths"),
+            "GetFinalPathNameByHandleW" => (H, "Mounted disk handles with DOS and volume-relative paths, opened or normalized names; volume GUID and NT device paths unsupported"),
             "GetUserDefaultUILanguage" => (L, "Returns the configured project UI LANGID; defaults to en-US"),
             "GetUserDefaultLCID" | "GetUserDefaultLocaleName" | "GetLocaleInfoW" => (L, "Fixed en-US formatting locale, independent of UI language; supports UTF-16 locale name, list separator and buffer queries"),
+            "GetUserGeoID" | "GetGeoInfoW" => (L, "Fixed US location and English geographic information for the en-US runtime profile"),
+            "GetCurrencyFormatEx" | "GetNumberFormatEx" => (L, "Default en-US decimal formatting and UTF-16 buffer queries; custom format structures and other locales are unsupported"),
+            "GetDateFormatA" | "GetDateFormatW" | "GetDateFormatEx" | "GetTimeFormatA"
+            | "GetTimeFormatW" | "GetTimeFormatEx" =>
+                (L, "en-US Gregorian date and time formatting using the guest clock and checked output buffers"),
+            "GetTimeZoneInformation" | "GetDynamicTimeZoneInformation" =>
+                (L, "Fixed UTC zone information without daylight transitions"),
             "AreFileApisANSI" => (L, "The runtime uses ANSI file APIs; switching the process to OEM file APIs is unsupported"),
             "SetThreadPreferredUILanguages" | "GetThreadUILanguage" => (L, "Thread-local en-US and zh-CN language names and LANGID strings for MUI resource lookup"),
             "FindResourceA" | "FindResourceW" | "FindResourceExA" | "FindResourceExW"
@@ -5285,6 +5329,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetProcessHeap" | "GetProcessHeaps" => (L, "Default heap handle and guest-width enumeration of all live private heaps"),
             "GetStdHandle" | "SetStdHandle" => (L, "Guest process standard handle slots"),
             "AllocConsole" => (L, "Attaches the process to host-backed output streams; no screen buffer or input queue"),
+            "GetConsoleScreenBufferInfo" => (L, "Returns ERROR_INVALID_HANDLE because the translated console exposes streams without a screen buffer"),
             "GetCommandLineA" | "GetCommandLineW" => (L, "Reads current guest process parameters; ANSI result requires ASCII"),
             "GetEnvironmentStringsW" | "FreeEnvironmentStringsW" => (L, "Owned UTF-16 snapshots of the current guest process environment, bounded to 1 MiB; exact pointer ownership on release"),
             "GetEnvironmentStrings" | "FreeEnvironmentStringsA" => (L, "Owned guest environment snapshots limited to ASCII, independent of OEM code page; exact pointer ownership on release"),
@@ -5304,6 +5349,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetModuleFileNameA" | "GetModuleFileNameW" => (L, "Executable path from guest RTL parameters, Win7 NUL-terminated truncation and ERROR_INSUFFICIENT_BUFFER; A requires ASCII; resolved DLL full paths remain unsupported"),
             "K32GetModuleFileNameExW" => (L, "Executable and resolved DLL paths for the current process pseudo-handle; NUL-terminated truncation preserves LastError"),
             "GetProcAddress" => (L, "Checked readable guest PE code/data exports by name or ordinal; forward targets loaded through GuestServices with bounded depth"),
+            "DelayLoadFailureHook" => (L, "SP1 delay-load fallback for the audited WMVCore sync-reader entry; other entries return NULL"),
             "VirtualAlloc" | "VirtualFree" | "VirtualProtect" => (L, "Bounded guest private mappings, reserve/commit/decommit/release and page permissions; zero allocation sizes and mapped-view copy-on-write protections rejected; restricted flags and no host virtual-memory allocation"),
             "FlushInstructionCache" => (L, "Current-process guest decoded-code cache invalidation on all guest threads; SP1 empty non-null range bypass and LastError behavior; no cross-process cache backend"),
             "GlobalAlloc" | "GlobalFree" | "GlobalLock" | "GlobalUnlock" | "GlobalSize" => (L,"Process-private stable heap-backed global handles with checked ownership"),

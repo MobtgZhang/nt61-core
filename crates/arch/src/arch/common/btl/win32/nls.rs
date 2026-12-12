@@ -6,10 +6,13 @@ use super::*;
 
 #[path = "nls/fold_digits.rs"]
 mod fold_digits;
+#[path = "nls/datetime.rs"]
+mod datetime;
 
 const ANSI_CODE_PAGE: u32 = 1252;
 const UTF8_CODE_PAGE: u32 = 65001;
 const DEFAULT_FORMAT_LOCALE: u32 = 0x0409;
+const UNITED_STATES_GEO_ID: u32 = 244;
 const DEFAULT_FORMAT_LOCALE_NAME: &[u8] = b"e\0n\0-\0U\0S\0\0\0";
 const LOCALE_SLIST: u32 = 0x000d;
 const LOCALE_USE_CP_ACP: u32 = 0x4000_0000;
@@ -35,12 +38,33 @@ const CP1252_HIGH: [u16; 32] = [
     0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178,
 ];
 
+pub(super) fn utc_zone(image: &mut GuestImage, output: u64, dynamic: bool) -> Result<u64, ApiError> {
+    let length = if dynamic { 432 } else { 172 };
+    let mut bytes = [0u8; 432];
+    for offset in [4, 88] {
+        for (i, unit) in "Coordinated Universal Time".encode_utf16().enumerate() {
+            bytes[offset + 2*i..offset + 2*i + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+    }
+    if dynamic {
+        bytes[172..178].copy_from_slice(b"U\0T\0C\0");
+        bytes[428] = 1;
+    }
+    if !image.memory.probe_write(output, length) || !image.memory.write_virt(output, &bytes[..length]) {
+        return Err(NOACCESS.into());
+    }
+    Ok(0)
+}
+
 pub(super) fn handles(name: &str) -> bool {
     matches!(name, "GetUserDefaultUILanguage" | "GetACP" | "GetCPInfo" | "IsValidCodePage"
         | "AreFileApisANSI" | "GetLocaleInfoW" | "GetUserDefaultLCID" | "GetUserDefaultLocaleName"
         | "MultiByteToWideChar" | "WideCharToMultiByte" | "GetStringTypeW" | "LCMapStringW" | "FindNLSString"
         | "FoldStringW" | "LCMapStringEx" | "SetThreadPreferredUILanguages" | "GetThreadUILanguage"
-        | "CompareStringOrdinal")
+        | "CompareStringOrdinal" | "GetCurrencyFormatEx" | "GetNumberFormatEx"
+        | "GetUserGeoID" | "GetGeoInfoW"
+        | "GetDateFormatA" | "GetDateFormatW" | "GetDateFormatEx"
+        | "GetTimeFormatA" | "GetTimeFormatW" | "GetTimeFormatEx")
 }
 
 fn set_thread_ui_languages(image: &mut GuestImage, args: &[u64]) -> Result<u64, ApiError> {
@@ -230,6 +254,66 @@ fn locale_info_w(image: &mut GuestImage, args: &[u64]) -> Result<u64, ApiError> 
     destination(image, args[2], args[3], &value, 2).map_err(Into::into)
 }
 
+fn format_decimal(image: &mut GuestImage, args: &[u64], currency: bool) -> Result<u64, ApiError> {
+    if args[1] as u32 & !LOCALE_NOUSEROVERRIDE != 0
+        || (args[3] != 0 && args[1] as u32 != 0)
+    {
+        return Err(INVALID_FLAGS.into());
+    }
+    if args[2] == 0 || (args[4] != 0 && args[2] == args[4]) {
+        return Err(INVALID_PARAMETER.into());
+    }
+    if args[3] != 0 || (args[0] != 0
+        && !string(&mut image.memory, args[0], true)?.eq_ignore_ascii_case("en-US"))
+    {
+        return Err(ApiError::Unsupported);
+    }
+
+    let input = string(&mut image.memory, args[2], true)?;
+    let negative = input.starts_with('-');
+    let magnitude = input.strip_prefix('-').unwrap_or(&input);
+    let (integer, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+    if (integer.is_empty() && fraction.is_empty())
+        || !integer.bytes().chain(fraction.bytes()).all(|digit| digit.is_ascii_digit())
+    {
+        return Err(INVALID_PARAMETER.into());
+    }
+    let integer = integer.trim_start_matches('0');
+    let integer = if integer.is_empty() { "0" } else { integer };
+    let mut fraction = fraction.bytes().chain(core::iter::repeat(b'0'));
+    let mut digits = Vec::with_capacity(integer.len() + 3);
+    digits.extend_from_slice(integer.as_bytes());
+    digits.extend(fraction.by_ref().take(2));
+    // Round in decimal so values larger than machine integers retain their digits.
+    if fraction.next().ok_or(INVALID_PARAMETER)? >= b'5' {
+        let mut carry = true;
+        for digit in digits.iter_mut().rev() {
+            if *digit < b'9' {
+                *digit += 1;
+                carry = false;
+                break;
+            }
+            *digit = b'0';
+        }
+        if carry { digits.insert(0, b'1'); }
+    }
+
+    let (integer, cents) = digits.split_at(digits.len() - 2);
+    let mut output = String::new();
+    if negative { output.push(if currency { '(' } else { '-' }); }
+    if currency { output.push('$'); }
+    for (index, &digit) in integer.iter().enumerate() {
+        if index != 0 && (integer.len() - index) % 3 == 0 { output.push(','); }
+        output.push(char::from(digit));
+    }
+    output.push('.');
+    output.extend(cents.iter().copied().map(char::from));
+    if negative && currency { output.push(')'); }
+    let bytes: Vec<_> = output.encode_utf16().chain(core::iter::once(0))
+        .flat_map(u16::to_le_bytes).collect();
+    destination(image, args[4], args[5], &bytes, 2).map_err(Into::into)
+}
+
 fn search_text(image: &mut GuestImage, address: u64, count: u64, ignore_case: bool) -> Result<String, ApiError> {
     let bytes = source(image, address, count, 2)?;
     let length = bytes.len() - if count as u32 == u32::MAX { 2 } else { 0 };
@@ -309,8 +393,32 @@ fn fold_string(image: &mut GuestImage, args: &[u64]) -> Result<u64, ApiError> {
     destination(image, output, capacity as u64, &folded, 2).map_err(Into::into)
 }
 
-pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, ApiError> {
+pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn GuestServices) -> Result<u64, ApiError> {
     Ok(match name {
+        "GetUserGeoID" => {
+            if a[0] as u32 == 16 { u64::from(UNITED_STATES_GEO_ID) } else { u64::from(u32::MAX) }
+        }
+        "GetGeoInfoW" => {
+            let capacity = a[3] as u32 as i32;
+            if a[0] as u32 != UNITED_STATES_GEO_ID || capacity < 0 {
+                return Err(INVALID_PARAMETER.into());
+            }
+            let value = match a[1] as u32 {
+                4 => "US",
+                5 => "USA",
+                8 => "United States",
+                9 => "United States of America",
+                _ => return Err(120u32.into()),
+            };
+            if matches!(a[1] as u32, 8 | 9) && !matches!(a[4] as u32, 0 | 0x0409) {
+                return Err(120u32.into());
+            }
+            if capacity != 0 {
+                if (capacity as usize) <= value.len() { return Err(122u32.into()); }
+                write_string(&mut image.memory, a[2], value, true)?;
+            }
+            value.len() as u64 + 1
+        }
         "CompareStringOrdinal" => {
             let ignore_case = match a[4] as u32 {
                 0 => false,
@@ -367,12 +475,16 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u6
             1
         }
         "FindNLSString" => find_nls_string(image, a)?,
+        "GetDateFormatA" | "GetDateFormatW" | "GetDateFormatEx"
+        | "GetTimeFormatA" | "GetTimeFormatW" | "GetTimeFormatEx" =>
+            datetime::invoke(image, name, a, services)?,
         "FoldStringW" => fold_string(image, a)?,
         "GetUserDefaultUILanguage" => u64::from(image.win32.ui_language),
         "GetThreadUILanguage" => u64::from(image.win32.local.ui_languages.first()
             .copied().unwrap_or(image.win32.ui_language)),
         "SetThreadPreferredUILanguages" => set_thread_ui_languages(image, a)?,
         "GetLocaleInfoW" => locale_info_w(image, a)?,
+        "GetCurrencyFormatEx" | "GetNumberFormatEx" => format_decimal(image, a, name == "GetCurrencyFormatEx")?,
         "GetUserDefaultLCID" => u64::from(DEFAULT_FORMAT_LOCALE),
         "GetUserDefaultLocaleName" => destination(image, a[0], a[1], DEFAULT_FORMAT_LOCALE_NAME, 2)?,
         "AreFileApisANSI" => 1,

@@ -688,6 +688,16 @@ fn button_style_message_updates_only_type_bits_in_both_abis() {
             &[0, class, 0, style, 0, 0, 100, 30, 0, 0, 0, 0], &mut services);
         assert_ne!(hwnd, 0);
 
+        let user_data = (-21i32) as u32 as u64;
+        assert_eq!(bridge_value(&mut image, "user32.dll", "SetWindowLongA",
+            &[hwnd, user_data, 0x87654321], &mut services), 0);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "GetWindowLongW",
+            &[hwnd, user_data], &mut services), 0x87654321);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "SetWindowLongW",
+            &[hwnd, user_data, 0x12345678], &mut services), 0x87654321);
+        assert_eq!(bridge_value(&mut image, "user32.dll", "GetWindowLongA",
+            &[hwnd, user_data], &mut services), 0x12345678);
+
         for (api, button_type, redraw) in [("SendMessageW", wire::BS_DEFPUSHBUTTON, 1), ("SendMessageA", 0, 0)] {
             assert_eq!(bridge_value(&mut image, "user32.dll", api,
                 &[hwnd, u64::from(wire::BM_SETSTYLE), u64::from(button_type | 0x100), redraw], &mut services), 0);

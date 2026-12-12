@@ -300,6 +300,16 @@ fn socket_error(error: crate::netstack::socket::SocketError) -> u32 {
 }
 
 impl IoHost for VolumeIo {
+    fn check_pe_signature(&mut self, image: &[u8], signature: core::ops::Range<usize>) -> u32 {
+        use crate::crypto::catalog::Error;
+        use crate::drivers::ci::{verify_pe_signature_integrity, CatalogImageError};
+        match verify_pe_signature_integrity(image, signature) {
+            Ok(()) => 0x800b_0109, // CERT_E_UNTRUSTEDROOT
+            Err(CatalogImageError::Catalog(Error::ContentDigest | Error::Signature)) => 0x8009_6010,
+            Err(CatalogImageError::Image(_)) => 0x800b_0003, // TRUST_E_SUBJECT_FORM_UNKNOWN
+            Err(CatalogImageError::Catalog(_)) => 0x800b_0004,
+        }
+    }
     fn create_process(&mut self, request: ChildRequest) -> Result<ChildProcess, u32> {
         let slot = ChildSlot::reserve()?;
         let supplied = request.directory.replace('/', "\\");
@@ -819,6 +829,9 @@ impl IoHost for VolumeIo {
     }
     fn path_name(&mut self, path: &str, short: bool) -> Result<String, u32> {
         crate::fs::system_volume::guest_path_name(path, short, self.file_identity()?)
+    }
+    fn open_path_name(&mut self, path: &str, record: Option<u64>) -> Result<String, u32> {
+        crate::fs::system_volume::guest_open_path_name(path, record, self.file_identity()?)
     }
     fn remove_directory(&mut self, path: &str) -> Result<(), u32> {
         crate::fs::system_volume::remove_guest_directory(path, self.file_identity()?)

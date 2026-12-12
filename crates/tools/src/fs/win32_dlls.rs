@@ -798,6 +798,7 @@ fn kernel32_ordinal(name: &str, x64: bool, private_index: usize) -> u16 {
 
 fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u16 {
     match (dll, name, x64) {
+        ("kernel32.dll", "DelayLoadFailureHook", _) => return 208,
         ("oleaut32.dll", "SysAllocString", _) => return 2,
         ("oleaut32.dll", "SysAllocStringLen", _) => return 4,
         ("oleaut32.dll", "SysFreeString", _) => return 6,
@@ -820,6 +821,9 @@ fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u1
         ("winspool.drv", "OpenPrinterW", _) => return 293,
         ("propsys.dll", "PSCreateMemoryPropertyStore", _) => return 48,
         ("propsys.dll", "PropVariantToString", _) => return 150,
+        ("wintrust.dll", "WTHelperProvDataFromStateData", _) => return 93,
+        ("wintrust.dll", "WinVerifyTrust", _) => return 116,
+        ("wintrust.dll", "WinVerifyTrustEx", _) => return 117,
         _ => {}
     }
     reference_module(dll, x64)
@@ -832,7 +836,7 @@ fn runtime_apis(x64: bool) -> impl Iterator<Item = &'static catalog::Api> {
     catalog::APIS.iter().filter(move |api| match api.name {
         "__C_specific_handler" | "RtlAddFunctionTable" | "RtlDeleteFunctionTable"
         | "RtlInstallFunctionTableCallback" => x64,
-        "_except_handler4_common" => !x64,
+        "_except_handler4_common" | "_except_handler3" | "_EH_prolog" | "??1type_info@@UAE@XZ" => !x64,
         "InterlockedExchange" | "InterlockedCompareExchange" | "InterlockedExchangeAdd"
         | "InterlockedIncrement" | "InterlockedDecrement" => !x64,
         _ => true,
@@ -942,7 +946,23 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
     let mut text = vec![0xcc; apis.len() * STUB_STRIDE as usize];
     for (index, api) in apis.iter().enumerate() {
         let offset = index * STUB_STRIDE as usize;
-        let mut code = if api.name == "RtlCaptureContext" {
+        let mut code = if api.name == "_EH_prolog" {
+            // The compiler passes the handler in EAX. The prologue replaces
+            // the return slot with saved EBP and links the record via FS:[0].
+            let displacement = i32::try_from(text.len() as i64 - offset as i64 - 5)
+                .expect("EH prologue must fit in a rel32 jump");
+            text.extend_from_slice(&[
+                0x6a, 0xff, 0x50,                         // push -1; push eax
+                0x64, 0xff, 0x35, 0, 0, 0, 0,             // push fs:[0]
+                0x8b, 0x44, 0x24, 0x0c,                   // mov eax, [esp+12]
+                0x64, 0x89, 0x25, 0, 0, 0, 0,             // mov fs:[0], esp
+                0x89, 0x6c, 0x24, 0x0c,                   // mov [esp+12], ebp
+                0x8d, 0x6c, 0x24, 0x0c, 0x50, 0xc3,       // lea ebp, [esp+12]; push eax; ret
+            ]);
+            let mut jump = vec![0xe9];
+            jump.extend_from_slice(&displacement.to_le_bytes());
+            jump
+        } else if api.name == "RtlCaptureContext" {
             // Save entry registers before the gateway overwrites EAX/EDX or
             // RAX/RCX/R10/R11. Keep the stable export slot, jumping to our
             // source-generated longer thunk; no Windows instructions copied.
@@ -975,7 +995,7 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
         } else {
             vec![0xb8] // mov eax, gateway service
         };
-        if api.name != "RtlCaptureContext" {
+        if !matches!(api.name, "RtlCaptureContext" | "_EH_prolog") {
             code.extend_from_slice(&(catalog::GATEWAY_BASE | api.id).to_le_bytes());
             if x64 {
                 code.extend_from_slice(&[0x4c, 0x8b, 0xd1, 0x0f, 0x05, 0xc3]); // r10=rcx; syscall; ret

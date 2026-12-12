@@ -307,6 +307,31 @@ pub(super) fn full_path_name(image: &mut GuestImage, args: &[u64], wide: bool) -
     Ok((units - 1) as u64)
 }
 
+pub(super) fn final_path_name(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    args: &[u64],
+) -> Result<u64, ApiError> {
+    const VOLUME_NAME_NONE: u32 = 4;
+    const FILE_NAME_OPENED: u32 = 8;
+    let flags = args[3] as u32;
+    let volume = match flags & !FILE_NAME_OPENED {
+        0 => true,
+        VOLUME_NAME_NONE => false,
+        1 | 2 => return Err(120u32.into()),
+        _ => return Err(INVALID_PARAMETER.into()),
+    };
+    let path = services.file_handle_path(args[0], flags & FILE_NAME_OPENED != 0)
+        .map_err(status_error)?;
+    if path.as_bytes().get(1..3) != Some(b":\\") { return Err(120u32.into()); }
+    let output = if volume { alloc::format!("\\\\?\\{path}") } else { path[2..].into() };
+    let bytes = encode_path(&output, true)?;
+    let required = (bytes.len() / 2) as u64;
+    if u64::from(args[2] as u32) < required { return Ok(required); }
+    if !image.memory.write_virt(args[1], &bytes) { return Err(NOACCESS.into()); }
+    Ok(required - 1)
+}
+
 pub(super) fn path_name(
     image: &mut GuestImage,
     services: &mut dyn GuestServices,

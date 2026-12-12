@@ -65,6 +65,9 @@ impl Drop for FileShareLease {
 
 /// Host operations receive owned, validated values rather than guest pointers.
 pub trait IoHost {
+    fn check_pe_signature(&mut self, _image: &[u8], _signature: core::ops::Range<usize>) -> u32 {
+        0x800b_0004
+    }
     fn create_process(&mut self, _request: nt61::ChildRequest) -> Result<nt61::ChildProcess, u32> { Err(120) }
     fn resolve_ipv4(&mut self, _name: &str) -> Result<[u8; 4], u32> { Err(11003) }
     fn open_socket(&mut self, _kind: SocketKind) -> Result<u32, u32> { Err(10050) }
@@ -124,6 +127,9 @@ pub trait IoHost {
     fn delete_file(&mut self, _path: &str) -> Result<(), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
     fn path_name(&mut self, _path: &str, _short: bool) -> Result<String, u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
+    fn open_path_name(&mut self, path: &str, _record: Option<u64>) -> Result<String, u32> {
+        self.path_name(path, false)
     }
     fn remove_directory(&mut self, _path: &str) -> Result<(), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
     fn move_file(&mut self, _source: &str, _destination: &str) -> Result<(), u32> {
@@ -716,6 +722,9 @@ impl<H: IoHost> Drop for IoServices<H> {
     }
 }
 impl<H: IoHost> GuestServices for IoServices<H> {
+    fn check_pe_signature(&mut self, image: &[u8], signature: core::ops::Range<usize>) -> u32 {
+        self.host.check_pe_signature(image, signature)
+    }
     fn set_file_range_lock(&mut self, handle: u64, offset: u64, length: u64, lock: bool) -> Result<(), u32> {
         let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
         if file.directory || file.granted & (FILE_READ_DATA | FILE_WRITE_DATA) == 0 { return Err(ACCESS_DENIED); }
@@ -1246,6 +1255,13 @@ impl<H: IoHost> GuestServices for IoServices<H> {
     fn file_size(&mut self, handle: u64) -> Result<u64, u32> {
         let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
         self.host.open_file_size(&file.path, file.identity)
+    }
+    fn file_handle_path(&mut self, handle: u64, opened: bool) -> Result<String, u32> {
+        let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
+        if opened {
+            return Ok(file.path.clone());
+        }
+        self.host.open_path_name(&file.path, file.identity)
     }
     fn file_handle_information(&mut self, handle: u64) -> Result<nt61::FileHandleInformation, u32> {
         let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;

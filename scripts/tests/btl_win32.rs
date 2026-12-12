@@ -52,6 +52,25 @@ fn console_allocation_updates_process_standard_handles_in_both_abis() {
 }
 
 #[test]
+fn console_screen_buffer_query_rejects_stream_handles_in_both_abis() {
+    use arch::common::btl::io::{STD_INPUT, STD_OUTPUT, STD_ERROR};
+    const KERNEL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let buffer = win32_value(&mut image, KERNEL, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let original = [0x5a; 22];
+        assert!(image.memory.write_virt(buffer, &original));
+        for handle in [0, STD_INPUT, STD_OUTPUT, STD_ERROR] {
+            assert_eq!(win32_value(&mut image, KERNEL, "GetConsoleScreenBufferInfo", &[handle, buffer]), 0);
+            assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 6);
+            let mut observed = [0; 22];
+            assert_eq!(image.memory.read_virt(buffer, &mut observed), observed.len());
+            assert_eq!(observed, original);
+        }
+    }
+}
+
+#[test]
 fn wintrust_without_a_provider_returns_failure_in_both_abis() {
     for x64 in [false, true] {
         let mut image = win32_image(x64);
@@ -4524,6 +4543,34 @@ fn default_locale_name_uses_the_formatting_locale_in_both_guest_abis() {
         assert_eq!(&bytes[..12], b"e\0n\0-\0U\0S\0\0\0");
         assert_eq!(&bytes[12..], &[0xa5; 4]);
         assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 77);
+    }
+}
+
+#[test]
+fn decimal_formatting_uses_the_default_en_us_profile_in_both_abis() {
+    const DLL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let input = win32_value(&mut image, DLL, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let output = input + 128;
+        let buf: Vec<_> = "-999.995\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(image.memory.write_virt(input, &buf));
+        for (api, expected) in [("GetCurrencyFormatEx", "($1,000.00)\0"), ("GetNumberFormatEx", "-1,000.00\0")] {
+            let bytes: Vec<_> = expected.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let length = (bytes.len() / 2) as u64;
+            assert_eq!(win32_value(&mut image, DLL, api, &[0, 0, input, 0, 0, 0]), length);
+            let original = vec![0x5a; bytes.len() + 2];
+            assert!(image.memory.write_virt(output, &original));
+            assert_eq!(win32_value(&mut image, DLL, api, &[0, 0, input, 0, output, length - 1]), 0);
+            assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 122);
+            let mut observed = vec![0; original.len()];
+            assert_eq!(image.memory.read_virt(output, &mut observed), observed.len());
+            assert_eq!(observed, original);
+            assert_eq!(win32_value(&mut image, DLL, api, &[0, 0, input, 0, output, length]), length);
+            assert_eq!(image.memory.read_virt(output, &mut observed), observed.len());
+            assert_eq!(&observed[..bytes.len()], bytes.as_slice());
+            assert_eq!(&observed[bytes.len()..], &[0x5a; 2]);
+        }
     }
 }
 

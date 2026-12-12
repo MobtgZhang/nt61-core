@@ -7,7 +7,7 @@ use crate::crypto::rsa::{BigUint, RsaPublicKey};
 const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1];
 const MD5_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 4];
 const SHA1_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 5];
-const SHA256_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 11];
+use super::{SHA256_RSA, SHA384_RSA};
 const CODE: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 3];
 const STAMP: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 8];
 const ANY: &[u8] = &[0x55, 0x1d, 0x25, 0];
@@ -41,6 +41,7 @@ impl<'a> Certificate<'a> {
             x if x == MD5_RSA => DigestAlgorithm::LegacyMd5,
             x if x == SHA1_RSA => DigestAlgorithm::Sha1,
             x if x == SHA256_RSA => DigestAlgorithm::Sha256,
+            x if x == SHA384_RSA => DigestAlgorithm::Sha384,
             _ => return Err(Error::UnsupportedAlgorithm),
         };
         let signature = der::bit_string(r.expect(3)?)?;

@@ -43,6 +43,25 @@ pub enum CatalogImageError {
     Catalog(catalog::Error),
 }
 
+pub fn verify_pe_signature_integrity(
+    image: &[u8],
+    signature: core::ops::Range<usize>,
+) -> Result<(), CatalogImageError> {
+    use CatalogImageError::{Catalog, Image};
+    let bytes = image.get(signature).ok_or(Image(ImageHashError::Certificate))?;
+    let signature = catalog::PeSignature::parse(bytes).map_err(Catalog)?;
+    match signature.algorithm() {
+        DigestAlgorithm::Sha1 => signature.verify_integrity(&compute_pe_sha1(image).map_err(Image)?),
+        DigestAlgorithm::Sha256 => signature.verify_integrity(&compute_pe_hash(image).map_err(Image)?),
+        DigestAlgorithm::Sha384 => {
+            let mut hash = crate::crypto::hash::Sha384::new();
+            image_hash::hash_pe_content(image, |bytes| hash.update(bytes)).map_err(Image)?;
+            signature.verify_integrity(&hash.finalize())
+        }
+        DigestAlgorithm::LegacyMd5 => Err(catalog::Error::UnsupportedAlgorithm),
+    }.map_err(Catalog)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverPackageError {
     EmptyPackage,

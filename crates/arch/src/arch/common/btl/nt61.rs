@@ -294,6 +294,9 @@ pub enum CredentialRequest<'a> {
 }
 
 pub trait GuestServices {
+    fn check_pe_signature(&mut self, _image: &[u8], _signature: core::ops::Range<usize>) -> u32 {
+        0x800b_0004 // TRUST_E_SUBJECT_NOT_TRUSTED
+    }
     fn create_process(&mut self, _request: ChildRequest) -> Result<[u32; 4], u32> { Err(120) }
     fn child_info(&self, _handle: u64, _thread: bool) -> Result<(u32, u32, u32), u32> { Err(6) }
     fn is_child_handle(&self, _handle: u64) -> bool { false }
@@ -433,6 +436,9 @@ pub trait GuestServices {
     fn cancel_file_io(&mut self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn validate_disk_file(&self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn file_size(&mut self, _handle: u64) -> Result<u64, u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    fn file_handle_path(&mut self, _handle: u64, _opened: bool) -> Result<String, u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
     fn file_handle_information(&mut self, _handle: u64) -> Result<FileHandleInformation, u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }

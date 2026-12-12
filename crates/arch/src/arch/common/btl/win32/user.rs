@@ -1261,11 +1261,11 @@ pub(super) fn invoke(
                 _ => Err(87u32.into()),
             }
         }
-        "GetWindowLongW" | "SetWindowLongW" => {
+        "GetWindowLongA" | "GetWindowLongW" | "SetWindowLongA" | "SetWindowLongW" => {
             let window = image.win32.user.windows.iter_mut().find(|entry| u64::from(entry.hwnd) == a[0])
                 .ok_or(1400u32)?;
             let index = a[1] as i32;
-            let set = name == "SetWindowLongW";
+            let set = matches!(name, "SetWindowLongA" | "SetWindowLongW");
             let value = if set { a[2] as u32 } else { 0 };
             let result = match index {
                 -4 if x86 && !set => window.procedure as u32,

@@ -752,7 +752,7 @@ impl GuestImage {
         let stack_reserve = if stack_reserve == 0 { 0x10_0000 } else {
             stack_reserve.checked_add(0xffff).ok_or(bad)? / 0x10000 * 0x10000
         };
-        let (stack_base, peb, teb) = if mode == DecodeMode::X86 {
+        let (mut stack_base, peb, teb): (u64, u64, u64) = if mode == DecodeMode::X86 {
             (0x0010_0000, 0x7ffd_f000, 0x7ffd_e000)
         } else {
             (
@@ -761,10 +761,25 @@ impl GuestImage {
                 0x0000_0000_7ffd_d000,
             )
         };
-        let stack_top = stack_base + 0x10_0000;
+        const INITIAL_STACK_BYTES: u64 = 0x10_0000;
+        // Keep the usual address when available, but place the stack beyond
+        // any image that occupies it. Static dependencies are already bound.
+        let stack_top = loop {
+            let end = stack_base.checked_add(INITIAL_STACK_BYTES)
+                .filter(|end| *end <= 0x7f00_0000)
+                .ok_or(LoadError::OutOfMemory)?;
+            let obstruction = core::iter::once(&image)
+                .chain(libraries.iter().map(|library| &library.region))
+                .map(|region| (region.base, region.base + region.bytes.len() as u64))
+                .filter(|&(start, limit)| start < end && stack_base < limit)
+                .map(|(_, limit)| limit)
+                .max();
+            let Some(limit) = obstruction else { break end };
+            stack_base = (limit + 0xffff) & !0xffff;
+        };
         let mut regions = vec![
             image,
-            Region::new(stack_base, 0x10_0000, READ | WRITE)?,
+            Region::new(stack_base, INITIAL_STACK_BYTES as usize, READ | WRITE)?,
             Region::new(peb, PAGE, READ | WRITE)?,
             Region::new(teb, teb_size(mode), READ | WRITE)?,
         ];

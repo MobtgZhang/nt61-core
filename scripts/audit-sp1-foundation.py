@@ -32,7 +32,7 @@ FINGERPRINTS = ROOT / "docs/desktop/baselines/win7-sp1-window-placement/original
 CORE = {"kernelbase.dll", "kernel32.dll", "sechost.dll", "msvcrt.dll",
         "ntdll.dll", "advapi32.dll", "apisetschema.dll", "user32.dll",
         "gdi32.dll", "imageres.dll", "comdlg32.dll", "comctl32.dll", "crypt32.dll", "bcrypt.dll", "ktmw32.dll",
-        "shell32.dll", "ole32.dll", "propsys.dll", "rpcrt4.dll", "winmm.dll", "ws2_32.dll", "wsock32.dll"}
+        "shell32.dll", "ole32.dll", "propsys.dll", "rpcrt4.dll", "winmm.dll", "wintrust.dll", "ws2_32.dll", "wsock32.dll"}
 WORKLOADS = {"notepad.exe", "sc.exe", "diskpart.exe", "ping.exe", "pnputil.exe"}
 
 

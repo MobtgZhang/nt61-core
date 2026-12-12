@@ -125,6 +125,14 @@ pub fn directory_metadata(path: &str, token: &Token) -> Result<Vec<ntfs::Directo
 
 /// Resolve each component's spelling or DOS alias against the mounted NTFS index.
 pub fn guest_path_name(path: &str, short: bool, token: &Token) -> Result<String, u32> {
+    resolve_guest_path_name(path, short, token, None)
+}
+
+pub fn guest_open_path_name(path: &str, record: Option<u64>, token: &Token) -> Result<String, u32> {
+    resolve_guest_path_name(path, false, token, record)
+}
+
+fn resolve_guest_path_name(path: &str, short: bool, token: &Token, expected: Option<u64>) -> Result<String, u32> {
     const FILE_LIST_DIRECTORY: u32 = 1;
     let path = normalize(path)?;
     let _guard = VolumeGuard::acquire()?;
@@ -146,6 +154,8 @@ pub fn guest_path_name(path: &str, short: bool, token: &Token) -> Result<String,
             ntfs::check_directory_component(fs, record).map_err(|status| status as u32)?;
             output.push('\\');
             directory = record;
+        } else if expected.is_some_and(|expected| expected != record) {
+            return Err(NOT_FOUND);
         }
     }
     Ok(output)

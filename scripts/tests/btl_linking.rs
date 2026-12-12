@@ -1,4 +1,24 @@
 // Guest DLL fixtures live only in host tests; they never enter system images.
+#[test]
+fn preferred_image_overlapping_initial_stack_loads_at_its_linked_address() {
+    for (x64, base) in [(false, 0x000f_0000u64), (true, 0x00ff_0000)] {
+        let mut file = pe_fixture(x64, &[0x90]);
+        let optional = 0x98;
+        if x64 {
+            put64(&mut file, optional + 24, base);
+        } else {
+            put32(&mut file, optional + 28, base as u32);
+        }
+        put32(&mut file, optional + 56, 0x3_0000);
+        let mut image = GuestImage::load(&file).unwrap();
+        assert_eq!(image.image_base, base);
+        assert_eq!(image.thread.context.rip, base + 0x1000);
+        let sp = image.thread.context.reg(X86Reg::Rsp);
+        assert!(sp > base + 0x3_0000);
+        assert!(image.memory.probe_write(sp, 8));
+    }
+}
+
 fn import_fixture(x64: bool, ordinal: bool) -> Vec<u8> {
     imported_call_fixture(x64, "sample.dll", "Entry", ordinal.then_some(7), &[], &[])
 }
