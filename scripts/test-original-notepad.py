@@ -70,7 +70,7 @@ def guest_records(data, guest_path):
 
 def guest_finished(lines):
     prefixes = ('[pe] guest exited ', '[pe] cannot execute ', '[pe] guest execution fault in ',
-                '[pe] guest instruction budget exceeded in ')
+                '[pe] guest instruction budget exceeded in ', '[pe] guest wall-clock deadline exceeded in ')
     return any(line.casefold().startswith(prefixes) for line in lines)
 
 

@@ -62,6 +62,16 @@ class InstallerRunEvidence(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertEqual(installers.timeout_observation([baseline, installers.progress_sample(current)]), expected)
 
+    def test_guest_limits_finish_capture_without_reporting_an_exit(self):
+        path = r'C:\tests\setup.exe'
+        for reason in ('instruction budget exceeded', 'wall-clock deadline exceeded'):
+            with self.subTest(reason=reason):
+                terminal = f'[PE] Guest {reason} in {path}; console invocation stopped. [run=1]'
+                self.assertEqual(installers.terminal_record([terminal]), terminal)
+                self.assertIsNone(installers.exit_code(terminal, path))
+        self.assertEqual(installers.exit_code(f'[PE] Guest exited {path}: 0 [run=1]', path), 0)
+        self.assertEqual(installers.exit_code(f'[PE] Guest exited {path}: 2 [run=1]', path), 2)
+
     def test_progress_sample_accepts_old_records_and_mapped_thread_locations(self):
         self.assertEqual(installers.progress_sample('[PE] Progress setup.exe: retired=1 pc=0xFF'),
                          {'retired': 1, 'pc': 0xff})

@@ -37,7 +37,7 @@ PROGRESS = re.compile(
     r'(?: code=(?P<code>[0-9a-fA-F]+))?)?(?: last_api=(?P<last_api>[^\s]+))?$'
 )
 TERMINAL_EVENTS = ('Cannot execute ', 'Guest execution fault in ', 'Guest exited ',
-                   'Guest instruction budget exceeded in ')
+                   'Guest instruction budget exceeded in ', 'Guest wall-clock deadline exceeded in ')
 
 
 def pe_records(serial):
@@ -57,6 +57,18 @@ def program_records(serial, guest):
 
 def terminal_record(records):
     return next((line for line in records if line.removeprefix('[PE] ').startswith(TERMINAL_EVENTS)), '')
+
+
+def exit_code(record, guest):
+    prefix = f'[PE] Guest exited {guest}: '
+    record = RUN_SUFFIX.sub('', record)
+    if not record.casefold().startswith(prefix.casefold()):
+        return None
+    code = record[len(prefix):]
+    if not code.isascii() or not code.isdecimal() or len(code) > 10:
+        return None
+    value = int(code)
+    return value if value <= 0xffffffff else None
 
 
 def terminal_after_capture(serial, attempt):
@@ -134,6 +146,8 @@ def main(probe_interaction=None):
                         help='probe extracted executables with their complete adjacent application tree; does not install Firefox')
     parser.add_argument('--payloads-first', action='store_true',
                         help='try both main executables before slow self-extracting installers')
+    parser.add_argument('--silent-nsis', action='store_true',
+                        help='pass /S to each NSIS inner installer')
     parser.add_argument('--probe-exit-code', type=int,
                         help='treat positional EXEs as runtime probes, not installers, and require this exit code')
     parser.add_argument('--arch', default='x86_64', choices=['x86_64', 'aarch64', 'loongarch64', 'riscv64'])
@@ -159,6 +173,8 @@ def main(probe_interaction=None):
     args = parser.parse_args()
     if not args.installers and not args.inner_installers and not args.payloads:
         parser.error('provide at least one installer or payload')
+    if args.silent_nsis and not args.inner_installers:
+        parser.error('--silent-nsis requires --inner-installers')
     if args.probe_exit_code is not None and (args.inner_installers or args.payloads or not 0 <= args.probe_exit_code <= 0xffffffff):
         parser.error('--probe-exit-code requires only positional EXEs and an unsigned 32-bit code')
     if probe_interaction is not None and args.probe_exit_code is None:
@@ -221,7 +237,7 @@ def main(probe_interaction=None):
             fixtures.mkdir()
             stage_installers(fixtures, out)
             staged_bytes = sum(path.stat().st_size for path in stage.rglob('*') if path.is_file())
-            size_mb = max(1024, ((staged_bytes * 5 // 4 // (1024 * 1024) + 255) // 128) * 128)
+            size_mb = max(1536, ((staged_bytes * 5 // 4 // (1024 * 1024) + 255) // 128) * 128)
             with (out / 'fixture-build.log').open('w') as log:
                 subprocess.run([str(ROOT / 'target/debug/build-tool'), '--build', 'image', '--arch', args.arch,
                                 '--source-dir', str(stage), '--build-dir', str(stage), '--format-flag', 'ntfs',
@@ -271,8 +287,11 @@ def main(probe_interaction=None):
             time.sleep(.18)
         def text(value):
             for character in value:
-                key({' ': 'spc', '\\': 'backslash', ':': 'shift-semicolon', '.': 'dot',
-                     '-': 'minus', '/': 'slash', '"': 'shift-apostrophe'}.get(character, character))
+                if 'A' <= character <= 'Z':
+                    key('shift-' + character.lower())
+                else:
+                    key({' ': 'spc', '\\': 'backslash', ':': 'shift-semicolon', '.': 'dot',
+                         '-': 'minus', '/': 'slash', '"': 'shift-apostrophe'}.get(character, character))
         def click(x, y):
             width, height = screen['width'], screen['height']
             qmp.call('input-send-event', events=[
@@ -314,6 +333,7 @@ def main(probe_interaction=None):
         for index, (installer, relative, role) in enumerate(programs):
             command = '\\' + relative.replace('/', '\\').lower()
             guest = 'C:' + command
+            arguments = ['/S'] if args.silent_nsis and role == 'inner-installer' else []
             serial_path = out / 'serial.log'
             before = len(serial_path.read_text(errors='replace'))
             click(*focus)
@@ -321,7 +341,7 @@ def main(probe_interaction=None):
             text('cls')
             key('ret')
             time.sleep(1)
-            text(command)
+            text(' '.join([command, *arguments]))
             key('ret')
             if probe_interaction is not None:
                 probe_interaction(qmp, out, index, click)
@@ -364,13 +384,17 @@ def main(probe_interaction=None):
             progress = program_records(delta, guest)
             diagnostic = diagnostic or terminal_record(progress)
             samples = [sample for line in progress if (sample := progress_sample(line)) is not None]
+            code = exit_code(diagnostic, guest)
             attempts.append({'source': str(installer), 'command': guest,
+                             'arguments': arguments,
                              'role': role,
                              'invocation_observed': bool(progress),
                              'loader_rejection_observed': 'Cannot execute ' in diagnostic,
                              'execution_fault_observed': 'Guest execution fault ' in diagnostic,
-                             'execution_exit_observed': 'Guest exited ' in diagnostic,
+                             'execution_exit_observed': code is not None,
+                             'exit_code': code,
                              'instruction_budget_exhausted': 'Guest instruction budget exceeded ' in diagnostic,
+                             'guest_wall_clock_timeout': 'Guest wall-clock deadline exceeded ' in diagnostic,
                              'progress': progress,
                              'last_progress_sample': samples[-1] if samples else None,
                              'child_runs': child_records(delta, progress),
@@ -383,8 +407,7 @@ def main(probe_interaction=None):
                 if capture_error is not None:
                     attempts[-1]['running_screenshot_error'] = capture_error
             if role == 'probe':
-                exit_line = RUN_SUFFIX.sub('', diagnostic.strip())
-                attempts[-1]['probe_passed'] = exit_line.casefold() == f'[PE] Guest exited {guest}: {args.probe_exit_code}'.casefold()
+                attempts[-1]['probe_passed'] = code == args.probe_exit_code
             if not diagnostic:
                 attempts[-1]['terminal_evidence_timeout'] = True
                 attempts[-1]['last_observed_progress'] = progress[-1] if progress else None

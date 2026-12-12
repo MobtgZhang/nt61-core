@@ -134,6 +134,7 @@ enum EventKind {
         detail: String,
     },
     BudgetExceeded,
+    WallClockTimeout,
     FaultDetails {
         detail: String,
     },
@@ -326,11 +327,16 @@ fn parse_event(line: &str, line_number: usize) -> Option<Event> {
             },
         ));
     }
-    if let Some(path) = record
-        .strip_prefix("Guest instruction budget exceeded in ")
-        .and_then(|path| path.strip_suffix("; console invocation stopped."))
-    {
-        return Some(event(path, EventKind::BudgetExceeded));
+    for (prefix, kind) in [
+        ("Guest instruction budget exceeded in ", EventKind::BudgetExceeded),
+        ("Guest wall-clock deadline exceeded in ", EventKind::WallClockTimeout),
+    ] {
+        if let Some(path) = record.strip_prefix(prefix).and_then(|path| {
+            path.strip_suffix("; console invocation stopped.")
+                .or_else(|| path.strip_suffix("; child invocation stopped."))
+        }) {
+            return Some(event(path, kind));
+        }
     }
     let (diagnostic, fault) = if let Some(diagnostic) = record.strip_prefix("Cannot execute ") {
         (diagnostic, false)
@@ -542,6 +548,7 @@ impl Report {
                     writeln!(out, "{guest} execution fault (0x{ntstatus:08X}): {detail}")?
                 }
                 EventKind::BudgetExceeded => writeln!(out, "{guest} instruction budget exceeded")?,
+                EventKind::WallClockTimeout => writeln!(out, "{guest} wall-clock deadline exceeded")?,
                 EventKind::FaultDetails { detail } => {
                     writeln!(out, "Guest fault details: {detail}")?
                 }
