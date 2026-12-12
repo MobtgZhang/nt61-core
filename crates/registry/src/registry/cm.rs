@@ -356,6 +356,7 @@ fn export_key(hive: &Hive<'_>, node: &KeyNode) -> Option<HiveKey> {
     key.flags = node.flags;
     key.last_write_time = hive.last_write_time(node).ok()?;
     key.security = hive.key_security(node).ok()?.map(<[u8]>::to_vec);
+    key.class = hive.key_class(node).ok()?.to_vec();
 
     for value in hive.values(node).ok()? {
         key.values.push(HiveValue {

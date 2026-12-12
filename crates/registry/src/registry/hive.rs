@@ -52,7 +52,9 @@ const NK_SUBKEY_LF: usize = 0x20;
 const NK_NR_VALUES: usize = 0x28;
 const NK_VALLIST: usize = 0x2C;
 const NK_SECURITY: usize = 0x30;
+const NK_CLASS: usize = 0x34;
 const NK_NAME_LEN: usize = 0x4C;
+const NK_CLASS_LEN: usize = 0x4E;
 const NK_NAME: usize = 0x50;
 const NK_FLAG_ASCII_NAME: u16 = 0x0020;
 
@@ -99,43 +101,30 @@ impl fmt::Display for HiveError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub enum ValueType {
-    None = 0,
-    String = 1,
-    ExpandString = 2,
-    Binary = 3,
-    DWord = 4,
-    DWordBigEndian = 5,
-    Link = 6,
-    MultiString = 7,
-    ResourceList = 8,
-    FullResourceDescriptor = 9,
-    ResourceRequirementsList = 10,
-    QWord = 11,
-}
+#[repr(transparent)]
+pub struct ValueType(u32);
 
+#[allow(non_upper_case_globals)]
 impl ValueType {
+    pub const None: Self = Self(0);
+    pub const String: Self = Self(1);
+    pub const ExpandString: Self = Self(2);
+    pub const Binary: Self = Self(3);
+    pub const DWord: Self = Self(4);
+    pub const DWordBigEndian: Self = Self(5);
+    pub const Link: Self = Self(6);
+    pub const MultiString: Self = Self(7);
+    pub const ResourceList: Self = Self(8);
+    pub const FullResourceDescriptor: Self = Self(9);
+    pub const ResourceRequirementsList: Self = Self(10);
+    pub const QWord: Self = Self(11);
+
     pub fn from_u32(v: u32) -> Self {
-        match v {
-            0 => ValueType::None,
-            1 => ValueType::String,
-            2 => ValueType::ExpandString,
-            3 => ValueType::Binary,
-            4 => ValueType::DWord,
-            5 => ValueType::DWordBigEndian,
-            6 => ValueType::Link,
-            7 => ValueType::MultiString,
-            8 => ValueType::ResourceList,
-            9 => ValueType::FullResourceDescriptor,
-            10 => ValueType::ResourceRequirementsList,
-            11 => ValueType::QWord,
-            _ => ValueType::None,
-        }
+        Self(v)
     }
 
     pub fn to_u32(self) -> u32 {
-        self as u32
+        self.0
     }
 }
 
@@ -303,6 +292,15 @@ impl<'a> Hive<'a> {
         let descriptor = cell.get(20..).and_then(|data| data.get(..length))
             .filter(|data| data.len() >= 20).ok_or(HiveError::Truncated)?;
         Ok(Some(descriptor))
+    }
+
+    pub fn key_class(&self, node: &KeyNode) -> Result<&'a [u8], HiveError> {
+        let length = read_u16(self.data, node.offset as usize + NK_CLASS_LEN).ok_or(HiveError::Truncated)? as usize;
+        if length == 0 {
+            return Ok(&[]);
+        }
+        let relative = offset_field(self.data, node.offset, NK_CLASS)?;
+        self.allocated_payload(relative)?.get(..length).ok_or(HiveError::Truncated)
     }
 
     fn read_nk(&self, offset: usize) -> Result<KeyNode, HiveError> {

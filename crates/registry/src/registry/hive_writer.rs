@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::hive::{
-    ValueType, HBIN_BASE, HBIN_HEADER_SIZE, HBIN_MAGIC, HBIN_SIZE, REGF_HEADER_SIZE, REGF_MAGIC,
+    Hive, HiveError, KeyNode, ValueType, HBIN_BASE, HBIN_HEADER_SIZE, HBIN_MAGIC, HBIN_SIZE, REGF_HEADER_SIZE, REGF_MAGIC,
     REGF_MAJOR_VERSION,
 };
 
@@ -31,7 +31,9 @@ const NK_SUBKEY_LF: usize = 0x20;
 const NK_NR_VALUES: usize = 0x28;
 const NK_VALLIST: usize = 0x2C;
 const NK_SECURITY: usize = 0x30;
+const NK_CLASS: usize = 0x34;
 const NK_NAME_LEN: usize = 0x4C;
+const NK_CLASS_LEN: usize = 0x4E;
 const NK_NAME: usize = 0x50;
 const NK_FLAG_ASCII_NAME: u16 = 0x0020;
 
@@ -59,6 +61,7 @@ pub struct HiveKey {
     pub flags: u16,
     pub last_write_time: u64,
     pub security: Option<Vec<u8>>,
+    pub class: Vec<u8>,
     pub subkeys: Vec<HiveKey>,
     pub values: Vec<HiveValue>,
 }
@@ -70,9 +73,39 @@ impl HiveKey {
             flags: 0,
             last_write_time: 0,
             security: None,
+            class: Vec::new(),
             subkeys: Vec::new(),
             values: Vec::new(),
         }
+    }
+
+    /// Copy the key tree, including its timestamps and security descriptors,
+    /// within the writer's supported depth and a caller-supplied node limit.
+    pub fn from_hive(hive: &Hive<'_>, max_keys: usize) -> Result<Self, HiveError> {
+        fn copy(hive: &Hive<'_>, node: &KeyNode, depth: usize, budget: &mut usize) -> Result<HiveKey, HiveError> {
+            if depth > 64 || *budget == 0 {
+                return Err(HiveError::OutOfBounds);
+            }
+            *budget -= 1;
+            let mut key = HiveKey::new(&node.name);
+            key.flags = node.flags;
+            key.last_write_time = hive.last_write_time(node)?;
+            key.security = hive.key_security(node)?.map(<[u8]>::to_vec);
+            key.class = hive.key_class(node)?.to_vec();
+            for value in hive.values(node)? {
+                key.values.push(HiveValue {
+                    name: value.name,
+                    value_type: value.value_type,
+                    data: value.data,
+                });
+            }
+            for child in hive.subkeys(node)? {
+                key.subkeys.push(copy(hive, &child, depth + 1, budget)?);
+            }
+            Ok(key)
+        }
+        let mut budget = max_keys;
+        copy(hive, &hive.root()?, 0, &mut budget)
     }
 }
 
@@ -283,6 +316,18 @@ impl HiveWriter {
             let position = (nk_off as usize - HBIN_BASE) + NK_SECURITY;
             self.body[position..position + 4].copy_from_slice(&security.to_le_bytes());
         }
+        let class = if key.class.is_empty() {
+            u32::MAX
+        } else {
+            let cell = self.append_raw_cell(Self::align_up(4 + key.class.len(), 8))?;
+            let start = cell as usize - HBIN_BASE + 4;
+            self.body[start..start + key.class.len()].copy_from_slice(&key.class);
+            Self::to_hbin_rel(cell)
+        };
+        let nk = nk_off as usize - HBIN_BASE;
+        let class_length = u16::try_from(key.class.len()).map_err(|_| "class too long")?;
+        self.body[nk + NK_CLASS..nk + NK_CLASS + 4].copy_from_slice(&class.to_le_bytes());
+        self.body[nk + NK_CLASS_LEN..nk + NK_CLASS_LEN + 2].copy_from_slice(&class_length.to_le_bytes());
         Ok(nk_off)
     }
 
@@ -330,7 +375,10 @@ impl HiveWriter {
 
         // flags (u16 at 0x06): bit 5 = ASCII name; UTF-16LE names
         // leave the bit clear so the reader decodes the right encoding.
-        let nk_flags: u16 = if name_is_ascii { NK_FLAG_ASCII_NAME } else { 0 };
+        let mut nk_flags = key.flags & !NK_FLAG_ASCII_NAME;
+        if name_is_ascii {
+            nk_flags |= NK_FLAG_ASCII_NAME;
+        }
         self.body[nk_body + NK_FLAGS..nk_body + NK_FLAGS + 2]
             .copy_from_slice(&nk_flags.to_le_bytes());
         self.body[nk_body + NK_LAST_WRITE..nk_body + NK_LAST_WRITE + 8]
