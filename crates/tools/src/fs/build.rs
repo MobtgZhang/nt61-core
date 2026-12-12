@@ -2645,7 +2645,8 @@ pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, 
     let private = sam.as_ref().map(|_| tempfile::tempdir_in(&output.images)).transpose()?;
     let images = private.as_ref().map_or(output.images.as_path(), |dir| dir.path());
     let path = images.join("disk.img");
-    super::image::create_dual_partition_image_with_fs(&path, 64, size_mb.max(512),
+    let esp_size_mb = if arch == "x86_64" { 512 } else { 64 };
+    super::image::create_dual_partition_image_with_fs(&path, esp_size_mb, size_mb.max(512),
         &source.esp, &source.system, filesystem)?;
     let artifact = if format.eq_ignore_ascii_case("qcow2") {
         let raw = std::fs::read(&path)?;
