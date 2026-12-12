@@ -631,16 +631,17 @@ fn parse_varnum_signed(bytes: &[u8], len: usize) -> i64 {
 }
 
 /// Parse all mapping pairs from an NTFS run list.  Returns
-/// `(first_vcn, cluster_count, first_lcn)` triples.  Sparse runs have a
-/// logical cluster number of zero and must be emitted as zeros.
+/// `(first_vcn, cluster_count, first_lcn)` triples. Sparse runs have no LCN
+/// and leave the previous physical run's starting LCN unchanged.
 fn parse_ntfs_runs(
     data: &[u8],
     run_offset: usize,
     run_end: usize,
-) -> Option<alloc::vec::Vec<(u64, u64, u64)>> {
+) -> Option<Vec<(u64, u64, Option<u64>)>> {
     let mut runs = alloc::vec::Vec::new();
     let mut rp = run_offset;
     let mut vcn = 0u64;
+    let mut lcn = 0u64;
     while rp < run_end {
         if rp >= data.len() {
             return None;
@@ -659,33 +660,24 @@ fn parse_ntfs_runs(
         {
             return None;
         }
-        let mut len_bytes = [0u8; 8];
-        for (index, byte) in data[rp + 1..rp + 1 + len_len].iter().enumerate() {
-            len_bytes[index] = *byte;
-        }
-        let cluster_count = parse_varnum(&len_bytes, len_len);
+        let length_start = rp + 1;
+        let offset_start = length_start + len_len;
+        let next_pair = offset_start + off_len;
+        let cluster_count = parse_varnum(&data[length_start..offset_start], len_len);
         if cluster_count == 0 {
             return None;
         }
         let next_vcn = vcn.checked_add(cluster_count)?;
-        let mut first_lcn = 0u64;
-        if off_len > 0 {
-            let mut offset_bytes = [0u8; 8];
-            for (index, byte) in data[rp + 1 + len_len..rp + 1 + len_len + off_len]
-                .iter()
-                .enumerate()
-            {
-                offset_bytes[index] = *byte;
-            }
-            let delta = parse_varnum_signed(&offset_bytes, off_len);
-            if delta < 0 {
-                return None;
-            }
-            first_lcn = delta as u64;
-        }
+        let first_lcn = if off_len == 0 {
+            None
+        } else {
+            let delta = parse_varnum_signed(&data[offset_start..next_pair], off_len);
+            lcn = lcn.checked_add_signed(delta)?;
+            Some(lcn)
+        };
         runs.push((vcn, cluster_count, first_lcn));
         vcn = next_vcn;
-        rp += 1 + len_len + off_len;
+        rp = next_pair;
     }
     if runs.is_empty() {
         None
@@ -721,15 +713,15 @@ fn read_nonresident_runs(
         let byte_count = cluster_count
             .saturating_mul(ntfs.sectors_per_cluster as u64)
             .saturating_mul(512);
-        if first_lcn == 0 {
+        let Some(first_lcn) = first_lcn else {
             write_pos = write_pos
                 .saturating_add(byte_count.min(out.len() as u64 - write_pos as u64) as usize);
             continue;
-        }
+        };
         let sector_count = cluster_count.saturating_mul(sectors_per_cluster);
         let sector_count = u32::try_from(sector_count).ok()?;
         let bytes = reader.read_sectors(
-            first_lcn.saturating_mul(sectors_per_cluster),
+            first_lcn.checked_mul(sectors_per_cluster)?,
             sector_count,
         )?;
         let take = byte_count.min(out.len() as u64 - write_pos as u64) as usize;
@@ -793,6 +785,41 @@ mod tests {
             put16(record, off+2+sector*2, original);
             put16(record, tail, 0xabcd);
         }
+    }
+
+    #[test]
+    fn reads_nonresident_file_with_signed_deltas_and_sparse_runs() {
+        let mut volume = Volume(vec![0; 20 * 512]);
+        for (lcn, byte) in [(0, b'a'), (8, b'b'), (16, b'c'), (12, b'd')] {
+            volume.0[lcn * 512..(lcn + 1) * 512].fill(byte);
+        }
+        let ntfs = NtfsBoot {
+            sectors_per_cluster: 1,
+            mft: MftStream {
+                runs: Vec::new(),
+                allocated: 0,
+                size: 0,
+                initialized: 0,
+            },
+            mft_record_size: 1024,
+            index_record_size: 4096,
+        };
+        let pairs = [
+            0x11, 1, 8, // LCN 8
+            0x11, 1, 8, // LCN 16
+            0x01, 1,    // sparse
+            0x11, 1, 0xfc, // LCN 12
+            0x11, 1, 0xf4, // LCN 0
+            0,
+        ];
+        let read = read_nonresident_runs(&volume, &ntfs, &pairs, 0, 0, pairs.len(), 4 * 512 + 7)
+            .unwrap();
+        let expected: Vec<_> = [b'b', b'c', 0, b'd', b'a'].into_iter()
+            .flat_map(|byte| [byte; 512])
+            .collect();
+        assert_eq!(read, expected[..4 * 512 + 7]);
+        let invalid = [0x11, 1, 0xff, 0];
+        assert!(parse_ntfs_runs(&invalid, 0, invalid.len()).is_none());
     }
 
     #[test]
