@@ -286,7 +286,7 @@ impl KernelHeap {
         let base = self.base.load(Ordering::Relaxed);
         let heap_end = base + self.size.load(Ordering::Relaxed);
         let ptr_addr = ptr as usize;
-        ptr_addr >= base && ptr_addr + size <= heap_end
+        ptr_addr >= base && ptr_addr.checked_add(size).is_some_and(|end| end <= heap_end)
     }
 
     /// # Safety
@@ -381,22 +381,21 @@ impl KernelHeap {
         let head_ref: &mut *mut FreeBlock = &mut *self.free_list_head.get();
         let allocation_size = Self::align_up(layout.size(), 8);
         let alignment = layout.align().max(8);
-        // `align_up()` can add up to `alignment - 1` bytes before the
-        // allocation header. Reserve that worst case up front so every
-        // block selected by best-fit is guaranteed to be large enough.
-        let needed_size = AllocationHeader::SIZE + allocation_size + alignment.saturating_sub(1);
+        let needed_size = AllocationHeader::SIZE + allocation_size;
 
         // Best-fit: walk the intrusive list, find the smallest
         // block that still satisfies the request.
         let mut best_prev: *mut FreeBlock = ptr::null_mut();
         let mut best: *mut FreeBlock = ptr::null_mut();
-        let mut best_size: usize = usize::MAX;
+        let mut best_size = usize::MAX;
+        let mut best_address = 0;
 
         let mut prev: *mut FreeBlock = ptr::null_mut();
         let mut cur: *mut FreeBlock = *head_ref;
         // Cycle guard: a corrupted `next` pointer (e.g. from memory
         // scribbled over a live free block) used to make this walk spin
         // forever. Bound it and validate every hop.
+        let frontier = self.next.load(Ordering::Relaxed);
         let max_blocks = self.size.load(Ordering::Relaxed) / core::mem::size_of::<FreeBlock>() + 1;
         let mut hops = 0usize;
         while !cur.is_null() {
@@ -409,9 +408,10 @@ impl KernelHeap {
             // was carved below it. A block that claims to reach past the
             // frontier is a corrupt or stale header — skip it instead of
             // handing out memory that may contain live allocations.
-            let block_end_check = cur as usize + cur_size;
-            let frontier = self.next.load(Ordering::Relaxed);
-            if block_end_check > frontier {
+            let block_addr = cur as usize;
+            let valid_length = cur_size >= core::mem::size_of::<FreeBlock>()
+                && block_addr.checked_add(cur_size).is_some_and(|end| end <= frontier);
+            if !valid_length {
                 // Unlink the corrupt block in place so it can never be
                 // selected, then keep walking from its successor.
                 let corrupt_next = (*cur).next;
@@ -428,9 +428,17 @@ impl KernelHeap {
                 continue;
             }
             if cur_size >= needed_size && cur_size < best_size {
-                best = cur;
-                best_prev = prev;
-                best_size = cur_size;
+                let address = Self::align_up(block_addr + AllocationHeader::SIZE, alignment);
+                let prefix = address - AllocationHeader::SIZE - block_addr;
+                if prefix <= cur_size - needed_size {
+                    best = cur;
+                    best_prev = prev;
+                    best_size = cur_size;
+                    best_address = address;
+                    if cur_size == needed_size {
+                        break;
+                    }
+                }
             }
             prev = cur;
             cur = (*cur).next;
@@ -453,35 +461,36 @@ impl KernelHeap {
 
         let block_addr = best as usize;
         let block_size = best_size;
-        let aligned_addr = Self::align_up(block_addr + AllocationHeader::SIZE, alignment);
+        let aligned_addr = best_address;
         let header_addr = aligned_addr - AllocationHeader::SIZE;
         let block_end = block_addr + block_size;
 
         // If there is enough leading padding, return it to the free
         // list. Smaller gaps are intentionally abandoned; they cannot
         // hold a free-list header without overlapping the allocation.
-        let leftover = header_addr - block_addr;
-        if leftover >= core::mem::size_of::<FreeBlock>() {
-            let new_free_addr = block_addr;
-            let new_free_size = leftover;
-            // SAFETY: caller of alloc_from_free_list already holds
-            // heap_lock so re-entrant add_to_free_list is safe.
-            self.add_to_free_list(new_free_addr as *mut FreeBlock, new_free_size);
+        // The selected block was already coalesced. Its split fragments
+        // cannot touch any other free block, so link them directly.
+        let prefix_size = header_addr - block_addr;
+        if prefix_size >= core::mem::size_of::<FreeBlock>() {
+            let prefix = FreeBlock::new(block_addr as *mut u8, prefix_size);
+            (*prefix).next = *head_ref;
+            *head_ref = prefix;
         }
 
-        let used_size = aligned_addr + allocation_size - header_addr;
-        let remaining = block_end - (header_addr + used_size);
-        if remaining >= core::mem::size_of::<FreeBlock>() {
-            let remaining_addr = Self::align_up(aligned_addr + allocation_size, 8);
-            let remaining_size = block_end - remaining_addr;
-            if remaining_size >= core::mem::size_of::<FreeBlock>() {
-                self.add_to_free_list(remaining_addr as *mut FreeBlock, remaining_size);
-            }
-        }
+        let payload_end = aligned_addr + allocation_size;
+        let suffix_size = block_end - payload_end;
+        let allocation_end = if suffix_size >= core::mem::size_of::<FreeBlock>() {
+            let suffix = FreeBlock::new(payload_end as *mut u8, suffix_size);
+            (*suffix).next = *head_ref;
+            *head_ref = suffix;
+            payload_end
+        } else {
+            block_end
+        };
 
         let header = header_addr as *mut AllocationHeader;
         (*header).magic = AllocationHeader::MAGIC;
-        (*header).block_size = used_size;
+        (*header).block_size = allocation_end - header_addr;
         Some(aligned_addr as *mut u8)
     }
 }

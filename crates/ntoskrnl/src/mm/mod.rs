@@ -547,30 +547,38 @@ pub fn init(boot_info: &BootInfo) {
         frame::init_with_range(chosen_base, chosen_size);
     } else {
         let bytes = frame::table_bytes(chosen_size);
-        let ceiling = if cfg!(target_arch = "x86_64") { 1 << 32 } else { u64::MAX };
-        let storage = (0..count).map(descriptor).filter(|entry| entry.memory_type == 7)
-            .filter_map(|entry| {
-                let start = entry.base_address.max(chosen_base).checked_next_multiple_of(4096)?;
-                let mut end = entry.base_address.checked_add(entry.length)?
-                    .min(chosen_base + chosen_size).min(ceiling) & !4095;
-                loop {
-                    let physical = end.checked_sub(bytes)?;
-                    if physical < start {
-                        return None;
+        let storage_in = |floor: u64, ceiling: u64| {
+            (0..count).map(descriptor).filter(|entry| entry.memory_type == 7)
+                .filter_map(|entry| {
+                    let start = entry.base_address.max(chosen_base).max(floor)
+                        .checked_next_multiple_of(4096)?;
+                    let mut end = entry.base_address.checked_add(entry.length)?
+                        .min(chosen_base + chosen_size).min(ceiling) & !4095;
+                    loop {
+                        let physical = end.checked_sub(bytes)?;
+                        if physical < start {
+                            return None;
+                        }
+                        let overlap = live_ranges.iter().copied().find(|&(base, size)| {
+                            size != 0 && base < end && base.saturating_add(size) > physical
+                        });
+                        if let Some((base, _)) = overlap {
+                            end = base & !4095;
+                        } else {
+                            return Some((end - start, physical));
+                        }
                     }
-                    let overlap = live_ranges.iter().copied().find(|&(base, size)| {
-                        size != 0 && base < end && base.saturating_add(size) > physical
-                    });
-                    if let Some((base, _)) = overlap {
-                        end = base & !4095;
-                    } else {
-                        return Some((end - start, physical));
-                    }
-                }
-            })
-            .max()
-            .map(|(_, physical)| physical);
-        assert!(storage.is_some_and(|physical| frame::init_dynamic(chosen_base, chosen_size, physical)),
+                })
+                .max()
+                .is_some_and(|(_, physical)| frame::init_dynamic(chosen_base, chosen_size, physical))
+        };
+        // The firmware may already provide page tables for RAM above 4 GiB.
+        // Use that range if snapshots and boot images leave no usable low run.
+        #[cfg(target_arch = "x86_64")]
+        let initialized = storage_in(0, 1 << 32) || storage_in(1 << 32, u64::MAX);
+        #[cfg(not(target_arch = "x86_64"))]
+        let initialized = storage_in(0, u64::MAX);
+        assert!(initialized,
             "cannot map physical frame metadata for {chosen_size:#x} bytes of RAM");
     }
 

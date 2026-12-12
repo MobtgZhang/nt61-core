@@ -142,3 +142,40 @@ fn global_wrapper_routes_and_releases_bootstrap_and_page_allocations() {
     }
     BACKEND.with(|s| assert!(s.borrow().extents.is_empty()));
 }
+
+#[test]
+fn bootstrap_heap_reuses_exact_fit_and_coalesces_aligned_splits() {
+    #[repr(align(128))]
+    struct Storage([u8; 512]);
+    let mut storage = Storage([0; 512]);
+    let heap = mm::heap::KernelHeap::new();
+    heap.configure(storage.0.as_mut_ptr(), storage.0.len());
+    let small = Layout::from_size_align(8, 8).unwrap();
+    let large = Layout::from_size_align(360, 8).unwrap();
+    let aligned = Layout::from_size_align(24, 128).unwrap();
+
+    unsafe {
+        let exact = heap.alloc(small);
+        let separator = heap.alloc(small);
+        let block = heap.alloc(large);
+        assert!(!exact.is_null() && !separator.is_null() && !block.is_null());
+        separator.write(0x42);
+
+        heap.dealloc(exact, small);
+        let reused = heap.alloc(small);
+        assert_eq!(reused, exact);
+
+        heap.dealloc(block, large);
+        let split = heap.alloc(aligned);
+        assert!(!split.is_null());
+        assert_eq!(split as usize % aligned.align(), 0);
+        heap.dealloc(split, aligned);
+
+        let combined = heap.alloc(large);
+        assert_eq!(combined, block);
+        assert_eq!(separator.read(), 0x42);
+        heap.dealloc(combined, large);
+        heap.dealloc(separator, small);
+        heap.dealloc(reused, small);
+    }
+}
