@@ -152,6 +152,7 @@ pub(super) enum Completion {
     RunOnce { address: u64, output: u64, native: bool },
     Print { handle: u64, job: u64 },
     EnumFont(font_enum::Enumeration),
+    EnumResourceName(super::resources::Enumeration),
     CrtInitializer { next: u64, end: u64 },
 }
 struct Frame {
@@ -636,6 +637,10 @@ pub(super) fn callback_return(image:&mut GuestImage,services:&mut dyn GuestServi
         Completion::Print { handle, job } => super::printing::complete(image, handle, job, result as u32 != 0, services),
         Completion::EnumFont(enumeration) => {
             return font_enum::resume(image, enumeration, result as u32).map_err(|_| failure());
+        }
+        Completion::EnumResourceName(enumeration) => {
+            return super::resources::resume_names(image, enumeration, result as u32 != 0)
+                .map_err(|_| failure());
         }
         Completion::CrtInitializer { next, end } => {
             return super::crt_startup::resume(image, next, end).map_err(|_| failure());
@@ -1223,7 +1228,7 @@ pub(super) fn invoke(
         }
         "IsProcessDPIAware" => Ok(u64::from(image.win32.user.dpi_aware)),
         "LoadStringW" => resources::load_string_w(image, a, services),
-        "LoadImageW" | "LoadIconW" | "LoadCursorW" | "SetCursor" |
+        "LoadImageW" | "LoadBitmapW" | "LoadIconW" | "LoadCursorW" | "SetCursor" |
         "LoadAcceleratorsW" | "TranslateAcceleratorW" => resource_handles::invoke(image, name, a, services),
         "RegisterWindowMessageW" => {
             let text = string(&mut image.memory, a[0], true)?;

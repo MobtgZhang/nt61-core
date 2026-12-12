@@ -65,6 +65,7 @@ const MAX_DATA: usize = 1024 * 1024;
 const MAX_TOTAL: usize = 16 * MAX_DATA;
 const MAX_KEYS: usize = 4096;
 const MAX_HANDLES: usize = 4096;
+const MAX_CHANGED_VALUES: usize = 4096;
 const ALL: u32 = 0xf003f;
 const QUERY: u32 = 1;
 const SET: u32 = 2;
@@ -93,6 +94,7 @@ struct Key {
     new_class: bool,
     volatile: bool,
     values: Vec<Value>,
+    changed_values: Vec<String>,
 }
 #[derive(Clone, Copy)]
 struct Handle {
@@ -140,6 +142,13 @@ pub struct SoftwareChange<'a> {
     pub path: String,
     pub new_class: Option<&'a str>,
     pub values: Option<Vec<(&'a str, u32, &'a [u8])>>,
+}
+
+pub struct UserHiveChange<'a> {
+    pub path: String,
+    pub new_class: Option<&'a str>,
+    pub deleted: bool,
+    pub values: Vec<(&'a str, Option<(u32, &'a [u8])>)>,
 }
 
 #[derive(Clone)]
@@ -236,6 +245,7 @@ impl State {
             new_class: true,
             volatile: false,
             values: Vec::new(),
+            changed_values: Vec::new(),
         });
         self.store.record_change(id, CHANGE_NAME);
         id
@@ -374,6 +384,10 @@ impl State {
         Ok((self.find(l.root, &target, l.view).ok_or(NOT_FOUND)?, true))
     }
     fn set_value(&mut self, key: usize, name: String, kind: u32, data: Vec<u8>) -> Result<(), u32> {
+        self.update_value(key, name, kind, data, true)
+    }
+
+    fn update_value(&mut self, key: usize, name: String, kind: u32, data: Vec<u8>, track: bool) -> Result<(), u32> {
         if data.len() > MAX_DATA {
             return Err(8);
         }
@@ -387,24 +401,55 @@ impl State {
                 v.data.len() + v.name.len()
             })
             .unwrap_or(0);
-        if self.store.bytes - old_size + data.len() + name.len() > MAX_TOTAL
+        let bytes = data.len() + name.len();
+        if self.store.bytes - old_size + bytes > MAX_TOTAL
             || old.is_none() && self.store.keys[key].values.len() >= 1024
         {
             return Err(8);
         }
-        self.store.bytes = self.store.bytes - old_size + data.len() + name.len();
+        if track {
+            self.record_value_name(key, &name, self.store.bytes - old_size + bytes)?;
+        }
+        self.store.bytes = self.store.bytes - old_size + bytes;
         let v = Value { name, kind, data };
         if let Some(i) = old {
             self.store.keys[key].values[i] = v;
         } else {
             self.store.keys[key].values.push(v);
         }
-        self.values_changed(key);
+        if track {
+            self.values_changed(key);
+        }
         Ok(())
     }
     fn values_changed(&mut self, key: usize) {
         self.store.keys[key].modified = true;
         self.store.record_change(key, CHANGE_LAST_SET);
+    }
+
+    fn record_value_name(&mut self, key: usize, name: &str, resulting_bytes: usize) -> Result<(), u32> {
+        let entry = &mut self.store.keys[key];
+        if entry.root == 1 && !entry.volatile
+            && !entry.changed_values.iter().any(|existing| equal(existing, name))
+        {
+            if entry.changed_values.len() >= MAX_CHANGED_VALUES || resulting_bytes + name.len() > MAX_TOTAL {
+                return Err(8);
+            }
+            entry.changed_values.push(name.into());
+            self.store.bytes += name.len();
+        }
+        Ok(())
+    }
+
+    fn delete_value(&mut self, key: usize, index: usize) -> Result<(), u32> {
+        let old = &self.store.keys[key].values[index];
+        let bytes = self.store.bytes - old.name.len() - old.data.len();
+        let name = old.name.clone();
+        self.record_value_name(key, &name, bytes)?;
+        let removed = self.store.keys[key].values.remove(index);
+        self.store.bytes -= removed.name.len() + removed.data.len();
+        self.values_changed(key);
+        Ok(())
     }
 
     fn remove(&mut self, id: usize) {
@@ -414,6 +459,8 @@ impl State {
             .map(|v| v.data.len() + v.name.len())
             .sum::<usize>();
         self.store.keys[id].values.clear();
+        self.store.bytes -= self.store.keys[id].changed_values.iter().map(String::len).sum::<usize>();
+        self.store.keys[id].changed_values.clear();
         self.store.keys[id].live = false;
         self.store.keys[id].modified = true;
         self.store.record_change(id, CHANGE_NAME);
@@ -481,13 +528,69 @@ impl RegistryStore {
         if view == 32 && physical_view(2, &logical, view) != 32 {
             return Ok(());
         }
+        self.import_key(None, 0x8000_0002, &logical, view, class, values)
+    }
+
+    pub fn load_user(
+        &mut self,
+        sid: &[u8],
+        import: impl FnOnce(&mut RegistryStore) -> Result<(), u32>,
+    ) -> Result<(), u32> {
+        if self.keys.iter().any(|key| key.root == 1 && key.live && key.path.is_empty()
+            && key.owner.as_deref() == Some(sid))
+        {
+            return Ok(());
+        }
+        let mut user = RegistryStore::default();
+        user.import_user_key(sid, "", "", core::iter::empty())?;
+        import(&mut user)?;
+        if self.keys.len() + user.keys.len() > MAX_KEYS || self.bytes + user.bytes > MAX_TOTAL {
+            return Err(8);
+        }
+        user.user_flushed(sid);
+        self.bytes += user.bytes;
+        self.keys.append(&mut user.keys);
+        Ok(())
+    }
+
+    pub fn import_user_key(
+        &mut self,
+        sid: &[u8],
+        path: &str,
+        class: &str,
+        values: impl IntoIterator<Item = (String, u32, Vec<u8>)>,
+    ) -> Result<(), u32> {
+        let (logical, view) = if let Some(relative) = registry_suffix(path, "Software\\Classes\\Wow6432Node") {
+            let logical = joined("Software\\Classes", relative)?;
+            if physical_view(1, &logical, 32) != 32 {
+                return Ok(());
+            }
+            (logical, 32)
+        } else {
+            (path.into(), 64)
+        };
+        self.import_key(Some(sid), 0x8000_0001, &logical, view, class, values)
+    }
+
+    fn import_key(
+        &mut self,
+        owner: Option<&[u8]>,
+        root: u64,
+        path: &str,
+        view: u8,
+        class: &str,
+        values: impl IntoIterator<Item = (String, u32, Vec<u8>)>,
+    ) -> Result<(), u32> {
         let mut state = State {
             store: core::mem::take(self),
             handles: Vec::new(), notifications: Vec::new(), next: 0, owner: None, machine_write: true,
         };
         let add = (|| {
-            let root = state.locate(0x8000_0002, view, 0)?;
-            let (key, _) = state.ensure_path(&root, &logical, class)?;
+            if let Some(sid) = owner {
+                state.mount_user(sid)?;
+            }
+            let root = state.locate(root, view, 0)?;
+            let (key, _) = state.ensure_path(&root, path, class)?;
             let entry = &mut state.store.keys[key];
             if entry.class != class {
                 let bytes = state.store.bytes - entry.class.len() + class.len();
@@ -498,12 +601,46 @@ impl RegistryStore {
                 entry.class = class.into();
             }
             for (name, kind, data) in values {
-                state.set_value(key, name, kind, data)?;
+                state.update_value(key, name, kind, data, false)?;
             }
             Ok(())
         })();
         *self = state.store;
         add
+    }
+
+    pub fn user_changes<'a>(&'a self, sid: &'a [u8]) -> impl Iterator<Item = UserHiveChange<'a>> {
+        self.keys.iter().filter_map(move |key| {
+            if key.root != 1 || key.owner.as_deref() != Some(sid) || !key.modified || key.volatile {
+                return None;
+            }
+            let path = if key.view == 32 {
+                let relative = registry_suffix(&key.path, "Software\\Classes")?;
+                alloc::format!("Software\\Classes\\Wow6432Node\\{relative}")
+            } else {
+                key.path.clone()
+            };
+            let values = key.changed_values.iter().map(|name| {
+                let value = key.values.iter().find(|value| equal(&value.name, name));
+                (name.as_str(), value.map(|value| (value.kind, value.data.as_slice())))
+            }).collect();
+            Some(UserHiveChange {
+                path,
+                new_class: key.new_class.then_some(key.class.as_str()),
+                deleted: !key.live,
+                values,
+            })
+        })
+    }
+
+    pub fn user_flushed(&mut self, sid: &[u8]) {
+        for key in &mut self.keys {
+            if key.root == 1 && key.owner.as_deref() == Some(sid) {
+                key.modified = false;
+                key.new_class = false;
+                self.bytes -= key.changed_values.drain(..).map(|name| name.len()).sum::<usize>();
+            }
+        }
     }
 
     pub fn software_changes(&self) -> impl Iterator<Item = SoftwareChange<'_>> {
@@ -1240,9 +1377,7 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
                 .iter()
                 .position(|v| equal(&v.name, &value_name))
                 .ok_or(NOT_FOUND)?;
-            let removed = s.store.keys[l.key].values.remove(i);
-            s.store.bytes -= removed.name.len() + removed.data.len();
-            s.values_changed(l.key);
+            s.delete_value(l.key, i)?;
             Ok(0)
         }
         "RegCopyTree" => {
@@ -1383,9 +1518,7 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
                 .iter()
                 .position(|v| equal(&v.name, &name))
                 .ok_or(NOT_FOUND)?;
-            let removed = s.store.keys[l.key].values.remove(i);
-            s.store.bytes -= removed.data.len() + removed.name.len();
-            s.values_changed(l.key);
+            s.delete_value(l.key, i)?;
             Ok(0)
         }
         "RegDeleteKey" | "RegDeleteKeyEx" | "RegDeleteTree" => {
@@ -1439,14 +1572,9 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
                 if !sub.is_empty() {
                     s.remove(id)
                 } else {
-                    let n = s.store.keys[id]
-                        .values
-                        .iter()
-                        .map(|v| v.data.len() + v.name.len())
-                        .sum::<usize>();
-                    s.store.bytes -= n;
-                    s.store.keys[id].values.clear();
-                    s.values_changed(id);
+                    while let Some(index) = s.store.keys[id].values.len().checked_sub(1) {
+                        s.delete_value(id, index)?;
+                    }
                 }
             } else {
                 if !image.win32.advapi.registry.children(&dest).is_empty() {
@@ -1561,10 +1689,11 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
         }
         "RegFlushKey" => {
             let l = image.win32.advapi.registry.locate(h, default, QUERY)?;
-            if l.root != 2 || (!l.path.is_empty() && !below(&l.path, "Software")) {
-                return Err(120);
+            match l.root {
+                1 => Ok(1), // Translated to ERROR_SUCCESS after the user hive is flushed.
+                2 if l.path.is_empty() || below(&l.path, "Software") => Ok(0),
+                _ => Err(120),
             }
-            Ok(0)
         }
         _ => Err(120),
     }
@@ -1666,7 +1795,12 @@ pub fn invoke(
     let mut execute = |image: &mut GuestImage| {
         let result = with_store(image, services, |image| execute(image, name, a))??;
         if name == "RegFlushKey" {
-            services.flush_registry_software()?;
+            if result == 1 {
+                services.flush_registry_user()?;
+            } else {
+                services.flush_registry_software()?;
+            }
+            return Ok(0);
         }
         Ok(result)
     };

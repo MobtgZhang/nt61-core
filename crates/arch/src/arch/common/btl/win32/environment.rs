@@ -129,12 +129,52 @@ fn utf16_units(bytes: &[u8]) -> Vec<u16> {
 
 pub(super) fn lookup(image: &mut GuestImage, name: &[u16]) -> Result<Option<Vec<u16>>, ApiError> {
     let units = utf16_units(&snapshot(image)?);
-    for entry in entries(&units) {
+    Ok(lookup_units(&units, name)?.map(<[u16]>::to_vec))
+}
+
+fn lookup_units<'a>(units: &'a [u16], name: &[u16]) -> Result<Option<&'a [u16]>, ApiError> {
+    for entry in entries(units) {
         if let Some(separator) = variable_separator(entry, name)? {
-            return Ok(Some(entry[separator + 1..].to_vec()));
+            return Ok(Some(&entry[separator + 1..]));
         }
     }
     Ok(None)
+}
+
+pub(super) fn expand(image: &mut GuestImage, a: &[u64]) -> Result<u64, ApiError> {
+    let source = read_text(&mut image.memory, a[0], true)?;
+    let environment = utf16_units(&snapshot(image)?);
+    let mut output = Vec::with_capacity(source.len() + 1);
+    let percent = u16::from(b'%');
+    let mut remaining = source.as_slice();
+    while let Some(start) = remaining.iter().position(|&unit| unit == percent) {
+        output.extend_from_slice(&remaining[..start]);
+        let after_start = &remaining[start + 1..];
+        let Some(end) = after_start.iter().position(|&unit| unit == percent) else {
+            remaining = &remaining[start..];
+            break;
+        };
+        let variable = &after_start[..end];
+        if let Some(value) = lookup_units(&environment, variable)? {
+            output.extend_from_slice(value);
+        } else {
+            output.extend_from_slice(&remaining[start..start + end + 2]);
+        }
+        if output.len() >= MAX_BUFFER / 2 {
+            return Err(8u32.into());
+        }
+        remaining = &after_start[end + 1..];
+    }
+    output.extend_from_slice(remaining);
+    output.push(0);
+    let required = output.len() as u64;
+    if u64::from(a[2] as u32) >= required {
+        let bytes: Vec<_> = output.into_iter().flat_map(u16::to_le_bytes).collect();
+        if !image.memory.probe_write(a[1], bytes.len()) || !image.memory.write_virt(a[1], &bytes) {
+            return Err(NOACCESS.into());
+        }
+    }
+    Ok(required)
 }
 
 pub(super) fn install(image: &mut GuestImage, bytes: &[u8]) -> Result<(), ApiError> {

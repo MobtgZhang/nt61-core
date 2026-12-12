@@ -104,6 +104,25 @@ pub(crate) fn child_descriptor(
     encode(&owner, &group, &bootstrap_security::default_dacl(), 0x0008)
 }
 
+pub(crate) fn protected_directory_descriptor(bytes: &[u8], token: &Token) -> Result<Vec<u8>, u32> {
+    const SELF_RELATIVE: u16 = 0x8000;
+    const PROTECTED_DACL: u16 = 0x1000;
+    const AUTO_INHERITED_DACL: u16 = 0x0400;
+    const DACL_PRESENT: u16 = 0x0004;
+    let descriptor = RelativeDescriptor::parse(bytes).ok_or(INVALID_DESCRIPTOR)?;
+    let required = SELF_RELATIVE | PROTECTED_DACL | DACL_PRESENT;
+    if descriptor.control & !AUTO_INHERITED_DACL != required
+        || descriptor.components[..3].iter().any(Option::is_some)
+    {
+        return Err(UNSUPPORTED);
+    }
+    let acl = descriptor.components[3].ok_or(UNSUPPORTED)?;
+    descriptor.validate_discretionary_acl().ok_or(UNSUPPORTED)?;
+    let owner = sid_bytes(&token.user)?;
+    let group = sid_bytes(&token.primary_group)?;
+    encode(&owner, &group, acl, descriptor.control & (PROTECTED_DACL | AUTO_INHERITED_DACL))
+}
+
 fn inherit_dacl(acl: &[u8], owner: &[u8], group: &[u8], directory: bool) -> Result<Dacl, u32> {
     let mut inherited = Dacl::new(acl[0]);
     let mut offset = 8;

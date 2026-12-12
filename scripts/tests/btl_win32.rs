@@ -24,6 +24,52 @@ fn win32_test_api_id(dll: &str, name: &str) -> u32 {
 }
 
 #[test]
+fn console_allocation_updates_process_standard_handles_in_both_abis() {
+    use arch::common::btl::io::{STD_ERROR, STD_INPUT, STD_OUTPUT};
+    const KERNEL: &str = "kernel32.dll";
+    let selectors = [0xffff_fff6, 0xffff_fff5, 0xffff_fff4];
+    let handles = [STD_INPUT, STD_OUTPUT, STD_ERROR];
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let executable = r"C:\tests\console.exe";
+        image.set_process_parameters(executable, executable, r"C:\tests").unwrap();
+        let invalid = if x64 { u64::MAX } else { u32::MAX.into() };
+        assert_eq!(win32_value(&mut image, KERNEL, "GetStdHandle", &[0]), invalid);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 87);
+        for selector in selectors {
+            assert_eq!(win32_value(&mut image, KERNEL, "SetStdHandle", &[selector, 0]), 1);
+            assert_eq!(win32_value(&mut image, KERNEL, "GetStdHandle", &[selector]), 0);
+        }
+        assert_eq!(win32_value(&mut image, KERNEL, "AllocConsole", &[]), 1);
+        for (selector, handle) in selectors.into_iter().zip(handles) {
+            assert_eq!(win32_value(&mut image, KERNEL, "GetStdHandle", &[selector]), handle);
+        }
+        assert_eq!(win32_value(&mut image, KERNEL, "SetStdHandle", &[selectors[1], 0x380]), 1);
+        assert_eq!(win32_value(&mut image, KERNEL, "AllocConsole", &[]), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 5);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetStdHandle", &[selectors[1]]), 0x380);
+    }
+}
+
+#[test]
+fn wintrust_without_a_provider_returns_failure_in_both_abis() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let kernel = "kernel32.dll";
+        let data = win32_value(&mut image, kernel, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let trust_data = [0x5a; 96];
+        assert!(image.memory.write_virt(data, &trust_data));
+        win32_value(&mut image, kernel, "SetLastError", &[123]);
+        assert_eq!(win32_value(&mut image, "wintrust.dll", "WinVerifyTrust", &[0, data, data + 16]), 0x800b_0001);
+        assert_eq!(win32_value(&mut image, "wintrust.dll", "WTHelperProvDataFromStateData", &[data]), 0);
+        let mut after = [0; 96];
+        assert_eq!(image.memory.read_virt(data, &mut after), after.len());
+        assert_eq!(after, trust_data);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 123);
+    }
+}
+
+#[test]
 fn compare_string_ordinal_uses_utf16_units_and_sp1_invariant_case() {
     let kernel = "kernel32.dll";
     for x64 in [false, true] {
@@ -478,6 +524,41 @@ fn format_message_w_reads_bounded_system_messages_in_both_guest_abis() {
 }
 
 #[test]
+fn format_message_w_allocates_local_buffers_for_win32_hresult() {
+    let kernel = "kernel32.dll";
+    let expected = "This function is not supported on this system.\r\n\0"
+        .encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let slot = image.thread.context.reg(X86Reg::Rsp) - 0x400;
+        let width = if x64 { 8 } else { 4 };
+        assert_eq!(win32_value(&mut image, kernel, "FormatMessageW",
+            &[0x1300, 0, 0x80070078, 0, 0xdead, 0, 0]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 998);
+
+        for minimum in [0, 128] {
+            assert!(image.memory.write_virt(slot, &[0xa5; 9]));
+            win32_value(&mut image, kernel, "SetLastError", &[1234]);
+            assert_eq!(win32_value(&mut image, kernel, "FormatMessageW",
+                &[0x1300, 0, 0x80070078, 0, slot, minimum, 0]), (expected.len() / 2 - 1) as u64);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 1234);
+            let mut pointer = [0; 8];
+            assert_eq!(image.memory.read_virt(slot, &mut pointer[..width]), width);
+            let mut sentinel = [0];
+            assert_eq!(image.memory.read_virt(slot + width as u64, &mut sentinel), 1);
+            assert_eq!(sentinel, [0xa5]);
+            let buffer = u64::from_le_bytes(pointer);
+            let mut observed = vec![0; expected.len()];
+            assert_eq!(image.memory.read_virt(buffer, &mut observed), expected.len());
+            assert_eq!(observed, expected);
+            assert!(win32_value(&mut image, kernel, "LocalSize", &[buffer]) >= minimum * 2);
+            assert_eq!(win32_value(&mut image, kernel, "LocalFree", &[buffer]), 0);
+            assert_eq!(image.memory.read_virt(buffer, &mut observed), 0);
+        }
+    }
+}
+
+#[test]
 fn legacy_wide_format_checks_va_list_and_truncation_for_both_guest_abis() {
     let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
     for x64 in [false, true] {
@@ -538,6 +619,42 @@ fn delay_load_exception_reports_the_requested_dll_and_export_in_both_abis() {
             assert!(image.memory.write_virt(info, &0u32.to_le_bytes()));
             assert_eq!(delay_load_fault(&mut image), None);
         }
+    }
+}
+
+#[test]
+fn vectored_exception_handlers_receive_guest_records_in_order_and_resume() {
+    let dll = "kernel32.dll";
+    let add = "AddVectoredExceptionHandler";
+    let remove = "RemoveVectoredExceptionHandler";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let code = win32_value(&mut image, dll, "VirtualAlloc", &[0, 4096, 0x3000, 0x40]);
+        // The first handler updates ContextRecord.Rax/Eax and continues.
+        // The second handler leaves a diagnostic invalid-instruction fault
+        // if dispatch reaches it before the first handler or after resuming.
+        let handler: &[u8] = if x64 {
+            &[0x48, 0x8b, 0x41, 8, 0x48, 0xc7, 0x40, 0x78, 37, 0, 0, 0,
+              0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3]
+        } else {
+            &[0x8b, 0x44, 0x24, 4, 0x8b, 0x40, 4, 0xc7, 0x80, 0xb0, 0, 0, 0, 37, 0, 0, 0,
+              0xb8, 0xff, 0xff, 0xff, 0xff, 0xc2, 4, 0]
+        };
+        assert!(image.memory.write_virt(code, handler));
+        assert!(image.memory.write_virt(code + 64, &[0x0f, 0x0b]));
+        let second = win32_value(&mut image, dll, add, &[0, code + 64]);
+        let first = win32_value(&mut image, dll, add, &[1, code]);
+        assert_ne!(first, 0);
+        assert_ne!(second, 0);
+        assert_ne!(first, second);
+        let stack = image.thread.context.reg(X86Reg::Rsp);
+        assert_eq!(win32_call(&mut image, dll, "RaiseException", &[0xe123_4567, 0, 0, 0]), ImageRunResult::Yielded);
+        assert_eq!(image.run(64, &mut BasicServices), ImageRunResult::Yielded);
+        assert_eq!(image.thread.context.reg(X86Reg::Rax), 37);
+        assert_eq!(image.thread.context.reg(X86Reg::Rsp), stack);
+        assert_eq!(win32_value(&mut image, dll, remove, &[first]), 1);
+        assert_eq!(win32_value(&mut image, dll, remove, &[first]), 0);
+        assert_eq!(win32_value(&mut image, dll, remove, &[second]), 1);
     }
 }
 
@@ -633,6 +750,41 @@ fn win32_call_with_services(image: &mut GuestImage, dll: &str, name: &str, args:
 fn win32_value(image: &mut GuestImage, dll: &str, name: &str, args: &[u64]) -> u64 {
     assert_eq!(win32_call(image, dll, name, args), ImageRunResult::Yielded, "{dll}!{name}");
     image.thread.context.reg(X86Reg::Rax)
+}
+
+#[test]
+fn move_file_ex_rejects_unimplemented_options_without_touching_the_filesystem() {
+    struct Rename(usize);
+    impl GuestServices for Rename {
+        fn move_file(&mut self, _: GuestAbi, source: &str, destination: &str) -> Result<(), u32> {
+            assert_eq!(source, "C:\\tests\\before.txt");
+            assert_eq!(destination, "C:\\tests\\after.txt");
+            self.0 += 1;
+            Ok(())
+        }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            ServiceResult::Return(0xc0000002)
+        }
+    }
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let mut services = Rename(0);
+        let source = image.thread.context.reg(X86Reg::Rsp) - 0x200;
+        let destination = source + 64;
+        for (pointer, path) in [(source, "C:\\tests\\before.txt\0"), (destination, "C:\\tests\\after.txt\0")] {
+            let bytes: Vec<_> = path.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert!(image.memory.write_virt(pointer, &bytes));
+        }
+        for (target, flags, error) in [(0, 5, 120), (0, 6, 87), (0, 0, 87), (destination, 64, 87)] {
+            assert_eq!(win32_call_with_services(&mut image, "kernel32.dll", "MoveFileExW", &[source, target, flags], &mut services), ImageRunResult::Yielded);
+            assert_eq!(image.thread.context.reg(X86Reg::Rax), 0);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), error);
+        }
+        assert_eq!(services.0, 0);
+        assert_eq!(win32_call_with_services(&mut image, "kernel32.dll", "MoveFileExW", &[source, destination, 0], &mut services), ImageRunResult::Yielded);
+        assert_eq!(image.thread.context.reg(X86Reg::Rax), 1);
+        assert_eq!(services.0, 1);
+    }
 }
 
 #[test]
@@ -2068,6 +2220,67 @@ fn get_file_information_by_handle_reports_windows_layout_for_both_abis() {
 }
 
 #[test]
+fn device_io_control_queries_reparse_data_for_both_abis() {
+    use arch::common::btl::io::{IoHost, IoServices};
+
+    const GET_REPARSE_POINT: u64 = 0x0009_00a8;
+    const REPARSE_DATA: [u8; 16] = [0x03, 0, 0, 0x80, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    struct FileHost;
+    impl IoHost for FileHost {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { Ok(()) }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+        fn open_tracked_file(&mut self, path: &str, _: u32, _: bool, _: bool) -> Result<(u64, bool, Option<u64>), u32> {
+            Ok((1, false, Some(u64::from(path.ends_with("junction")))))
+        }
+        fn file_reparse_data(&mut self, identity: Option<u64>) -> Result<Vec<u8>, u32> {
+            match identity {
+                Some(1) => Ok(REPARSE_DATA.to_vec()),
+                Some(0) => Err(0xc000_0275),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let path = image.thread.context.reg(X86Reg::Rsp) - 0x100;
+        let output = path + 0x40;
+        let count = output + 0x20;
+        let last_error = image.teb + if x64 { 0x68 } else { 0x34 };
+        let mut services = IoServices::new(FileHost);
+        let mut call = |image: &mut GuestImage, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, "kernel32.dll", name, args, &mut services), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        assert!(image.memory.write_virt(path, b"C:\\tests\\junction\0"));
+        let junction = call(&mut image, "CreateFileA", &[path, 0, 1, 0, 3, 0x0020_0000, 0]);
+        assert!(image.memory.write_virt(path, b"C:\\tests\\regular\0"));
+        let regular = call(&mut image, "CreateFileA", &[path, 0, 1, 0, 3, 0, 0]);
+        assert_ne!(junction, regular);
+
+        assert!(image.memory.write_virt(output, &[0xaa; 17]));
+        assert!(image.memory.write_virt(count, &u32::MAX.to_le_bytes()));
+        assert_eq!(call(&mut image, "DeviceIoControl", &[junction, GET_REPARSE_POINT, 0, 0, output, 15, count, 0]), 0);
+        assert_eq!(win32_u32(&mut image, last_error), 122);
+        assert_eq!(win32_u32(&mut image, count), 0);
+        assert_eq!(win32_u32(&mut image, output), 0xaaaa_aaaa);
+        assert_eq!(call(&mut image, "DeviceIoControl", &[junction, GET_REPARSE_POINT, 0, 0, output, 17, count, 0]), 1);
+        assert_eq!(win32_u32(&mut image, count), REPARSE_DATA.len() as u32);
+        let mut result = [0; 17];
+        assert_eq!(image.memory.read_virt(output, &mut result), result.len());
+        assert_eq!(result[..16], REPARSE_DATA);
+        assert_eq!(result[16], 0xaa);
+
+        for (handle, code, error) in [(regular, GET_REPARSE_POINT, 4390), (0xbadcafe, GET_REPARSE_POINT, 6), (junction, 0, 1)] {
+            assert_eq!(call(&mut image, "DeviceIoControl", &[handle, code, 0, 0, output, 17, count, 0]), 0);
+            assert_eq!(win32_u32(&mut image, last_error), error);
+        }
+    }
+}
+
+#[test]
 fn synchronous_read_file_streams_large_requests_and_reports_short_eof() {
     use arch::common::btl::io::{IoHost, IoServices};
 
@@ -2177,7 +2390,7 @@ fn unnamed_events_forward_checked_calls_and_release_owned_backend_handles_in_bot
         };
         win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
         let manual = call(&mut image, &mut services, "CreateEventW", &[0, 1, 0, 0]);
-        let automatic = call(&mut image, &mut services, "CreateEventW", &[0, 0, 42, 0]);
+        let automatic = call(&mut image, &mut services, "CreateEventA", &[0, 0, 42, 0]);
         assert_ne!(manual, automatic);
         assert!(manual != 0 && manual <= u64::from(u32::MAX));
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
@@ -2421,12 +2634,18 @@ fn file_type_tracks_open_disk_handles_console_and_closed_handles() {
         win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
         assert_eq!(win32_io_value(&mut image, &mut services, "CancelIo", &[h]), 1);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
+        for overlapped in [0, p] {
+            assert_eq!(win32_io_value(&mut image, &mut services, "CancelIoEx", &[h, overlapped]), 0);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1168);
+        }
         assert_eq!(win32_call_with_services(&mut image,"kernel32.dll","CloseHandle",&[h],&mut services),ImageRunResult::Yielded);
         for invalid in [h,0,u64::MAX] {
             assert_eq!(win32_call_with_services(&mut image,"kernel32.dll","GetFileType",&[invalid],&mut services),ImageRunResult::Yielded);
             assert_eq!(image.thread.context.reg(X86Reg::Rax),0);
             assert_eq!(win32_value(&mut image,"kernel32.dll","GetLastError",&[]),6);
             assert_eq!(win32_io_value(&mut image, &mut services, "CancelIo", &[invalid]), 0);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 6);
+            assert_eq!(win32_io_value(&mut image, &mut services, "CancelIoEx", &[invalid, 0]), 0);
             assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 6);
         }
         assert_eq!(win32_value(&mut image,"kernel32.dll","GetFileType",&[STD_OUTPUT]),0);
@@ -3185,10 +3404,19 @@ fn win32_file_writes_advance_the_handle_and_check_guest_buffers() {
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0);
         assert_eq!(win32_io_value(&mut image, &mut services, "WriteFile", &[handle, source, 4, count, 0]), 1);
         assert_eq!(win32_u32(&mut image, count), 4);
-        assert_eq!(win32_io_value(&mut image, &mut services, "WriteFile", &[handle, 0xdead, 2, count, 0]), 0);
+        let length = 8 * 1024 * 1024;
+        let large = win32_value(&mut image, "kernel32.dll", "VirtualAlloc", &[0, length, 0x3000, 4]);
+        assert_ne!(large, 0);
+        let payload: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
+        assert!(image.memory.write_virt(large, &payload));
+        assert_eq!(win32_io_value(&mut image, &mut services, "WriteFile", &[handle, large + 1, length, count, 0]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
         assert_eq!(win32_u32(&mut image, count), 0);
+        assert_eq!(services.host.writes.len(), 1);
+        assert_eq!(win32_io_value(&mut image, &mut services, "WriteFile", &[handle, large, length, count, 0]), 1);
+        assert_eq!(u64::from(win32_u32(&mut image, count)), length);
         assert_eq!(win32_io_value(&mut image, &mut services, "WriteFile", &[handle, source, 2, count, 0]), 1);
-        assert_eq!(services.host.writes, [(0, b"test".to_vec()), (4, b"te".to_vec())]);
+        assert_eq!(services.host.writes, [(0, b"test".to_vec()), (4, payload), (4 + length, b"te".to_vec())]);
         let timestamp = 132_456_789_012_345_678u64;
         assert!(image.memory.write_virt(source, &timestamp.to_le_bytes()));
         assert!(image.memory.write_virt(source + 8, &u64::MAX.to_le_bytes()));
@@ -3214,9 +3442,12 @@ fn win32_file_writes_advance_the_handle_and_check_guest_buffers() {
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 5);
         assert_eq!(win32_io_value(&mut image, &mut services, "SetFileTime", &[handle, 0, 0, source]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 5);
-        assert_eq!(services.host.writes.len(), 2);
+        assert_eq!(services.host.writes.len(), 3);
         assert_eq!(win32_io_value(&mut image, &mut services, "SetFileAttributesW", &[path, 0x21]), 1);
         assert_eq!(services.host.attributes, Some(0x21));
+        assert!(image.memory.write_virt(path, b"output.txt\0"));
+        assert_eq!(win32_io_value(&mut image, &mut services, "SetFileAttributesA", &[path, 0x20]), 1);
+        assert_eq!(services.host.attributes, Some(0x20));
     }
 }
 #[test]
@@ -3405,6 +3636,28 @@ fn verify_version_info_applies_hierarchical_comparison_and_independent_fields() 
             let mut after=[0;284];image.memory.read_virt(p,&mut after);assert_eq!(after,bytes,"comparison must not modify the requested version");
         }
         assert!(matches!(win32_call(&mut image,"kernel32.dll","VerifyVersionInfoW",&[0xdead,2,8,0]),ImageRunResult::Fault(StopReason::DataFault{..})));
+    }
+}
+
+#[test]
+fn verify_version_info_a_reads_the_ansi_extension_fields() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let address = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let mut version = [0; 156];
+        version[..4].copy_from_slice(&156u32.to_le_bytes());
+        version[148..150].copy_from_slice(&1u16.to_le_bytes());
+        version[152..154].copy_from_slice(&0x100u16.to_le_bytes());
+        version[154] = 1;
+        assert!(image.memory.write_virt(address, &version));
+        let mask = (1 << 15) | (6 << 18) | (1 << 21);
+        let arguments = [address, 0xe0, mask, 0];
+        let args = &arguments[..if x64 { 3 } else { 4 }];
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "VerifyVersionInfoA", args), 1);
+        version[154] = 3;
+        assert!(image.memory.write_virt(address, &version));
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "VerifyVersionInfoA", args), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1150);
     }
 }
 
@@ -3785,8 +4038,21 @@ fn environment_variable_reads_guest_block_with_windows_lengths_and_case() {
         write_name(&mut image, "K");
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetEnvironmentVariableW", &[p, 0xdead, 5]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
+        write_name(&mut image, "%k%/%MISSING%/%EMPTY%/%tail");
+        let expanded: Vec<u8> = "原始😀/%MISSING%//%tail\0"
+            .encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let required = (expanded.len() / 2) as u64;
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "ExpandEnvironmentStringsW", &[p, 0, 0]), required);
+        assert!(image.memory.write_virt(out, &[0xa5; 64]));
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "ExpandEnvironmentStringsW", &[p, out, required - 1]), required);
+        assert_eq!(win32_u32(&mut image, out), 0xa5a5_a5a5);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "ExpandEnvironmentStringsW", &[p, out, required]), required);
+        let mut actual = vec![0; expanded.len()];
+        assert_eq!(image.memory.read_virt(out, &mut actual), actual.len());
+        assert_eq!(actual, expanded);
         // The API reads the current environment, rather than a cached snapshot.
         assert!(image.memory.write_virt(slot, &[0; 8][..width]));
+        write_name(&mut image, "K");
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetEnvironmentVariableW", &[p, 0, 0]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 203);
     }
@@ -4020,6 +4286,31 @@ fn srw_initialization_clears_only_one_guest_pointer_and_preserves_last_error() {
 }
 
 #[test]
+fn psapi_module_filename_uses_current_process_and_keeps_last_error_on_truncation() {
+    const KERNEL: &str = "kernel32.dll";
+    const API: &str = "K32GetModuleFileNameExW";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let path = r"C:\tests\installer.exe";
+        image.set_process_parameters(path, "installer.exe", r"C:\tests").unwrap();
+        let process = win32_value(&mut image, KERNEL, "GetCurrentProcess", &[]);
+        let output = win32_value(&mut image, KERNEL, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let base = image.image_base;
+        win32_value(&mut image, KERNEL, "SetLastError", &[123]);
+        assert_eq!(win32_value(&mut image, KERNEL, API, &[process, base, output, 260]), path.len() as u64);
+        assert_eq!(win32_value(&mut image, KERNEL, API, &[process, 0, output, 4]), 4);
+        let mut truncated = [0; 8];
+        assert_eq!(image.memory.read_virt(output, &mut truncated), truncated.len());
+        assert_eq!(truncated, [b'C', 0, b':', 0, b'\\', 0, 0, 0]);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 123);
+        assert_eq!(win32_value(&mut image, KERNEL, API, &[0, base, output, 260]), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 6);
+        assert_eq!(win32_value(&mut image, KERNEL, API, &[process, 0xdeadbeef, output, 260]), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 6);
+    }
+}
+
+#[test]
 fn module_filename_reads_guest_parameters_and_reports_win7_truncation() {
     for x64 in [false,true] {
         let mut image=win32_image(x64);let base=image.image_base;
@@ -4209,6 +4500,30 @@ fn find_nls_string_reports_indices_and_preserves_unmatched_output() {
         assert_eq!(win32_value(&mut image, "kernel32.dll", "FindNLSString", &args), u64::from(u32::MAX));
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
         assert_eq!(win32_u32(&mut image, output), 99);
+    }
+}
+
+#[test]
+fn default_locale_name_uses_the_formatting_locale_in_both_guest_abis() {
+    const KERNEL: &str = "kernel32.dll";
+    const API: &str = "GetUserDefaultLocaleName";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let output = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        assert!(image.memory.write_virt(output, &[0xa5; 16]));
+        assert_eq!(win32_value(&mut image, KERNEL, API, &[0, 0]), 6);
+        for (buffer, count, error) in [(output, 5, 122), (0, 6, 87), (output, u32::MAX as u64, 87)] {
+            assert_eq!(win32_value(&mut image, KERNEL, API, &[buffer, count]), 0);
+            assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), error);
+            assert_eq!(win32_u32(&mut image, output), 0xa5a5a5a5);
+        }
+        win32_value(&mut image, KERNEL, "SetLastError", &[77]);
+        assert_eq!(win32_value(&mut image, KERNEL, API, &[output, 6]), 6);
+        let mut bytes = [0; 16];
+        assert_eq!(image.memory.read_virt(output, &mut bytes), bytes.len());
+        assert_eq!(&bytes[..12], b"e\0n\0-\0U\0S\0\0\0");
+        assert_eq!(&bytes[12..], &[0xa5; 4]);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 77);
     }
 }
 
@@ -4937,6 +5252,51 @@ fn delete_file_dispatches_cp1252_and_unicode_through_the_guest_volume_view() {
 }
 
 #[test]
+fn create_file_forwards_delete_access_and_open_reparse_point_for_directories() {
+    use arch::common::btl::io::{IoHost, IoServices, OpenedFile};
+
+    #[derive(Default)]
+    struct Volume(bool);
+
+    impl IoHost for Volume {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+
+        fn open_file_with_access(&mut self, path: &str, disposition: u32, options: u32,
+            desired: u32, share: u32) -> Result<OpenedFile, u32> {
+            assert_eq!(path.trim_end_matches('\\'), r"C:\tests\CR_new.tmp");
+            assert_eq!((disposition, options, desired, share), (1, 0x0020_4020, 0x10000, 7));
+            if self.0 {
+                return Err(0xc000_0022);
+            }
+            Ok(OpenedFile { information: 1, directory: true, identity: None, granted: desired, share: None })
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let address = image.thread.context.reg(X86Reg::Rsp) - 0x800;
+        let mut services = IoServices::new(Volume::default());
+        let path = "C:\\tests\\CR_new.tmp\\\0";
+        let wide: Vec<_> = path.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let invalid = if x64 { u64::MAX } else { u64::from(u32::MAX) };
+        for (api, name) in [("CreateFileA", path.as_bytes()), ("CreateFileW", wide.as_slice())] {
+            assert!(image.memory.write_virt(address, name));
+            let args = [address, 0x10000, 7, 0, 3, 0x0220_0000, 0];
+            services.host.0 = false;
+            let handle = win32_io_value(&mut image, &mut services, api, &args);
+            assert_ne!(handle, invalid);
+            assert_eq!(win32_io_value(&mut image, &mut services, "CloseHandle", &[handle]), 1);
+
+            services.host.0 = true;
+            assert_eq!(win32_io_value(&mut image, &mut services, api, &args), invalid);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 5);
+        }
+    }
+}
+
+#[test]
 fn current_directory_changes_only_after_opening_a_directory_and_resolves_relative_paths() {
     use arch::common::btl::io::{IoHost, IoServices, OpenedFile};
 
@@ -5102,6 +5462,82 @@ fn file_attributes_ex_uses_volume_metadata_without_clobbering_failed_outputs() {
 }
 
 #[test]
+fn path_names_preserve_buffer_and_wow64_view_in_both_abis() {
+    use arch::common::btl::io::{IoHost, IoServices};
+    #[derive(Default)]
+    struct Host(Vec<String>);
+    impl IoHost for Host {
+        fn path_name(&mut self, path: &str, short: bool) -> Result<String, u32> {
+            self.0.push(path.into());
+            if path.ends_with("Missing.exe") { return Err(0xc0000034); }
+            Ok(if short {
+                path.replace("Long Directory", "LONGDI~1")
+            } else {
+                path.replace("LONGDI~1", "Long Directory")
+            })
+        }
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+    }
+    const KERNEL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        image.set_process_parameters(r"C:\tests\setup.exe", "setup.exe", r"C:\tests").unwrap();
+        let input = win32_value(&mut image, KERNEL, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let output = input + 1024;
+        let mut services = IoServices::new(Host::default());
+        let encode = |s: &str| -> Vec<u8> { s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect() };
+        let mut call = |image: &mut GuestImage, name, output, capacity| {
+            assert_eq!(win32_call_with_services(image, KERNEL, name,
+                &[input, output, capacity], &mut services), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        for (name, requested, expected) in [
+            ("GetShortPathNameW", r"C:\Windows\System32\Long Directory\Readme.txt", r"C:\Windows\System32\LONGDI~1\Readme.txt"),
+            ("GetShortPathNameW", r"C:\Windows\Sysnative\Long Directory\Readme.txt", r"C:\Windows\Sysnative\LONGDI~1\Readme.txt"),
+            ("GetShortPathNameW", r"Long Directory\Readme.txt", r"LONGDI~1\Readme.txt"),
+            ("GetLongPathNameW", r"C:\Windows\System32\LONGDI~1\Readme.txt", r"C:\Windows\System32\Long Directory\Readme.txt"),
+            ("GetLongPathNameW", r"LONGDI~1\Readme.txt", r"Long Directory\Readme.txt"),
+        ] {
+            let expected = encode(expected);
+            let required = (expected.len() / 2) as u64;
+            assert!(image.memory.write_virt(input, &encode(requested)));
+            assert!(image.memory.write_virt(output, &[0xa5; 128]));
+            win32_value(&mut image, KERNEL, "SetLastError", &[123]);
+            assert_eq!(call(&mut image, name, 0, 0), required);
+            assert_eq!(call(&mut image, name, output, required - 1), required);
+            let mut buffer = [0; 128];
+            assert_eq!(image.memory.read_virt(output, &mut buffer), buffer.len());
+            assert_eq!(buffer, [0xa5; 128]);
+            assert_eq!(call(&mut image, name, output, required), required - 1);
+            assert_eq!(image.memory.read_virt(output, &mut buffer), buffer.len());
+            assert_eq!(&buffer[..expected.len()], expected);
+            assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 123);
+        }
+        assert!(image.memory.write_virt(input, &encode("Missing.exe")));
+        assert_eq!(call(&mut image, "GetLongPathNameW", output, 64), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 2);
+        assert_eq!(services.host.0[0], if x64 {
+            r"C:\Windows\System32\Long Directory\Readme.txt"
+        } else {
+            r"C:\Windows\SysWOW64\Long Directory\Readme.txt"
+        });
+        assert_eq!(services.host.0[3], if x64 {
+            r"C:\Windows\Sysnative\Long Directory\Readme.txt"
+        } else {
+            r"C:\Windows\System32\Long Directory\Readme.txt"
+        });
+        assert_eq!(services.host.0[6], r"C:\tests\Long Directory\Readme.txt");
+        assert_eq!(services.host.0[9], if x64 {
+            r"C:\Windows\System32\LONGDI~1\Readme.txt"
+        } else {
+            r"C:\Windows\SysWOW64\LONGDI~1\Readme.txt"
+        });
+    }
+}
+
+#[test]
 fn find_files_copies_mounted_metadata_and_owns_cursors_in_both_abis() {
     use arch::common::btl::{io::{IoHost,IoServices},nt61::DirectoryEntry};
     struct Host { paths: Vec<String>, fail: bool }
@@ -5203,6 +5639,7 @@ fn create_directory_reaches_volume_only_after_validation_in_both_abis() {
         fn create_directory(&mut self, path: &str) -> Result<(), u32> {
             self.paths.push(path.into());
             if path.ends_with("\\missing\\child") { return Err(0xc000003a); }
+            if path.ends_with("\\read-only") { return Err(0xc00000a2); }
             if self.existing.iter().any(|p| p == path) { return Err(0xc0000035); }
             self.existing.push(path.into());
             Ok(())
@@ -5236,7 +5673,7 @@ fn create_directory_reaches_volume_only_after_validation_in_both_abis() {
         assert_eq!(call(&mut image, &mut services, 1, 0), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
         assert_eq!(call(&mut image, &mut services, p, 1), 0);
-        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 120);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
         assert_eq!(services.host.paths.len(), 2, "invalid calls cannot create a directory");
         path(&mut image, "cache");
         assert_eq!(call(&mut image, &mut services, p, 0), 1);
@@ -5244,11 +5681,14 @@ fn create_directory_reaches_volume_only_after_validation_in_both_abis() {
         path(&mut image, "C:\\tests\\missing\\child");
         assert_eq!(call(&mut image, &mut services, p, 0), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 3);
+        path(&mut image, "C:\\tests\\read-only");
+        assert_eq!(call(&mut image, &mut services, p, 0), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 19);
         for bad in ["", "C:\\tests\\*", "C:\\tests\\?", "C:\\tests\\.", "C:\\tests\\.."] {
             path(&mut image, bad);
             assert_eq!(call(&mut image, &mut services, p, 0), 0);
         }
-        assert_eq!(services.host.paths.len(), 4, "malformed paths cannot reach the volume");
+        assert_eq!(services.host.paths.len(), 5, "malformed paths cannot reach the volume");
     }
 }
 
@@ -5431,6 +5871,61 @@ fn string_resource_fixture(x64: bool) -> Vec<u8> {
 }
 
 #[test]
+fn version_w_reads_fixed_file_info_without_ex_flags_in_both_abis() {
+    struct VersionFile(Vec<u8>);
+    impl GuestServices for VersionFile {
+        fn read_library(&mut self, path: &str, _: DecodeMode) -> Result<Vec<u8>, u32> {
+            assert_eq!(path, "C:\\tests\\sample.exe");
+            Ok(self.0.clone())
+        }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            ServiceResult::Return(0xc0000002)
+        }
+    }
+    for x64 in [false, true] {
+        let mut file = string_resource_fixture(x64);
+        put32(&mut file, 0x310, 16); // RT_VERSION
+        put32(&mut file, 0x328, 1);
+        put32(&mut file, 0x34c, 92);
+        file[0x360..0x3bc].fill(0);
+        put16(&mut file, 0x360, 92);
+        put16(&mut file, 0x362, 52);
+        for (index, unit) in "VS_VERSION_INFO\0".encode_utf16().enumerate() {
+            put16(&mut file, 0x366 + index * 2, unit);
+        }
+        put32(&mut file, 0x388, 0xfeef04bd);
+        put32(&mut file, 0x38c, 0x00010000);
+        put32(&mut file, 0x390, 0x000a0014);
+        let mut services = VersionFile(file);
+        let mut image = win32_image(x64);
+        let path = image.thread.context.reg(X86Reg::Rsp) - 0x300;
+        let handle = path + 0x80;
+        let buffer = path + 0x100;
+        let root = path + 0x180;
+        let pointer = path + 0x188;
+        let size = path + 0x190;
+        let name: Vec<_> = "C:\\tests\\sample.exe\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(image.memory.write_virt(path, &name));
+        assert!(image.memory.write_virt(handle, &u32::MAX.to_le_bytes()));
+        assert!(image.memory.write_virt(root, &[b'\\', 0, 0, 0]));
+        for (api, arguments, expected) in [
+            ("GetFileVersionInfoSizeW", &[path, handle][..], 92),
+            ("GetFileVersionInfoW", &[path, 0, 92, buffer][..], 1),
+            ("VerQueryValueW", &[buffer, root, pointer, size][..], 1),
+        ] {
+            assert_eq!(win32_call_with_services(&mut image, "version.dll", api, arguments, &mut services), ImageRunResult::Yielded);
+            assert_eq!(image.thread.context.reg(X86Reg::Rax), expected, "{api}");
+        }
+        assert_eq!(win32_u32(&mut image, handle), 0);
+        assert_eq!(win32_u32(&mut image, size), 52);
+        let fixed = if x64 { win32_u64(&mut image, pointer) } else { u64::from(win32_u32(&mut image, pointer)) };
+        assert_eq!(fixed, buffer + 40);
+        assert_eq!(win32_u32(&mut image, fixed), 0xfeef04bd);
+        assert_eq!(win32_u32(&mut image, fixed + 8), 0x000a0014);
+    }
+}
+
+#[test]
 fn load_string_w_reads_real_resources_and_obeys_guest_pointer_and_buffer_contracts() {
     for x64 in [false, true] {
         let mut image = GuestImage::load(&string_resource_fixture(x64)).unwrap();
@@ -5515,6 +6010,31 @@ fn raw_resource_apis_resolve_named_resources_and_check_module_ownership() {
         assert_eq!(win32_u32(&mut image, data), 0x0041_0005);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "LoadResource", &[base, info + 1]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 6);
+    }
+}
+
+#[test]
+fn raw_resource_apis_expose_large_mapped_payloads() {
+    let size = 2 * 1024 * 1024;
+    for x64 in [false, true] {
+        let mut fixture = string_resource_fixture(x64);
+        let section_size = size + 0x200;
+        let section = 0x98 + if x64 { 240 } else { 224 };
+        fixture.resize(0x200 + section_size as usize, 0);
+        put32(&mut fixture, section + 8, section_size);
+        put32(&mut fixture, section + 16, section_size);
+        put32(&mut fixture, 0x98 + 56, size + 0x2000);
+        put32(&mut fixture, 0x34c, size);
+        fixture[0x360 + size as usize - 4..0x360 + size as usize].copy_from_slice(b"last");
+        let mut image = GuestImage::load(&fixture).unwrap();
+        let base = image.image_base;
+        let info = win32_value(&mut image, "kernel32.dll", "FindResourceW", &[0, 2, 6]);
+        assert_eq!(info, base + 0x1148);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "SizeofResource", &[base, info]), u64::from(size));
+        let handle = win32_value(&mut image, "kernel32.dll", "LoadResource", &[base, info]);
+        let data = win32_value(&mut image, "kernel32.dll", "LockResource", &[handle]);
+        assert_eq!(data, base + 0x1160);
+        assert_eq!(win32_u32(&mut image, data + u64::from(size) - 4), u32::from_le_bytes(*b"last"));
     }
 }
 
@@ -5740,3 +6260,152 @@ fn microsoft_sdk_mui_packages_follow_the_loaded_module_path() {
     }
 }
 
+
+#[test]
+fn named_pipe_connects_separate_guest_contexts_in_both_abis() {
+    use arch::common::btl::io::{IoHost, IoServices};
+
+    struct Host(u8);
+    impl IoHost for Host {
+        fn open_read(&mut self, _: &str) -> Result<(), u32> { panic!("pipe routed to disk") }
+        fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { panic!("pipe routed to disk") }
+        fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+        fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> { Ok((vec![self.0], 0)) }
+    }
+
+    for x64 in [false, true] {
+        assert!(win32_catalog::find("kernel32.dll", "ConnectNamedPipe").is_some(), "Firefox xul.dll requires this import");
+        let invalid = if x64 { u64::MAX } else { u32::MAX.into() };
+        let mut server = win32_image(x64);
+        let mut client = win32_image(!x64);
+        let mut server_io = IoServices::new(Host(1));
+        let mut client_io = IoServices::new(Host(1));
+        let mut other_io = IoServices::new(Host(2));
+        let path = r"\\.\pipe\nt61-test";
+        let server_data = win32_value(&mut server, "kernel32.dll", "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let client_data = win32_value(&mut client, "kernel32.dll", "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let wide = |value: &str| value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        assert!(server.memory.write_virt(server_data, &wide(path)));
+        assert!(client.memory.write_virt(client_data, &wide(&path.to_ascii_uppercase())));
+        let server_handle = win32_io_value(&mut server, &mut server_io, "CreateNamedPipeW",
+            &[server_data, 3, 8 | 1, 1, 4096, 4096, 0, 0]);
+        assert_ne!(server_handle, invalid);
+        let client_open = [client_data, 0xc000_0000, 0, 0, 3, 0, 0];
+        let client_invalid = if x64 { u32::MAX.into() } else { u64::MAX };
+        assert_eq!(win32_io_value(&mut client, &mut other_io, "CreateFileW", &client_open), client_invalid);
+        let client_handle = win32_io_value(&mut client, &mut client_io, "CreateFileW", &client_open);
+        assert_ne!(client_handle, client_invalid);
+        assert_eq!(win32_io_value(&mut server, &mut server_io, "ConnectNamedPipe", &[server_handle, 0]), 0);
+        assert_eq!(win32_value(&mut server, "kernel32.dll", "GetLastError", &[]), 535);
+        assert_eq!(win32_io_value(&mut client, &mut client_io, "GetFileType", &[client_handle]), 3);
+
+        for (from, from_io, from_at, from_handle, to, to_io, to_at, to_handle) in [
+            (&mut server, &mut server_io, server_data, server_handle, &mut client, &mut client_io, client_data, client_handle),
+        ] {
+            assert!(from.memory.write_virt(from_at + 256, b"hello"));
+            assert_eq!(win32_io_value(from, from_io, "WriteFile", &[from_handle, from_at + 256, 5, from_at + 512, 0]), 1);
+            assert_eq!(win32_io_value(to, to_io, "ReadFile", &[to_handle, to_at + 256, 5, to_at + 512, 0]), 1);
+            let mut data = [0; 5];
+            assert_eq!(to.memory.read_virt(to_at + 256, &mut data), 5);
+            assert_eq!(&data, b"hello");
+        }
+        assert_eq!(win32_io_value(&mut server, &mut server_io, "DisconnectNamedPipe", &[server_handle]), 1);
+        assert_eq!(win32_io_value(&mut client, &mut client_io, "ReadFile",
+            &[client_handle, client_data + 256, 5, client_data + 512, 0]), 0);
+        assert_eq!(win32_value(&mut client, "kernel32.dll", "GetLastError", &[]), 233);
+        let new_client = win32_io_value(&mut client, &mut client_io, "CreateFileW", &client_open);
+        assert_ne!(new_client, client_invalid);
+        assert_ne!(new_client, client_handle);
+        assert_eq!(win32_io_value(&mut client, &mut client_io, "CloseHandle", &[client_handle]), 1);
+        assert_eq!(win32_io_value(&mut client, &mut client_io, "GetFileType", &[new_client]), 3);
+        assert_eq!(win32_io_value(&mut server, &mut server_io, "CloseHandle", &[server_handle]), 1);
+        assert_eq!(win32_io_value(&mut client, &mut client_io, "ReadFile",
+            &[new_client, client_data + 256, 5, client_data + 512, 0]), 0);
+        assert_eq!(win32_value(&mut client, "kernel32.dll", "GetLastError", &[]), 109);
+    }
+}
+#[test]
+fn application_restart_settings_are_process_local_and_use_utf16_capacity() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let mut other = win32_image(x64);
+        let scratch = image.thread.context.reg(X86Reg::Rsp) - 0x300;
+        let capacity = scratch + 16;
+        let flags = scratch + 20;
+        let output = scratch + 32;
+        let command = [b'-', 0, 0xe9, 0, 0, 0];
+        let call = |image: &mut GuestImage, name, args: &[u64]| {
+            win32_value(image, "kernel32.dll", name, args)
+        };
+        let handle = call(&mut image, "GetCurrentProcess", &[]);
+        call(&mut image, "SetLastError", &[237]);
+        assert_eq!(call(&mut image, "GetApplicationRestartSettings", &[handle, 0, capacity, 0]), 0x8007_0490);
+        assert!(image.memory.write_virt(scratch, &command));
+        assert_eq!(call(&mut image, "RegisterApplicationRestart", &[scratch, 5]), 0);
+        assert_eq!(call(&mut other, "GetApplicationRestartSettings", &[handle, 0, capacity, 0]), 0x8007_0490);
+        assert_eq!(call(&mut image, "GetApplicationRestartSettings", &[0, 0, capacity, 0]), 0x8007_0006);
+        assert_eq!(call(&mut image, "GetApplicationRestartSettings", &[handle, 0, capacity, flags]), 0);
+        assert_eq!(win32_u32(&mut image, capacity), 3);
+        assert_eq!(win32_u32(&mut image, flags), 5);
+        assert!(image.memory.write_virt(capacity, &0u32.to_le_bytes()));
+        assert_eq!(call(&mut image, "GetApplicationRestartSettings", &[handle, output, capacity, 0]), 0);
+        assert_eq!(win32_u32(&mut image, capacity), 3);
+        assert!(image.memory.write_virt(capacity, &2u32.to_le_bytes()));
+        assert!(image.memory.write_virt(output, &[0x5a; 8]));
+        assert_eq!(call(&mut image, "GetApplicationRestartSettings", &[handle, output, capacity, 0]), 0x8007_007a);
+        assert_eq!(win32_u32(&mut image, capacity), 3);
+        let mut result = [0; 8];
+        assert_eq!(image.memory.read_virt(output, &mut result), result.len());
+        assert_eq!(result, [0x5a; 8]);
+        assert_eq!(call(&mut image, "GetApplicationRestartSettings", &[handle, output, capacity, 0]), 0);
+        assert_eq!(image.memory.read_virt(output, &mut result), result.len());
+        assert_eq!(&result[..6], &command);
+        assert_eq!(&result[6..], &[0x5a; 2]);
+        assert_eq!(call(&mut image, "RegisterApplicationRestart", &[scratch, 0x10]), 0x8007_0057);
+        assert_eq!(call(&mut image, "RegisterApplicationRestart", &[0, 8]), 0);
+        assert_eq!(call(&mut image, "GetApplicationRestartSettings", &[handle, output, capacity, flags]), 0);
+        assert_eq!(win32_u32(&mut image, capacity), 1);
+        assert_eq!(win32_u32(&mut image, flags), 8);
+        assert_eq!(call(&mut image, "UnregisterApplicationRestart", &[]), 0);
+        assert_eq!(call(&mut image, "GetApplicationRestartSettings", &[handle, 0, capacity, 0]), 0x8007_0490);
+        assert_eq!(call(&mut image, "GetLastError", &[]), 237);
+    }
+}
+
+#[test]
+fn computer_name_queries_report_character_counts_in_both_guest_abis() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let size = image.thread.context.reg(X86Reg::Rsp) - 0x80;
+        let buffer = size + 0x10;
+        let call = |image: &mut GuestImage, name, args: &[u64]| {
+            win32_value(image, "kernel32.dll", name, args)
+        };
+        for (wide, extended) in [(false, false), (true, false), (false, true), (true, true)] {
+            let name = match (wide, extended) {
+                (false, false) => "GetComputerNameA",
+                (true, false) => "GetComputerNameW",
+                (false, true) => "GetComputerNameExA",
+                (true, true) => "GetComputerNameExW",
+            };
+            let args = [3, buffer, size];
+            let args = &args[usize::from(!extended)..];
+            assert!(image.memory.write_virt(size, &4u32.to_le_bytes()));
+            assert!(image.memory.write_virt(buffer, &[0x5a; 12]));
+            assert_eq!(call(&mut image, name, args), 0);
+            assert_eq!(call(&mut image, "GetLastError", &[]), if extended { 234 } else { 111 });
+            assert_eq!(win32_u32(&mut image, size), 5);
+            assert_eq!(win32_u32(&mut image, buffer), 0x5a5a_5a5a);
+            assert_eq!(call(&mut image, name, args), 1);
+            assert_eq!(win32_u32(&mut image, size), 4);
+            let expected: &[u8] = if wide { b"N\0T\x006\x001\0\0\0" } else { b"NT61\0" };
+            let mut actual = [0; 10];
+            assert_eq!(image.memory.read_virt(buffer, &mut actual[..expected.len()]), expected.len());
+            assert_eq!(&actual[..expected.len()], expected);
+        }
+        assert_eq!(call(&mut image, "GetComputerNameExW", &[6, buffer, size]), 1);
+        assert_eq!(win32_u32(&mut image, size), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetComputerNameExA", &[8, buffer, size]), 0);
+        assert_eq!(call(&mut image, "GetLastError", &[]), 87);
+    }
+}

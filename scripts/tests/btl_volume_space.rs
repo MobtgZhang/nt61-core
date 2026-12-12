@@ -1,6 +1,6 @@
 mod volume_space_tests {
     use super::*;
-    use arch::common::btl::{io::{IoHost, IoServices}, nt61::VolumeAllocation};
+    use arch::common::btl::{io::{IoHost, IoServices}, nt61::{VolumeAllocation, VolumeInformation}};
 
     struct Disk {
         calls: Vec<String>,
@@ -8,9 +8,22 @@ mod volume_space_tests {
     }
 
     impl IoHost for Disk {
-        fn open_read(&mut self, _: &str) -> Result<(), u32> { unreachable!() }
+        fn open_read(&mut self, path: &str) -> Result<(), u32> {
+            assert_eq!(path, "C:\\file");
+            Ok(())
+        }
         fn read_at(&mut self, _: &str, _: u64, _: usize) -> Result<Vec<u8>, u32> { unreachable!() }
         fn console_write(&mut self, _: &[u8]) -> Result<(), u32> { unreachable!() }
+
+        fn file_volume_information(&mut self, _: Option<u64>) -> Result<VolumeInformation, u32> {
+            Ok(VolumeInformation {
+                label: "NT6".encode_utf16().collect(),
+                serial: 0x1234_5678,
+                max_component_length: 255,
+                filesystem_flags: 14,
+                filesystem_name: "NTFS",
+            })
+        }
 
         fn volume_allocation(&mut self, path: &str) -> Result<VolumeAllocation, u32> {
             self.calls.push(path.to_string());
@@ -24,6 +37,38 @@ mod volume_space_tests {
     fn call(image: &mut GuestImage, disk: &mut IoServices<Disk>, name: &str, args: &[u64]) -> u64 {
         assert_eq!(win32_call_with_services(image, "kernel32.dll", name, args, disk), ImageRunResult::Yielded);
         image.thread.context.reg(X86Reg::Rax)
+    }
+
+    #[test]
+    fn volume_information_accepts_owned_files_and_validates_optional_buffers() {
+        for x64 in [false, true] {
+            let mut image = win32_image(x64);
+            let mut disk = IoServices::new(Disk { calls: Vec::new(), total: 83 });
+            let path = image.thread.context.reg(X86Reg::Rsp) - 0x300;
+            let out = path + 0x100;
+            assert!(image.memory.write_virt(path, b"C:\\file\0"));
+            let handle = call(&mut image, &mut disk, "CreateFileA", &[path, 0x8000_0000, 0, 0, 3, 0, 0]);
+            let args = [handle, out, 8, out + 16, out + 20, out + 24, out + 28, 5];
+            assert!(image.memory.write_virt(out, &[0x55; 40]));
+            let mut short = args;
+            short[7] = 4;
+            assert_eq!(call(&mut image, &mut disk, "GetVolumeInformationByHandleW", &short), 0);
+            assert_eq!(call(&mut image, &mut disk, "GetLastError", &[]), 234);
+            assert_eq!(memory_read(&mut image, out, 40), [0x55; 40]);
+
+            assert_eq!(call(&mut image, &mut disk, "GetVolumeInformationByHandleW", &args), 1);
+            assert_eq!(memory_read(&mut image, out, 8), b"N\x00T\x006\x00\x00\x00");
+            assert_eq!(memory_read(&mut image, out + 16, 12), [
+                0x1234_5678u32.to_le_bytes(), 255u32.to_le_bytes(), 14u32.to_le_bytes(),
+            ].concat());
+            assert_eq!(memory_read(&mut image, out + 28, 10), b"N\x00T\x00F\x00S\x00\x00\x00");
+            assert_eq!(call(&mut image, &mut disk, "GetVolumeInformationByHandleW",
+                &[handle, 0, 0, 0, 0, 0, 0, 0]), 1);
+
+            assert_eq!(call(&mut image, &mut disk, "CloseHandle", &[handle]), 1);
+            assert_eq!(call(&mut image, &mut disk, "GetVolumeInformationByHandleW", &args), 0);
+            assert_eq!(call(&mut image, &mut disk, "GetLastError", &[]), 6);
+        }
     }
 
     #[test]

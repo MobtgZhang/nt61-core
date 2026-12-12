@@ -726,6 +726,70 @@ pub(super) fn relative_sd(d: &Descriptor) -> Vec<u8> {
     b
 }
 
+fn sddl_flags(mut input: &str, patterns: &[(&str, u32)], error: u32) -> Result<u32, u32> {
+    let mut flags = 0;
+    while !input.is_empty() {
+        let (tail, bits) = patterns.iter().find_map(|&(prefix, bits)| {
+            input.strip_prefix(prefix).map(|tail| (tail, bits))
+        }).ok_or(error)?;
+        flags |= bits;
+        input = tail;
+    }
+    Ok(flags)
+}
+
+fn sddl_dacl(text: &str) -> Result<Vec<u8>, u32> {
+    let text = text.strip_prefix("D:").ok_or(SD)?;
+    let (flags, mut entries) = text.split_at(text.find('(').unwrap_or(text.len()));
+    let control = 4 | sddl_flags(flags, &[("P", 0x1000), ("AR", 0x100), ("AI", 0x400)], SD)? as u16;
+    let mut acl = vec![2, 0, 0, 0, 0, 0, 0, 0];
+    let mut count = 0u16;
+    while !entries.is_empty() {
+        let (entry, tail) = entries.strip_prefix('(').and_then(|rest| rest.split_once(')')).ok_or(ACL)?;
+        entries = tail;
+        let mut fields = entry.split(';');
+        let kind = match fields.next() {
+            Some("A") => 0,
+            Some("D") => 1,
+            _ => return Err(ACL),
+        };
+        let flags = sddl_flags(fields.next().ok_or(ACL)?,
+            &[("OI", 1), ("CI", 2), ("NP", 4), ("IO", 8), ("ID", 16)], ACL)? as u8;
+        let rights = fields.next().ok_or(ACL)?;
+        let mask = if let Some(hex) = rights.strip_prefix("0x").or_else(|| rights.strip_prefix("0X")) {
+            u32::from_str_radix(hex, 16).map_err(|_| ACL)?
+        } else if !rights.is_empty() && rights.bytes().all(|byte| byte.is_ascii_digit()) {
+            rights.parse().map_err(|_| ACL)?
+        } else {
+            sddl_flags(rights, &[
+                ("GA", 0x1000_0000), ("GX", 0x2000_0000), ("GW", 0x4000_0000), ("GR", 0x8000_0000),
+                ("FA", 0x1f01ff), ("FR", 0x120089), ("FW", 0x120116), ("FX", 0x1200a0),
+                ("SD", 0x10000), ("RC", 0x20000), ("WD", 0x40000), ("WO", 0x80000),
+                ("CC", 1), ("DC", 2), ("LC", 4), ("SW", 8), ("RP", 16), ("WP", 32),
+                ("DT", 64), ("LO", 128), ("CR", 256),
+            ], ACL)?
+        };
+        if fields.next() != Some("") || fields.next() != Some("") {
+            return Err(ACL);
+        }
+        let sid = parse_sid(fields.next().ok_or(ACL)?)?;
+        if fields.next().is_some() { return Err(ACL); }
+        let size = (8 + sid.len()) as u16;
+        if acl.len() + usize::from(size) > usize::from(u16::MAX) { return Err(ACL); }
+        acl.extend_from_slice(&[kind, flags]);
+        acl.extend_from_slice(&size.to_le_bytes());
+        acl.extend_from_slice(&mask.to_le_bytes());
+        acl.extend_from_slice(&sid);
+        count += 1;
+    }
+    let size = acl.len() as u16;
+    acl[2..4].copy_from_slice(&size.to_le_bytes());
+    acl[4..6].copy_from_slice(&count.to_le_bytes());
+    Ok(relative_sd(&Descriptor {
+        control, rm: 0, pointers: [0; 4], blobs: [Vec::new(), Vec::new(), Vec::new(), acl], relative: true,
+    }))
+}
+
 pub(super) fn relative_dacl(image: &mut GuestImage, dacl: u64) -> Result<Vec<u8>, u32> {
     let mut descriptor = Descriptor {
         control: 4, // SE_DACL_PRESENT, including a null DACL.
@@ -815,6 +879,7 @@ pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u6
         "ConvertSidToStringSidW",
         "ConvertStringSidToSidA",
         "ConvertStringSidToSidW",
+        "ConvertStringSecurityDescriptorToSecurityDescriptorW",
         "InitializeAcl",
         "IsValidAcl",
         "GetAclInformation",
@@ -886,6 +951,7 @@ pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u6
         | "CreateWellKnownSid"
         | "SetSecurityDescriptorDacl"
         | "SetSecurityDescriptorSacl"
+        | "ConvertStringSecurityDescriptorToSecurityDescriptorW"
         | "GetSecurityDescriptorDacl"
         | "GetSecurityDescriptorSacl"
         | "AddAccessAllowedAce"
@@ -1149,6 +1215,26 @@ pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u6
                 {
                     let _ = heap_free(image, p);
                     return Err(e);
+                }
+                Ok(1)
+            }
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW" => {
+                if a[1] as u32 != 1 { return Err(1305); }
+                let input = string(&mut image.memory, a[0], true)?;
+                let bytes = sddl_dacl(&input)?;
+                if !image.memory.probe_write(a[2], width)
+                    || a[3] != 0 && !image.memory.probe_write(a[3], 4) {
+                    return Err(998);
+                }
+                let buffer = heap_allocate(image, bytes.len() as u64)?;
+                let result = (|| {
+                    write(&mut image.memory, buffer, &bytes)?;
+                    if a[3] != 0 { put(&mut image.memory, a[3], bytes.len() as u64, 4)?; }
+                    put(&mut image.memory, a[2], buffer, width)
+                })();
+                if let Err(error) = result {
+                    let _ = heap_free(image, buffer);
+                    return Err(error);
                 }
                 Ok(1)
             }

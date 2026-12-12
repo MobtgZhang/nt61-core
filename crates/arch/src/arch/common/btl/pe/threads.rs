@@ -15,6 +15,7 @@ const HANDLE_BASE: u64 = 0x1000_0000;
 const MAX_THREADS: usize = 128;
 const MAX_HANDLES: usize = 4096;
 const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
+const THREAD_TERMINATE: u32 = 0x0001;
 const THREAD_QUERY: u32 = 0x0040 | 0x0800;
 const THREAD_SET: u32 = 0x0020 | 0x0400;
 const THREAD_SET_CONTEXT: u32 = 0x0010;
@@ -78,6 +79,7 @@ enum WaitObject { Event(u64), Thread(u32), Local(u64) }
 pub enum Target {
     Yield, Event(u64), Thread(u32), Local(u64), Multiple(Arc<WaitSet>), Sleep, Critical(u64), Srw(u64, bool), RunOnce(u64, u32),
     Registry(Arc<AtomicBool>),
+    PipeConnect(u64),
 }
 pub struct WaitSet {
     objects: Vec<WaitObject>,
@@ -295,6 +297,13 @@ pub(super) fn open(image: &mut GuestImage, access: u32, inherit: bool, id: u32) 
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64,u32> {
     let (id, access) = handle_info(image,a[0]).ok_or(6u32)?;
+    if name == "CancelSynchronousIo" {
+        if access & THREAD_TERMINATE == 0 {
+            return Err(5);
+        }
+        // Disk operations in this backend complete inline on the issuing thread.
+        return Err(1168); // ERROR_NOT_FOUND
+    }
     if (matches!(name, "GetExitCodeThread" | "GetThreadId" | "GetProcessIdOfThread" | "GetThreadPriority") && access & THREAD_QUERY == 0)
         || (name == "SetThreadPriority" && access & THREAD_SET == 0)
         || (matches!(name, "SuspendThread" | "ResumeThread") && access & 2 == 0) { return Err(5); }
@@ -419,7 +428,7 @@ pub(super) fn wait(image: &mut GuestImage, handle: u64, ms: u32, alertable: bool
         Target::Thread(id)
     } else if sync::is_wait_handle(handle) {
         let thread = image.thread_id();
-        if sync::wait_object_ready(image, handle, thread)? && !(alertable && image.has_pending_apc()) {
+        if sync::wait_object_ready(image, handle, thread, services)? && !(alertable && image.has_pending_apc()) {
             if let Some(value) = sync::acquire_wait_object(image, handle, thread)? {
                 return Ok(Ok(value));
             }
@@ -457,7 +466,6 @@ pub(super) fn wait_multiple(
             let id = sync::wait_identity(image, handle)?;
             if all && local_ids[..index].contains(&id) { return Err(87); }
             local_ids[index] = id;
-            sync::wait_object_ready(image, handle, image.thread_id())?;
             objects.push(WaitObject::Local(handle));
         } else {
             if is_handle(handle) { return Err(6); }
@@ -497,7 +505,7 @@ impl WaitSet {
                     }
                 }
                 WaitObject::Local(handle) => {
-                    let available = sync::wait_object_ready(image, handle, thread)?;
+                    let available = sync::wait_object_ready(image, handle, thread, services)?;
                     if self.all && !available { return Ok(None); }
                     if !self.all && available {
                         ready = Some((index as u64, Some(handle)));
@@ -770,7 +778,8 @@ impl GuestImage {
                 Err(status) => Some((u64::from(u32::MAX),Some(win32::status_error(status)))),
                 _ => return Err(StopReason::UnsupportedApi {id:144}),
             },
-            Target::Local(handle) => match sync::acquire_wait_object(self, handle, thread_id) {
+            Target::Local(handle) => match sync::wait_object_ready(self, handle, thread_id, services)
+                .and_then(|ready| if ready { sync::acquire_wait_object(self, handle, thread_id) } else { Ok(None) }) {
                 Ok(value) => value.map(|value| (value, None)),
                 Err(error) => Some((u64::from(u32::MAX), Some(error))),
             },
@@ -798,6 +807,11 @@ impl GuestImage {
                     Some((0,None))
                 } else { None }
             }
+            Target::PipeConnect(handle) => match services.connect_named_pipe(handle, true) {
+                Ok(()) => Some((1, None)),
+                Err(0x103) => None,
+                Err(status) => Some((0, Some(win32::status_error(status)))),
+            },
             Target::Sleep => None,
             Target::RunOnce(address, number) => {
                 if self.memory.read_virt(address, &mut b[..width]) != width { return Err(fault()); }

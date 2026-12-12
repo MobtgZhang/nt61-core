@@ -119,22 +119,50 @@ impl Region {
         if end > self.bytes.len() {
             return None;
         }
-        if len != 0
-            && self.permissions[start / PAGE..=(end - 1) / PAGE]
+        if len != 0 {
+            let first_page = start / PAGE;
+            let last_page = (end - 1) / PAGE;
+            if first_page == last_page {
+                if self.permissions[first_page] & permission != permission {
+                    return None;
+                }
+            } else if self.permissions[first_page..=last_page]
                 .iter()
                 .any(|p| p & permission != permission)
-        {
-            return None;
+            {
+                return None;
+            }
         }
         Some(start..end)
     }
 }
 
+const REGION_HINTS: usize = 64;
+
 /// Owned, disjoint guest mappings. No guest address is a host pointer.
 pub struct ImageMemory {
     regions: Vec<Region>,
+    region_hints: [usize; REGION_HINTS],
 }
 impl ImageMemory {
+    fn access_range(&mut self, va: u64, len: usize, permission: u8)
+        -> Option<(usize, core::ops::Range<usize>)>
+    {
+        // Entries are index hints only. Recheck the current region's bounds
+        // and permissions on every access, including after remaps or removal.
+        let page = va / PAGE as u64;
+        let slot = ((page ^ (page >> 6) ^ (page >> 12)) as usize) & (REGION_HINTS - 1);
+        let hint = self.region_hints[slot];
+        if let Some(range) = self.regions.get(hint).and_then(|region| region.range(va, len, permission)) {
+            return Some((hint, range));
+        }
+        let (index, range) = self.regions.iter().enumerate().find_map(|(index, region)| {
+            region.range(va, len, permission).map(|range| (index, range))
+        })?;
+        self.region_hints[slot] = index;
+        Some((index, range))
+    }
+
     fn mapped_bytes(&self) -> usize {
         self.regions.iter().map(|region| region.bytes.len()).sum()
     }
@@ -184,36 +212,59 @@ impl GuestMemory for ImageMemory {
         self.locked_fetch_add(va, width, if decrement { u64::MAX } else { 1 })
     }
     fn probe_write(&mut self, va: u64, len: usize) -> bool {
-        self.regions
-            .iter()
-            .any(|region| region.range(va, len, WRITE).is_some())
+        self.access_range(va, len, WRITE).is_some()
     }
     fn read_virt(&mut self, va: u64, buf: &mut [u8]) -> usize {
-        for region in &self.regions {
-            if let Some(range) = region.range(va, buf.len(), READ) {
-                buf.copy_from_slice(&region.bytes[range]);
-                return buf.len();
-            }
-        }
-        0
+        let Some((index, range)) = self.access_range(va, buf.len(), READ) else { return 0; };
+        buf.copy_from_slice(&self.regions[index].bytes[range]);
+        buf.len()
     }
     fn write_virt(&mut self, va: u64, data: &[u8]) -> bool {
-        for region in &mut self.regions {
-            if let Some(range) = region.range(va, data.len(), WRITE) {
-                region.bytes[range].copy_from_slice(data);
-                return true;
-            }
-        }
-        false
+        let Some((index, range)) = self.access_range(va, data.len(), WRITE) else { return false; };
+        self.regions[index].bytes[range].copy_from_slice(data);
+        true
     }
     fn fetch_virt(&mut self, va: u64, buf: &mut [u8]) -> usize {
-        for region in &self.regions {
-            if let Some(range) = region.range(va, buf.len(), EXECUTE) {
-                buf.copy_from_slice(&region.bytes[range]);
-                return buf.len();
-            }
-        }
-        0
+        let Some((index, range)) = self.access_range(va, buf.len(), EXECUTE) else { return 0; };
+        buf.copy_from_slice(&self.regions[index].bytes[range]);
+        buf.len()
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn region_hints_recheck_permissions_and_removed_mappings() {
+        let base = 0x10000;
+        let address = base + PAGE as u64 - 1;
+        let mut memory = ImageMemory {
+            regions: vec![
+                Region::new(base, 2 * PAGE, READ | WRITE | EXECUTE).unwrap(),
+                Region::new(base + 2 * PAGE as u64, PAGE, READ | WRITE).unwrap(),
+            ],
+            region_hints: [usize::MAX; REGION_HINTS],
+        };
+
+        assert!(memory.write_virt(address, &[0x90, 0xc3]));
+        let mut bytes = [0; 2];
+        assert_eq!(memory.fetch_virt(address, &mut bytes), 2);
+        assert_eq!(bytes, [0x90, 0xc3]);
+
+        memory.regions[0].permissions[1] = READ;
+        assert_eq!(memory.fetch_virt(address, &mut bytes), 0);
+        assert!(!memory.write_virt(address, &[0, 0]));
+        assert_eq!(memory.read_virt(address, &mut bytes), 2);
+        assert_eq!(bytes, [0x90, 0xc3]);
+
+        memory.regions.swap_remove(0);
+        assert_eq!(memory.read_virt(address, &mut bytes), 0);
+        memory.regions.push(Region::new(base, 2 * PAGE, READ | WRITE).unwrap());
+        assert!(memory.write_virt(address, &[1, 2]));
+        assert_eq!(memory.fetch_virt(address, &mut bytes), 0);
+        assert_eq!(memory.read_virt(address, &mut bytes), 2);
+        assert_eq!(bytes, [1, 2]);
     }
 }
 
@@ -391,6 +442,15 @@ impl GuestImage {
             };
             remaining -= outcome.retired;
             self.account_thread_slice(outcome.retired);
+            match win32::complete_exception(self, outcome.reason) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(reason) => {
+                    let result = ImageRunResult::Fault(reason);
+                    self.terminal = Some(result);
+                    return result;
+                }
+            }
             if self.shutdown_code.is_none() && self.complete_apc(outcome.reason) { continue; }
             let completed = if self.pending_library.is_some() {
                 win32::library::complete(self, outcome.reason)
@@ -723,7 +783,7 @@ impl GuestImage {
         {
             return Err(LoadError::InvalidImage);
         }
-        let mut memory = ImageMemory { regions };
+        let mut memory = ImageMemory { regions, region_hints: [usize::MAX; REGION_HINTS] };
         // Win64 function entry has RSP % 16 == 8 (a return-address slot),
         // followed by the caller's 32-byte home area.
         let initial_sp = stack_top - if mode == DecodeMode::X86 { 0x40 } else { 0x48 };
@@ -856,6 +916,10 @@ impl MappedImage {
     }
 
     fn parse_with_limit(file: &[u8], dll: bool, remaining: usize) -> Result<Self, LoadError> {
+        Self::parse_image(file, Some(dll), remaining)
+    }
+
+    fn parse_image(file: &[u8], expected_dll: Option<bool>, remaining: usize) -> Result<Self, LoadError> {
         let bad = LoadError::InvalidImage;
         if file.get(..2) != Some(b"MZ") {
             return Err(bad);
@@ -868,8 +932,9 @@ impl MappedImage {
         let count = u16_at(file, coff + 2)? as usize;
         let opt_len = u16_at(file, coff + 16)? as usize;
         let characteristics = u16_at(file, coff + 18)?;
+        let dll = characteristics & 0x2000 != 0;
         if characteristics & 2 == 0
-            || (characteristics & 0x2000 != 0) != dll
+            || expected_dll.is_some_and(|expected| expected != dll)
             || count == 0
             || count > 96
         {

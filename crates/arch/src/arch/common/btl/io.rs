@@ -5,10 +5,14 @@ use super::{
     memory::GuestMemory,
     nt61::{self, BasicServices, GuestServices, Service, ServiceResult, SocketKind},
 };
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
 #[path = "io/file_ranges.rs"]
 mod file_ranges;
+#[path = "io/named_pipes.rs"]
+mod named_pipes;
+pub use named_pipes::{name as named_pipe_name, PipeOptions};
+
 pub use file_ranges::{FileLockKey, FileRangeLocks};
 #[cfg(not(test))]
 use crate::fs::ntfs::capture_security_descriptor;
@@ -23,10 +27,13 @@ const INVALID_PARAMETER: u32 = 0xc000_000d;
 const INVALID_HANDLE: u32 = 0xc000_0008;
 const ACCESS_DENIED: u32 = 0xc000_0022;
 const EOF: u32 = 0xc000_0011;
-const MAX_IO: usize = 65536;
+const READ_CHUNK_SIZE: usize = 64 * 1024;
+const MAX_WRITE_SIZE: usize = 4 * 1024 * 1024;
+const MAX_DISK_WRITE_SIZE: usize = 8 * 1024 * 1024;
 const FILE_READ_DATA: u32 = 1;
 const FILE_WRITE_DATA: u32 = 2;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+pub(super) const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 pub const STD_INPUT: u64 = 0x10;
 pub const STD_OUTPUT: u64 = 0x14;
 pub const STD_ERROR: u64 = 0x18;
@@ -93,6 +100,9 @@ pub trait IoHost {
     fn create_directory(&mut self, _path: &str) -> Result<(), u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
+    fn create_directory_with_security(&mut self, _path: &str, _descriptor: &[u8]) -> Result<(), u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
     fn directory_entries(&mut self, _path: &str) -> Result<Vec<nt61::DirectoryEntry>, u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
@@ -112,6 +122,9 @@ pub trait IoHost {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
     fn delete_file(&mut self, _path: &str) -> Result<(), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
+    fn path_name(&mut self, _path: &str, _short: bool) -> Result<String, u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
     fn remove_directory(&mut self, _path: &str) -> Result<(), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
     fn move_file(&mut self, _source: &str, _destination: &str) -> Result<(), u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
@@ -137,6 +150,7 @@ pub trait IoHost {
     fn registry_access(&mut self, _access: &mut nt61::RegistryAccess<'_>) -> Result<(), u32> { Ok(()) }
 
     fn flush_registry_software(&mut self) -> Result<(), u32> { Err(120) }
+    fn flush_registry_user(&mut self) -> Result<(), u32> { Err(120) }
     fn session_credential(&mut self, _request: nt61::CredentialRequest<'_>) -> Result<Option<nt61::SessionCredential>, u32> {
         Err(1312)
     }
@@ -210,12 +224,27 @@ pub trait IoHost {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
     fn close_tracked_file(&mut self, _identity: u64) {}
+    fn set_open_file_basic_information(&mut self, _identity: u64, _times: [Option<u64>; 4], _attributes: Option<u32>) -> Result<(), u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
+    fn set_open_file_disposition(&mut self, _path: &str, _identity: u64, _delete: bool) -> Result<(), u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
     fn set_file_range_lock(&mut self, _key: FileLockKey, _offset: u64, _length: u64, _lock: bool) -> Result<(), u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
     fn release_file_range_locks(&mut self, _key: FileLockKey) {}
     fn file_size(&mut self, _path: &str) -> Result<u64, u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
     fn file_handle_information(&mut self, _identity: Option<u64>) -> Result<nt61::FileHandleInformation, u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
+    fn file_reparse_data(&mut self, _identity: Option<u64>) -> Result<Vec<u8>, u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
+    fn file_volume_information(&mut self, _identity: Option<u64>) -> Result<nt61::VolumeInformation, u32> {
+        Err(nt61::STATUS_NOT_IMPLEMENTED)
+    }
+    fn volume_information(&mut self, _root: &str) -> Result<nt61::VolumeInformation, u32> {
         Err(nt61::STATUS_NOT_IMPLEMENTED)
     }
     fn flush_file_buffers(&mut self) -> Result<(), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
@@ -308,6 +337,7 @@ struct GuestFont {
 pub struct IoServices<H: IoHost> {
     pub host: H,
     files: Vec<File>,
+    pipes: Vec<(u64, named_pipes::Endpoint)>,
     mapped_files: Vec<MappedFile>,
     events: Vec<(u64, u64)>, // guest handle, backend-owned event identifier
     children: Vec<(u64, u64, nt61::ChildProcess)>,
@@ -324,6 +354,7 @@ impl<H: IoHost> IoServices<H> {
         Self {
             host,
             files: Vec::new(),
+            pipes: Vec::new(),
             mapped_files: Vec::new(),
             events: Vec::new(),
             children: Vec::new(),
@@ -346,6 +377,20 @@ impl<H: IoHost> IoServices<H> {
         let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
         let record = file.identity.ok_or(nt61::STATUS_NOT_IMPLEMENTED)?;
         Ok((record, file.granted))
+    }
+
+    fn pipe_handle(&mut self) -> Result<u64, u32> {
+        if self.pipes.len() >= 64 { return Err(0xc000_011f); }
+        self.pipes.try_reserve(1).map_err(|_| named_pipes::NO_MEMORY)?;
+        let handle = self.next_handle;
+        self.next_handle = handle.checked_add(4).filter(|next| *next <= u32::MAX as u64)
+            .ok_or(0xc000_011fu32)?;
+        Ok(handle)
+    }
+
+    fn pipe(&self, handle: u64) -> Result<&named_pipes::Endpoint, u32> {
+        self.pipes.iter().find(|(value, _)| *value == handle)
+            .map(|(_, pipe)| pipe).ok_or(INVALID_HANDLE)
     }
 
     fn tcp_index(&self, handle: u64) -> Result<usize, u32> {
@@ -396,7 +441,9 @@ impl<H: IoHost> IoServices<H> {
                 if !(1..=5).contains(&a[7]) || a[4] != 0 || a[9] != 0 || a[10] != 0 {
                     return Err(nt61::STATUS_NOT_IMPLEMENTED);
                 }
-                if a[8] & !0x0000_4075 != 0 || a[8] & 0x30 == 0x30 || a[6] & !7 != 0 {
+                if a[8] & !u64::from(0x0000_4075 | FILE_OPEN_REPARSE_POINT) != 0
+                    || a[8] & 0x30 == 0x30 || a[6] & !7 != 0
+                {
                     return Err(nt61::STATUS_NOT_IMPLEMENTED);
                 }
                 let overlapped = a[8] & 0x30 == 0;
@@ -431,6 +478,18 @@ impl<H: IoHost> IoServices<H> {
                 let path = String::from_utf16(&utf16).map_err(|_| INVALID_PARAMETER)?;
                 if path.contains('\0') {
                     return Err(INVALID_PARAMETER);
+                }
+                if let Some(name) = named_pipe_name(&path) {
+                    if a[7] != 1 || a[8] & !0x60 != 0 {
+                        return Err(INVALID_PARAMETER);
+                    }
+                    let handle = self.pipe_handle()?;
+                    let (sid, _) = self.host.process_token_user()?;
+                    put(m, a[0], handle, width)?;
+                    iosb(m, a[3], width, 0, 1)?;
+                    let endpoint = named_pipes::Endpoint::open(&sid, name, a[1] as u32, overlapped, attributes & 2 != 0)?;
+                    self.pipes.push((handle, endpoint));
+                    return Ok(0);
                 }
                 let path = path.strip_prefix("\\??\\").unwrap_or(&path);
                 // The host VFS resolves the volume; relative NT paths need RootDirectory semantics.
@@ -511,6 +570,10 @@ impl<H: IoHost> IoServices<H> {
                     self.events.remove(index);
                     return Ok(0);
                 }
+                if let Some(index) = self.pipes.iter().position(|(handle, _)| *handle == a[0]) {
+                    self.pipes.swap_remove(index);
+                    return Ok(0);
+                }
                 let index = self
                     .files
                     .iter()
@@ -532,11 +595,12 @@ impl<H: IoHost> IoServices<H> {
                     return Err(nt61::STATUS_NOT_IMPLEMENTED);
                 }
                 let len = usize::try_from(a[6]).map_err(|_| INVALID_PARAMETER)?;
-                if service == Service::WriteFile && len > MAX_IO {
-                    return Err(INVALID_PARAMETER);
+                if service == Service::WriteFile && len > MAX_DISK_WRITE_SIZE {
+                    return Err(0xc000_0017);
                 }
                 writable(m, a[4], width * 2)?;
                 if service == Service::WriteFile && matches!(a[0], STD_OUTPUT | STD_ERROR) {
+                    if len > MAX_WRITE_SIZE { return Err(0xc000_0017); }
                     if a[7] != 0 {
                         return Err(INVALID_PARAMETER);
                     }
@@ -544,6 +608,26 @@ impl<H: IoHost> IoServices<H> {
                     self.host.console_write(&bytes)?;
                     iosb(m, a[4], width, 0, len as u64)?;
                     return Ok(0);
+                }
+                if let Ok(pipe) = self.pipe(a[0]) {
+                    if pipe.overlapped && a[7] == 0 { return Err(INVALID_PARAMETER); }
+                    let result = if service == Service::WriteFile {
+                        if len > MAX_WRITE_SIZE { return Err(0xc000_0017); }
+                        let bytes = if len == 0 { Vec::new() } else { read(m, a[5], len)? };
+                        pipe.write(&bytes)
+                    } else {
+                        writable(m, a[5], len)?;
+                        pipe.read(len, |bytes| {
+                            if bytes.is_empty() || m.write_virt(a[5], bytes) { Ok(()) }
+                            else { Err(nt61::STATUS_ACCESS_VIOLATION) }
+                        })
+                    };
+                    let (status, count) = match result {
+                        Ok(count) => (0, count),
+                        Err(status) => (status, 0),
+                    };
+                    iosb(m, a[4], width, status, count as u64)?;
+                    return Ok(status);
                 }
                 let file = self
                     .files
@@ -582,7 +666,7 @@ impl<H: IoHost> IoServices<H> {
                 writable(m, a[5], len)?;
                 let mut transferred = 0;
                 while transferred < len {
-                    let count = (len - transferred).min(MAX_IO);
+                    let count = (len - transferred).min(READ_CHUNK_SIZE);
                     let chunk_offset = offset.checked_add(transferred as u64).ok_or(INVALID_PARAMETER)?;
                     let address = a[5].checked_add(transferred as u64).ok_or(INVALID_PARAMETER)?;
                     let bytes = match self.host.read_open_file(&file.path, file.lock_key(), chunk_offset, count) {
@@ -641,6 +725,10 @@ impl<H: IoHost> GuestServices for IoServices<H> {
     fn volume_allocation(&mut self, abi: GuestAbi, directory: &str) -> Result<nt61::VolumeAllocation, u32> {
         let directory = guest_file_path(abi, directory, self.fs_redirection)?;
         self.host.volume_allocation(&directory)
+    }
+    fn volume_information(&mut self, abi: GuestAbi, root: &str) -> Result<nt61::VolumeInformation, u32> {
+        let path = guest_file_path(abi, root, self.fs_redirection)?;
+        self.host.volume_information(&path)
     }
     fn flush_file_buffers(&mut self, handle: u64) -> Result<(), u32> {
         let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
@@ -968,6 +1056,10 @@ impl<H: IoHost> GuestServices for IoServices<H> {
         let path = guest_file_path(abi, path, self.fs_redirection)?;
         self.host.create_directory(&path)
     }
+    fn create_directory_with_security(&mut self, abi: GuestAbi, path: &str, descriptor: &[u8]) -> Result<(), u32> {
+        let path = guest_file_path(abi, path, self.fs_redirection)?;
+        self.host.create_directory_with_security(&path, descriptor)
+    }
     fn directory_entries(&mut self, abi: GuestAbi, path: &str) -> Result<Vec<nt61::DirectoryEntry>, u32> {
         let path = guest_file_path(abi, path, self.fs_redirection)?;
         self.host.directory_entries(&path)
@@ -1004,6 +1096,26 @@ impl<H: IoHost> GuestServices for IoServices<H> {
     fn delete_file(&mut self, abi: GuestAbi, path: &str) -> Result<(), u32> {
         let path = guest_file_path(abi, path, self.fs_redirection)?;
         self.host.delete_file(&path)
+    }
+    fn path_name(&mut self, abi: GuestAbi, path: &str, short: bool) -> Result<String, u32> {
+        let redirected = guest_file_path(abi, path, self.fs_redirection)?;
+        let mut result = self.host.path_name(&redirected, short)?;
+        // Preserve virtual WOW64 path components so that feeding the result
+        // back to Win32 opens the same file through that view.
+        let original: Vec<_> = path.split('\\').collect();
+        let target: Vec<_> = redirected.split('\\').collect();
+        if original.len() == target.len() && original.get(2) != target.get(2) {
+            let mut parts: Vec<_> = result.split('\\').collect();
+            if let (Some(component), Some(virtual_component)) = (parts.get_mut(2), original.get(2)) {
+                *component = virtual_component;
+                result = parts.join("\\");
+            }
+        } else if original.len() < target.len() {
+            // The redirected regedit.exe path adds a component. The original
+            // executable's basename is already valid as a DOS name.
+            return Ok(String::from(path));
+        }
+        Ok(result)
     }
     fn remove_directory(&mut self, abi: GuestAbi, path: &str) -> Result<(), u32> {
         let path = guest_file_path(abi, path, self.fs_redirection)?;
@@ -1045,6 +1157,22 @@ impl<H: IoHost> GuestServices for IoServices<H> {
         }
         self.host.set_file_times(&file.path, times)
     }
+    fn set_file_basic_information(&mut self, handle: u64, times: [Option<u64>; 4], attributes: Option<u32>) -> Result<(), u32> {
+        let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
+        if !file.allows(FILE_WRITE_ATTRIBUTES) {
+            return Err(ACCESS_DENIED);
+        }
+        let record = file.identity.ok_or(nt61::STATUS_NOT_IMPLEMENTED)?;
+        self.host.set_open_file_basic_information(record, times, attributes)
+    }
+    fn set_file_disposition(&mut self, handle: u64, delete: bool) -> Result<(), u32> {
+        let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
+        if !file.allows(0x0001_0000) {
+            return Err(ACCESS_DENIED);
+        }
+        let record = file.identity.ok_or(nt61::STATUS_NOT_IMPLEMENTED)?;
+        self.host.set_open_file_disposition(&file.path, record, delete)
+    }
     fn application_log_available(&mut self) -> bool { self.host.application_log_available() }
     fn report_application_event(&mut self, event: nt61::ApplicationEvent) -> Result<(), u32> {
         self.host.report_application_event(event)
@@ -1073,17 +1201,37 @@ impl<H: IoHost> GuestServices for IoServices<H> {
     fn flush_registry_software(&mut self) -> Result<(), u32> {
         self.host.flush_registry_software()
     }
+    fn flush_registry_user(&mut self) -> Result<(), u32> {
+        self.host.flush_registry_user()
+    }
     fn session_credential(&mut self, request: nt61::CredentialRequest<'_>) -> Result<Option<nt61::SessionCredential>, u32> {
         self.host.session_credential(request)
+    }
+    fn create_named_pipe(&mut self, name: &str, options: PipeOptions) -> Result<u64, u32> {
+        let handle = self.pipe_handle()?;
+        let (sid, _) = self.host.process_token_user()?;
+        let id = NEXT_FILE_OWNER.try_update(Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1))
+            .map_err(|_| 0xc000_011fu32)?;
+        let endpoint = named_pipes::Endpoint::create(id, sid, name, options)?;
+        self.pipes.push((handle, endpoint));
+        Ok(handle)
+    }
+    fn connect_named_pipe(&mut self, handle: u64, polling: bool) -> Result<(), u32> {
+        self.pipe(handle)?.connect(polling)
+    }
+    fn disconnect_named_pipe(&mut self, handle: u64) -> Result<(), u32> {
+        self.pipe(handle)?.disconnect()
     }
     fn file_type(&mut self, handle: u64) -> Result<u32, u32> {
         match handle {
             STD_INPUT | STD_OUTPUT | STD_ERROR => Ok(2), // this context owns console streams
             h if self.files.iter().any(|file| file.handle == h) => Ok(1),
+            h if self.pipe(h).is_ok() => Ok(3),
             _ => Err(INVALID_HANDLE),
         }
     }
     fn file_handle_flags(&mut self, handle: u64) -> Result<u32, u32> {
+        if let Ok(pipe) = self.pipe(handle) { return Ok(u32::from(pipe.inheritable)); }
         self.files.iter().find(|file| file.handle == handle)
             .map(|file| u32::from(file.inheritable)).ok_or(INVALID_HANDLE)
     }
@@ -1102,6 +1250,17 @@ impl<H: IoHost> GuestServices for IoServices<H> {
     fn file_handle_information(&mut self, handle: u64) -> Result<nt61::FileHandleInformation, u32> {
         let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
         self.host.file_handle_information(file.identity)
+    }
+    fn file_reparse_data(&mut self, handle: u64) -> Result<Vec<u8>, u32> {
+        let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
+        if file.overlapped {
+            return Err(nt61::STATUS_NOT_IMPLEMENTED);
+        }
+        self.host.file_reparse_data(file.identity)
+    }
+    fn file_volume_information(&mut self, handle: u64) -> Result<nt61::VolumeInformation, u32> {
+        let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
+        self.host.file_volume_information(file.identity)
     }
     fn seek_file(&mut self, handle: u64, distance: i64, origin: u32, limit: u64) -> Result<u64, nt61::FileSeekError> {
         use nt61::FileSeekError::{NegativePosition, PositionTooLarge, SetStatus, Status};
@@ -1187,7 +1346,9 @@ fn word(bytes: &[u8], offset: usize, width: usize) -> u64 {
     u64::from_le_bytes(b)
 }
 fn read(m: &mut dyn GuestMemory, va: u64, len: usize) -> Result<Vec<u8>, u32> {
-    let mut b = vec![0; len];
+    let mut b = Vec::new();
+    b.try_reserve_exact(len).map_err(|_| 0xc000_0017u32)?;
+    b.resize(len, 0);
     if m.read_virt(va, &mut b) != len {
         Err(nt61::STATUS_ACCESS_VIOLATION)
     } else {

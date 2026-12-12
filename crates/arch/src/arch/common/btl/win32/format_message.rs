@@ -1,6 +1,7 @@
-use super::{ApiError, GuestImage, GuestMemory, INVALID_PARAMETER, NOACCESS};
+use super::{heap_allocate, heap_free, put, ApiError, GuestImage, GuestMemory, INVALID_PARAMETER, NOACCESS};
 use alloc::vec::Vec;
 
+const ALLOCATE_BUFFER: u32 = 0x0100;
 const IGNORE_INSERTS: u32 = 0x0200;
 const FROM_STRING: u32 = 0x0400;
 const FROM_SYSTEM: u32 = 0x1000;
@@ -15,7 +16,8 @@ fn system_message(id: u32, language: u32) -> Result<Vec<u16>, ApiError> {
     if !matches!(language, 0 | 0x0409) {
         return Err(RESOURCE_LANG_NOT_FOUND.into());
     }
-    let message = match id {
+    let code = if id & 0xffff_0000 == 0x8007_0000 { id & 0xffff } else { id };
+    let message = match code {
         1 => "Incorrect function.",
         2 => "The system cannot find the file specified.",
         3 => "The system cannot find the path specified.",
@@ -24,6 +26,7 @@ fn system_message(id: u32, language: u32) -> Result<Vec<u16>, ApiError> {
         80 => "The file exists.",
         87 => "The parameter is incorrect.",
         112 => "There is not enough space on the disk.",
+        120 => "This function is not supported on this system.",
         183 => "Cannot create a file when that file already exists.",
         _ => return Err(MR_MID_NOT_FOUND.into()),
     };
@@ -81,6 +84,7 @@ pub(super) fn wide(
     let source = arguments[1];
     let output = arguments[4];
     let capacity = arguments[5] as u32 as usize;
+    let allocate_buffer = flags & ALLOCATE_BUFFER != 0;
     let width = flags & WIDTH_MASK;
     let mode = flags & (FROM_STRING | FROM_SYSTEM);
     let allowed = match mode {
@@ -88,7 +92,7 @@ pub(super) fn wide(
         FROM_SYSTEM => FROM_SYSTEM | IGNORE_INSERTS | ARGUMENT_ARRAY | WIDTH_MASK,
         _ => return Err(ApiError::Unsupported),
     };
-    if flags & !allowed != 0
+    if flags & !(allowed | ALLOCATE_BUFFER) != 0
         || !matches!(width, 0 | WIDTH_MASK)
     {
         return Err(ApiError::Unsupported);
@@ -96,7 +100,10 @@ pub(super) fn wide(
     if (mode == FROM_STRING && source == 0) || output == 0 {
         return Err(INVALID_PARAMETER.into());
     }
-    if capacity == 0 {
+    if allocate_buffer && !image.memory.probe_write(output, pointer_width) {
+        return Err(NOACCESS.into());
+    }
+    if !allocate_buffer && capacity == 0 {
         return Err(INSUFFICIENT_BUFFER.into());
     }
     let template = if mode == FROM_SYSTEM {
@@ -104,7 +111,7 @@ pub(super) fn wide(
     } else {
         wide_string(&mut image.memory, source)?
     };
-    let limit = (capacity - 1).min(MAX_UNITS);
+    let limit = if allocate_buffer { MAX_UNITS } else { (capacity - 1).min(MAX_UNITS) };
     let mut result = Vec::<u16>::new();
     let mut cursor = 0;
     while let Some(&unit) = template.get(cursor) {
@@ -173,7 +180,21 @@ pub(super) fn wide(
         .chain([0])
         .flat_map(u16::to_le_bytes)
         .collect();
-    if !image.memory.write_virt(output, &bytes) {
+    if allocate_buffer {
+        if truncated {
+            return Err(INSUFFICIENT_BUFFER.into());
+        }
+        let size = (capacity as u64 * 2).max(bytes.len() as u64);
+        let buffer = heap_allocate(image, size)?;
+        if !image.memory.write_virt(buffer, &bytes) {
+            heap_free(image, buffer)?;
+            return Err(NOACCESS.into());
+        }
+        if let Err(error) = put(&mut image.memory, output, buffer, pointer_width) {
+            heap_free(image, buffer)?;
+            return Err(error.into());
+        }
+    } else if !image.memory.write_virt(output, &bytes) {
         return Err(NOACCESS.into());
     }
     if truncated {

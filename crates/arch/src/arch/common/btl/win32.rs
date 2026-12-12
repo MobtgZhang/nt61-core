@@ -48,6 +48,8 @@ mod virtual_memory;
 pub(super) mod mapping;
 #[path = "win32/context.rs"]
 mod context;
+#[path = "win32/exception.rs"]
+mod exception;
 #[path = "win32/function_table.rs"]
 mod function_table;
 #[path = "win32/rtl_integer.rs"]
@@ -80,7 +82,7 @@ pub(super) mod library;
 pub mod catalog;
 use crate::arch::common::btl::{
     abi::GuestAbi,
-    io::guest_file_path,
+    io::{guest_file_path, named_pipe_name, PipeOptions},
     ir::DecodeMode,
     memory::GuestMemory,
     nt61::{self, GuestServices, Service, ServiceResult},
@@ -156,11 +158,13 @@ pub struct Runtime {
     shell: shell::State,
     crt: crt_startup::State,
     shutdown_parameters: (u32, u32),
+    application_restart: Option<process::ApplicationRestart>,
     error_mode: u32,
     terminate_on_heap_corruption: bool,
     /// Process-local top-level filter registration. Exception dispatch remains
     /// unsupported; a registered callback is never called as a host pointer.
     exception_filter: u64,
+    vectored_handlers: exception::Handlers,
 }
 impl Runtime {
     pub fn set_process_error_mode(&mut self, mode: u32) -> u32 {
@@ -221,9 +225,11 @@ impl Runtime {
             shell: shell::State::default(),
             crt: crt_startup::State::default(),
             shutdown_parameters: (0x280, 0),
+            application_restart: None,
             error_mode: 0,
             terminate_on_heap_corruption: false,
             exception_filter: 0,
+            vectored_handlers: exception::Handlers::default(),
         }
     }
 
@@ -251,7 +257,10 @@ pub(super) struct ThreadLocal {
     ui_languages: Vec<u16>,
     user: user::ThreadState,
     com: com::ThreadState,
+    exceptions: Vec<exception::Frame>,
 }
+
+pub(super) use exception::complete as complete_exception;
 
 pub(super) fn poll_registry_notifications(image: &mut GuestImage, services: &mut dyn GuestServices) {
     advapi::poll_notifications(image, services);
@@ -966,6 +975,9 @@ pub fn dispatch(
         })?;
     image.win32.last_arguments.clear();
     image.win32.last_arguments.extend_from_slice(&a[..count]);
+    if api.dll == "kernel32.dll" && api.name == "RaiseException" && !image.win32.vectored_handlers.is_empty() {
+        return exception::raise(image, &a, id);
+    }
     if api.dll == "shell32.dll" && api.name == "SHBrowseForFolderW" {
         return Ok(user::browse::start(image, services, a[0]));
     }
@@ -1069,6 +1081,8 @@ pub fn dispatch(
                 string(&mut image.memory, a[0], true).unwrap_or_default()
             } else if matches!(api.name, "ReadFile" | "WriteFile") {
                 alloc::format!("length={} overlapped={}", a[2] as u32, a[4] != 0)
+            } else if api.name == "DeviceIoControl" {
+                alloc::format!("code={:#x} input={} output={} overlapped={}", a[1] as u32, a[3] as u32, a[5] as u32, a[7] != 0)
             } else if api.name == "GetTokenInformation" {
                 alloc::format!("information_class={} length={}", a[1] as u32, a[3] as u32)
             } else if api.name == "CreateToolhelp32Snapshot" {
@@ -1099,7 +1113,7 @@ pub fn dispatch(
                 "TlsAlloc" | "ResumeThread" | "SuspendThread" | "WaitForSingleObject" | "WaitForSingleObjectEx"
                 | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" | "FindNLSString" => u32::MAX as u64,
                 "GlobalFree" | "LocalFree" | "FreeSid" => a[0],
-                "CreateFileA" | "CreateFileW" | "CreateTransaction" | "CreateToolhelp32Snapshot"
+                "CreateFileA" | "CreateFileW" | "CreateNamedPipeW" | "CreateTransaction" | "CreateToolhelp32Snapshot" | "GetStdHandle"
                 | "HeapSize" | "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" => {
                     if abi == GuestAbi::X86_32 {
                         u32::MAX as u64
@@ -1192,6 +1206,13 @@ fn invoke(
             | "GetDiskFreeSpaceExA" | "GetDiskFreeSpaceExW") => {
             return volume_space(image, services, api.name, a);
         }
+        ("kernel32.dll", "GetVolumeInformationByHandleW") => {
+            let info = services.file_volume_information(a[0]).map_err(status_error)?;
+            return write_volume_information(image, info, a);
+        }
+        ("kernel32.dll", "GetVolumeInformationW" | "GetVolumePathNameW") => {
+            return volume_path_information(image, services, api.name, a);
+        }
         ("kernel32.dll", "GetLogicalDrives" | "GetLogicalDriveStringsA" | "GetLogicalDriveStringsW") => {
             return logical_drives(image, services, api.name, a);
         }
@@ -1215,6 +1236,12 @@ fn invoke(
         }
         ("ws2_32.dll", _) => return winsock::invoke(image, services, api.name, a),
         ("version.dll", _) => return version::invoke(image, api.name, a, services),
+        ("wintrust.dll", "WinVerifyTrust") => {
+            // WinTrust providers are separate from kernel driver CAT policy.
+            const TRUST_E_PROVIDER_UNKNOWN: u32 = 0x800B_0001;
+            return Err(ApiError::Hresult(TRUST_E_PROVIDER_UNKNOWN, "no WinTrust policy provider"));
+        }
+        ("wintrust.dll", "WTHelperProvDataFromStateData") => return Ok(0),
         ("ntdll.dll", "WinSqmAddToStream" | "WinSqmIncrementDWORD") => return Ok(0),
         ("comctl32.dll", "TaskDialogIndirect") | ("comdlg32.dll", "PrintDlgExW") => {
             return Err(ApiError::Hresult(0x80004001, "dialog backend unavailable"));
@@ -1227,13 +1254,15 @@ fn invoke(
         ("shell32.dll", "DragAcceptFiles") => return user::accept_file_drops(image, a[0], a[1] != 0),
         ("shell32.dll", "SHAddToRecentDocs") => return Err(120u32.into()),
         ("shell32.dll", "DragFinish" | "DragQueryFileW") => return Err(6u32.into()),
+        ("shell32.dll", "ShellExecuteW") => return process::shell_execute(image, a, services),
         ("shell32.dll", "ShellAboutW" | "ShellExecuteExW") => return Err(120u32.into()),
         ("shell32.dll", "SHCreateItemFromParsingName") => return com::shell_item_from_path(image, a, services),
         ("ole32.dll", "CoCreateInstance") => return com::create_instance(image, a),
         _ => {}
     }
     if api.dll == "kernel32.dll" && matches!(api.name, "FindResourceA" | "FindResourceW"
-        | "FindResourceExA" | "FindResourceExW" | "LoadResource" | "LockResource" | "SizeofResource") {
+        | "FindResourceExA" | "FindResourceExW" | "LoadResource" | "LockResource" | "SizeofResource"
+        | "EnumResourceNamesW") {
         return resources::invoke(image, api.name, a, services);
     }
     if api.dll == "ntdll.dll" && api.name == "RtlCaptureContext" {
@@ -1542,10 +1571,14 @@ fn invoke(
     if api.dll == "kernel32.dll" && matches!(name, "GetFullPathNameA" | "GetFullPathNameW") {
         return directory::full_path_name(image, a, name.ends_with('W'));
     }
+    if api.dll == "kernel32.dll" && matches!(name, "GetShortPathNameW" | "GetLongPathNameW") {
+        return directory::path_name(image, services, abi, a, name == "GetShortPathNameW");
+    }
     if api.dll == "kernel32.dll" && matches!(name, "CreateDirectoryA" | "CreateDirectoryW" | "RemoveDirectoryA" | "RemoveDirectoryW" |
         "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" | "FindNextFileA" | "FindNextFileW" |
         "FindClose" | "GetFileAttributesA" | "GetFileAttributesW" | "GetFileAttributesExA" | "GetFileAttributesExW"
-        | "SetFileAttributesW" | "DeleteFileA" | "DeleteFileW" | "CopyFileW" | "MoveFileA" | "MoveFileW") {
+        | "SetFileAttributesA" | "SetFileAttributesW" | "DeleteFileA" | "DeleteFileW"
+        | "CopyFileW" | "CopyFileExW" | "MoveFileA" | "MoveFileW" | "MoveFileExW") {
         return directory::invoke(image, name, a, services);
     }
     if api.dll == "kernel32.dll" && nls::handles(name) {
@@ -1570,7 +1603,10 @@ fn invoke(
         "Wow64DisableWow64FsRedirection" | "Wow64RevertWow64FsRedirection"
         | "Wow64EnableWow64FsRedirection" | "RtlWow64EnableFsRedirection"
         | "RtlWow64EnableFsRedirectionEx" => wow64_fs_redirection(image, name, a)?,
-        "VerifyVersionInfoW" => version::verify(image, a[0], a[1] as u32, if x86 {a[2] | a[3] << 32} else {a[2]})?,
+        "VerifyVersionInfoA" | "VerifyVersionInfoW" => {
+            let mask = if x86 { a[2] | a[3] << 32 } else { a[2] };
+            version::verify(image, a[0], a[1] as u32, mask, api.name == "VerifyVersionInfoW")?
+        }
         "VerSetConditionMask" => {
             let (mask, types, condition) = if x86 {
                 (a[0] | a[1] << 32, a[2] as u32, a[3] as u8)
@@ -1587,6 +1623,8 @@ fn invoke(
         "SetUnhandledExceptionFilter" => {
             core::mem::replace(&mut image.win32.exception_filter, a[0])
         }
+        "AddVectoredExceptionHandler" => image.win32.vectored_handlers.add(a[0] != 0, a[1])?,
+        "RemoveVectoredExceptionHandler" => image.win32.vectored_handlers.remove(a[0]),
         "GetVersionExA" | "GetVersionExW" => {
             let wide = name.ends_with('W');
             let basic = 20 + 128 * if wide {2} else {1};
@@ -1634,7 +1672,7 @@ fn invoke(
         "OpenThread" => return super::threads::open(image, a[0] as u32, a[1] as u32 != 0, a[2] as u32).map_err(ApiError::Windows),
         "GetThreadId" | "GetExitCodeThread" | "GetProcessIdOfThread" if services.is_child_handle(a[0]) =>
             return process::child_info(image, a, services, name),
-        "ResumeThread" | "SuspendThread" | "GetThreadId" | "GetProcessIdOfThread" | "GetExitCodeThread" | "SetThreadPriority" | "GetThreadPriority" =>
+        "ResumeThread" | "SuspendThread" | "GetThreadId" | "GetProcessIdOfThread" | "GetExitCodeThread" | "SetThreadPriority" | "GetThreadPriority" | "CancelSynchronousIo" =>
             return super::threads::invoke(image, name, a).map_err(ApiError::Windows),
         "GetThreadPriorityBoost" => {
             let disabled = super::threads::priority_boost_disabled(image, a[0])?;
@@ -1727,6 +1765,26 @@ fn invoke(
         "GlobalUnlock" => {if !image.win32.heap_allocations.iter().any(|v|v.0==a[0]){return Err(6u32.into());}error(image,0);0}
         "LocalAlloc" | "LocalReAlloc" | "LocalLock" | "LocalUnlock" | "LocalFree" | "LocalSize" => {
             local_memory::invoke(image, services, abi, name, a)?
+        }
+        "DosDateTimeToFileTime" => {
+            let date = a[0] as u16;
+            let time = a[1] as u16;
+            let value = system_time::filetime_from_system_time(system_time::SystemTime {
+                year: 1980 + (date >> 9),
+                month: (date >> 5) & 15,
+                day: date & 31,
+                hour: time >> 11,
+                minute: (time >> 5) & 63,
+                second: (time & 31) * 2,
+                ..Default::default()
+            }).ok_or(INVALID_PARAMETER)?;
+            put(&mut image.memory, a[2], value, 8)?;
+            1
+        }
+        "LocalFileTimeToFileTime" => {
+            let value = word(&mut image.memory, a[0], 8)?;
+            put(&mut image.memory, a[1], value, 8)?;
+            1
         }
         "GetSystemTimeAsFileTime" | "GetSystemTime" | "GetLocalTime" => {
             let file_time = name == "GetSystemTimeAsFileTime";
@@ -1880,6 +1938,14 @@ fn invoke(
             }
         }
         "GetCurrentProcessId" => u64::from(image.process_id()),
+        "GetComputerNameA" | "GetComputerNameW" | "GetComputerNameExA" | "GetComputerNameExW" =>
+            return process::computer_name(image, name.starts_with("GetComputerNameEx"), name.ends_with('W'), a),
+        "RegisterApplicationRestart" => return process::register_restart(image, a[0], a[1] as u32),
+        "GetApplicationRestartSettings" => return process::get_restart_settings(image, a, services),
+        "UnregisterApplicationRestart" => {
+            image.win32.application_restart = None;
+            0
+        }
         "CreateProcessA" | "CreateProcessW" => return process::create(image, a, services, name.ends_with('W')),
         "GetProcessId" | "GetExitCodeProcess" => return process::child_info(image, a, services, name),
         "IsWow64Process" => {
@@ -1892,6 +1958,7 @@ fn invoke(
         }
         "GetPriorityClass" => image.process_priority_class(a[0])?,
         "SetPriorityClass" => image.set_process_priority_class(a[0], a[1] as u32)?,
+        "SetProcessWorkingSetSize" => return Err(50u32.into()),
         "SetProcessShutdownParameters" => {
             let flags = a[1] as u32;
             if flags & !1 == 0 {
@@ -1933,6 +2000,32 @@ fn invoke(
             count as u64
         }
         "GetFileType" => services.file_type(a[0]).map_err(|status| ApiError::Windows(status_error(status)))? as u64,
+        "DeviceIoControl" => {
+            const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00a8;
+            services.file_type(a[0]).map_err(status_error)?;
+            if a[1] as u32 != FSCTL_GET_REPARSE_POINT {
+                return Err(1u32.into()); // ERROR_INVALID_FUNCTION
+            }
+            if a[7] != 0 {
+                return Err(120u32.into()); // asynchronous completion is unavailable
+            }
+            if a[3] as u32 != 0 || a[6] == 0 {
+                return Err(INVALID_PARAMETER.into());
+            }
+            if !image.memory.probe_write(a[6], 4) {
+                return Err(NOACCESS.into());
+            }
+            put(&mut image.memory, a[6], 0, 4)?;
+            let data = services.file_reparse_data(a[0]).map_err(status_error)?;
+            if (a[5] as u32 as usize) < data.len() {
+                return Err(122u32.into()); // ERROR_INSUFFICIENT_BUFFER
+            }
+            if !image.memory.probe_write(a[4], data.len()) || !image.memory.write_virt(a[4], &data) {
+                return Err(NOACCESS.into());
+            }
+            put(&mut image.memory, a[6], data.len() as u64, 4)?;
+            1
+        }
         "GetFileInformationByHandle" => {
             let mut output = [0; 52];
             if !image.memory.probe_write(a[1], output.len()) { return Err(NOACCESS.into()); }
@@ -2002,12 +2095,52 @@ fn invoke(
             if output != 0 { put(&mut image.memory, output, position, 8)?; }
             1
         }
-        "GetStdHandle" => match a[0] as u32 {
-            0xfffffff6 => crate::arch::common::btl::io::STD_INPUT,
-            0xfffffff5 => crate::arch::common::btl::io::STD_OUTPUT,
-            0xfffffff4 => crate::arch::common::btl::io::STD_ERROR,
-            _ => return Err(6.into()),
-        },
+        "GetStdHandle" | "SetStdHandle" | "AllocConsole" => {
+            use crate::arch::common::btl::io::{STD_ERROR, STD_INPUT, STD_OUTPUT};
+            const STREAMS: [u64; 3] = [STD_INPUT, STD_OUTPUT, STD_ERROR];
+            let params = word(&mut image.memory, image.peb + if x86 { 0x10 } else { 0x20 }, width)?;
+            let streams = params + if x86 { 0x18 } else { 0x20 };
+            if name == "AllocConsole" {
+                if params == 0 {
+                    return Err(6.into());
+                }
+                let console = params + 0x10;
+                if word(&mut image.memory, console, width)? != 0 {
+                    return Err(5.into());
+                }
+                let flags = word(&mut image.memory, params + if x86 { 0x68 } else { 0xa4 }, 4)?;
+                if !image.memory.probe_write(console, width)
+                    || (flags & 0x100 == 0 && !image.memory.probe_write(streams, 3 * width))
+                {
+                    return Err(NOACCESS.into());
+                }
+                if flags & 0x100 == 0 { // STARTF_USESTDHANDLES
+                    for (index, handle) in STREAMS.into_iter().enumerate() {
+                        put(&mut image.memory, streams + (index * width) as u64, handle, width)?;
+                    }
+                }
+                // The translated process uses the host-backed console streams.
+                put(&mut image.memory, console, 0x0c, width)?;
+                1
+            } else {
+                let index = match a[0] as u32 {
+                    0xfffffff6 => 0,
+                    0xfffffff5 => 1,
+                    0xfffffff4 => 2,
+                    _ => return Err(INVALID_PARAMETER.into()),
+                };
+                let slot = streams + (index * width) as u64;
+                if name == "GetStdHandle" {
+                    if params == 0 { STREAMS[index] } else { word(&mut image.memory, slot, width)? }
+                } else {
+                    if params == 0 {
+                        return Err(6.into());
+                    }
+                    put(&mut image.memory, slot, a[1], width)?;
+                    1
+                }
+            }
+        }
         "GetStartupInfoA" | "GetStartupInfoW" => {
             let size = if x86 { 68 } else { 104 };
             if !image.memory.probe_write(a[0], size) { return Err(ApiError::MemoryFault); }
@@ -2067,6 +2200,7 @@ fn invoke(
         "GetEnvironmentStrings" | "GetEnvironmentStringsW" => environment::get(image, name.ends_with('W'))?,
         "FreeEnvironmentStringsA" | "FreeEnvironmentStringsW" => environment::release(image, a[0], name.ends_with('W'))?,
         "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => environment::variable(image, a, name.ends_with('W'))?,
+        "ExpandEnvironmentStringsW" => environment::expand(image, a)?,
         "SetEnvironmentVariableA" | "SetEnvironmentVariableW" => environment::set_variable(image, a, name.ends_with('W'))?,
         "GetTempPathA" | "GetTempPathW" => environment::temp_path(image, a, name.ends_with('W'))?,
         "GetTempFileNameA" | "GetTempFileNameW" => directory::temp_file_name(image, services, abi, a, name.ends_with('W'))?,
@@ -2098,18 +2232,27 @@ fn invoke(
             }
             base
         }
-        "GetModuleFileNameA" | "GetModuleFileNameW" => {
+        "GetModuleFileNameA" | "GetModuleFileNameW" | "K32GetModuleFileNameExW" => {
+            let psapi = name == "K32GetModuleFileNameExW";
+            let a = if psapi {
+                let current = if x86 { u64::from(u32::MAX) } else { u64::MAX };
+                if a[0] != current { return Err(6u32.into()); }
+                &a[1..]
+            } else {
+                a
+            };
             let capacity = a[2] as u32 as usize;
+            if capacity == 0 { return Err(if psapi { INVALID_PARAMETER } else { 122 }.into()); }
             let source = if a[0] != 0 && a[0] != image.image_base {
                 let Some((_, path)) = image.win32.module_paths.iter().find(|(base, _)| *base == a[0]) else {
-                    return if image.module_metadata.iter().any(|module| module.base == a[0]) {
+                    return if psapi {
+                        Err(6u32.into())
+                    } else if image.module_metadata.iter().any(|module| module.base == a[0]) {
                         Err(ApiError::Unsupported)
                     } else { Err(126.into()) };
                 };
-                if capacity == 0 { return Err(122.into()); }
                 path.encode_utf16().flat_map(u16::to_le_bytes).collect()
             } else {
-                if capacity == 0 { return Err(122.into()); }
                 let params = word(&mut image.memory, image.peb + if x86 {0x10} else {0x20}, width)?;
                 if params == 0 { return Err(ApiError::MemoryFault); }
                 let descriptor = params + if x86 {0x38} else {0x60};
@@ -2134,7 +2277,12 @@ fn invoke(
             let mut output = source[..copied * unit].to_vec();
             output.resize(output.len() + unit, 0);
             if !image.memory.write_virt(a[1], &output) { return Err(NOACCESS.into()); }
-            if count >= capacity { error(image, 122); capacity as u64 } else { count as u64 }
+            if count >= capacity {
+                if !psapi { error(image, 122); }
+                capacity as u64
+            } else {
+                count as u64
+            }
         }
         "GetModuleHandleExW" => {
             let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
@@ -2645,9 +2793,44 @@ fn invoke(
             put(&mut image.memory, a[0] + width as u64, p, width)?;
             0
         }
+        "CreateNamedPipeW" => {
+            let path = string(&mut image.memory, a[0], true)?;
+            let name = named_pipe_name(&path).ok_or(123u32)?;
+            let open_mode = a[1] as u32;
+            let mode = a[2] as u32;
+            if open_mode & 3 == 0 || !(1..=255).contains(&(a[3] as u32)) {
+                return Err(INVALID_PARAMETER.into());
+            }
+            if open_mode & !(3 | 0x0008_0000) != 0 || mode & !9 != 0 || a[7] != 0 {
+                return Err(120u32.into());
+            }
+            services.create_named_pipe(name, PipeOptions {
+                access: open_mode & 3,
+                max_instances: a[3] as u8,
+                nonblocking: mode & 1 != 0,
+                overlapped: false,
+                first_instance: open_mode & 0x0008_0000 != 0,
+                inheritable: false,
+                capacity: [a[4] as u32 as usize, a[5] as u32 as usize],
+            }).map_err(status_error)?
+        }
+        "ConnectNamedPipe" => {
+            if a[1] != 0 { return Err(120u32.into()); }
+            match services.connect_named_pipe(a[0], false) {
+                Err(0x103) => return Err(ApiError::Pending(super::threads::Wait::lock(
+                    super::threads::Target::PipeConnect(a[0])))),
+                result => result.map_err(status_error)?,
+            }
+            1
+        }
+        "DisconnectNamedPipe" => {
+            services.disconnect_named_pipe(a[0]).map_err(status_error)?;
+            1
+        }
         "CreateFileA" | "CreateFileW" => {
             const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
             const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
             const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
             let access = a[1] as u32;
             let share = a[2] as u32;
@@ -2667,12 +2850,17 @@ fn invoke(
             if share & !7 != 0 {
                 return Err(5.into());
             }
-            if flags & !(0x0000_00a0 | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED) != 0
+            if flags & !(0x0000_00a0 | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_BACKUP_SEMANTICS
+                | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED) != 0
                 || flags & (FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS) == (FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS) {
                 return Err(120.into());
             }
+            if flags & FILE_FLAG_OPEN_REPARSE_POINT != 0 && disposition == 2 {
+                return Err(INVALID_PARAMETER.into());
+            }
             let options = if flags & FILE_FLAG_BACKUP_SEMANTICS != 0 { 0x4020 }
                 else if flags & FILE_FLAG_OVERLAPPED != 0 { 0x40 } else { 0x60 }
+                | if flags & FILE_FLAG_OPEN_REPARSE_POINT != 0 { u64::from(super::super::io::FILE_OPEN_REPARSE_POINT) } else { 0 }
                 | if flags & FILE_FLAG_SEQUENTIAL_SCAN != 0 { 4 } else { 0 };
             let mut object_attributes = 0x40;
             if a[3] != 0 {
@@ -2693,7 +2881,12 @@ fn invoke(
             }
             let input = string(&mut image.memory, a[0], name.ends_with('W'))?;
             if input.is_empty() { return Err(123.into()); }
-            let path = directory::path(image, &input)?;
+            let path = if named_pipe_name(&input).is_some() {
+                if flags & FILE_FLAG_OVERLAPPED != 0 { return Err(120u32.into()); }
+                input
+            } else {
+                directory::path(image, &input)?
+            };
             let (handle, information) = directory::open_file(image, services, abi, &path, directory::FileOpen {
                 access, share, disposition: native_disposition, options,
                 attributes: flags & 0xffff, object_attributes,
@@ -2707,6 +2900,34 @@ fn invoke(
             let left = word(&mut image.memory, a[0], 8)?;
             let right = word(&mut image.memory, a[1], 8)?;
             u64::from(left.cmp(&right) as i32 as u32)
+        }
+        "SetFileInformationByHandle" => {
+            let class = a[1] as u32;
+            let size = match class {
+                0 => 40,
+                4 => 1,
+                _ => return Err(120u32.into()),
+            };
+            if (a[3] as u32 as usize) < size {
+                return Err(INVALID_PARAMETER.into());
+            }
+            let bytes = read(&mut image.memory, a[2], size)?;
+            if class == 4 {
+                services.set_file_disposition(a[0], bytes[0] != 0).map_err(status_error)?;
+            } else {
+                let mut times = [None; 4];
+                for (time, value) in times.iter_mut().zip(bytes[..32].chunks_exact(8)) {
+                    match i64::from_le_bytes(value.try_into().unwrap()) {
+                        0 => {}
+                        value if value > 0 => *time = Some(value as u64),
+                        _ => return Err(INVALID_PARAMETER.into()),
+                    }
+                }
+                let attributes = u32::from_le_bytes(bytes[32..36].try_into().unwrap());
+                services.set_file_basic_information(a[0], times, (attributes != 0).then_some(attributes))
+                    .map_err(status_error)?;
+            }
+            1
         }
         "SetFileTime" => {
             let mut times = [None; 3];
@@ -2725,8 +2946,13 @@ fn invoke(
             services.set_file_times(a[0], times).map_err(status_error)?;
             1
         }
-        "CancelIo" => {
+        "CancelIo" | "CancelIoEx" => {
             services.cancel_file_io(a[0]).map_err(status_error)?;
+            if name == "CancelIoEx" {
+                // Mounted-file operations complete inline, so there is no
+                // matching request even when the caller supplies OVERLAPPED.
+                return Err(1168.into()); // ERROR_NOT_FOUND
+            }
             1
         }
         "GetOverlappedResult" => {
@@ -2744,9 +2970,6 @@ fn invoke(
         }
         "ReadFile" | "WriteFile" => {
             let length = a[2] as u32;
-            if name == "WriteFile" && length > 65536 {
-                return Err(120.into());
-            }
             let service = if name == "ReadFile" { Service::ReadFile } else { Service::WriteFile };
             if a[4] != 0 {
                 overlapped_file_io(image, services, abi, width, service, a, length)?;
@@ -3002,7 +3225,16 @@ fn overlapped_file_io(image: &mut GuestImage, services: &mut dyn GuestServices, 
 pub(super) fn status_error(s: u32) -> u32 {
     match s {
         0xc0000005 => NOACCESS,
+        0x103 => 997,
         0xc0000008 => 6,
+        0xc0000033 => 123,
+        0xc00000ae => 231,
+        0xc00000b0 => 233,
+        0xc00000b1 => 232,
+        0xc00000b2 => 535,
+        0xc00000b3 => 536,
+        0xc00000d9 => 232,
+        0xc000014b => 109,
         0xc0000017 => 8,
         0xc000011f => 4,
         0xc000000d => 87,
@@ -3011,6 +3243,8 @@ pub(super) fn status_error(s: u32) -> u32 {
         0xc0000035 => 183,
         0xc000003a => 3,
         0xc0000043 => 32,
+        0xc0000056 => 303,
+        0xc0000121 => 5,
         0xc0000023 => 122,
         0xc0000054 | 0xc0000055 => 33,
         0xc0000061 => 1314,
@@ -3025,6 +3259,8 @@ pub(super) fn status_error(s: u32) -> u32 {
         0xc0000185 => 1117,
         0xc000007f => 112,
         0xc0000243 => 1224,
+        0xc0000275 => 4390,
+        0xc0000278 => 4392,
         0xc0000002 | 0xc00000bb => 120,
         _ => 1,
     }
@@ -3053,6 +3289,72 @@ fn logical_drives(image: &mut GuestImage, services: &mut dyn GuestServices, name
         return Err(ApiError::MemoryFault);
     }
     Ok(4)
+}
+
+fn volume_path_information(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    name: &str,
+    args: &[u64],
+) -> Result<u64, ApiError> {
+    let get_path = name == "GetVolumePathNameW";
+    let requested = process::process_string(&mut image.memory, args[0], true)?;
+    let path = match requested.as_deref() {
+        Some("") => return Err(INVALID_PARAMETER.into()),
+        Some(path) if !get_path && !matches!(path.as_bytes(), [drive, b':', b'\\' | b'/'] if drive.is_ascii_alphabetic()) =>
+            return Err(144u32.into()),
+        None if get_path => return Err(INVALID_PARAMETER.into()),
+        path => directory::path(image, path.unwrap_or(""))?,
+    };
+    let root = path.get(..3).filter(|root| root.as_bytes().get(1..) == Some(b":\\")).ok_or(15u32)?;
+    let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
+    if get_path {
+        services.volume_allocation(abi, root).map_err(status_error)?;
+        if args[2] < 4 {
+            return Err(122u32.into());
+        }
+        write_string(&mut image.memory, args[1], root, true)?;
+        return Ok(1);
+    }
+    let info = services.volume_information(abi, root).map_err(status_error)?;
+    write_volume_information(image, info, args)
+}
+
+fn write_volume_information(
+    image: &mut GuestImage,
+    info: nt61::VolumeInformation,
+    args: &[u64],
+) -> Result<u64, ApiError> {
+    let strings = [
+        (args[1], args[2] as u32, info.label.into_iter().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
+        (args[6], args[7] as u32, info.filesystem_name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()),
+    ];
+    let numbers = [
+        (args[3], info.serial),
+        (args[4], info.max_component_length),
+        (args[5], info.filesystem_flags),
+    ];
+    for (address, capacity, bytes) in &strings {
+        if *address != 0 && (*capacity as usize) < bytes.len() / 2 {
+            return Err(nt61_abi::error::ERROR_MORE_DATA.into());
+        }
+    }
+    if strings.iter().any(|(address, _, bytes)| *address != 0 && !image.memory.probe_write(*address, bytes.len()))
+        || numbers.iter().any(|(address, _)| *address != 0 && !image.memory.probe_write(*address, 4))
+    {
+        return Err(NOACCESS.into());
+    }
+    for (address, _, bytes) in strings {
+        if address != 0 && !image.memory.write_virt(address, &bytes) {
+            return Err(NOACCESS.into());
+        }
+    }
+    for (address, value) in numbers {
+        if address != 0 {
+            put(&mut image.memory, address, value.into(), 4)?;
+        }
+    }
+    Ok(1)
 }
 
 fn volume_space(image: &mut GuestImage, services: &mut dyn GuestServices, name: &str, args: &[u64]) -> Result<u64, ApiError> {

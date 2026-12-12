@@ -1,4 +1,45 @@
 #[test]
+fn command_line_to_argv_returns_localfree_owned_wide_arguments() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        image.set_process_parameters(r"C:\tests\app.exe", "app.exe", r"C:\tests").unwrap();
+        let input = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let count = input + 512;
+        let width = if x64 { 8 } else { 4 };
+        for (line, expected) in [
+            (r#""C:\Program Files\Chrome\setup.exe" --name="中文 value" """#, vec![r"C:\Program Files\Chrome\setup.exe", "--name=中文 value", ""]),
+            (r#"  "a b" a\"b "c""#, vec!["", "a b", "a\"b", "c"]),
+            (r#"app "a\\" b"#, vec!["app", "a\\", "b"]),
+            ("", vec![r"C:\tests\app.exe"]),
+        ] {
+            let bytes: Vec<_> = line.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            assert!(image.memory.write_virt(input, &bytes));
+            win32_value(&mut image, "kernel32.dll", "SetLastError", &[1234]);
+            let argv = win32_value(&mut image, "shell32.dll", "CommandLineToArgvW", &[input, count]);
+            assert_ne!(argv, 0);
+            assert_eq!(win32_u32(&mut image, count) as usize, expected.len());
+            for (index, argument) in expected.iter().chain([&""]).enumerate() {
+                let mut pointer = [0; 8];
+                assert_eq!(image.memory.read_virt(argv + (index * width) as u64, &mut pointer[..width]), width);
+                let pointer = u64::from_le_bytes(pointer);
+                if index == expected.len() {
+                    assert_eq!(pointer, 0);
+                } else {
+                    let expected: Vec<_> = argument.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+                    let mut actual = vec![0; expected.len()];
+                    assert_eq!(image.memory.read_virt(pointer, &mut actual), actual.len());
+                    assert_eq!(actual, expected);
+                }
+            }
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1234);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "LocalFree", &[argv]), 0);
+        }
+        assert_eq!(win32_value(&mut image, "shell32.dll", "CommandLineToArgvW", &[input, 0]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
+    }
+}
+
+#[test]
 fn known_folder_paths_return_owned_utf16_and_preserve_last_error_for_both_abis() {
     for x64 in [false, true] {
         let mut image = win32_image(x64);
@@ -487,5 +528,28 @@ fn shell_file_copy_uses_both_abis_and_checked_open_file_io() {
             assert_eq!(services.host.destination.as_ref(), Some(&services.host.source));
         }
         assert_eq!(services.host.closed, [10; 8]);
+        let cancel = operation + 64;
+        let cases = [
+            (0, 0, 1, 0, 0, 80),
+            (0, 0, 0, 0, 1, 0x1234),
+            (0, cancel, 0, 1, 0, 1235),
+            (0, cancel, 0, 0, 1, 0x1234),
+            (0, 1, 0, 0, 0, 998),
+            (operation, 0, 0, 0, 0, 120),
+            (0, 0, 2, 0, 0, 120),
+        ];
+        let mut copies = 8;
+        for (callback, cancel_ptr, flags, cancel_value, result, last_error) in cases {
+            assert!(image.memory.write_virt(cancel, &u32::to_le_bytes(cancel_value)));
+            win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+            assert_eq!(win32_call_with_services(&mut image, "kernel32.dll", "CopyFileExW",
+                &[source, destination, callback, 0, cancel_ptr, flags], &mut services), ImageRunResult::Yielded);
+            assert_eq!(image.thread.context.reg(X86Reg::Rax), result);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), last_error);
+            // The fail-if-exists attempt also opens and releases its source.
+            copies += usize::from(result == 1 || last_error == 80);
+            assert_eq!(services.host.closed.len(), copies);
+            assert_eq!(services.host.destination.as_ref(), Some(&services.host.source));
+        }
     }
 }

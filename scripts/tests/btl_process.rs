@@ -59,7 +59,12 @@ fn child_process_apis_validate_output_and_preserve_both_handle_lifetimes() {
         } else { b"t\xe9st.exe\0".to_vec() };
         assert!(image.memory.write_virt(address, &name));
         assert!(image.memory.write_virt(env, b"FLAG=\xe9\0\0"));
-        assert!(image.memory.write_virt(startup, &if x64 { 104u32 } else { 68 }.to_le_bytes()));
+        let (startup_size, position_offset, flags_offset, std_handles_offset) =
+            if x64 { (104u32, 32, 60, 80) } else { (68u32, 16, 44, 56) };
+        assert!(image.memory.write_virt(startup, &startup_size.to_le_bytes()));
+        let unused = 0xdead_beefu32.to_le_bytes();
+        assert!(image.memory.write_virt(startup + position_offset, &unused));
+        assert!(image.memory.write_virt(startup + std_handles_offset, &unused));
 
         let mut services = IoServices::new(ProcessHost { child: None, exit: Arc::new(AtomicU64::new(u64::MAX)), thread_exit: Arc::new(AtomicU64::new(u64::MAX)), uptime: 0 });
         let call = |image: &mut GuestImage, services: &mut IoServices<ProcessHost>, name, args: &[u64]| {
@@ -90,6 +95,13 @@ fn child_process_apis_validate_output_and_preserve_both_handle_lifetimes() {
                 assert_eq!(call(&mut image, &mut services, "CloseHandle", &[token]), 1);
             }
         }
+        // Standard handles matter only when STARTF_USESTDHANDLES is set.
+        assert!(image.memory.write_virt(startup + flags_offset, &0x100u32.to_le_bytes()));
+        assert_eq!(start(&mut image, &mut services, 0, output), 0);
+        assert_eq!(call(&mut image, &mut services, "GetLastError", &[]), 120);
+        assert!(services.host.child.is_none());
+        assert_eq!(win32_u32(&mut image, output), 0);
+        assert!(image.memory.write_virt(startup + flags_offset, &0u32.to_le_bytes()));
         assert_eq!(start(&mut image, &mut services, 0, 1), 0);
         assert!(services.host.child.is_none());
         assert_eq!(call(&mut image, &mut services, "GetLastError", &[]), 998);

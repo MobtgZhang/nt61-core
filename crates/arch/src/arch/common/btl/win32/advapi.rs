@@ -3,6 +3,8 @@
 //! Registry and service configuration stay within the guest. Security data
 //! operations do not grant host or kernel permissions.
 
+use alloc::vec::Vec;
+
 use super::super::GuestImage;
 use super::{directory, heap_allocate, heap_free, process, put, status_error, word, write_string, ApiError, GuestAbi, GuestMemory, GuestServices, NOACCESS};
 
@@ -26,6 +28,20 @@ mod service;
 mod text;
 #[path = "advapi/token.rs"]
 pub(super) mod token;
+
+pub(super) fn capture_directory_security(image: &mut GuestImage, attributes: u64) -> Result<Option<Vec<u8>>, u32> {
+    let width = if image.thread.context.mode == super::DecodeMode::X86 { 4 } else { 8 };
+    let bytes = super::read(&mut image.memory, attributes, width * 3)?;
+    if u32::from_le_bytes(bytes[..4].try_into().unwrap()) != (width * 3) as u32 {
+        return Err(87);
+    }
+    let mut pointer = [0; 8];
+    pointer[..width].copy_from_slice(&bytes[width..2 * width]);
+    let pointer = u64::from_le_bytes(pointer);
+    // CreateDirectory has no returned handle to inherit.
+    if pointer == 0 { return Ok(None); }
+    Ok(Some(security::relative_sd(&security::descriptor(image, pointer)?)))
+}
 
 pub(super) fn get_user_name(
     image: &mut GuestImage,

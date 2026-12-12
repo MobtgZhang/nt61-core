@@ -577,7 +577,12 @@ fn guest_runtime_catalog_preserves_bitness_calling_convention_and_stable_service
             assert_eq!(image.data_directories[5], (0, 0));
             let section = image.sections.iter().find(|s| s.name == ".text").unwrap();
             for api in win32_dlls::catalog::APIS.iter().filter(|a| a.dll == *name) {
-                if matches!((x64, api.name), (false, "__C_specific_handler") | (true, "_except_handler4_common")) {
+                if matches!(
+                    (x64, api.name),
+                    (false, "__C_specific_handler" | "RtlAddFunctionTable"
+                        | "RtlDeleteFunctionTable" | "RtlInstallFunctionTableCallback")
+                        | (true, "_except_handler4_common")
+                ) {
                     assert!(!image.exports_by_name.contains_key(api.name));
                     continue;
                 }
@@ -608,7 +613,9 @@ fn guest_runtime_catalog_preserves_bitness_calling_convention_and_stable_service
                         assert_eq!(image.exports_by_name[api.name], image.exports_by_ordinal[&ordinal]);
                     }
                 }
-                let rva = *image.exports_by_name.get(api.name).unwrap();
+                let rva = *image.exports_by_name.get(api.name).unwrap_or_else(|| {
+                    panic!("{name} (x64={x64}) is missing export {}", api.name)
+                });
                 let offset = (rva - section.virtual_address + section.pointer_to_raw_data) as usize;
                 let code = &bytes[offset..offset + 16];
                 if api.name == "RtlCaptureContext" {

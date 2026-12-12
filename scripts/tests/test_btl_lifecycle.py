@@ -18,6 +18,8 @@ class BinaryTranslationLifecycle(unittest.TestCase):
 extern crate self as nt61_abi;
 extern crate self as nt61_boot_types;
 #[path="ABI_DIALOG_BRIDGE"] pub mod dialog_bridge;
+#[path="ABI_ERROR"] pub mod error;
+#[path="ABI_TYPES"] pub mod types;
 #[path="BOOT_TYPES_UNICODE"] pub mod unicode;
 mod arch {
     pub fn leaf_entry(_: u64) -> Option<u64> { None }
@@ -30,6 +32,8 @@ mod arch {
 use arch::common::btl::{exec::*, ir::*, memory::*, x86_decoder::*};
 '''.replace('MODULES', declarations)
         source = source.replace('ABI_DIALOG_BRIDGE', str(ROOT / 'crates/abi/src/dialog_bridge.rs'))
+        source = source.replace('ABI_ERROR', str(ROOT / 'crates/abi/src/error.rs'))
+        source = source.replace('ABI_TYPES', str(ROOT / 'crates/abi/src/types.rs'))
         source = source.replace('BOOT_TYPES_UNICODE', str(ROOT / 'crates/boot-types/src/unicode.rs'))
         for fixture in ('btl_execution', 'btl_linking', 'btl_win32', 'btl_threads', 'btl_win32_memory'):
             source += (ROOT / 'scripts/tests' / f'{fixture}.rs').read_text()

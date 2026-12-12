@@ -5,7 +5,7 @@
 //! that mirror to the host block device is a separate storage-layer operation.
 use super::{fat32, ntfs, FsType};
 use crate::arch::common::btl::io::{FileLockKey, FileRangeLocks, FileShareLease, OpenedFile};
-use crate::arch::common::btl::nt61::{FileBasicInformation, FileHandleInformation};
+use crate::arch::common::btl::nt61::{FileBasicInformation, FileHandleInformation, VolumeInformation};
 use crate::se::token::Token;
 use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,6 +17,7 @@ const IO_ERROR: u32 = 0xC000_0001;
 const PATH_NOT_FOUND: u32 = 0xC000_003A;
 const ACCESS_DENIED: u32 = 0xC000_0022;
 const SHARING_VIOLATION: u32 = 0xC000_0043;
+const DELETE_PENDING: u32 = 0xC000_0056;
 const MUTABLE_FILE_ATTRIBUTES: u32 = 0x3127;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static GUEST_OPENS: spin::Mutex<Vec<GuestFileOpen>> = spin::Mutex::new(Vec::new());
@@ -31,6 +32,7 @@ struct GuestFileOpen {
     target: Option<ntfs::security_target::FileSecurityTarget>,
     references: usize,
     mappings: usize,
+    delete_path: Option<String>,
 }
 
 struct ShareOpen {
@@ -119,6 +121,34 @@ pub fn directory_metadata(path: &str, token: &Token) -> Result<Vec<ntfs::Directo
         check_file_access(descriptor, token, access)
     })?;
     ntfs::list_directory_checked(fs, record).map_err(|status| status as u32)
+}
+
+/// Resolve each component's spelling or DOS alias against the mounted NTFS index.
+pub fn guest_path_name(path: &str, short: bool, token: &Token) -> Result<String, u32> {
+    const FILE_LIST_DIRECTORY: u32 = 1;
+    let path = normalize(path)?;
+    let _guard = VolumeGuard::acquire()?;
+    if super::detect_system_partition_type() != FsType::Ntfs { return Err(UNSUPPORTED); }
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    let mut directory = ntfs::system_records::ROOT_DIRECTORY;
+    let mut output = String::from("C:\\");
+    let mut parts = path[3..].split_terminator('\\').peekable();
+    while let Some(part) = parts.next() {
+        parent_leaf(alloc::format!("C:\\{part}").as_str())?;
+        check_file_access(&ntfs_record_descriptor(fs, directory)?, token, FILE_LIST_DIRECTORY)?;
+        let name: Vec<_> = part.encode_utf16().collect();
+        let (record, spelling) = ntfs::directory_name(fs, directory, &name, short)
+            .map_err(|status| if parts.peek().is_some() && status as u32 == NOT_FOUND {
+                PATH_NOT_FOUND
+            } else { status as u32 })?;
+        output.push_str(&String::from_utf16(&spelling).map_err(|_| IO_ERROR)?);
+        if parts.peek().is_some() {
+            ntfs::check_directory_component(fs, record).map_err(|status| status as u32)?;
+            output.push('\\');
+            directory = record;
+        }
+    }
+    Ok(output)
 }
 
 fn authorize_ntfs_directory(
@@ -403,11 +433,15 @@ fn open_ntfs_file(
     }
     let descriptor = |file: &ntfs::NtfsHandle| -> Result<Vec<u8>, u32> {
         let target = file.security_target.ok_or(UNSUPPORTED)?;
+        // Ordinary objects open with or without FILE_OPEN_REPARSE_POINT.
+        // The descriptor lookup rejects actual reparse records and never
+        // follows them while authorizing the requested access.
         ntfs::security::read_security_target_descriptor(&fs.ntfs_data, target)
             .map_err(|status| status as u32)
     };
     match ntfs_file(fs, path) {
         Ok(file) => {
+            check_not_delete_pending(file.mft_record)?;
             if disposition == 2 {
                 return Err(0xc000_0035);
             }
@@ -507,6 +541,7 @@ fn ntfs_directory_record(fs: &ntfs::NtfsFileSystem, path: &str) -> Result<u64, u
         }
         record = ntfs::find_file_in_directory(fs, record, &name).ok_or(PATH_NOT_FOUND)?;
         ntfs::check_directory_component(fs, record).map_err(|status| status as u32)?;
+        check_not_delete_pending(record)?;
     }
     Ok(record)
 }
@@ -597,7 +632,9 @@ pub fn open_guest_file(
         }
         open.references += 1;
     } else {
-        opens.push(GuestFileOpen { record, target: handle.security_target, references: 1, mappings: 0 });
+        opens.push(GuestFileOpen {
+            record, target: handle.security_target, references: 1, mappings: 0, delete_path: None,
+        });
     }
     Ok(OpenedFile {
         information: information as u64,
@@ -621,6 +658,7 @@ pub fn retain_guest_file_mapping(record: u64) -> Result<u64, u32> {
     if file.is_directory { return Err(ACCESS_DENIED); }
     let mut opens = GUEST_OPENS.lock();
     let open = opens.iter_mut().find(|open| open.record == record).ok_or(0xc000_0008u32)?;
+    if open.delete_path.is_some() { return Err(DELETE_PENDING); }
     open.references += 1;
     open.mappings += 1;
     Ok(file.file_size)
@@ -636,11 +674,79 @@ pub fn release_guest_file_mapping(record: u64) {
 }
 
 pub fn close_guest_file(record: u64) {
+    let Ok(_guard) = VolumeGuard::acquire() else { return; };
     let mut opens = GUEST_OPENS.lock();
-    if let Some(index) = opens.iter().position(|open| open.record == record) {
-        opens[index].references -= 1;
-        if opens[index].references == 0 { opens.swap_remove(index); }
+    let Some(index) = opens.iter().position(|open| open.record == record) else { return; };
+    opens[index].references -= 1;
+    if opens[index].references != 0 { return; }
+    let closed = opens.swap_remove(index);
+    drop(opens);
+    if let Some(path) = closed.delete_path {
+        if finish_guest_file_delete(record, &path).is_err() {
+            crate::hal::serial::write_string("[NTFS] Deferred guest file deletion failed\r\n");
+        }
     }
+}
+
+fn check_not_delete_pending(record: u64) -> Result<(), u32> {
+    if GUEST_OPENS.lock().iter().any(|open| open.record == record && open.delete_path.is_some()) {
+        return Err(DELETE_PENDING);
+    }
+    Ok(())
+}
+
+pub fn set_guest_open_file_disposition(path: &str, record: u64, delete: bool) -> Result<(), u32> {
+    let path = normalize(path)?;
+    let _guard = VolumeGuard::acquire()?;
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    if record < 32 { return Err(ACCESS_DENIED); }
+    let file = ntfs_file(fs, &path)?;
+    if file.mft_record != record { return Err(0xc000_0008); }
+    let mut opens = GUEST_OPENS.lock();
+    let open = opens.iter_mut().find(|open| open.record == record).ok_or(0xc000_0008u32)?;
+    if !delete {
+        open.delete_path = None;
+        return Ok(());
+    }
+    if open.mappings != 0
+        || SHARE_OPENS.lock().iter().filter(|share| share.target.record() == record).count() > open.references
+    {
+        return Err(SHARING_VIOLATION);
+    }
+    let original = ntfs::read_mft_record(&fs.ntfs_data, record).ok_or(IO_ERROR)?;
+    let (attributes, _) = ntfs::basic_information_from_record(&original).map_err(|status| status as u32)?;
+    let links = u16::from_le_bytes([original[0x12], original[0x13]]);
+    if attributes & 0x400 != 0 || links != 1 { return Err(UNSUPPORTED); }
+    if !file.is_directory && attributes & 1 != 0 { return Err(0xc000_0121); }
+    if file.is_directory && !ntfs::list_directory_checked(fs, record).map_err(|status| status as u32)?.is_empty() {
+        return Err(0xc000_0101);
+    }
+    open.delete_path = Some(path);
+    Ok(())
+}
+
+fn finish_guest_file_delete(record: u64, path: &str) -> Result<(), u32> {
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    let file = ntfs_file(fs, path)?;
+    if file.mft_record != record { return Err(0xc000_0008); }
+    if file.is_directory {
+        ntfs::delete_directory(fs, &utf16(path))
+    } else {
+        ntfs::delete_file(fs, &utf16(path))
+    }.map_err(|status| status as u32)
+}
+
+pub fn set_guest_open_file_basic_information(record: u64, times: [Option<u64>; 4], attributes: Option<u32>) -> Result<(), u32> {
+    let _guard = VolumeGuard::acquire()?;
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    let file = FileAccess::Mapped(record).file(fs, "")?;
+    if attributes.is_some_and(|value| {
+        value & !(MUTABLE_FILE_ATTRIBUTES | 0x90) != 0 || (!file.is_directory && value & 0x10 != 0)
+    }) {
+        return Err(INVALID);
+    }
+    ntfs::set_file_basic_information(fs, record, times, attributes.map(|value| (MUTABLE_FILE_ATTRIBUTES, value)))
+        .map_err(|status| status as u32)
 }
 
 pub fn set_guest_file_range_lock(key: FileLockKey, offset: u64, length: u64, lock: bool) -> Result<(), u32> {
@@ -713,7 +819,6 @@ pub fn remove_guest_directory(path: &str, token: &Token) -> Result<(), u32> {
 pub fn move_guest_file(source: &str, destination: &str, token: &Token) -> Result<(), u32> {
     let source = normalize(source)?;
     let destination = normalize(destination)?;
-    let (source_parent, _) = parent_leaf(&source)?;
     let (destination_parent, _) = parent_leaf(&destination)?;
     let _guard = VolumeGuard::acquire()?;
     if super::detect_system_partition_type() != FsType::Ntfs { return Err(UNSUPPORTED); }
@@ -722,11 +827,11 @@ pub fn move_guest_file(source: &str, destination: &str, token: &Token) -> Result
     let attributes = ntfs::file_attributes(fs, handle.mft_record).map_err(|status| status as u32)?;
     if handle.is_directory || attributes & 0x400 != 0 { return Err(UNSUPPORTED); }
     reject_open_file(handle.mft_record)?;
-    let parent = ntfs_directory_record(fs, source_parent)?;
-    let destination_parent = ntfs_directory_record(fs, destination_parent)?;
-    if parent != destination_parent { return Err(UNSUPPORTED); }
     authorize_guest_delete(fs, &source, handle.mft_record, token)?;
-    check_file_access(&ntfs_record_descriptor(fs, parent)?, token, 2)?;
+    const FILE_ADD_FILE: u32 = 2;
+    authorize_ntfs_directory(fs, destination_parent, FILE_ADD_FILE, |descriptor, access| {
+        check_file_access(descriptor, token, access)
+    })?;
     ntfs::rename(fs, &utf16(&source), &utf16(&destination)).map_err(|status| status as u32)
 }
 
@@ -783,7 +888,6 @@ impl FileAccess {
 
 fn write_file_range(path: &str, access: FileAccess, offset: u64, bytes: &[u8]) -> Result<usize, u32> {
     let end = offset.checked_add(bytes.len() as u64).ok_or(INVALID)?;
-    if bytes.len() > 65536 { return Err(INVALID); }
     let _guard = VolumeGuard::acquire()?;
     if super::detect_system_partition_type() != FsType::Ntfs { return Err(UNSUPPORTED); }
     let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
@@ -830,6 +934,51 @@ pub fn open_file_information(identity: Option<u64>) -> Result<FileHandleInformat
         links: u32::from(links),
         index: (u64::from(sequence) << 48) | number,
     })
+}
+
+pub fn open_file_reparse_data(identity: Option<u64>) -> Result<Vec<u8>, u32> {
+    let number = identity.ok_or(UNSUPPORTED)?;
+    let _guard = VolumeGuard::acquire()?;
+    if super::detect_system_partition_type() != FsType::Ntfs {
+        return Err(UNSUPPORTED);
+    }
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    ntfs::file_reparse_data(fs, number).map_err(|status| status as u32)
+}
+
+pub fn open_file_volume_information(identity: Option<u64>) -> Result<VolumeInformation, u32> {
+    let record = identity.ok_or(UNSUPPORTED)?;
+    let _guard = VolumeGuard::acquire()?;
+    if super::detect_system_partition_type() != FsType::Ntfs {
+        return Err(UNSUPPORTED);
+    }
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    FileAccess::Mapped(record).file(fs, "")?;
+    Ok(ntfs_volume_information(fs))
+}
+
+pub fn volume_information(root: &str) -> Result<VolumeInformation, u32> {
+    if !root.eq_ignore_ascii_case("C:\\") {
+        return Err(NOT_FOUND);
+    }
+    let _guard = VolumeGuard::acquire()?;
+    if super::detect_system_partition_type() != FsType::Ntfs {
+        return Err(UNSUPPORTED);
+    }
+    Ok(ntfs_volume_information(ntfs::get_mounted_fs().ok_or(NOT_FOUND)?))
+}
+
+fn ntfs_volume_information(fs: &ntfs::NtfsFileSystem) -> VolumeInformation {
+    const FILE_CASE_PRESERVED_NAMES: u32 = 0x0002;
+    const FILE_UNICODE_ON_DISK: u32 = 0x0004;
+    const FILE_PERSISTENT_ACLS: u32 = 0x0008;
+    VolumeInformation {
+        label: fs.base.volume_name.iter().copied().take_while(|&unit| unit != 0).collect(),
+        serial: fs.ntfs_data.volume_serial as u32,
+        max_component_length: 255,
+        filesystem_flags: FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK | FILE_PERSISTENT_ACLS,
+        filesystem_name: "NTFS",
+    }
 }
 
 fn file_size_locked(path: &str, filesystem: FsType) -> Result<u64, u32> {
@@ -998,14 +1147,18 @@ pub fn write(path:&str,data:&[u8])->Result<(),u32>{
 }
 
 pub fn mkdir(path:&str)->Result<(),u32>{
-    mkdir_inner(path, None)
+    mkdir_inner(path, None, None)
 }
 
 pub fn mkdir_authorized(
     path: &str,
     token: &Token,
 ) -> Result<(), u32> {
-    mkdir_inner(path, Some(token))
+    mkdir_inner(path, Some(token), None)
+}
+
+pub fn mkdir_with_security(path: &str, token: &Token, descriptor: &[u8]) -> Result<(), u32> {
+    mkdir_inner(path, Some(token), Some(descriptor))
 }
 
 const PROFILE_FOLDERS: [&str; 7] = [
@@ -1163,6 +1316,7 @@ fn migrate_bootstrap_profile_acl(
 fn mkdir_inner(
     path: &str,
     token: Option<&Token>,
+    explicit_security: Option<&[u8]>,
 ) -> Result<(), u32> {
     let path=normalize(path)?; let (parent,leaf)=parent_leaf(&path)?;
     let _guard=VolumeGuard::acquire()?;
@@ -1171,7 +1325,12 @@ fn mkdir_inner(
             let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
             let created = if let Some(token) = token {
                 let parent = ntfs_directory_record(fs, parent)?;
-                let descriptor = creation_descriptor(fs, parent, true, token)?;
+                let descriptor = if let Some(security) = explicit_security {
+                    check_file_access(&ntfs_record_descriptor(fs, parent)?, token, 4)?;
+                    ntfs::creation_security::protected_directory_descriptor(security, token)?
+                } else {
+                    creation_descriptor(fs, parent, true, token)?
+                };
                 let id = intern_creation_descriptor(fs, &descriptor)?;
                 let leaf: Vec<u16> = leaf.encode_utf16().collect();
                 ntfs::create_directory_in_parent(fs, parent, &leaf, id)
@@ -1181,6 +1340,7 @@ fn mkdir_inner(
             created.map(|_| ()).map_err(|status| status as u32)
         }
         FsType::Fat32=>{
+            if explicit_security.is_some() { return Err(UNSUPPORTED); }
             let fs=fat32::get_mounted_fs().ok_or(NOT_FOUND)?;
             let parent=fat_directory(fs,parent)?;
             if fat32::directory_entries(fs,parent).map_err(|e|e as u32)?.iter().any(|e|e.name.eq_ignore_ascii_case(leaf)){return Err(0xc0000035);}

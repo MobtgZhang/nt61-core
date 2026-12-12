@@ -14,6 +14,29 @@ const SEMAPHORE_ALL_ACCESS: u32 = 0x001f_0003;
 enum WaitObject {
     Mutex { owner: Option<u32>, depth: u32, abandoned: bool },
     Semaphore { count: i32, maximum: i32, name: Option<Vec<u16>> },
+    MemoryResource(MemoryResource),
+}
+
+#[derive(Clone, Copy)]
+enum MemoryResource {
+    Low,
+    High,
+}
+
+impl MemoryResource {
+    fn signaled(self, services: &mut dyn GuestServices) -> Result<bool, u32> {
+        let sample = services.memory_status().map_err(status_error)?;
+        if sample.physical_total == 0 || sample.physical_available > sample.physical_total {
+            return Err(1);
+        }
+        // Reserve a neutral range between the two manual-reset conditions.
+        let low = (sample.physical_total / 16).min(32 << 20);
+        let high = (sample.physical_total / 8).min(64 << 20);
+        Ok(match self {
+            Self::Low => sample.physical_available <= low,
+            Self::High => sample.physical_available > high,
+        })
+    }
 }
 
 struct WaitHandle {
@@ -67,7 +90,7 @@ fn wait_object_mut(state: &mut State, handle: u64, access: u32) -> Result<&mut W
     state.objects.iter_mut().find(|(candidate, _)| *candidate == id).map(|(_, object)| object).ok_or(6)
 }
 
-pub(in crate::arch::common::btl) fn wait_object_ready(image: &GuestImage, handle: u64, thread: u32) -> Result<bool, u32> {
+pub(in crate::arch::common::btl) fn wait_object_ready(image: &GuestImage, handle: u64, thread: u32, services: &mut dyn GuestServices) -> Result<bool, u32> {
     let id = wait_identity(image, handle)?;
     let (_, object) = image.win32.sync.objects.iter().find(|(candidate, _)| *candidate == id).ok_or(6u32)?;
     match *object {
@@ -78,6 +101,7 @@ pub(in crate::arch::common::btl) fn wait_object_ready(image: &GuestImage, handle
             Ok(owner.is_none() || owner == Some(thread))
         }
         WaitObject::Semaphore { count, .. } => Ok(count > 0),
+        WaitObject::MemoryResource(condition) => condition.signaled(services),
     }
 }
 
@@ -96,6 +120,9 @@ pub(in crate::arch::common::btl) fn acquire_wait_object(image: &mut GuestImage, 
             Ok(Some(0))
         }
         WaitObject::Semaphore { .. } => Ok(None),
+        // The scheduler has already sampled readiness. Waiting does not
+        // consume a memory condition.
+        WaitObject::MemoryResource(_) => Ok(Some(0)),
     }
 }
 
@@ -168,9 +195,10 @@ pub(super) fn handles(name: &str) -> bool {
         | "TryAcquireSRWLockExclusive" | "TryAcquireSRWLockShared"
         | "RtlAcquireSRWLockExclusive" | "RtlAcquireSRWLockShared"
         | "RtlReleaseSRWLockExclusive" | "RtlReleaseSRWLockShared"
-        | "CreateEventW" | "SetEvent" | "ResetEvent"
+        | "CreateEventA" | "CreateEventW" | "SetEvent" | "ResetEvent"
         | "CreateMutexA" | "CreateMutexW" | "ReleaseMutex"
         | "CreateSemaphoreA" | "CreateSemaphoreW" | "OpenSemaphoreA" | "OpenSemaphoreW" | "ReleaseSemaphore"
+        | "CreateMemoryResourceNotification" | "QueryMemoryResourceNotification"
         | "WaitForSingleObject" | "WaitForSingleObjectEx"
         | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx")
 }
@@ -179,6 +207,25 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
     let x86 = image.thread.context.mode == DecodeMode::X86;
     let width = if x86 { 4 } else { 8 };
     match name {
+        "CreateMemoryResourceNotification" => {
+            let condition = match a[0] as u32 {
+                0 => MemoryResource::Low,
+                1 => MemoryResource::High,
+                _ => return Err(INVALID_PARAMETER.into()),
+            };
+            return create_wait_object(&mut image.win32.sync, WaitObject::MemoryResource(condition), SYNCHRONIZE);
+        }
+        "QueryMemoryResourceNotification" => {
+            let WaitObject::MemoryResource(condition) = *wait_object_mut(&mut image.win32.sync, a[0], 0)? else {
+                return Err(6u32.into());
+            };
+            if a[1] == 0 || !image.memory.probe_write(a[1], 4) {
+                return Err(NOACCESS.into());
+            }
+            let signaled = condition.signaled(services)?;
+            put(&mut image.memory, a[1], u64::from(signaled), 4)?;
+            return Ok(1);
+        }
         "CreateMutexA" | "CreateMutexW" => {
             if a[0] != 0 || a[2] != 0 {
                 return Err(120u32.into());
@@ -247,10 +294,10 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
             *count = next;
             return Ok(1);
         }
-        "CreateEventW" => {
+        "CreateEventA" | "CreateEventW" => {
             if a[0] != 0 { return Err(120u32.into()); }
             if a[3] != 0 {
-                let _ = string(&mut image.memory, a[3], true)?;
+                let _ = string(&mut image.memory, a[3], name == "CreateEventW")?;
                 return Err(120u32.into());
             }
             return services.create_event(a[1] as u32 != 0, a[2] as u32 != 0).map_err(|status| status_error(status).into());

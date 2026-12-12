@@ -40,9 +40,6 @@ impl Resources<'_> {
     }
 
     fn image_data(&self, rva: usize, length: usize) -> Result<&[u8], ApiError> {
-        if length > MAX_BUFFER {
-            return Err(INVALID_DATA.into());
-        }
         let address = self.region.base.checked_add(rva as u64).ok_or(INVALID_DATA)?;
         let range = self.region.range(address, length, READ).ok_or(INVALID_DATA)?;
         Ok(&self.region.bytes[range])
@@ -102,6 +99,14 @@ impl Resources<'_> {
     }
 
     fn leaf(&self, target: u32) -> Result<(usize, &[u8]), ApiError> {
+        let (rva, data) = self.raw_leaf(target)?;
+        if data.len() > MAX_BUFFER {
+            return Err(INVALID_DATA.into());
+        }
+        Ok((rva, data))
+    }
+
+    fn raw_leaf(&self, target: u32) -> Result<(usize, &[u8]), ApiError> {
         if target & 0x80000000 != 0 { return Err(INVALID_DATA.into()); }
         let entry = self.data(target as usize, 16)?;
         let rva = u32::from_le_bytes(entry[..4].try_into().map_err(|_| INVALID_DATA)?) as usize;
@@ -220,7 +225,7 @@ fn module_resources(image: &GuestImage, module: ModuleMetadata) -> Result<Resour
 }
 
 pub(super) fn file_version(file: &[u8], language: u16) -> Result<Vec<u8>, ApiError> {
-    let mapped = MappedImage::parse(file, true).map_err(|_| 193u32)?;
+    let mapped = MappedImage::parse_image(file, None, super::super::MAX_IMAGE).map_err(|_| 193u32)?;
     let resources = resources(&mapped.region, mapped.directories[2])?;
     let target = resources.find(&Name::Id(16), &Name::Id(1), language, false)?;
     Ok(resources.leaf(target)?.1.to_vec())
@@ -464,9 +469,104 @@ pub(super) fn image_frame(
     })
 }
 
+pub(super) struct Enumeration {
+    module: u64,
+    kind: u64,
+    procedure: u64,
+    parameter: u64,
+    names: alloc::vec::IntoIter<Result<u16, Vec<u8>>>,
+    buffer: u64,
+}
+
+impl Enumeration {
+    fn next_callback(&mut self, image: &mut GuestImage) -> Result<Option<(u64, [u64; 4])>, ApiError> {
+        let Some(name) = self.names.next() else { return Ok(None); };
+        let pointer = match name {
+            Ok(id) => u64::from(id),
+            Err(mut bytes) => {
+                bytes.extend_from_slice(&[0, 0]);
+                write(&mut image.memory, self.buffer, &bytes)?;
+                self.buffer
+            }
+        };
+        Ok(Some((self.procedure, [self.module, self.kind, pointer, self.parameter])))
+    }
+}
+
+fn enum_names(image: &mut GuestImage, args: &[u64]) -> Result<u64, ApiError> {
+    if args[2] == 0 {
+        return Err(INVALID_PARAMETER.into());
+    }
+    let metadata = owner(image, args[0])?;
+    let text = if args[1] > u64::from(u16::MAX) {
+        string(&mut image.memory, args[1], true)?
+    } else {
+        String::new()
+    };
+    let kind = name(args[1], &text)?;
+    let resources = module_resources(image, metadata)?;
+    let directory = resources.named_directory(0, &kind, 1813)?;
+    let mut names = Vec::new();
+    let mut max_size = 0;
+    for (entry, target) in resources.entries(directory, true)? {
+        if target & 0x80000000 == 0 {
+            return Err(INVALID_DATA.into());
+        }
+        if entry & 0x80000000 != 0 {
+            let offset = (entry & 0x7fffffff) as usize;
+            let length = u16::from_le_bytes(resources.data(offset, 2)?.try_into().unwrap());
+            let bytes = resources.data(offset + 2, usize::from(length) * 2)?;
+            max_size = max_size.max(bytes.len() + 2);
+            names.push(Err(bytes.to_vec()));
+        } else {
+            names.push(Ok(entry as u16));
+        }
+    }
+    if names.is_empty() {
+        return Err(1814u32.into());
+    }
+    let buffer = if max_size == 0 { 0 } else { heap_allocate(image, max_size as u64)? };
+    let mut enumeration = Enumeration {
+        module: metadata.base, kind: args[1], procedure: args[2], parameter: args[3],
+        names: names.into_iter(), buffer,
+    };
+    match enumeration.next_callback(image) {
+        Ok(Some(callback)) => {
+            image.win32.local.user.completion = Some(user::Completion::EnumResourceName(enumeration));
+            image.win32.local.user.callback = Some(callback);
+            Ok(1)
+        }
+        result => {
+            heap_free(image, buffer)?;
+            result.map(|_| 1)
+        }
+    }
+}
+
+pub(super) fn resume_names(image: &mut GuestImage, mut enumeration: Enumeration, keep_going: bool)
+    -> Result<Outcome, ApiError> {
+    if !keep_going {
+        heap_free(image, enumeration.buffer)?;
+        error(image, 15106); // ERROR_RESOURCE_ENUM_USER_STOP
+        return Ok(Outcome::Return(0));
+    }
+    match enumeration.next_callback(image) {
+        Ok(Some((procedure, args))) => {
+            image.win32.local.user.completion = Some(user::Completion::EnumResourceName(enumeration));
+            user::enter_callback(image, procedure, args)?;
+            Ok(Outcome::Continue)
+        }
+        result => {
+            heap_free(image, enumeration.buffer)?;
+            result.map(|_| Outcome::Return(1))
+        }
+    }
+}
+
 pub(super) fn invoke(image: &mut GuestImage, api: &str, args: &[u64], services: &mut dyn GuestServices)
     -> Result<u64, ApiError> {
     match api {
+        "EnumResourceNamesW" => enum_names(image, args),
         "FindResourceA" | "FindResourceW" | "FindResourceExA" | "FindResourceExW" => {
             let metadata = owner(image, args[0])?;
             let extended = matches!(api, "FindResourceExA" | "FindResourceExW");
@@ -482,7 +582,9 @@ pub(super) fn invoke(image: &mut GuestImage, api: &str, args: &[u64], services: 
             let item = name(item, &item_text)?;
             let resource = select(image, services, metadata, language, |resources, language, exact| {
                 let target = resources.find(&kind, &item, language, exact)?;
-                let (rva, data) = resources.leaf(target)?;
+                // The data stays in its checked PE mapping. Installers can
+                // embed archives much larger than the resource copy limit.
+                let (rva, data) = resources.raw_leaf(target)?;
                 Ok(Resource {
                     owner: metadata.base,
                     info: resources.region.base + resources.root as u64 + u64::from(target),

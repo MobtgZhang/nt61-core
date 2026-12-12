@@ -10,6 +10,8 @@ mod file_security_thunk_tests {
         deny_queries: bool,
         open_count: usize,
         handle_updates: Vec<Vec<u8>>,
+        basic_updates: Vec<([Option<u64>; 4], Option<u32>)>,
+        dispositions: Vec<bool>,
     }
 
     fn null_dacl() -> [u8; 20] {
@@ -32,6 +34,20 @@ mod file_security_thunk_tests {
         fn close_tracked_file(&mut self, record: u64) {
             assert_eq!(record, 42);
             self.open_count -= 1;
+        }
+
+        fn set_open_file_basic_information(&mut self, record: u64, times: [Option<u64>; 4],
+                                           attributes: Option<u32>) -> Result<(), u32> {
+            assert_eq!(record, 42);
+            self.basic_updates.push((times, attributes));
+            Ok(())
+        }
+
+        fn set_open_file_disposition(&mut self, path: &str, record: u64, delete: bool) -> Result<(), u32> {
+            assert_eq!(record, 42);
+            assert_eq!(path, r"C:\tests\metadata.bin");
+            self.dispositions.push(delete);
+            Ok(())
         }
 
         fn query_open_file_security(&mut self, record: u64, granted: u32, information: u32) -> Result<Vec<u8>, u32> {
@@ -78,6 +94,53 @@ mod file_security_thunk_tests {
     fn call(image: &mut GuestImage, disk: &mut IoServices<Disk>, name: &str, args: &[u64]) -> u64 {
         assert_eq!(win32_call_with_services(image, "advapi32.dll", name, args, disk), ImageRunResult::Yielded);
         image.thread.context.reg(X86Reg::Rax)
+    }
+
+    #[test]
+    fn set_file_information_checks_access_and_reads_fixed_guest_layouts() {
+        const KERNEL: &str = "kernel32.dll";
+        for x64 in [false, true] {
+            let mut image = win32_image(x64);
+            let mut services = IoServices::new(Disk::default());
+            let path = win32_value(&mut image, KERNEL, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+            let data = path + 4096 - 40;
+            let filename = "C:\\tests\\metadata.bin\0".encode_utf16()
+                .flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+            assert!(image.memory.write_virt(path, &filename));
+            let kernel = |image: &mut GuestImage, services: &mut IoServices<Disk>, name, args: &[u64]| {
+                assert_eq!(win32_call_with_services(image, KERNEL, name, args, services), ImageRunResult::Yielded);
+                image.thread.context.reg(X86Reg::Rax)
+            };
+            let reader = kernel(&mut image, &mut services, "CreateFileW", &[path, 1, 7, 0, 3, 0, 0]);
+            let editor = kernel(&mut image, &mut services, "CreateFileW", &[path, 0x10100, 7, 0, 3, 0, 0]);
+            assert_eq!(services.host.open_count, 2);
+            let mut info = [0; 40];
+            info[..8].copy_from_slice(&0x1_0000_0002u64.to_le_bytes());
+            info[24..32].copy_from_slice(&500u64.to_le_bytes());
+            info[32..36].copy_from_slice(&0x20u32.to_le_bytes());
+            assert!(image.memory.write_virt(data, &info));
+            for (handle, address, size, error) in [(editor, data, 39, 87), (editor, data + 1, 40, 998), (reader, data, 40, 5)] {
+                assert_eq!(kernel(&mut image, &mut services, "SetFileInformationByHandle", &[handle, 0, address, size]), 0);
+                assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), error);
+            }
+            assert!(services.host.basic_updates.is_empty());
+            assert_eq!(kernel(&mut image, &mut services, "SetFileInformationByHandle", &[editor, 0, data, 40]), 1);
+            assert_eq!(services.host.basic_updates, [
+                ([Some(0x1_0000_0002), None, None, Some(500)], Some(0x20)),
+            ]);
+            let disposition = data + 39;
+            assert!(image.memory.write_virt(disposition, &[1]));
+            assert_eq!(kernel(&mut image, &mut services, "SetFileInformationByHandle", &[reader, 4, disposition, 1]), 0);
+            assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 5);
+            assert_eq!(kernel(&mut image, &mut services, "SetFileInformationByHandle", &[editor, 4, disposition, 1]), 1);
+            assert!(image.memory.write_virt(disposition, &[0]));
+            assert_eq!(kernel(&mut image, &mut services, "SetFileInformationByHandle", &[editor, 4, disposition, 1]), 1);
+            assert_eq!(services.host.dispositions, [true, false]);
+            for handle in [editor, reader] {
+                assert_eq!(kernel(&mut image, &mut services, "CloseHandle", &[handle]), 1);
+            }
+            assert_eq!(services.host.open_count, 0);
+        }
     }
 
     #[test]

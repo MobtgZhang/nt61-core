@@ -246,6 +246,7 @@ pub const DWMAPI_EXPORTS: &[(&str, u32)] = &[
 
 /// The `shell32.dll` surface.
 pub const SHELL32_EXPORTS: &[(&str, u32)] = &[
+    ("CommandLineToArgvW", 238),
     ("ExtractIconExW", 293),
     ("SHBrowseForFolderW", 323),
     ("SHChangeNotify", 324),
@@ -668,7 +669,10 @@ fn native_nt_thunk(machine: u16, service: u16, arguments: u8) -> Vec<u32> {
 
 /// DLLs backed by the isolated x86/x64 runtime gateway. Keeping this set
 /// explicit avoids confusing native architecture placeholders with guest code.
-pub const RUNTIME_DLLS: &[&str] = &["kernel32.dll", "ntdll.dll", "crypt32.dll", "advapi32.dll", "comdlg32.dll", "comctl32.dll", "gdi32.dll", "user32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "oleaut32.dll", "shlwapi.dll", "msvcrt.dll", "version.dll", "winspool.drv", "ws2_32.dll", "rpcrt4.dll", "winmm.dll", "ktmw32.dll", "propsys.dll"];
+pub const RUNTIME_DLLS: &[&str] = &["kernel32.dll", "ntdll.dll", "crypt32.dll", "advapi32.dll", "comdlg32.dll", "comctl32.dll", "gdi32.dll", "user32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "oleaut32.dll", "shlwapi.dll", "msvcrt.dll", "version.dll", "winspool.drv", "ws2_32.dll", "rpcrt4.dll", "winmm.dll", "ktmw32.dll", "propsys.dll", "wintrust.dll"];
+// Preserve the existing preferred image bases when adding guest DLLs.
+const RUNTIME_DLL_SLOTS: [u64; RUNTIME_DLLS.len()] =
+    [1, 0, 10, 11, 12, 9, 3, 2, 13, 4, 5, 8, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 /// A source-owned facade export backed by an existing checked runtime handler.
 /// The ordinal belongs to the original image, independently for each bitness.
@@ -781,7 +785,7 @@ fn msvcrt_extra_forwarders(x64: bool) -> impl Iterator<Item = FoundationExport> 
 
 fn msvcrt_data_exports(x64: bool) -> impl Iterator<Item = (&'static str, u16, u32)> {
     let reference = reference_module("msvcrt.dll", x64).expect("audited MSVCRT reference");
-    catalog::MSVCRT_DATA_EXPORTS.iter().map(move |&(name, offset)| {
+    catalog::MSVCRT_DATA_EXPORTS.iter().filter(move |&&(name, _)| !x64 || name != "_adjust_fdiv").map(move |&(name, offset)| {
         let ordinal = reference.exports.iter().find(|export| export.name == name)
             .expect("audited MSVCRT data export").ordinal;
         (name, ordinal, catalog::MSVCRT_DATA_RVA + offset)
@@ -808,6 +812,8 @@ fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u1
         ("comctl32.dll", "TaskDialogIndirect", _) => return 345,
         ("version.dll", "GetFileVersionInfoExW", _) => return 3,
         ("version.dll", "GetFileVersionInfoSizeExW", _) => return 5,
+        ("version.dll", "GetFileVersionInfoSizeW", _) => return 6,
+        ("version.dll", "GetFileVersionInfoW", _) => return 7,
         ("version.dll", "VerQueryValueW", _) => return 15,
         ("winspool.drv", "ClosePrinter", _) => return 146,
         ("winspool.drv", "GetPrinterDriverW", _) => return 283,
@@ -915,9 +921,7 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
     else {
         return build_runtime_facade(file_name, x64);
     };
-    // Preserve native System32's address plan. crypt32 has its own slot after
-    // comctl32, avoiding collisions with user32/gdi32.
-    let slot = [1u64, 0, 10, 11, 12, 9, 3, 2, 13, 4, 5, 8, 6, 14, 15, 16, 17, 18, 19, 20, 21][index];
+    let slot = RUNTIME_DLL_SLOTS[index];
     let base = if x64 {
         0x0000_0700_0000_0000 + slot * 0x1000_0000
     } else {
@@ -1050,6 +1054,10 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
         }
         let mut data = vec![0; 16];
         data.extend_from_slice(&catalog::MSVCRT_DATA_TAG);
+        if !x64 {
+            // Modern x86 CPUs do not need the Pentium FDIV workaround.
+            data.extend_from_slice(&0u32.to_le_bytes());
+        }
         image.sections.push(SectionSpec::data(data));
     }
     image.sections.push(SectionSpec::rdata(Vec::new()));

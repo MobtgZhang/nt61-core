@@ -10,6 +10,7 @@ mod fold_digits;
 const ANSI_CODE_PAGE: u32 = 1252;
 const UTF8_CODE_PAGE: u32 = 65001;
 const DEFAULT_FORMAT_LOCALE: u32 = 0x0409;
+const DEFAULT_FORMAT_LOCALE_NAME: &[u8] = b"e\0n\0-\0U\0S\0\0\0";
 const LOCALE_SLIST: u32 = 0x000d;
 const LOCALE_USE_CP_ACP: u32 = 0x4000_0000;
 const LOCALE_NOUSEROVERRIDE: u32 = 0x8000_0000;
@@ -36,7 +37,7 @@ const CP1252_HIGH: [u16; 32] = [
 
 pub(super) fn handles(name: &str) -> bool {
     matches!(name, "GetUserDefaultUILanguage" | "GetACP" | "GetCPInfo" | "IsValidCodePage"
-        | "AreFileApisANSI" | "GetLocaleInfoW" | "GetUserDefaultLCID"
+        | "AreFileApisANSI" | "GetLocaleInfoW" | "GetUserDefaultLCID" | "GetUserDefaultLocaleName"
         | "MultiByteToWideChar" | "WideCharToMultiByte" | "GetStringTypeW" | "LCMapStringW" | "FindNLSString"
         | "FoldStringW" | "LCMapStringEx" | "SetThreadPreferredUILanguages" | "GetThreadUILanguage"
         | "CompareStringOrdinal")
@@ -373,6 +374,7 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u6
         "SetThreadPreferredUILanguages" => set_thread_ui_languages(image, a)?,
         "GetLocaleInfoW" => locale_info_w(image, a)?,
         "GetUserDefaultLCID" => u64::from(DEFAULT_FORMAT_LOCALE),
+        "GetUserDefaultLocaleName" => destination(image, a[0], a[1], DEFAULT_FORMAT_LOCALE_NAME, 2)?,
         "AreFileApisANSI" => 1,
         "GetACP" => u64::from(ANSI_CODE_PAGE),
         "IsValidCodePage" => u64::from(matches!(a[0] as u32, ANSI_CODE_PAGE | UTF8_CODE_PAGE)),

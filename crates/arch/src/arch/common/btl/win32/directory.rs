@@ -307,6 +307,39 @@ pub(super) fn full_path_name(image: &mut GuestImage, args: &[u64], wide: bool) -
     Ok((units - 1) as u64)
 }
 
+pub(super) fn path_name(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    abi: GuestAbi,
+    args: &[u64],
+    short: bool,
+) -> Result<u64, ApiError> {
+    let input = input(image, args[0], true)?.replace('/', "\\");
+    if input.is_empty() { return Err(123u32.into()); }
+    let absolute = input.as_bytes().get(1..3) == Some(b":\\");
+    let relative = !absolute && !input.starts_with('\\') && !input.contains(':');
+    if !absolute && !relative { return Err(120u32.into()); }
+    let requested = input.trim_end_matches('\\');
+    if relative && requested.split('\\').any(|part| matches!(part, "" | "." | "..")) {
+        return Err(120u32.into());
+    }
+    let resolved = resolve_full_path(image, &input)?;
+    let mut path = services.path_name(abi, &resolved, short).map_err(status_error)?;
+    if relative {
+        let components = requested.split('\\').count();
+        let offset = path.rmatch_indices('\\').nth(components - 1).ok_or(123u32)?.0 + 1;
+        path.drain(..offset);
+    }
+    if input.ends_with('\\') && !path.ends_with('\\') { path.push('\\'); }
+    let bytes = encode_path(&path, true)?;
+    let required = (bytes.len() / 2) as u64;
+    let capacity = u64::from(args[2] as u32);
+    if required > capacity { return Ok(required); }
+    if args[1] == 0 { return Err(INVALID_PARAMETER.into()); }
+    if !image.memory.write_virt(args[1], &bytes) { return Err(NOACCESS.into()); }
+    Ok(required - 1)
+}
+
 fn attribute_data(attributes: u32, times: [u64; 3], size: u64) -> [u8; 36] {
     let mut bytes = [0; 36];
     bytes[..4].copy_from_slice(&attributes.to_le_bytes());
@@ -344,7 +377,35 @@ fn output(image: &mut GuestImage, address: u64, entry: &nt61::DirectoryEntry, wi
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn GuestServices) -> Result<u64,ApiError> {
     let wide = !name.ends_with('A');
-    if matches!(name, "CopyFileW" | "MoveFileA" | "MoveFileW") {
+    let copy = matches!(name, "CopyFileW" | "CopyFileExW");
+    if copy || matches!(name, "MoveFileA" | "MoveFileW" | "MoveFileExW") {
+        if name == "MoveFileExW" {
+            const COPY_ALLOWED: u32 = 2;
+            const DELAY_UNTIL_REBOOT: u32 = 4;
+            let flags = a[2] as u32;
+            let delayed = flags & DELAY_UNTIL_REBOOT != 0;
+            if flags & !0x3f != 0 || (a[1] == 0 && !delayed) || (delayed && flags & COPY_ALLOWED != 0) {
+                return Err(INVALID_PARAMETER.into());
+            }
+            if flags != 0 {
+                return Err(120u32.into());
+            }
+        }
+        let overwrite = if name == "CopyFileExW" {
+            const FAIL_IF_EXISTS: u32 = 1;
+            let flags = a[5] as u32;
+            if a[2] != 0 || flags & !FAIL_IF_EXISTS != 0 {
+                return Err(120u32.into());
+            }
+            // This backend performs the copy synchronously while the guest
+            // image is paused, so its private cancellation flag is stable.
+            if a[4] != 0 && word(&mut image.memory, a[4], 4)? != 0 {
+                return Err(1235u32.into()); // ERROR_REQUEST_ABORTED
+            }
+            flags & FAIL_IF_EXISTS == 0
+        } else {
+            a.get(2).is_none_or(|arg| *arg as u32 == 0)
+        };
         let file_path = |image: &mut GuestImage, address| -> Result<String, ApiError> {
             let value = input(image, address, wide)?;
             if value.is_empty() || value.ends_with(['\\', '/']) || value.chars().enumerate().any(|(index, character)| {
@@ -361,8 +422,8 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
         let source = file_path(image, a[0])?;
         let destination = file_path(image, a[1])?;
         let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
-        if name == "CopyFileW" {
-            services.copy_file(abi, &source, &destination, a[2] as u32 == 0)
+        if copy {
+            services.copy_file(abi, &source, &destination, overwrite)
                 .map_err(|status| match status {
                     0xc000_0035 => 80, // ERROR_FILE_EXISTS
                     0xc000_00d4 => 32, // The source already has a read-only share.
@@ -374,7 +435,7 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
         return Ok(1);
     }
     if matches!(name, "GetFileAttributesA" | "GetFileAttributesW" | "GetFileAttributesExA" | "GetFileAttributesExW"
-        | "SetFileAttributesW" | "DeleteFileA" | "DeleteFileW") {
+        | "SetFileAttributesA" | "SetFileAttributesW" | "DeleteFileA" | "DeleteFileW") {
         let input = input(image, a[0], wide)?;
         if input.is_empty() || input.chars().any(|character| character < ' ' || "<>\"|?*".contains(character)) {
             return Err(123u32.into());
@@ -400,7 +461,7 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
             services.delete_file(abi, &full).map_err(status_error)?;
             return Ok(1);
         }
-        if name == "SetFileAttributesW" {
+        if matches!(name, "SetFileAttributesA" | "SetFileAttributesW") {
             services.set_file_attributes(abi, &full, a[1] as u32).map_err(status_error)?;
             return Ok(1);
         }
@@ -409,10 +470,6 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
     }
     if matches!(name, "CreateDirectoryA" | "CreateDirectoryW" | "RemoveDirectoryA" | "RemoveDirectoryW") {
         let remove = matches!(name, "RemoveDirectoryA" | "RemoveDirectoryW");
-        // Explicit security descriptors and inheritable handles require the
-        // native security-aware object creation path, which is not exposed by
-        // this bounded mounted-volume backend.
-        if !remove && a[1] != 0 { return Err(120u32.into()); }
         let input = input(image, a[0], wide)?;
         if input.is_empty() { return Err(123u32.into()); }
         let mut full = path(image, &input)?;
@@ -430,7 +487,12 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
             services.remove_directory(abi, &full).map_err(status_error)?;
             return Ok(1);
         }
-        services.create_directory(abi, &full).map_err(|status| {
+        let security = if a[1] == 0 { None } else { advapi::capture_directory_security(image, a[1])? };
+        let result = match security {
+            Some(descriptor) => services.create_directory_with_security(abi, &full, &descriptor),
+            None => services.create_directory(abi, &full),
+        };
+        result.map_err(|status| {
             // CreateDirectory reports ERROR_ALREADY_EXISTS, rather than
             // CreateFile(CREATE_NEW)'s ERROR_FILE_EXISTS.
             if status == 0xc0000035 { ApiError::Windows(183) } else { status_error(status).into() }

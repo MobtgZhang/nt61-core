@@ -39,6 +39,27 @@ fn guest_threads_suspend_resume_join_return_and_keep_closed_handles_invalid() {
 }
 
 #[test]
+fn cancel_synchronous_io_checks_thread_handle_and_terminate_access() {
+    let kernel = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = thread_test_image(x64, &[]);
+        let thread_id = win32_value(&mut image, kernel, "GetCurrentThreadId", &[]);
+        let current = win32_value(&mut image, kernel, "GetCurrentThread", &[]);
+        let query = win32_value(&mut image, kernel, "OpenThread", &[0x40, 0, thread_id]);
+        let terminate = win32_value(&mut image, kernel, "OpenThread", &[1, 0, thread_id]);
+        assert_ne!(query, 0);
+        assert_ne!(terminate, 0);
+        for (handle, error) in [(0, 6), (query, 5), (current, 1168), (terminate, 1168)] {
+            assert_eq!(win32_value(&mut image, kernel, "CancelSynchronousIo", &[handle]), 0);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), error);
+        }
+        assert_eq!(win32_value(&mut image, kernel, "CloseHandle", &[terminate]), 1);
+        assert_eq!(win32_value(&mut image, kernel, "CancelSynchronousIo", &[terminate]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 6);
+    }
+}
+
+#[test]
 fn unnamed_mutex_tracks_guest_thread_ownership_and_abandonment() {
     let kernel = "kernel32.dll";
     for x64 in [false, true] {

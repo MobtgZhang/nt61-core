@@ -3,7 +3,7 @@
 use crate::arch::common::btl::{
     io::{guest_file_path, FileLockKey, IoHost, IoServices, OpenedFile},
     ir::DecodeMode,
-    nt61::{ChildProcess, ChildRequest, DcExtent, FileBasicInformation, FileHandleInformation, RegistryAccess, SocketKind, VolumeAllocation},
+    nt61::{ChildProcess, ChildRequest, DcExtent, FileBasicInformation, FileHandleInformation, RegistryAccess, SocketKind, VolumeAllocation, VolumeInformation},
     pe::{win32::catalog, GuestImage, ImageRunResult},
     runtime::StopReason,
 };
@@ -143,6 +143,7 @@ extern "C" fn run_child(context: u64) -> ! {
                 if let Err(error) = guest_registry::flush() {
                     attempt.log(format_args!("Deferred SOFTWARE writeback for {}: {error}", job.path));
                 }
+                job.services.host.flush_profile_on_exit();
                 break code;
             }
             ImageRunResult::Fault(reason) => {
@@ -190,6 +191,20 @@ impl VolumeIo {
             return Err(STATUS_BAD_IMPERSONATION_LEVEL as u32);
         }
         Ok(identity.token.token())
+    }
+
+    fn flush_profile_on_exit(&self) {
+        if let Err(error) = self.flush_profile() {
+            if error != 120 {
+                self.attempt.log(format_args!("Deferred NTUSER.DAT writeback: {error}"));
+            }
+        }
+    }
+
+    fn flush_profile(&self) -> Result<(), u32> {
+        let token = self.file_identity().map_err(|_| 5u32)?;
+        let sid = encode_sid(&token.user).map_err(|_| 8u32)?;
+        guest_registry::flush_user(token, &sid)
     }
 
     fn resolve_child(&self, request: &ChildRequest) -> Result<String, u32> {
@@ -511,6 +526,9 @@ impl IoHost for VolumeIo {
     fn create_directory(&mut self, path: &str) -> Result<(), u32> {
         crate::fs::system_volume::mkdir_authorized(path, self.file_identity()?)
     }
+    fn create_directory_with_security(&mut self, path: &str, descriptor: &[u8]) -> Result<(), u32> {
+        crate::fs::system_volume::mkdir_with_security(path, self.file_identity()?, descriptor)
+    }
     fn file_attributes(&mut self, path: &str) -> Result<u32, u32> {
         crate::fs::system_volume::file_attributes(path)
     }
@@ -623,15 +641,19 @@ impl IoHost for VolumeIo {
     }
 
     fn registry_access(&mut self, access: &mut RegistryAccess<'_>) -> Result<(), u32> {
-        let (sid, _) = self.process_token_user().map_err(|_| 5u32)?;
         let token = self.file_identity().map_err(|_| 5u32)?;
+        let sid = encode_sid(&token.user).map_err(|_| 8u32)?;
         let machine_write = token.is_local_system()
             || crate::se::seaccess::token_sid_is_enabled(token, &crate::se::sid::SID_ADMINISTRATORS);
-        guest_registry::access(&sid, machine_write, access)
+        guest_registry::access(token, &sid, machine_write, access)
     }
 
     fn flush_registry_software(&mut self) -> Result<(), u32> {
         guest_registry::flush()
+    }
+
+    fn flush_registry_user(&mut self) -> Result<(), u32> {
+        self.flush_profile()
     }
 
     fn printer_available(&mut self) -> bool { true }
@@ -753,6 +775,15 @@ impl IoHost for VolumeIo {
     fn file_handle_information(&mut self, identity: Option<u64>) -> Result<FileHandleInformation, u32> {
         crate::fs::system_volume::open_file_information(identity)
     }
+    fn file_reparse_data(&mut self, identity: Option<u64>) -> Result<Vec<u8>, u32> {
+        crate::fs::system_volume::open_file_reparse_data(identity)
+    }
+    fn file_volume_information(&mut self, identity: Option<u64>) -> Result<VolumeInformation, u32> {
+        crate::fs::system_volume::open_file_volume_information(identity)
+    }
+    fn volume_information(&mut self, root: &str) -> Result<VolumeInformation, u32> {
+        crate::fs::system_volume::volume_information(root)
+    }
     fn query_open_file_security(&mut self, record: u64, granted: u32, information: u32) -> Result<Vec<u8>, u32> {
         crate::libs::ntdll::security::query_guest_open_file_security(record, granted, information)
     }
@@ -771,6 +802,12 @@ impl IoHost for VolumeIo {
     fn close_tracked_file(&mut self, identity: u64) {
         crate::fs::system_volume::close_guest_file(identity);
     }
+    fn set_open_file_basic_information(&mut self, identity: u64, times: [Option<u64>; 4], attributes: Option<u32>) -> Result<(), u32> {
+        crate::fs::system_volume::set_guest_open_file_basic_information(identity, times, attributes)
+    }
+    fn set_open_file_disposition(&mut self, path: &str, identity: u64, delete: bool) -> Result<(), u32> {
+        crate::fs::system_volume::set_guest_open_file_disposition(path, identity, delete)
+    }
     fn set_file_range_lock(&mut self, key: FileLockKey, offset: u64, length: u64, lock: bool) -> Result<(), u32> {
         crate::fs::system_volume::set_guest_file_range_lock(key, offset, length, lock)
     }
@@ -779,6 +816,9 @@ impl IoHost for VolumeIo {
     }
     fn delete_file(&mut self, path: &str) -> Result<(), u32> {
         crate::fs::system_volume::delete_guest_file(path, self.file_identity()?)
+    }
+    fn path_name(&mut self, path: &str, short: bool) -> Result<String, u32> {
+        crate::fs::system_volume::guest_path_name(path, short, self.file_identity()?)
     }
     fn remove_directory(&mut self, path: &str) -> Result<(), u32> {
         crate::fs::system_volume::remove_guest_directory(path, self.file_identity()?)
@@ -954,6 +994,7 @@ pub fn try_execute(
                     if let Err(error) = guest_registry::flush() {
                         attempt.log(format_args!("Deferred SOFTWARE writeback for {candidate}: {error}"));
                     }
+                    services.host.flush_profile_on_exit();
                     return Some(code);
                 }
                 ImageRunResult::Yielded => {

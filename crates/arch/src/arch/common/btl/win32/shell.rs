@@ -374,8 +374,110 @@ fn copy_operation(image: &mut GuestImage, operation: u64, services: &mut dyn Gue
     Ok(())
 }
 
+fn split_command_line(line: &[u16]) -> Vec<Vec<u16>> {
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    const SPACE: u16 = b' ' as u16;
+    const TAB: u16 = b'\t' as u16;
+    let blank = |unit| matches!(unit, SPACE | TAB);
+
+    // The executable name has its own grammar. A leading quote ends at the
+    // next quote, and backslashes in argv[0] never escape quotes.
+    let (first, mut cursor) = if line[0] == QUOTE {
+        let end = line[1..].iter().position(|&unit| unit == QUOTE)
+            .map_or(line.len(), |index| index + 1);
+        (&line[1..end], (end + 1).min(line.len()))
+    } else {
+        let end = line.iter().position(|&unit| blank(unit)).unwrap_or(line.len());
+        (&line[..end], end)
+    };
+    let mut arguments = alloc::vec![first.to_vec()];
+    while cursor < line.len() {
+        if blank(line[cursor]) {
+            cursor += 1;
+            continue;
+        }
+        let mut argument = Vec::new();
+        let mut quotes = 0;
+        let mut backslashes = 0;
+        while cursor < line.len() && (quotes != 0 || !blank(line[cursor])) {
+            let unit = line[cursor];
+            cursor += 1;
+            match unit {
+                BACKSLASH => {
+                    backslashes += 1;
+                    argument.push(unit);
+                }
+                QUOTE => {
+                    argument.truncate(argument.len() - (backslashes + 1) / 2);
+                    if backslashes % 2 == 0 {
+                        quotes += 1;
+                    } else {
+                        argument.push(QUOTE);
+                    }
+                    // Inside a quoted argument, three consecutive quotes
+                    // emit one literal quote and end the quoted segment.
+                    while line.get(cursor) == Some(&QUOTE) {
+                        cursor += 1;
+                        quotes += 1;
+                        if quotes == 3 {
+                            argument.push(QUOTE);
+                            quotes = 0;
+                        }
+                    }
+                    if quotes == 2 {
+                        quotes = 0;
+                    }
+                    backslashes = 0;
+                }
+                _ => {
+                    argument.push(unit);
+                    backslashes = 0;
+                }
+            }
+        }
+        arguments.push(argument);
+    }
+    arguments
+}
+
+fn command_line_to_argv(image: &mut GuestImage, input: u64, count: u64) -> Result<u64, ApiError> {
+    if input == 0 || count == 0 {
+        return Err(INVALID_PARAMETER.into());
+    }
+    if !image.memory.probe_write(count, 4) {
+        return Err(NOACCESS.into());
+    }
+    let bytes = wide_z_bytes(&mut image.memory, input)?;
+    let line: Vec<u16> = bytes.chunks_exact(2).take(bytes.len() / 2 - 1)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]])).collect();
+    let arguments = if line.is_empty() {
+        alloc::vec![image.process_image_path.encode_utf16().collect()]
+    } else {
+        split_command_line(&line)
+    };
+    let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+    let pointer_bytes = (arguments.len() + 1) * width;
+    let size = pointer_bytes + arguments.iter().map(|argument| (argument.len() + 1) * 2).sum::<usize>();
+    let base = heap_allocate(image, size as u64)?;
+    let mut bytes = alloc::vec![0; pointer_bytes];
+    for (index, argument) in arguments.iter().enumerate() {
+        let address = base + bytes.len() as u64;
+        bytes[index * width..(index + 1) * width].copy_from_slice(&address.to_le_bytes()[..width]);
+        bytes.extend(argument.iter().copied().chain([0]).flat_map(u16::to_le_bytes));
+    }
+    if !image.memory.write_virt(base, &bytes)
+        || !image.memory.write_virt(count, &(arguments.len() as u32).to_le_bytes())
+    {
+        heap_free(image, base)?;
+        return Err(NOACCESS.into());
+    }
+    Ok(base)
+}
+
 pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn GuestServices) -> Result<u64, ApiError> {
     match name {
+        "CommandLineToArgvW" => command_line_to_argv(image, a[0], a[1]),
         "IsOS" => {
             const OS_WOW6432: u32 = 30;
             if a[0] as u32 != OS_WOW6432 {

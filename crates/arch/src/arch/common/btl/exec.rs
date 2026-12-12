@@ -1798,7 +1798,7 @@ pub(super) fn fxsave_image(s: &GuestState, wide_pointers: bool) -> [u8; 0x1a0] {
     image
 }
 
-fn fxrstor_image(s: &mut GuestState, image: &[u8; 0x1a0], wide_pointers: bool) {
+pub(super) fn fxrstor_image(s: &mut GuestState, image: &[u8; 0x1a0], wide_pointers: bool) {
     s.x87_control = read_u16(image, 0) & 0x1f3f | 0x40;
     s.x87_status = read_u16(image, 2);
     s.x87_instruction_pointer = if wide_pointers { read_u64(image, 8) } else { u64::from(read_u32(image, 8)) };

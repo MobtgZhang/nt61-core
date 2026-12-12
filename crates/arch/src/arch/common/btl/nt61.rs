@@ -6,7 +6,7 @@
 //! belongs to a typed service handler, after this ABI boundary.
 
 use super::{abi::GuestAbi, ir::X86Reg, memory::GuestMemory};
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 #[path = "../../../../../abi/src/syscall_metadata.rs"]
 mod syscall_metadata;
@@ -194,6 +194,14 @@ pub struct VolumeAllocation {
     pub free_clusters: u64,
 }
 
+pub struct VolumeInformation {
+    pub label: alloc::vec::Vec<u16>,
+    pub serial: u32,
+    pub max_component_length: u32,
+    pub filesystem_flags: u32,
+    pub filesystem_name: &'static str,
+}
+
 pub struct FileBasicInformation {
     pub attributes: u32,
     pub times: [u64; 3],
@@ -328,6 +336,9 @@ pub trait GuestServices {
     fn create_directory(&mut self, _abi: GuestAbi, _path: &str) -> Result<(), u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }
+    fn create_directory_with_security(&mut self, _abi: GuestAbi, _path: &str, _descriptor: &[u8]) -> Result<(), u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
     fn directory_entries(&mut self, _abi: GuestAbi, _path: &str) -> Result<Vec<DirectoryEntry>, u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }
@@ -353,6 +364,9 @@ pub trait GuestServices {
         Err(STATUS_NOT_IMPLEMENTED)
     }
     fn delete_file(&mut self, _abi: GuestAbi, _path: &str) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    fn path_name(&mut self, _abi: GuestAbi, _path: &str, _short: bool) -> Result<String, u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
     fn remove_directory(&mut self, _abi: GuestAbi, _path: &str) -> Result<(), u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }
@@ -363,6 +377,12 @@ pub trait GuestServices {
         Err(STATUS_NOT_IMPLEMENTED)
     }
     fn set_file_times(&mut self, _handle: u64, _times: [Option<u64>; 3]) -> Result<(), u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
+    fn set_file_basic_information(&mut self, _handle: u64, _times: [Option<u64>; 4], _attributes: Option<u32>) -> Result<(), u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
+    fn set_file_disposition(&mut self, _handle: u64, _delete: bool) -> Result<(), u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }
     /// Local Application log backend availability; no remote RPC support.
@@ -392,18 +412,37 @@ pub trait GuestServices {
     fn registry_access(&mut self, _access: &mut RegistryAccess<'_>) -> Result<(), u32> { Ok(()) }
 
     fn flush_registry_software(&mut self) -> Result<(), u32> { Err(120) }
+    fn flush_registry_user(&mut self) -> Result<(), u32> { Err(120) }
     /// Generic session credentials, scoped by the backend to the effective logon token.
     /// Errors are Win32 error codes.
     fn session_credential(&mut self, _request: CredentialRequest<'_>) -> Result<Option<SessionCredential>, u32> {
         Err(1312)
     }
     /// Win32 FILE_TYPE_* of a live handle in this guest service context.
+    fn create_named_pipe(&mut self, _name: &str, _options: super::io::PipeOptions) -> Result<u64, u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
+    fn connect_named_pipe(&mut self, _handle: u64, _polling: bool) -> Result<(), u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
+    fn disconnect_named_pipe(&mut self, _handle: u64) -> Result<(), u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
     fn file_type(&mut self, _handle: u64) -> Result<u32, u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn file_handle_flags(&mut self, _handle: u64) -> Result<u32, u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn cancel_file_io(&mut self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn validate_disk_file(&self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn file_size(&mut self, _handle: u64) -> Result<u64, u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn file_handle_information(&mut self, _handle: u64) -> Result<FileHandleInformation, u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
+    fn file_reparse_data(&mut self, _handle: u64) -> Result<Vec<u8>, u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
+    fn file_volume_information(&mut self, _handle: u64) -> Result<VolumeInformation, u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
+    fn volume_information(&mut self, _abi: GuestAbi, _root: &str) -> Result<VolumeInformation, u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }
     fn flush_file_buffers(&mut self, _handle: u64) -> Result<(), u32> { Err(STATUS_NOT_IMPLEMENTED) }

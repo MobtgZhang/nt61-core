@@ -110,19 +110,25 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64], services:
         put(&mut image.memory, args[3], length as u64, 4)?;
         return Ok(1);
     }
-    let flags = args[0] as u32;
-    if flags & !7 != 0 { return Err(INVALID_PARAMETER.into()); }
-    let path = string(&mut image.memory, args[1], true)?;
+    let args = if matches!(name, "GetFileVersionInfoSizeExW" | "GetFileVersionInfoExW") {
+        if args[0] as u32 & !7 != 0 {
+            return Err(INVALID_PARAMETER.into());
+        }
+        &args[1..]
+    } else {
+        args
+    };
+    let path = string(&mut image.memory, args[0], true)?;
     let file = services.read_library(&path, image.thread.context.mode).map_err(status_error)?;
     let language = image.win32.local.ui_languages.first().copied().unwrap_or(nls::DEFAULT_UI_LANGUAGE);
     let data = resources::file_version(&file, language)?;
-    if name == "GetFileVersionInfoSizeExW" {
-        if args[2] != 0 { put(&mut image.memory, args[2], 0, 4)?; }
+    if matches!(name, "GetFileVersionInfoSizeW" | "GetFileVersionInfoSizeExW") {
+        if args[1] != 0 { put(&mut image.memory, args[1], 0, 4)?; }
         return Ok(data.len() as u64);
     }
-    let length = data.len().min(args[3] as u32 as usize);
+    let length = data.len().min(args[2] as u32 as usize);
     if length == 0 { return Err(122u32.into()); }
-    if !image.memory.probe_write(args[4], length) || !image.memory.write_virt(args[4], &data[..length]) {
+    if !image.memory.probe_write(args[3], length) || !image.memory.write_virt(args[3], &data[..length]) {
         return Err(NOACCESS.into());
     }
     Ok(1)
@@ -159,8 +165,11 @@ pub(super) fn verify(
     pointer: u64,
     types: u32,
     mask: u64,
+    wide: bool,
 ) -> Result<u64, ApiError> {
     if types == 0 || mask == 0 { return Err(BAD_ARGUMENTS.into()); }
+    // The service-pack fields follow the unused 128-element CSD string.
+    let service_pack = if wide { 276 } else { 148 };
     let condition = |bit: u32| ((mask >> (bit * 3)) & 7) as u8;
     let mut field = |offset: u64, width| {
         let address = pointer.checked_add(offset).ok_or(ApiError::MemoryFault)?;
@@ -168,9 +177,9 @@ pub(super) fn verify(
     };
     // Product, suite, platform and build are independent constraints. Match
     // the loader's order so invalid conditions and mismatches keep priority.
-    if types & 0x80 != 0 { compare(1, field(282, 1)?, condition(7))?; }
+    if types & 0x80 != 0 { compare(1, field(service_pack + 6, 1)?, condition(7))?; }
     if types & 0x40 != 0 {
-        let requested = field(280, 2)?;
+        let requested = field(service_pack + 4, 2)?;
         let matches = match condition(6) {
             6 => requested & 0x100 == requested,
             7 => requested == 0 || requested & 0x100 != 0,
@@ -184,7 +193,9 @@ pub(super) fn verify(
     let mut result = Ok(());
     // Major, minor and service-pack fields form one ordered comparison;
     // a decisive earlier field suppresses subsequent version checks.
-    for (bit, offset, width, current) in [(1,4,4,6), (0,8,4,1), (5,276,2,1), (4,278,2,0)] {
+    for (bit, offset, width, current) in [
+        (1, 4, 4, 6), (0, 8, 4, 1), (5, service_pack, 2, 1), (4, service_pack + 2, 2, 0),
+    ] {
         if types & (1 << bit) == 0 { continue; }
         let requested = field(offset, width)?;
         let op = hierarchy_condition(&mut inherited, condition(bit));

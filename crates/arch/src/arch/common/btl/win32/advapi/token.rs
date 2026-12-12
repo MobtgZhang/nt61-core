@@ -28,6 +28,7 @@ const NOACCESS: u32 = 998;
 const TOKEN_PRIMARY: u32 = 1;
 const TOKEN_IMPERSONATION: u32 = 2;
 const TOKEN_USER: u32 = 1;
+const TOKEN_OWNER: u32 = 4;
 const LOGON32_LOGON_INTERACTIVE: u32 = 2;
 const LOGON32_PROVIDER_DEFAULT: u32 = 0;
 const LOGON32_PROVIDER_WINNT50: u32 = 3;
@@ -293,18 +294,22 @@ fn query(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64])
     let token = &state.handles[index];
     let impersonation = token.impersonation_level;
     let width = if image.thread.context.mode == DecodeMode::X64 { 8 } else { 4 };
-    let user_header = width * 2;
+    let sid_offset = if class == TOKEN_USER { width * 2 } else { width };
     let mut bytes = [0; 16 + 8 + 15 * 4];
     let size = match class {
-        TOKEN_USER => {
+        TOKEN_USER | TOKEN_OWNER => {
+            // The translated token model uses the account SID as the default
+            // owner. It does not model an elevated token's group owner.
             let (sid, attributes) = match &token.logon {
                 Some(identity) => identity.token_user(),
                 None => services.process_token_user(),
             }.map_err(status_error)?;
-            let size = user_header + sid.len();
+            let size = sid_offset + sid.len();
             if size > bytes.len() { return Err(INVALID_PARAMETER); }
-            bytes[width..width + 4].copy_from_slice(&attributes.to_le_bytes());
-            bytes[user_header..size].copy_from_slice(&sid);
+            if class == TOKEN_USER {
+                bytes[width..width + 4].copy_from_slice(&attributes.to_le_bytes());
+            }
+            bytes[sid_offset..size].copy_from_slice(&sid);
             size
         }
         3 => {
@@ -337,8 +342,8 @@ fn query(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64])
     if output == 0 || !image.memory.probe_write(output, size) {
         return Err(NOACCESS);
     }
-    if class == TOKEN_USER {
-        let sid = output.checked_add(user_header as u64).ok_or(NOACCESS)?;
+    if matches!(class, TOKEN_USER | TOKEN_OWNER) {
+        let sid = output.checked_add(sid_offset as u64).ok_or(NOACCESS)?;
         if width == 4 && sid > u64::from(u32::MAX) { return Err(NOACCESS); }
         bytes[..width].copy_from_slice(&sid.to_le_bytes()[..width]);
     }

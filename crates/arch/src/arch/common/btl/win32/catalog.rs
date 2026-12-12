@@ -5,7 +5,9 @@
 pub const GATEWAY_BASE: u32 = 0x7f00_0000;
 pub const MSVCRT_DATA_RVA: u32 = 0x2000;
 pub const MSVCRT_DATA_TAG: [u8; 8] = *b"NT61CRT\0";
-pub const MSVCRT_DATA_EXPORTS: &[(&str, u32)] = &[("_acmdln", 0), ("_fmode", 8), ("_commode", 12)];
+pub const MSVCRT_DATA_EXPORTS: &[(&str, u32)] = &[
+    ("_acmdln", 0), ("_fmode", 8), ("_commode", 12), ("_adjust_fdiv", 24),
+];
 
 pub fn is_message_box(name: &str) -> bool {
     matches!(name, "MessageBoxA" | "MessageBoxW" | "MessageBoxExA" | "MessageBoxExW" | "MessageBoxIndirectA" | "MessageBoxIndirectW")
@@ -22,6 +24,19 @@ pub struct Api {
     pub cdecl: bool,
 }
 pub const APIS: &[Api] = &[
+    Api { id: 5214, dll: "kernel32.dll", name: "GetComputerNameA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5215, dll: "kernel32.dll", name: "GetComputerNameW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5216, dll: "kernel32.dll", name: "GetComputerNameExA", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 5217, dll: "kernel32.dll", name: "GetComputerNameExW", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 5211, dll: "kernel32.dll", name: "GetApplicationRestartSettings", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 5212, dll: "kernel32.dll", name: "RegisterApplicationRestart", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5213, dll: "kernel32.dll", name: "UnregisterApplicationRestart", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 5210, dll: "kernel32.dll", name: "DeviceIoControl", arguments: 8, x86_arguments: 8, cdecl: false },
+    Api { id: 5209, dll: "kernel32.dll", name: "VerifyVersionInfoA", arguments: 3, x86_arguments: 4, cdecl: false },
+    Api { id: 5207, dll: "kernel32.dll", name: "CreateMemoryResourceNotification", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 5208, dll: "kernel32.dll", name: "QueryMemoryResourceNotification", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5205, dll: "kernel32.dll", name: "ConnectNamedPipe", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5206, dll: "kernel32.dll", name: "DisconnectNamedPipe", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 5200, dll: "user32.dll", name: "wsprintfA", arguments: 2, x86_arguments: 2, cdecl: true },
     Api { id: 5201, dll: "user32.dll", name: "wsprintfW", arguments: 2, x86_arguments: 2, cdecl: true },
     Api { id: 5202, dll: "user32.dll", name: "CharNextA", arguments: 1, x86_arguments: 1, cdecl: false },
@@ -312,6 +327,21 @@ pub const APIS: &[Api] = &[
     Api { id: 4202, dll: "advapi32.dll", name: "DuplicateToken", arguments: 3, x86_arguments: 3, cdecl: false },
     Api { id: 4203, dll: "advapi32.dll", name: "GetUserNameA", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 4204, dll: "advapi32.dll", name: "GetUserNameW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4205, dll: "version.dll", name: "GetFileVersionInfoSizeW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4206, dll: "version.dll", name: "GetFileVersionInfoW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 4207, dll: "kernel32.dll", name: "CreateEventA", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 4208, dll: "shell32.dll", name: "CommandLineToArgvW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4209, dll: "kernel32.dll", name: "DosDateTimeToFileTime", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4210, dll: "kernel32.dll", name: "LocalFileTimeToFileTime", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4211, dll: "kernel32.dll", name: "GetVolumePathNameW", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4212, dll: "kernel32.dll", name: "GetVolumeInformationW", arguments: 8, x86_arguments: 8, cdecl: false },
+    Api { id: 4213, dll: "kernel32.dll", name: "EnumResourceNamesW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 4214, dll: "kernel32.dll", name: "SetProcessWorkingSetSize", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4215, dll: "kernel32.dll", name: "SetFileAttributesA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4216, dll: "kernel32.dll", name: "CopyFileExW", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 4217, dll: "advapi32.dll", name: "ConvertStringSecurityDescriptorToSecurityDescriptorW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 4218, dll: "user32.dll", name: "LoadBitmapW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4219, dll: "shell32.dll", name: "ShellExecuteW", arguments: 6, x86_arguments: 6, cdecl: false },
     // Process/thread token gateway used by the SP1 Kernel32 API-set
     // processthreads contract.
     Api { id: 3940, dll:"advapi32.dll", name:"OpenProcessToken", arguments:3, x86_arguments:3, cdecl:false },
@@ -2187,6 +2217,14 @@ pub const APIS: &[Api] = &[
         cdecl: false,
     },
     Api {
+        id: 276,
+        dll: "kernel32.dll",
+        name: "K32GetModuleFileNameExW",
+        arguments: 4,
+        x86_arguments: 4,
+        cdecl: false,
+    },
+    Api {
         id: 219,
         dll: "kernel32.dll",
         name: "WerRegisterRuntimeExceptionModule",
@@ -2611,6 +2649,11 @@ pub const APIS: &[Api] = &[
     Api { id: 324, dll: "kernel32.dll", name: "InitOnceInitialize", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 325, dll: "kernel32.dll", name: "InitOnceBeginInitialize", arguments: 4, x86_arguments: 4, cdecl: false },
     Api { id: 326, dll: "kernel32.dll", name: "InitOnceComplete", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 327, dll: "kernel32.dll", name: "AddVectoredExceptionHandler", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 328, dll: "kernel32.dll", name: "RemoveVectoredExceptionHandler", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 329, dll: "kernel32.dll", name: "AllocConsole", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 330, dll: "kernel32.dll", name: "CancelIoEx", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 331, dll: "kernel32.dll", name: "CancelSynchronousIo", arguments: 1, x86_arguments: 1, cdecl: false },
     Api {
         id: 1050,
         dll: "ntdll.dll",
@@ -2774,6 +2817,8 @@ pub const APIS: &[Api] = &[
     Api { id: 2012, dll: "crypt32.dll", name: "CertFreeCertificateChain", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 2013, dll: "crypt32.dll", name: "CertGetCertificateChain", arguments: 8, x86_arguments: 8, cdecl: false },
     Api { id: 2014, dll: "crypt32.dll", name: "CertOpenStore", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 2015, dll: "wintrust.dll", name: "WinVerifyTrust", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 2016, dll: "wintrust.dll", name: "WTHelperProvDataFromStateData", arguments: 1, x86_arguments: 1, cdecl: false },
     Api {
         id: 222,
         dll: "kernel32.dll",
@@ -4843,7 +4888,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         }
     } else if dll.eq_ignore_ascii_case("version.dll") {
         match name {
-            "GetFileVersionInfoSizeExW" | "GetFileVersionInfoExW" => (H, "Reads version resources from a guest PE via GuestServices; no version-resource merging"),
+            "GetFileVersionInfoSizeW" | "GetFileVersionInfoW" | "GetFileVersionInfoSizeExW" | "GetFileVersionInfoExW" =>
+                (H, "Reads version resources from a guest PE via GuestServices; no version-resource merging"),
             "VerQueryValueW" => (L, "Bounded version-resource entry lookup over caller-owned data; checked guest-size outputs"),
             _ => (U, "No version runtime implementation"),
         }
@@ -4851,6 +4897,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         (U, "Printer backend unavailable; declared entries return errors without opening a printer or returning driver data")
     } else if dll.eq_ignore_ascii_case("shell32.dll") {
         match name {
+            "CommandLineToArgvW" => (L, "Parses bounded UTF-16 arguments into one guest-width LocalFree-owned allocation"),
+            "ShellExecuteW" => (H, "Launches guest executables for the default or open verb, with guest working directory and arguments"),
             "SHFileOperationW" => (H, "Copies files through the mounted-volume backend with source sharing, byte-range locks and destination access checks; directory trees and interactive confirmation are unsupported"),
             "SHGetFileInfoW" => (H, "Checks mounted-volume path metadata in the guest file view and writes ABI-width SHFILEINFOW fields; supports no flags and the filesystem display-name and supplied-attributes flags; icon, PIDL, association and type metadata queries are unsupported"),
             "SHBrowseForFolderW" => (H, "Folder picker with Desktop, Computer, profile shortcuts and mounted-volume folders; supports a path field, selection callbacks and guest-owned PIDLs; full Shell namespace and reparse traversal unsupported"),
@@ -4940,6 +4988,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "CommitTransaction" => (U, "Returns FALSE and ERROR_INVALID_HANDLE because this runtime cannot issue transaction handles"),
             _ => (U, "No runtime handler; dispatch stops with UnsupportedApi"),
         }
+    } else if dll.eq_ignore_ascii_case("wintrust.dll") {
+        (U, "No WinTrust policy provider or verification state; calls return TRUST_E_PROVIDER_UNKNOWN or NULL")
     } else if dll.eq_ignore_ascii_case("crypt32.dll") {
         match name {
             "CryptBinaryToStringA" | "CryptBinaryToStringW" => (L, "Base64, certificate-text wrapping and raw hex encoding only; bounded buffers; no certificate semantics"),
@@ -4966,6 +5016,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "SetProcessDPIAware" | "IsProcessDPIAware" => (L, "Process-owned DPI awareness for the current fixed 96-DPI session; initial aware state, repeated calls, cross-thread visibility and preserved LastError observed on native unmanifested SP1 EXEs; manifest activation, other DPI settings and coordinate virtualization unsupported"),
             "LoadStringW" => (H, "Checked UTF-16 RT_STRING resources and associated read-only en-US and zh-CN EXE/DLL satellites, with thread preferences and external fallback"),
             "LoadImageW" => (H, "Validated icon and cursor resources, and uncompressed indexed or 24-bit bitmaps from PE resources or authorized guest files"),
+            "LoadBitmapW" => (H, "Loads uncompressed indexed or 24-bit PE bitmap resources as process-owned bitmap handles"),
             "LoadIconW" | "LoadCursorW" | "SetCursor" => (L, "Validated module icon/cursor resources and process-owned handles"),
             "LoadAcceleratorsW" | "TranslateAcceleratorW" => (L, "Validated module accelerator tables and synchronous command callbacks for matching guest messages; desktop modifier routing and menu-state integration are not connected"),
             "GetWindowLongW" | "SetWindowLongW" => (L, "Process-owned window metadata and class extra bytes; changes to visual styles and owner relationships are unsupported"),
@@ -5074,6 +5125,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "SystemFunction036" => (H, "RtlGenRandom BOOLEAN API using the host cryptographic entropy backend, bounded transactional guest output and no LastError mutation; unavailable entropy fails without generated fallback bytes"),
             "RegNotifyChangeKeyValue" => (L, "One-shot translated registry notifications for key names and values, with subtree filtering, event signaling and synchronous guest waits"),
             "RegOpenCurrentUser" => (L, "Opens a closable, access-checked handle to the effective user’s HKCU tree"),
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW" =>
+                (L, "SDDL revision 1 discretionary ACLs with ordinary allow and deny ACEs, numeric and standard rights, fixed SID aliases and inheritance flags; returns a self-relative descriptor owned by LocalFree"),
             "RegCopyTreeA" | "RegCopyTreeW" | "RegDeleteKeyValueA" | "RegDeleteKeyValueW" | "RegSetKeyValueA" | "RegSetKeyValueW" | "RegEnumKeyA" | "RegEnumKeyW" | "RegQueryValueA" | "RegQueryValueW" | "RegSetValueA" | "RegSetValueW" | "RegQueryMultipleValuesA" | "RegQueryMultipleValuesW" | "RegCloseKey" | "RegCreateKeyA" | "RegCreateKeyExA" | "RegCreateKeyExW" | "RegCreateKeyW" | "RegDeleteKeyA" | "RegDeleteKeyExA" | "RegDeleteKeyExW" | "RegDeleteKeyW" | "RegDeleteTreeA" | "RegDeleteTreeW" | "RegDeleteValueA" | "RegDeleteValueW" | "RegEnumKeyExA" | "RegEnumKeyExW" | "RegEnumValueA" | "RegEnumValueW" | "RegFlushKey" | "RegGetValueA" | "RegGetValueW" | "RegOpenKeyA" | "RegOpenKeyExA" | "RegOpenKeyExW" | "RegOpenKeyW" | "RegQueryInfoKeyA" | "RegQueryInfoKeyW" | "RegQueryValueExA" | "RegQueryValueExW" | "RegSetValueExA" | "RegSetValueExW" => (L, "Process-owned handles, shared machine keys and per-SID user trees on mounted guests; administrator-only machine writes and WOW64 views; mounted machine SOFTWARE writeback via RegFlushKey; user trees in memory; no per-key ACLs, merged HKCR or environment expansion; ANSI ASCII only"),
             "AddMandatoryAce" | "AddAccessAllowedObjectAce" | "AddAccessDeniedObjectAce" | "AddAuditAccessObjectAce" | "MakeAbsoluteSD" | "AddAccessAllowedAce" | "AddAccessAllowedAceEx" | "AddAccessDeniedAce" | "AddAccessDeniedAceEx" | "AddAce" | "AddAuditAccessAce" | "AddAuditAccessAceEx" | "AllocateAndInitializeSid" | "ConvertSidToStringSidA" | "ConvertSidToStringSidW" | "ConvertStringSidToSidA" | "ConvertStringSidToSidW" | "CopySid" | "DeleteAce" | "EqualPrefixSid" | "EqualSid" | "FreeSid" | "GetAce" | "GetAclInformation" | "GetLengthSid" | "GetSecurityDescriptorControl" | "GetSecurityDescriptorDacl" | "GetSecurityDescriptorGroup" | "GetSecurityDescriptorLength" | "GetSecurityDescriptorOwner" | "GetSecurityDescriptorSacl" | "GetSidIdentifierAuthority" | "GetSidLengthRequired" | "GetSidSubAuthority" | "GetSidSubAuthorityCount" | "InitializeAcl" | "InitializeSecurityDescriptor" | "InitializeSid" | "IsValidAcl" | "IsValidSecurityDescriptor" | "IsValidSid" | "MakeSelfRelativeSD" | "SetAclInformation" | "SetSecurityDescriptorControl" | "SetSecurityDescriptorDacl" | "SetSecurityDescriptorGroup" | "SetSecurityDescriptorOwner" | "SetSecurityDescriptorSacl" | "CreateWellKnownSid" | "IsWellKnownSid" | "GetWindowsAccountDomainSid" | "EqualDomainSid" | "GetSecurityDescriptorRMControl" | "SetSecurityDescriptorRMControl" => (L, "Checked guest SID, ACL and security descriptor binary operations; bounded buffers and heap ownership; no account lookup, tokens, access decisions or host authorization"),
             "CryptAcquireContextA" | "CryptAcquireContextW" | "CryptContextAddRef" | "CryptCreateHash" | "CryptDestroyHash" | "CryptDuplicateHash" | "CryptGenRandom" | "CryptGetHashParam" | "CryptGetProvParam" | "CryptHashData" | "CryptReleaseContext" | "CryptSetHashParam" => (L, "Isolated VERIFYCONTEXT hash provider only: MD5/SHA1 and AES-provider SHA256/384/512, bounded inputs and typed handles; no key containers, encryption or signatures; CryptGenRandom returns NTE_FAIL without entropy backend"),
@@ -5085,21 +5138,31 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         }
     } else if dll.eq_ignore_ascii_case("kernel32.dll") {
         match name {
+            "DosDateTimeToFileTime" | "LocalFileTimeToFileTime" =>
+                (L, "Checked DOS calendar conversion and local-to-UTC FILETIME conversion in the guest UTC time zone"),
+            "GetVolumePathNameW" | "GetVolumeInformationW" =>
+                (H, "Path and metadata of the mounted drive root, without mount-point traversal"),
+            "EnumResourceNamesW" =>
+                (L, "Enumerates local PE resource names using guest callbacks, without MUI satellites"),
+            "SetProcessWorkingSetSize" =>
+                (U, "Reports ERROR_NOT_SUPPORTED because guest memory has no adjustable working set"),
             "VirtualQuery" | "VirtualQueryEx" => (L, "Current-process MemoryBasicInformation using the same checked mapping metadata as NtQueryVirtualMemory; cross-process queries unsupported"),
             "InitOnceInitialize" | "InitOnceBeginInitialize" | "InitOnceComplete" | "InitOnceExecuteOnce" =>
                 (L, "SP1 run-once state machine shared with NTDLL; real guest callbacks and contended guest-thread waits; BOOL, pending output and LastError follow original wrappers; foreign keyed-event queues and completion exceptions unsupported"),
             "WerRegisterRuntimeExceptionModule" | "WerUnregisterRuntimeExceptionModule" =>
                 (U, "Explicit E_NOTIMPL HRESULT preserving LastError; no WER service, callback host or registration is implemented"),
             "CreateDirectoryA" | "CreateDirectoryW" =>
-                (H, "Creates one directory through the mounted-volume backend with WoW64 path redirection and preserved NTSTATUS errors; null security attributes only; ordinary drive-absolute or current-directory-relative paths; no UNC, drive-relative paths, dot components, trailing-dot/space normalization or explicit ACLs"),
+                (H, "Creates a mounted directory with WOW64 redirection, supporting default security and explicit protected discretionary ACLs on NTFS; ordinary drive-absolute or current-directory-relative paths"),
             "RemoveDirectoryA" | "RemoveDirectoryW" =>
                 (H, "Removes one empty ordinary directory on mounted NTFS with WoW64 path redirection; does not support reparse points, delete-pending handles, or UNC and drive-relative paths"),
             "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" | "FindNextFileA" | "FindNextFileW" | "FindClose" =>
                 (H, "Process-owned snapshot cursors over mounted NTFS metadata with WoW64 view selection; literal and star patterns including *.*; Western case mapping only; no short-name/reparse capture; Ex supports basic info and directory filtering only"),
-            "GetFileAttributesA" | "GetFileAttributesW" | "SetFileAttributesW" =>
+            "GetFileAttributesA" | "GetFileAttributesW" | "SetFileAttributesA" | "SetFileAttributesW" =>
                 (H, "Mounted-volume attributes with scoped Win32 paths and WoW64 view selection; ANSI paths use CP1252"),
+            "GetShortPathNameW" => (H, "Mounted NTFS DOS aliases with WOW64 path selection; preserves the volume name where no alias exists, supports absolute paths and simple relative paths"),
+            "GetLongPathNameW" => (H, "Mounted NTFS spelling and DOS alias expansion with WOW64 path selection; supports absolute and simple relative paths"),
             "GetUserDefaultUILanguage" => (L, "Returns the configured project UI LANGID; defaults to en-US"),
-            "GetUserDefaultLCID" | "GetLocaleInfoW" => (L, "Fixed en-US formatting locale, independent of UI language; supports UTF-16 list separator and buffer queries"),
+            "GetUserDefaultLCID" | "GetUserDefaultLocaleName" | "GetLocaleInfoW" => (L, "Fixed en-US formatting locale, independent of UI language; supports UTF-16 locale name, list separator and buffer queries"),
             "AreFileApisANSI" => (L, "The runtime uses ANSI file APIs; switching the process to OEM file APIs is unsupported"),
             "SetThreadPreferredUILanguages" | "GetThreadUILanguage" => (L, "Thread-local en-US and zh-CN language names and LANGID strings for MUI resource lookup"),
             "FindResourceA" | "FindResourceW" | "FindResourceExA" | "FindResourceExW"
@@ -5113,11 +5176,15 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             | "LeaveCriticalSection" | "DeleteCriticalSection" =>
                 (L, "Checked x86/x64 critical-section layout, debug-info lifetime and recursive ownership for the isolated single guest thread; foreign-owner blocking explicitly unsupported; no cross-thread scheduler"),
             "GetStartupInfoA" | "GetStartupInfoW" => (L, "Copies this guest process's RTL startup fields, standard handles and optional strings; ANSI strings require ASCII; no child-process creator"),
+            "CreateNamedPipeW" | "ConnectNamedPipe" | "DisconnectNamedPipe" =>
+                (H, "Local byte-mode pipes between translated processes with the same user SID; custom security, remote clients, message mode and overlapped scheduling are unsupported"),
             "GetFileType" => (H, "Live handle type supplied by GuestServices; console streams and open disk handles supported by IoServices; closed/unknown handles fail"),
             "Sleep" | "SleepEx" => (H, "NT relative delay or cooperative guest wait; SleepEx dispatches queued user APCs on the calling guest thread when alertable"),
             "QueryPerformanceCounter" | "QueryPerformanceFrequency" | "GetTickCount"
             | "GetTickCount64" | "GetSystemTimeAsFileTime" => (H, "Time converted from GuestServices system-time or performance-counter results; no synthetic success on backend failure"),
             "GlobalMemoryStatus" | "GlobalMemoryStatusEx" => (L, "Memory structures combine checked host physical/paging statistics with a 128 MiB isolated guest allocation budget; unavailable host statistics return failure"),
+            "CreateMemoryResourceNotification" | "QueryMemoryResourceNotification" =>
+                (H, "Process-owned waitable handles sample backend physical memory without consuming the signaled state; uses NT61 thresholds"),
             "GetProcessAffinityMask" => (H, "Current process pseudo-handle only; active processor mask supplied by GuestServices"),
             "IsWow64Process" => (H, "Current process pseudo-handle only; a 32-bit guest queries the native processor backend; 64-bit guests report false"),
             "GetPrivateProfileStringW" | "GetPrivateProfileIntW" | "WritePrivateProfileStringW" =>
@@ -5132,6 +5199,9 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
                 (H, "Enumerates the mounted C: system volume. Other drive letters, network mappings and a DOS device namespace are not exposed"),
             "SetDllDirectoryW" => (L, "Empty string preserves application/system-only search excluding the current directory; custom directories and resetting the full default search remain unsupported"),
             "SetUnhandledExceptionFilter" => (L, "Process-local filter registration and previous pointer result only; callback dispatch remains unsupported"),
+            "AddVectoredExceptionHandler" | "RemoveVectoredExceptionHandler" =>
+                (L, "Process-local ordered callbacks invoked with guest records by RaiseException"),
+            "RaiseException" => (L, "Dispatches software exceptions to isolated guest vectored handlers; supports continuing a continuable exception with the guest context"),
             "GetStringTypeW" | "LCMapStringW" | "LCMapStringEx" => (L, "Bounded Western CTYPE1 classification and Latin-1/CP1252 case mapping only; unsupported Unicode and locale modes fail explicitly"),
             "CompareStringOrdinal" => (L, "Compares bounded UTF-16 strings by code unit with optional Windows 7 SP1 invariant uppercase mapping"),
             "FindNLSString" => (L, "Bounded invariant and en-US search for ASCII letters, digits and spaces, with direction and case options; general locale collation unsupported"),
@@ -5140,13 +5210,17 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "CreateFileA" | "CreateFileW" => (H, "Mounted-volume open and NTFS creation or truncation; overlapped regular-file handles support inline positional completion only"),
             "DeleteFileA" | "DeleteFileW" => (H, "Unlinks a closed, writable regular file on mounted NTFS; deletion while open and reparse points are unsupported"),
             "CopyFileW" => (H, "Copies a regular mounted NTFS data stream with WOW64 redirection, share and permission checks and a fail-if-exists option; extended metadata is unsupported"),
-            "MoveFileA" | "MoveFileW" => (H, "Renames a closed regular file within its NTFS directory without replacing another file; cross-directory moves and reparse points are unsupported"),
+            "CopyFileExW" => (H, "Copies a regular mounted NTFS stream with WOW64, share and permission checks, fail-if-exists and a pre-copy cancellation check. Progress callbacks and extended metadata are unsupported"),
+            "MoveFileA" | "MoveFileW" => (H, "Moves a closed, single-link regular file within the mounted NTFS volume; checks source deletion and destination creation access and rejects collisions"),
+            "MoveFileExW" => (H, "Supports immediate moves of closed, single-link files within mounted NTFS with zero flags; known unsupported flags return ERROR_CALL_NOT_IMPLEMENTED"),
             "SetFileTime" => (H, "Updates NTFS creation, access and write times on owned handles with FILE_WRITE_ATTRIBUTES; omitted and zero values preserve timestamps"),
+            "SetFileInformationByHandle" => (H, "Sets basic NTFS metadata with FILE_WRITE_ATTRIBUTES, or defers deletion of an ordinary NTFS file or empty directory with DELETE until the last translated handle closes"),
             "CompareFileTime" => (L, "Compares two guest FILETIME values and returns a signed 32-bit result"),
             "GetFileSize" | "GetFileSizeEx" | "SetFilePointer" | "SetFilePointerEx" => (H, "64-bit size and cursor for synchronous owned disk handles via GuestServices"),
             "GetFileInformationByHandle" => (H, "Basic metadata, volume serial, link count and file reference for an owned NTFS handle"),
+            "GetVolumeInformationByHandleW" => (H, "Mounted NTFS label, serial, component limit and supported filesystem flags for an owned file or directory handle"),
             "ReadFile" => (H, "Regular disk reads stream in bounded 64 KiB requests; OVERLAPPED offsets and unnamed event completion are inline"),
-            "WriteFile" => (H, "Disk writes up to 64 KiB; OVERLAPPED offsets and unnamed event completion are inline"),
+            "WriteFile" => (H, "Disk writes up to 4 MiB; OVERLAPPED offsets and unnamed event completion are inline"),
             "GetOverlappedResult" => (H, "Reports actual inline regular-file status and byte count; queued requests and waiting for pending I/O are unsupported"),
             "CreateFileMappingA" | "CreateFileMappingW" | "MapViewOfFile" | "MapViewOfFileEx"
             | "FlushViewOfFile" | "UnmapViewOfFile" => (H, "Bounded unnamed non-executable guest views with checked file rights, private copy-on-write and dirty-page NTFS writeback; no growth, shared aliases, or device-cache flush"),
@@ -5164,9 +5238,11 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "SetCurrentDirectoryA" | "SetCurrentDirectoryW" =>
                 (H, "Resolves an ordinary DOS path on C: and checks directory traversal access through the active filesystem view before updating the guest PEB; directory handles are closed after validation"),
             "CancelIo" => (L, "Checks ownership of a mounted-volume handle; inline disk I/O cannot have pending requests"),
+            "CancelIoEx" => (L, "Checks ownership of a mounted-volume handle and reports no matching request for inline disk I/O"),
+            "CancelSynchronousIo" => (L, "Checks a guest thread handle and THREAD_TERMINATE access, then reports no matching request for inline disk I/O"),
             "CreateMutexA" | "CreateMutexW" | "ReleaseMutex" => (L, "Unnamed guest-owned mutexes with recursive ownership, cooperative waits and abandonment on guest thread exit; custom security and named mutexes are unsupported"),
             "CreateSemaphoreA" | "CreateSemaphoreW" | "OpenSemaphoreA" | "OpenSemaphoreW" | "ReleaseSemaphore" => (L, "Process-private named and unnamed counting semaphores; shared counts, checked handle rights and cooperative waits; no session namespace, custom security or inheritance"),
-            "CreateEventW" | "SetEvent" | "ResetEvent" | "WaitForSingleObject" | "WaitForSingleObjectEx" => (H, "Owned unnamed non-inheritable kernel events with manual/auto-reset signal state, checked handle translation and NT timeout conversion; guest thread joins poll cooperatively and alertable waits dispatch queued guest APCs"),
+            "CreateEventA" | "CreateEventW" | "SetEvent" | "ResetEvent" | "WaitForSingleObject" | "WaitForSingleObjectEx" => (H, "Owned unnamed non-inheritable kernel events with manual/auto-reset signal state, checked handle translation and NT timeout conversion; guest thread joins poll cooperatively and alertable waits dispatch queued guest APCs"),
             "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" => (H, "Wait-any and atomic wait-all across owned events, threads and process-private synchronization objects; wait-all rejects aliases of the same local object"),
             "CloseHandle" => (H, "Process-owned thread handles and GuestServices Close operation for owned file/event handles with NTSTATUS-to-Win32 error translation; remaining events closed when the service context exits"),
             "CreateProcessA" | "CreateProcessW" => (H, "Starts a separate translated image through the system-volume backend; default startup and environment only; no handle inheritance or suspended creation"),
@@ -5184,7 +5260,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetLastError" | "SetLastError" => (L, "Last-error DWORD stored in the current guest TEB"),
             "GetErrorMode" | "SetErrorMode" => (L, "Process-local error-mode flags with child inheritance; alignment flag ignored for translated x86"),
             "MulDiv" => (L, "SP1 I386 and AMD64 signed rounding and overflow behavior; preserves last error"),
-            "FormatMessageW" => (L, "Caller-buffer FROM_STRING with guest-width ARGUMENT_ARRAY string inserts; FROM_SYSTEM with or without IGNORE_INSERTS for selected insert-free en-US errors. No module tables, allocated buffers, va_list or finite-width wrapping"),
+            "FormatMessageW" => (L, "FROM_STRING with guest-width ARGUMENT_ARRAY string inserts; FROM_SYSTEM for selected insert-free en-US errors and their Win32 HRESULTs. Supports caller buffers and LocalFree-compatible allocated buffers"),
             "InterlockedExchange" | "InterlockedCompareExchange" | "InterlockedExchangeAdd"
             | "InterlockedIncrement" | "InterlockedDecrement" => (L, "SP1 I386 exports for serialized 32-bit atomic updates in process-owned guest memory"),
             "GetCurrentProcess" | "GetCurrentThread" => (L, "Guest-bitness pseudo-handle only"),
@@ -5201,14 +5277,19 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "IsDebuggerPresent" => (L, "Reports no debugger for the isolated guest; no debugger attachment support"),
             "GetVersion" => (L, "Fixed Windows 6.1 build 7601 compatibility value"),
             "GetVersionExA" | "GetVersionExW" => (L, "Checked OSVERSIONINFO/EX sizes and Win7 SP1 workstation compatibility identity, matching GetVersion and the PEB"),
-            "VerifyVersionInfoW" => (L, "Win7 SP1 workstation version hierarchy and independent build/platform/product/suite conditions; checked guest fields, exact BOOL and LastError results, no manifest-based version override"),
+            "VerifyVersionInfoA" | "VerifyVersionInfoW" => (L, "Win7 SP1 workstation version hierarchy and independent build/platform/product/suite conditions; checked guest fields, no manifest-based version override"),
+            "GetApplicationRestartSettings" | "RegisterApplicationRestart" | "UnregisterApplicationRestart" => (L, "Process-local UTF-16 restart settings and HRESULT queries using the current process handle; cross-process queries and WER restart scheduling unavailable"),
+            "GetComputerNameA" | "GetComputerNameW" | "GetComputerNameExA" | "GetComputerNameExW" => (L, "The system's fixed standalone computer name and empty DNS suffix; ANSI and UTF-16 buffer contracts"),
+            "DeviceIoControl" => (L, "Synchronous FSCTL_GET_REPARSE_POINT on guest NTFS handles; other device controls and overlapped completion are unavailable"),
             "GetNativeSystemInfo" => (H, "Guest-width SYSTEM_INFO populated from a distinct native processor backend and real processor mask; process virtual address bounds are retained; unavailable backend stops explicitly"),
             "GetProcessHeap" | "GetProcessHeaps" => (L, "Default heap handle and guest-width enumeration of all live private heaps"),
-            "GetStdHandle" => (L, "Known guest standard input/output/error handles only"),
+            "GetStdHandle" | "SetStdHandle" => (L, "Guest process standard handle slots"),
+            "AllocConsole" => (L, "Attaches the process to host-backed output streams; no screen buffer or input queue"),
             "GetCommandLineA" | "GetCommandLineW" => (L, "Reads current guest process parameters; ANSI result requires ASCII"),
             "GetEnvironmentStringsW" | "FreeEnvironmentStringsW" => (L, "Owned UTF-16 snapshots of the current guest process environment, bounded to 1 MiB; exact pointer ownership on release"),
             "GetEnvironmentStrings" | "FreeEnvironmentStringsA" => (L, "Owned guest environment snapshots limited to ASCII, independent of OEM code page; exact pointer ownership on release"),
             "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => (L, "Reads current guest UTF-16 environment with required-size queries, empty/missing value distinction and checked outputs; A uses installed CP1252, unsupported best-fit tables stop explicitly; case folding uses installed NLS repertoire"),
+            "ExpandEnvironmentStringsW" => (L, "Single-pass expansion of the current guest environment, preserving unknown variables and reporting the required UTF-16 size"),
             "SetEnvironmentVariableA" | "SetEnvironmentVariableW" => (L, "Sets or removes a case-insensitive guest process variable, with CP1252 for the A entry point and child process inheritance"),
             "GetTempPathA" | "GetTempPathW" => (L, "Selects current guest TMP, TEMP, USERPROFILE, then the installed Windows directory; returns a trailing backslash with checked size queries and output; A uses CP1252"),
             "GetTempFileNameA" | "GetTempFileNameW" => (H, "Formats a numeric temporary name or exclusively creates and closes an empty file on the mounted volume; retries collisions; A uses CP1252"),
@@ -5221,6 +5302,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetModuleHandleExW" => (L, "Checked guest-width output and loader-owned module range/name lookup; optional reference acquisition or process-lifetime pin; unchanged-reference flag preserves borrowed ownership"),
             "DisableThreadLibraryCalls" => (L, "Records thread notification policy on validated guest modules, rejects active static TLS and invalid handles; policy applied to subsequent thread attach/detach notifications"),
             "GetModuleFileNameA" | "GetModuleFileNameW" => (L, "Executable path from guest RTL parameters, Win7 NUL-terminated truncation and ERROR_INSUFFICIENT_BUFFER; A requires ASCII; resolved DLL full paths remain unsupported"),
+            "K32GetModuleFileNameExW" => (L, "Executable and resolved DLL paths for the current process pseudo-handle; NUL-terminated truncation preserves LastError"),
             "GetProcAddress" => (L, "Checked readable guest PE code/data exports by name or ordinal; forward targets loaded through GuestServices with bounded depth"),
             "VirtualAlloc" | "VirtualFree" | "VirtualProtect" => (L, "Bounded guest private mappings, reserve/commit/decommit/release and page permissions; zero allocation sizes and mapped-view copy-on-write protections rejected; restricted flags and no host virtual-memory allocation"),
             "FlushInstructionCache" => (L, "Current-process guest decoded-code cache invalidation on all guest threads; SP1 empty non-null range bypass and LastError behavior; no cross-process cache backend"),

@@ -44,6 +44,49 @@ fn memory_query(image: &mut GuestImage, extended: bool, output: u64,
 }
 
 #[test]
+fn memory_resource_notification_stays_signaled_until_memory_changes_in_both_abis() {
+    const KERNEL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let output = memory_output(&mut image, false);
+        let mut services = memory_services();
+        let call = |image: &mut GuestImage, services: &mut MemoryStatusServices, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, KERNEL, name, args, services), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let low = call(&mut image, &mut services, "CreateMemoryResourceNotification", &[0]);
+        let high = call(&mut image, &mut services, "CreateMemoryResourceNotification", &[1]);
+        assert_ne!(low, 0);
+        assert_ne!(low, high);
+        assert_eq!(call(&mut image, &mut services, "CreateMemoryResourceNotification", &[2]), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 87);
+        for _ in 0..2 {
+            assert_eq!(call(&mut image, &mut services, "WaitForSingleObject", &[high, 0]), 0);
+            assert_eq!(call(&mut image, &mut services, "WaitForSingleObject", &[low, 0]), 258);
+        }
+        let mut sample = services.sample.unwrap();
+        sample.physical_available = 0;
+        services.sample = Ok(sample);
+        assert_eq!(call(&mut image, &mut services, "QueryMemoryResourceNotification", &[low, output]), 1);
+        assert_eq!(win32_u32(&mut image, output), 1);
+        assert_eq!(win32_u32(&mut image, output + 4), 0xa5a5_a5a5);
+        assert_eq!(call(&mut image, &mut services, "WaitForSingleObject", &[high, 0]), 258);
+        assert_eq!(call(&mut image, &mut services, "WaitForSingleObject", &[low, 0]), 0);
+        let before = services.calls;
+        assert_eq!(call(&mut image, &mut services, "QueryMemoryResourceNotification", &[low, 0]), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 998);
+        assert_eq!(services.calls, before);
+        services.sample = Err(0xc000_0002);
+        assert_eq!(call(&mut image, &mut services, "QueryMemoryResourceNotification", &[low, output]), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 120);
+        assert_eq!(win32_u32(&mut image, output), 1);
+        assert_eq!(call(&mut image, &mut services, "CloseHandle", &[low]), 1);
+        assert_eq!(call(&mut image, &mut services, "QueryMemoryResourceNotification", &[low, output]), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 6);
+    }
+}
+
+#[test]
 fn win32_memory_status_layouts_saturate_legacy_x86_and_preserve_guards() {
     for x64 in [false, true] {
         for extended in [false, true] {

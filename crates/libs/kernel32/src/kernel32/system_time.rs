@@ -55,6 +55,31 @@ pub fn system_time_from_filetime(filetime: u64) -> SystemTime {
     }
 }
 
+/// Convert Gregorian calendar fields to NT epoch 100-ns units.
+pub fn filetime_from_system_time(time: SystemTime) -> Option<u64> {
+    let year = i64::from(time.year);
+    let month = usize::from(time.month);
+    let day = u64::from(time.day);
+    if year < 1601 || !(1..=12).contains(&month) || day == 0
+        || time.hour >= 24 || time.minute >= 60 || time.second >= 60 || time.milliseconds >= 1000
+    {
+        return None;
+    }
+    let months = [31, if is_leap(year) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if day > months[month - 1] {
+        return None;
+    }
+    let days_before_year = |year: i64| {
+        let last = year - 1;
+        last * 365 + last / 4 - last / 100 + last / 400
+    };
+    let days = (days_before_year(year) - days_before_year(1601)) as u64
+        + months[..month - 1].iter().sum::<u64>() + day - 1;
+    let seconds = days * 86_400 + u64::from(time.hour) * 3600
+        + u64::from(time.minute) * 60 + u64::from(time.second);
+    seconds.checked_mul(10_000_000)?.checked_add(u64::from(time.milliseconds) * 10_000)
+}
+
 fn is_leap(y: i64) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }

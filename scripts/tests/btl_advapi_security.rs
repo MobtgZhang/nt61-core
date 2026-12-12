@@ -29,6 +29,33 @@ fn advapi_security_sid(image: &mut GuestImage, p: u64, sub: &[u32]) {
 }
 
 #[test]
+fn advapi_sddl_protected_dacl_retains_masks_and_ace_inheritance() {
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let input = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let output = input + 512;
+        let size = output + 8;
+        advapi_security_text(&mut image, input, "D:PAI(A;;FA;;;BA)(A;OIIOCI;GA;;;CO)", true);
+        let name = "ConvertStringSecurityDescriptorToSecurityDescriptorW";
+        assert_eq!(advapi_security_call(&mut image, name, &[input, 1, output, size]), 1);
+        let descriptor = advapi_security_ptr(&mut image, output);
+        let mut bytes = [0; 72];
+        assert_eq!(win32_u32(&mut image, size), 72);
+        assert_eq!(image.memory.read_virt(descriptor, &mut bytes), bytes.len());
+        assert_eq!(&bytes[..20], &[1, 0, 4, 0x94, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0]);
+        assert_eq!(&bytes[20..28], &[2, 0, 52, 0, 2, 0, 0, 0]);
+        assert_eq!(&bytes[28..36], &[0, 0, 24, 0, 0xff, 1, 0x1f, 0]);
+        assert_eq!(&bytes[52..60], &[0, 11, 20, 0, 0, 0, 0, 0x10]);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "LocalFree", &[descriptor]), 0);
+
+        advapi_security_text(&mut image, input, "D:P(OA;;GA;;;BA)", true);
+        assert_eq!(advapi_security_call(&mut image, name, &[input, 1, output, size]), 0);
+        assert_eq!(advapi_security_ptr(&mut image, output), descriptor);
+        assert_eq!(win32_u32(&mut image, size), 72);
+    }
+}
+
+#[test]
 fn set_entries_in_acl_merges_explicit_permissions_and_preserves_inherited_aces() {
     for x64 in [false, true] {
         let mut image = advapi_security_image(x64);
@@ -1619,7 +1646,18 @@ fn local_logon_token_has_its_own_identity_and_lifetime() {
         let mut bytes = [0; SID.len()];
         assert_eq!(image.memory.read_virt(inline_sid, &mut bytes), bytes.len());
         assert_eq!(bytes, SID);
-        assert_eq!(call(&mut image, &mut accounts, "CheckTokenMembership", &[duplicate, inline_sid, returned]), 1);
+        let pointer_bytes = if x64 { 8 } else { 4 };
+        let owner_size = (pointer_bytes + SID.len()) as u64;
+        assert_eq!(call(&mut image, &mut accounts, "GetTokenInformation", &[duplicate, 4, 0, 0, returned]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 122);
+        assert_eq!(u64::from(win32_u32(&mut image, returned)), owner_size);
+        assert_eq!(call(&mut image, &mut accounts, "GetTokenInformation",
+            &[duplicate, 4, query, owner_size, returned]), 1);
+        let owner_sid = advapi_security_ptr(&mut image, query);
+        assert_eq!(owner_sid, query + pointer_bytes as u64);
+        assert_eq!(image.memory.read_virt(owner_sid, &mut bytes), bytes.len());
+        assert_eq!(bytes, SID);
+        assert_eq!(call(&mut image, &mut accounts, "CheckTokenMembership", &[duplicate, owner_sid, returned]), 1);
         assert_eq!(win32_u32(&mut image, returned), 1);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "CloseHandle", &[duplicate]), 1);
         assert!(accounts.identity.as_ref().unwrap().upgrade().is_none());
