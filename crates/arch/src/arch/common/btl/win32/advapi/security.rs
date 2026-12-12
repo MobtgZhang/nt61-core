@@ -397,6 +397,114 @@ fn acl(m: &mut dyn GuestMemory, p: u64) -> Result<Acl, u32> {
         used: at,
     })
 }
+
+fn set_entries_in_acl(image: &mut GuestImage, a: &[u64]) -> Result<(), u32> {
+    const GRANT_ACCESS: u32 = 1;
+    const SET_ACCESS: u32 = 2;
+    const DENY_ACCESS: u32 = 3;
+    const REVOKE_ACCESS: u32 = 4;
+    const INHERITED_ACE: u8 = 0x10;
+    const MAX_ACES: usize = (u16::MAX as usize - 8) / 16;
+
+    let count = a[0] as u32 as usize;
+    let width = ptr_size(image);
+    if a[3] == 0 || !image.memory.probe_write(a[3], width) {
+        return Err(PARAM);
+    }
+    if count > MAX_ACES || (count != 0 && a[1] == 0) {
+        return Err(PARAM);
+    }
+
+    let mut revision = 2;
+    let mut aces = Vec::new();
+    if a[2] != 0 {
+        let old = acl(&mut image.memory, a[2])?;
+        revision = old.bytes[0];
+        for start in old.offsets {
+            let end = start + usize::from(u16le(&old.bytes, start + 2));
+            aces.push(old.bytes[start..end].to_vec());
+        }
+    }
+
+    let trustee = if width == 4 { 12 } else { 16 };
+    let sid_offset = trustee + if width == 4 { 16 } else { 24 };
+    let entry_size = sid_offset + width;
+    for index in 0..count {
+        let entry = read(&mut image.memory, addr(a[1], index * entry_size)?, entry_size)?;
+        let mode = u32le(&entry, 4);
+        let flags = u32le(&entry, 8);
+        if flags & !0x1f != 0 {
+            return Err(PARAM);
+        }
+        let multiple = &entry[trustee..trustee + width];
+        let operation = u32le(&entry, trustee + width);
+        let form = u32le(&entry, trustee + width + 4);
+        // Standalone SID trustees. Account names, impersonation trustee
+        // chains, and object-specific trustees need separate resolution.
+        if multiple.iter().any(|&byte| byte != 0) || operation != 0 || form != 0 {
+            return Err(50);
+        }
+        let mut address = [0; 8];
+        address[..width].copy_from_slice(&entry[sid_offset..][..width]);
+        let trustee_sid = sid(&mut image.memory, u64::from_le_bytes(address))?;
+        let mut permissions = u32le(&entry, 0);
+        let kind = match mode {
+            GRANT_ACCESS | SET_ACCESS | REVOKE_ACCESS => 0,
+            DENY_ACCESS => 1,
+            5 | 6 => return Err(50), // SET_AUDIT_SUCCESS / SET_AUDIT_FAILURE
+            _ => return Err(PARAM),
+        };
+        aces.retain(|ace| {
+            if !matches!(ace[0], 0..=2) || ace[1] & INHERITED_ACE != 0 || ace[8..] != trustee_sid {
+                return true;
+            }
+            match mode {
+                REVOKE_ACCESS => !matches!(ace[0], 0 | 2),
+                SET_ACCESS => ace[0] == 2,
+                GRANT_ACCESS | DENY_ACCESS if ace[0] == kind && ace[1] == flags as u8 => {
+                    permissions |= u32le(ace, 4);
+                    false
+                }
+                _ => true,
+            }
+        });
+        if mode == REVOKE_ACCESS {
+            continue;
+        }
+
+        let size = (8 + trustee_sid.len()) as u16;
+        let mut ace = vec![kind, flags as u8];
+        ace.extend_from_slice(&size.to_le_bytes());
+        ace.extend_from_slice(&permissions.to_le_bytes());
+        ace.extend_from_slice(&trustee_sid);
+        let position = if kind == 1 {
+            0
+        } else {
+            aces.iter().position(|old| {
+                matches!(old[0], 0 | 5 | 9 | 11) || old[1] & INHERITED_ACE != 0
+            }).unwrap_or(aces.len())
+        };
+        aces.insert(position, ace);
+    }
+
+    let size = 8 + aces.iter().map(Vec::len).sum::<usize>();
+    let size = u16::try_from(size).map_err(|_| ACL)?;
+    let mut bytes = vec![revision, 0];
+    bytes.extend_from_slice(&size.to_le_bytes());
+    bytes.extend_from_slice(&(aces.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    for ace in aces {
+        bytes.extend_from_slice(&ace);
+    }
+    let allocation = heap_allocate(image, u64::from(size))?;
+    let result = write(&mut image.memory, allocation, &bytes)
+        .and_then(|()| put(&mut image.memory, a[3], allocation, width));
+    if result.is_err() {
+        heap_free(image, allocation)?;
+    }
+    result
+}
+
 fn add_aces(
     m: &mut dyn GuestMemory,
     p: u64,
@@ -617,6 +725,21 @@ pub(super) fn relative_sd(d: &Descriptor) -> Vec<u8> {
     }
     b
 }
+
+pub(super) fn relative_dacl(image: &mut GuestImage, dacl: u64) -> Result<Vec<u8>, u32> {
+    let mut descriptor = Descriptor {
+        control: 4, // SE_DACL_PRESENT, including a null DACL.
+        rm: 0,
+        pointers: [0, 0, 0, dacl],
+        blobs: Default::default(),
+        relative: true,
+    };
+    if dacl != 0 {
+        descriptor.blobs[3] = acl(&mut image.memory, dacl)?.bytes;
+    }
+    Ok(relative_sd(&descriptor))
+}
+
 fn set_component(image: &mut GuestImage, a: &[u64], i: usize) -> Result<u64, u32> {
     let d = descriptor(image, a[0])?;
     if d.relative {
@@ -659,6 +782,10 @@ fn set_component(image: &mut GuestImage, a: &[u64], i: usize) -> Result<u64, u32
 }
 
 pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u64, u32>> {
+    if name == "SetEntriesInAclW" {
+        let status = if a.len() < 4 { PARAM } else { set_entries_in_acl(image, a).err().unwrap_or(0) };
+        return Some(Ok(u64::from(status)));
+    }
     const NAMES: &[&str] = &[
         "BuildTrusteeWithSidW",
         "MapGenericMask",

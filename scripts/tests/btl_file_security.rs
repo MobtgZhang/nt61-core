@@ -7,6 +7,7 @@ mod file_security_thunk_tests {
         queries: Vec<(String, u32)>,
         updates: Vec<(String, u32, Vec<u8>)>,
         deny_updates: bool,
+        deny_queries: bool,
         open_count: usize,
         handle_updates: Vec<Vec<u8>>,
     }
@@ -54,7 +55,15 @@ mod file_security_thunk_tests {
 
         fn query_file_security(&mut self, path: &str, information: u32) -> Result<Vec<u8>, u32> {
             self.queries.push((path.to_owned(), information));
-            Ok(null_dacl().to_vec())
+            if self.deny_queries {
+                return Err(0xc000_0022);
+            }
+            let mut bytes = null_dacl().to_vec();
+            if information & 1 != 0 {
+                bytes[4..8].copy_from_slice(&20u32.to_le_bytes());
+                bytes.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]);
+            }
+            Ok(bytes)
         }
 
         fn set_file_security(&mut self, path: &str, information: u32, descriptor: &[u8]) -> Result<(), u32> {
@@ -69,6 +78,47 @@ mod file_security_thunk_tests {
     fn call(image: &mut GuestImage, disk: &mut IoServices<Disk>, name: &str, args: &[u64]) -> u64 {
         assert_eq!(win32_call_with_services(image, "advapi32.dll", name, args, disk), ImageRunResult::Yielded);
         image.thread.context.reg(X86Reg::Rax)
+    }
+
+    #[test]
+    fn named_file_security_returns_localfree_owned_descriptor_in_both_abis() {
+        for x64 in [false, true] {
+            let mut image = win32_image(x64);
+            let mut disk = IoServices::new(Disk::default());
+            let path = image.thread.context.reg(X86Reg::Rsp) - 0x500;
+            let owner = path + 0x100;
+            let group = owner + 8;
+            let dacl = owner + 16;
+            let output = owner + 24;
+            let name = "C:\\Windows\\System32\\test.bin\0".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+            assert!(image.memory.write_virt(path, &name));
+            assert!(image.memory.write_virt(owner, &[0xcc; 32]));
+            win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+            let args = [path, 1, 5, owner, group, dacl, 0, output];
+            let mut invalid = args;
+            invalid[7] = 0;
+            assert_eq!(call(&mut image, &mut disk, "GetNamedSecurityInfoW", &invalid), 87);
+            invalid[7] = 1;
+            assert_eq!(call(&mut image, &mut disk, "GetNamedSecurityInfoW", &invalid), 998);
+            assert!(disk.host.queries.is_empty());
+            disk.host.deny_queries = true;
+            assert_eq!(call(&mut image, &mut disk, "GetNamedSecurityInfoW", &args), 5);
+            assert_eq!(memory_read(&mut image, owner, 32), [0xcc; 32]);
+            disk.host.deny_queries = false;
+            assert_eq!(call(&mut image, &mut disk, "GetNamedSecurityInfoW", &args), 0);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
+            let read_pointer = |image: &mut GuestImage, addr| {
+                if x64 { win32_u64(image, addr) } else { u64::from(win32_u32(image, addr)) }
+            };
+            let descriptor = read_pointer(&mut image, output);
+            assert_eq!(read_pointer(&mut image, owner), descriptor + 20);
+            assert_eq!(memory_read(&mut image, group, 8), [0xcc; 8]);
+            assert_eq!(read_pointer(&mut image, dacl), 0);
+            assert_eq!(memory_read(&mut image, descriptor + 20, 12), [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "LocalFree", &[descriptor]), 0);
+            let expected_path = if x64 { "C:\\Windows\\System32\\test.bin" } else { "C:\\Windows\\SysWOW64\\test.bin" };
+            assert_eq!(disk.host.queries, [(expected_path.to_owned(), 5), (expected_path.to_owned(), 5)]);
+        }
     }
 
     #[test]
@@ -107,6 +157,24 @@ mod file_security_thunk_tests {
             assert_eq!(call(&mut image, &mut disk, "SetFileSecurityW", &[path, 4, descriptor]), 0);
             assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 5);
             assert_eq!(disk.host.updates.len(), 1);
+
+            let acl = descriptor + 0x40;
+            let empty_acl = [2, 0, 8, 0, 0, 0, 0, 0];
+            assert!(image.memory.write_virt(acl, &empty_acl));
+            let named = "SetNamedSecurityInfoW";
+            let protect = 0x8000_0004;
+            let args = [path, 1, protect, 1, 1, acl, 1];
+            win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+            assert_eq!(call(&mut image, &mut disk, named, &args), 5);
+            assert_eq!(call(&mut image, &mut disk, named, &[path, 1, 1, 1, 0, 0, 0]), 50);
+            assert_eq!(disk.host.updates.len(), 1);
+            disk.host.deny_updates = false;
+            assert_eq!(call(&mut image, &mut disk, named, &args), 0);
+            let mut encoded = null_dacl().to_vec();
+            encoded[16..20].copy_from_slice(&20u32.to_le_bytes());
+            encoded.extend_from_slice(&empty_acl);
+            assert_eq!(disk.host.updates[1], (expected_path.to_owned(), protect as u32, encoded));
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
         }
     }
 
@@ -135,6 +203,12 @@ mod file_security_thunk_tests {
             assert_eq!(invoke("ntdll.dll", "NtQuerySecurityObject", &[strong, 4, 0, 0, 0]), 0xc000_0022);
             assert_eq!(invoke("ntdll.dll", "NtQuerySecurityObject", &[weak, 4, 0, 0, needed]), 0xc000_0023);
             assert_eq!(invoke("ntdll.dll", "NtQuerySecurityObject", &[weak, 4, descriptor, 20, needed]), 0);
+            assert_eq!(invoke("advapi32.dll", "GetSecurityInfo", &[strong, 1, 4, 0, 0, 0, 0, acl]), 5);
+            assert_eq!(invoke("advapi32.dll", "GetSecurityInfo", &[0, 1, 4, 0, 0, 0, 0, acl]), 6);
+            assert_eq!(invoke("advapi32.dll", "GetSecurityInfo", &[weak, 1, 4, 0, 0, 0, 0, acl]), 0);
+            let result = if x64 { win32_u64(&mut image, acl) } else { u64::from(win32_u32(&mut image, acl)) };
+            assert_eq!(memory_read(&mut image, result, 20), null_dacl());
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "LocalFree", &[result]), 0);
             assert_eq!(memory_read(&mut image, needed, 4), 20u32.to_le_bytes());
             assert_eq!(memory_read(&mut image, descriptor, 20), null_dacl());
 
@@ -150,13 +224,19 @@ mod file_security_thunk_tests {
             assert_eq!(actual.len(), 28);
             assert_eq!(actual[16..20], 20u32.to_le_bytes());
             assert_eq!(actual[20..], [2, 0, 8, 0, 0, 0, 0, 0]);
+            let expected = actual.clone();
+            let set = "SetSecurityInfo";
+            assert_eq!(call(&mut image, &mut disk, set, &[weak, 1, 4, 0, 0, acl, 0]), 5);
+            assert_eq!(call(&mut image, &mut disk, set, &[strong, 1, 4, 0, 0, acl, 0]), 0);
+            assert_eq!(disk.host.handle_updates[1], expected);
 
             assert_eq!(win32_call_with_services(&mut image, "ntdll.dll", "NtClose", &[strong], &mut disk), ImageRunResult::Yielded);
             assert_eq!(image.thread.context.reg(X86Reg::Rax), 0);
             assert_eq!(disk.host.open_count, 1);
             assert_eq!(win32_call_with_services(&mut image, "ntdll.dll", "NtSetSecurityObject", &[strong, 4, descriptor], &mut disk), ImageRunResult::Yielded);
             assert_eq!(image.thread.context.reg(X86Reg::Rax), 0xc000_0008);
-            assert_eq!(disk.host.handle_updates.len(), 1);
+            assert_eq!(call(&mut image, &mut disk, set, &[strong, 1, 4, 0, 0, acl, 0]), 6);
+            assert_eq!(disk.host.handle_updates.len(), 2);
         }
     }
 }

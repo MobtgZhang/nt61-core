@@ -449,7 +449,7 @@ fn child_dialog_resources_create_common_controls_and_receive_filtered_messages()
     }
 }
 #[test]
-fn cross_thread_wm_null_returns_from_the_receiving_window_procedure() {
+fn cross_thread_send_message_returns_from_the_receiving_window_procedure() {
     for x64 in [false, true] {
         let mut image = GuestImage::load(&dialog_resource_fixture(x64, true, false, true)).unwrap();
         let mut services = IoServices::new(DesktopBridgeHost::new());
@@ -457,11 +457,13 @@ fn cross_thread_wm_null_returns_from_the_receiving_window_procedure() {
         image.thread.context.set_reg(X86Reg::Rsp, stack);
         let output = stack - 0x1000;
         let code = win32_value(&mut image, "kernel32.dll", "VirtualAlloc", &[0, 4096, 0x3000, 0x40]);
-        // Return the sent lParam for WM_NULL, and zero for WM_INITDIALOG.
+        // Return the sum of the message and parameters after WM_INITDIALOG.
         let procedure: &[u8] = if x64 {
-            &[0x31, 0xc0, 0x85, 0xd2, 0x41, 0x0f, 0x44, 0xc1, 0xc3]
+            &[0x31, 0xc0, 0x81, 0xfa, 0x10, 0x01, 0, 0, 0x74, 0x07,
+                0x42, 0x8d, 0x04, 0x02, 0x44, 0x01, 0xc8, 0xc3]
         } else {
-            &[0x31, 0xc0, 0x83, 0x7c, 0x24, 8, 0, 0x0f, 0x44, 0x44, 0x24, 16, 0xc2, 16, 0]
+            &[0x31, 0xc0, 0x81, 0x7c, 0x24, 8, 0x10, 0x01, 0, 0, 0x74, 0x0c,
+                0x8b, 0x44, 0x24, 8, 0x03, 0x44, 0x24, 12, 0x03, 0x44, 0x24, 16, 0xc2, 16, 0]
         };
         assert!(image.memory.write_virt(code, procedure));
         bridge_text(&mut image, output + 0x200, "Button", true);
@@ -473,7 +475,10 @@ fn cross_thread_wm_null_returns_from_the_receiving_window_procedure() {
         assert_ne!(hwnd, 0);
         let mut worker = if x64 { vec![0x48, 0x89, 0xcb] } else { vec![0x8b, 0x5c, 0x24, 4] };
         thread_inline_api(&mut worker, x64, "SendMessageW", &[hwnd, 0, 0, 0x1234]);
-        worker.extend_from_slice(if x64 { &[0x89, 0x03, 0xc3] } else { &[0x89, 0x03, 0xc2, 4, 0] });
+        worker.extend_from_slice(&[0x89, 0x03]);
+        thread_inline_api(&mut worker, x64, "SendMessageW", &[hwnd, 0x0404, 0x11, 0x2222]);
+        worker.extend_from_slice(&[0x89, 0x43, 4]);
+        worker.extend_from_slice(if x64 { &[0xc3] } else { &[0xc2, 4, 0] });
         assert!(image.memory.write_virt(code + 0x100, &worker));
         assert_ne!(win32_value(&mut image, "kernel32.dll", "CreateThread",
             &[0, 0, code + 0x100, output, 0, 0]), 0);
@@ -485,9 +490,10 @@ fn cross_thread_wm_null_returns_from_the_receiving_window_procedure() {
         image.thread.context.rip = code + 0x200;
         for _ in 0..10 {
             assert_eq!(image.run(10_000, &mut services), ImageRunResult::Yielded);
-            if win32_u32(&mut image, output) == 0x1234 { break; }
+            if win32_u32(&mut image, output + 4) != 0 { break; }
         }
         assert_eq!(win32_u32(&mut image, output), 0x1234);
+        assert_eq!(win32_u32(&mut image, output + 4), 0x0404 + 0x11 + 0x2222);
     }
 }
 

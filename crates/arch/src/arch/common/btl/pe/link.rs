@@ -528,7 +528,7 @@ impl MappedImage {
         self.region.link_data(rva, len)
     }
 
-    fn string(&self, rva: usize, limit: usize) -> Result<String, LoadError> {
+    fn string(&self, rva: usize, limit: usize) -> Result<&str, LoadError> {
         self.region.link_string(rva, limit)
     }
 }
@@ -542,20 +542,23 @@ impl Region {
             .ok_or(LoadError::InvalidImage)?;
         Ok(&self.bytes[range])
     }
-    fn link_string(&self, rva: usize, limit: usize) -> Result<String, LoadError> {
-        let mut name = Vec::new();
-        for offset in 0..limit {
-            let b = self.link_data(rva.checked_add(offset).ok_or(LoadError::InvalidImage)?, 1)?[0];
-            if b == 0 {
-                if name.is_empty() {
+    fn link_string(&self, rva: usize, limit: usize) -> Result<&str, LoadError> {
+        let mut cursor = rva;
+        let end = rva.saturating_add(limit).min(self.bytes.len());
+        while cursor < end {
+            let length = (super::PAGE - cursor % super::PAGE).min(end - cursor);
+            let chunk = self.link_data(cursor, length)?;
+            // Validate one page at a time so a terminator in a readable
+            // page does not require access to the page that follows it.
+            let stop = chunk.iter().position(|b| !(0x20..0x7f).contains(b));
+            if let Some(index) = stop {
+                if chunk[index] != 0 || cursor + index == rva {
                     return Err(LoadError::InvalidImage);
                 }
-                return String::from_utf8(name).map_err(|_| LoadError::InvalidImage);
+                return core::str::from_utf8(&self.bytes[rva..cursor + index])
+                    .map_err(|_| LoadError::InvalidImage);
             }
-            if !(0x20..0x7f).contains(&b) {
-                return Err(LoadError::InvalidImage);
-            }
-            name.push(b);
+            cursor += length;
         }
         Err(LoadError::InvalidImage)
     }
@@ -684,7 +687,7 @@ impl Linker<'_> {
             if name_rva == 0 || iat == 0 {
                 return Err(LoadError::InvalidImage.into());
             }
-            let name = image.string(name_rva, 129)?;
+            let name = String::from(image.string(name_rva, 129)?);
             let library = self.library(&name, depth + 1)?;
             self.modules[index].dependencies.push(library);
             self.thunks(
@@ -735,7 +738,7 @@ impl Linker<'_> {
                 let hint = usize::try_from(thunk).map_err(|_| LoadError::InvalidImage)?;
                 image.data(hint, 2)?;
                 ImportSymbol::Name(
-                    image.string(hint.checked_add(2).ok_or(LoadError::InvalidImage)?, 512)?,
+                    String::from(image.string(hint.checked_add(2).ok_or(LoadError::InvalidImage)?, 512)?),
                 )
             };
             let address = self.export(library, &symbol, depth + 1)?;
@@ -825,12 +828,13 @@ impl Linker<'_> {
         if (rva as usize..end).contains(&target) {
             let forward = region.link_string(target, (end - target).min(512))?;
             let (name, function) = forward.rsplit_once('.').ok_or(LoadError::InvalidImage)?;
+            let name = String::from(name);
             let symbol = if let Some(ordinal) = function.strip_prefix('#') {
                 ImportSymbol::Ordinal(ordinal.parse().map_err(|_| LoadError::InvalidImage)?)
             } else {
                 ImportSymbol::Name(String::from(function))
             };
-            let library = self.library(name, depth + 1)?;
+            let library = self.library(&name, depth + 1)?;
             self.modules[index].dependencies.push(library);
             return self.export(library, &symbol, depth + 1);
         }
@@ -856,6 +860,26 @@ mod tests {
         assert_eq!(canonical_module("WINSPOOL.DRV").unwrap(), "winspool.drv");
         assert_eq!(canonical_module("KERNEL32").unwrap(), "kernel32.dll");
         assert!(canonical_module("..\\winspool.drv").is_err());
+    }
+
+    #[test]
+    fn link_names_borrow_readable_bytes_across_page_boundaries() {
+        use super::super::PAGE;
+
+        let mut region = Region::new(0x10000, PAGE * 2, READ).unwrap();
+        let start = PAGE - 4;
+        region.bytes[start..start + 8].copy_from_slice(b"Function");
+        let name = region.link_string(start, 9).unwrap();
+        assert_eq!(name, "Function");
+        assert_eq!(name.as_ptr(), region.bytes[start..].as_ptr());
+        assert_eq!(region.link_string(start, 8), Err(LoadError::InvalidImage));
+
+        region.permissions[1] = 0;
+        assert_eq!(region.link_string(start, 9), Err(LoadError::InvalidImage));
+        region.bytes[PAGE - 1] = 0;
+        assert_eq!(region.link_string(start, 9), Ok("Fun"));
+        region.bytes[PAGE - 2] = 0x7f;
+        assert_eq!(region.link_string(start, 9), Err(LoadError::InvalidImage));
     }
 
     #[test]

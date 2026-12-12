@@ -45,7 +45,9 @@ pub(super) fn cleanup_thread(image: &mut GuestImage) {
     }
 }
 
-pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, ApiError> {
+pub(super) fn invoke(
+    image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn super::GuestServices,
+) -> Result<u64, ApiError> {
     match name {
         "CoInitialize" | "CoInitializeEx" | "OleInitialize" => {
             let ole = name == "OleInitialize";
@@ -109,7 +111,7 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u6
             Ok(0)
         }
         "IIDFromString" => iid_from_string(&mut image.memory, a[0], a[1]),
-        "CLSIDFromString" => clsid_from_string(image, a[0], a[1]),
+        "CLSIDFromString" => clsid_from_string(image, a[0], a[1], services),
         "StringFromGUID2" => string_from_guid(&mut image.memory, a[0], a[1], a[2] as i32),
         "SysAllocString" => {
             if a[0] == 0 { return Ok(0); }
@@ -185,7 +187,9 @@ fn iid_from_string(memory: &mut dyn GuestMemory, input: u64, output: u64) -> Res
     Ok(status)
 }
 
-fn clsid_from_string(image: &mut GuestImage, input: u64, output: u64) -> Result<u64, ApiError> {
+fn clsid_from_string(
+    image: &mut GuestImage, input: u64, output: u64, services: &mut dyn super::GuestServices,
+) -> Result<u64, ApiError> {
     const E_INVALIDARG: u64 = 0x8007_0057;
     const CO_E_CLASSSTRING: u64 = 0x8004_01f3;
     if output == 0 {
@@ -194,6 +198,7 @@ fn clsid_from_string(image: &mut GuestImage, input: u64, output: u64) -> Result<
     let mut guid = [0; 16];
     if input != 0 {
         let bytes = wide_z_bytes(&mut image.memory, input)?;
+        let value;
         let encoded = if bytes.starts_with(&[b'{', 0]) {
             bytes.as_slice()
         } else {
@@ -203,10 +208,11 @@ fn clsid_from_string(image: &mut GuestImage, input: u64, output: u64) -> Result<
                 return Ok(CO_E_CLASSSTRING);
             };
             let view = if image.thread.context.mode == DecodeMode::X86 { 32 } else { 64 };
-            let Some(value) = image.win32.advapi.class_id(&prog_id, view) else {
+            let Some(resolved) = super::advapi::shared_class_id(image, services, &prog_id, view) else {
                 return Ok(CO_E_CLASSSTRING);
             };
-            value
+            value = resolved;
+            value.as_slice()
         };
         let encoded = encoded.strip_suffix(&[0, 0]).unwrap_or(encoded);
         if encoded.len() != 76 {

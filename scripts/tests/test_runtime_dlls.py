@@ -169,14 +169,25 @@ mod arch {
                 emitted = named_ordinals((pathlib.Path(directory) / (machine + '-advapi32.dll')).read_bytes())
                 self.assertEqual(set(emitted), {a['name'] for a in advapi})
                 self.assertGreaterEqual(len(advapi), 124)
+                host_services = {
+                    'SystemFunction036', 'RegisterEventSourceW', 'RegisterEventSourceA',
+                    'DeregisterEventSource', 'ReportEventW', 'ReportEventA',
+                    'GetFileSecurityW', 'SetFileSecurityW', 'GetNamedSecurityInfoW',
+                    'GetSecurityInfo', 'SetNamedSecurityInfoW', 'SetSecurityInfo',
+                    'AllocateLocallyUniqueId',
+                    'CheckTokenMembership', 'CredDeleteA', 'CredDeleteW', 'CredFree',
+                    'CredReadA', 'CredReadW', 'CredWriteA', 'CredWriteW',
+                    'GetUserNameA', 'GetUserNameW', 'LogonUserW', 'LookupAccountNameW',
+                    'CreateProcessAsUserA', 'CreateProcessAsUserW',
+                }
+                unsupported = {'SetThreadToken',
+                               'RegCreateKeyTransactedA', 'RegCreateKeyTransactedW'}
+                for name in ('GetUserNameA', 'GetUserNameW'):
+                    self.assertIn(name, emitted)
                 for api in advapi:
                     self.assertEqual(api['ordinal'], original[api['name']], api['name'])
                     self.assertEqual(emitted[api['name']], original[api['name']], api['name'])
                     self.assertEqual(api['ordinal_provenance'], 'Windows 7 SP1 reference')
-                    host_services = {'SystemFunction036', 'RegisterEventSourceW', 'RegisterEventSourceA',
-                                     'DeregisterEventSource', 'ReportEventW', 'ReportEventA',
-                                     'GetFileSecurityW', 'SetFileSecurityW'}
-                    unsupported = {'OpenThreadToken', 'SetThreadToken'}
                     expected_support = ('unsupported' if api['name'] in unsupported else
                                         'host_service' if api['name'] in host_services else 'implemented_limited')
                     self.assertEqual(api['support'], expected_support, api['name'])

@@ -6,6 +6,7 @@ use super::win32::sync;
 use super::win32::{allocate, free, ThreadLocal};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 use crate::arch::common::btl::exec::GuestState;
 use crate::arch::common::btl::{abi::GuestAbi, ir::X86Reg, nt61::GuestServices, runtime::StopReason};
 
@@ -76,6 +77,7 @@ enum WaitObject { Event(u64), Thread(u32), Local(u64) }
 #[derive(Clone)]
 pub enum Target {
     Yield, Event(u64), Thread(u32), Local(u64), Multiple(Arc<WaitSet>), Sleep, Critical(u64), Srw(u64, bool), RunOnce(u64, u32),
+    Registry(Arc<AtomicBool>),
 }
 pub struct WaitSet {
     objects: Vec<WaitObject>,
@@ -179,6 +181,15 @@ fn handle_info(image: &GuestImage, handle: u64) -> Option<(u32, u32)> {
     }
     image.threads.handles.iter().find(|h| h.value == handle).map(|h| (h.id, h.access))
 }
+
+pub(super) fn check_query_access(image: &GuestImage, handle: u64) -> Result<(), u32> {
+    let (_, access) = handle_info(image, handle).ok_or(6u32)?;
+    if access & THREAD_QUERY == 0 {
+        return Err(5);
+    }
+    Ok(())
+}
+
 fn reserve_handle(image: &mut GuestImage) -> Result<(u64, u64), u32> {
     if image.threads.handles.len() >= MAX_HANDLES { return Err(8); }
     let value = image.threads.next_handle;
@@ -752,6 +763,7 @@ impl GuestImage {
         let mut b = [0;8];
         let result = match wait.target {
             Target::Yield => Some((0,None)),
+            Target::Registry(ref ready) => ready.load(Ordering::Acquire).then_some((0, None)),
             Target::Thread(id) => info(self,id).and_then(|t|t.exit).map(|_|(0,None)),
             Target::Event(handle) => match services.wait_event(handle,Some(0)) {
                 Ok(0) => Some((0,None)), Ok(0x102) => None,

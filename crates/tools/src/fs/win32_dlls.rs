@@ -728,6 +728,8 @@ fn foundation_target(dll: &str, name: &str, x64: bool, depth: usize, importer: O
         "kernelbase.dll" => &["kernel32.dll", "advapi32.dll"],
         "sechost.dll" => &["advapi32.dll"],
         "kernel32.dll" if name.starts_with("Reg") => &["advapi32.dll"],
+        "kernel32.dll" if x64 && matches!(name, "RtlAddFunctionTable" | "RtlDeleteFunctionTable") =>
+            &["ntdll.dll"],
         "msvcrt.dll" if matches!(name, "memcmp" | "memcpy" | "memmove" | "memset"
             | "memchr" | "strstr" | "wcsstr" | "strpbrk" | "wcspbrk"
             | "strspn" | "wcsspn" | "strcspn" | "wcscspn"
@@ -798,6 +800,7 @@ fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u1
         ("oleaut32.dll", "SysStringLen", _) => return 7,
         ("oleaut32.dll", "VariantInit", _) => return 8,
         ("oleaut32.dll", "VariantClear", _) => return 9,
+        ("shlwapi.dll", "IsOS", _) => return 437,
         ("shlwapi.dll", "PathIsFileSpecW", false) => return 683,
         ("shlwapi.dll", "PathIsFileSpecW", true) => return 688,
         ("shlwapi.dll", "SHStrDupW", false) => return 823,
@@ -809,6 +812,8 @@ fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u1
         ("winspool.drv", "ClosePrinter", _) => return 146,
         ("winspool.drv", "GetPrinterDriverW", _) => return 283,
         ("winspool.drv", "OpenPrinterW", _) => return 293,
+        ("propsys.dll", "PSCreateMemoryPropertyStore", _) => return 48,
+        ("propsys.dll", "PropVariantToString", _) => return 150,
         _ => {}
     }
     reference_module(dll, x64)
@@ -819,7 +824,8 @@ fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u1
 
 fn runtime_apis(x64: bool) -> impl Iterator<Item = &'static catalog::Api> {
     catalog::APIS.iter().filter(move |api| match api.name {
-        "__C_specific_handler" | "RtlInstallFunctionTableCallback" => x64,
+        "__C_specific_handler" | "RtlAddFunctionTable" | "RtlDeleteFunctionTable"
+        | "RtlInstallFunctionTableCallback" => x64,
         "_except_handler4_common" => !x64,
         "InterlockedExchange" | "InterlockedCompareExchange" | "InterlockedExchangeAdd"
         | "InterlockedIncrement" | "InterlockedDecrement" => !x64,

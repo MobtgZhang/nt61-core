@@ -9,8 +9,11 @@ mod directory;
 mod profile;
 #[path = "win32/process.rs"]
 mod process;
+#[path = "win32/toolhelp.rs"]
+mod toolhelp;
 #[path = "win32/advapi.rs"]
 mod advapi;
+pub use advapi::RegistryStore;
 #[path = "win32/gui.rs"]
 mod gui;
 #[path = "win32/dialogs.rs"]
@@ -125,6 +128,7 @@ pub struct Runtime {
     private_heaps: Vec<PrivateHeap>,
     virtual_allocations: Vec<VirtualAllocation>,
     mappings: mapping::State,
+    function_tables: Vec<function_table::DynamicTable>,
     tls: Vec<bool>,
     pub(super) local: ThreadLocal,
     ui_language: u16,
@@ -140,6 +144,7 @@ pub struct Runtime {
     com: com::State,
     eventlog: eventlog::State,
     directory: directory::State,
+    toolhelp: toolhelp::State,
     resources: Vec<resources::Resource>,
     gui: gui::State,
     printing: printing::State,
@@ -189,6 +194,7 @@ impl Runtime {
             private_heaps: Vec::new(),
             virtual_allocations: Vec::new(),
             mappings: mapping::State::default(),
+            function_tables: Vec::new(),
             tls: Vec::new(),
             local: ThreadLocal::default(),
             ui_language: nls::DEFAULT_UI_LANGUAGE,
@@ -203,6 +209,7 @@ impl Runtime {
             com: com::State::default(),
             eventlog: eventlog::State::default(),
             directory: directory::State::default(),
+            toolhelp: toolhelp::State::default(),
             resources: Vec::new(),
             gui: gui::State::new(),
             printing: printing::State::new(),
@@ -246,10 +253,19 @@ pub(super) struct ThreadLocal {
     com: com::ThreadState,
 }
 
+pub(super) fn poll_registry_notifications(image: &mut GuestImage, services: &mut dyn GuestServices) {
+    advapi::poll_notifications(image, services);
+}
+
 pub(super) fn cleanup_thread(image: &mut GuestImage) {
+    advapi::cancel_thread_notifications(image);
     com::cleanup_thread(image);
     sync::abandon_mutexes(image);
     user::cleanup_thread(image);
+}
+
+pub(super) fn install_process_environment(image: &mut GuestImage, bytes: &[u8]) -> Result<(), ApiError> {
+    environment::install(image, bytes)
 }
 
 pub enum Outcome {
@@ -274,10 +290,12 @@ fn read(m: &mut dyn GuestMemory, p: u64, n: usize) -> Result<Vec<u8>, u32> {
     Ok(b)
 }
 fn word(m: &mut dyn GuestMemory, p: u64, n: usize) -> Result<u64, u32> {
-    let b = read(m, p, n)?;
-    let mut v = [0; 8];
-    v[..n].copy_from_slice(&b);
-    Ok(u64::from_le_bytes(v))
+    let mut bytes = [0; 8];
+    let buffer = bytes.get_mut(..n).ok_or(INVALID_PARAMETER)?;
+    if m.read_virt(p, buffer) != n {
+        return Err(NOACCESS);
+    }
+    Ok(u64::from_le_bytes(bytes))
 }
 
 pub fn delay_load_fault(image: &mut GuestImage) -> Option<(String, String)> {
@@ -335,16 +353,21 @@ fn put(m: &mut dyn GuestMemory, p: u64, v: u64, n: usize) -> Result<(), u32> {
     }
 }
 
-fn legacy_string_units(memory: &mut dyn GuestMemory, start: u64, width: usize,
-                       limit: Option<usize>) -> Result<Vec<u8>, ApiError> {
+fn scan_legacy_string(
+    memory: &mut dyn GuestMemory,
+    start: u64,
+    width: usize,
+    limit: Option<usize>,
+    mut consume: impl FnMut(&[u8]),
+) -> Result<usize, ApiError> {
     let max_units = MAX_BUFFER / width;
     let end = limit.unwrap_or(max_units).min(max_units) * width;
-    let mut bytes = Vec::new();
+    let mut offset = 0;
     let mut chunk = [0; 128];
-    while bytes.len() < end {
-        let pointer = start.checked_add(bytes.len() as u64).ok_or(NOACCESS)?;
+    while offset < end {
+        let pointer = start.checked_add(offset as u64).ok_or(NOACCESS)?;
         let page_remaining = PAGE - (pointer as usize & (PAGE - 1));
-        let length = (end - bytes.len()).min(chunk.len()).min(page_remaining);
+        let length = (end - offset).min(chunk.len()).min(page_remaining);
         let mut length = (length / width * width).max(width);
         if memory.read_virt(pointer, &mut chunk[..length]) != length {
             // A string can end just before an inaccessible address. Only the
@@ -355,13 +378,15 @@ fn legacy_string_units(memory: &mut dyn GuestMemory, start: u64, width: usize,
             }
         }
         if let Some(index) = chunk[..length].chunks_exact(width).position(|unit| unit == &([0; 2])[..width]) {
-            bytes.extend_from_slice(&chunk[..index * width]);
-            return Ok(bytes);
+            let bytes = index * width;
+            consume(&chunk[..bytes]);
+            return Ok(offset + bytes);
         }
-        bytes.extend_from_slice(&chunk[..length]);
+        consume(&chunk[..length]);
+        offset += length;
     }
     if limit.is_some_and(|count| count < max_units) {
-        Ok(bytes)
+        Ok(offset)
     } else {
         Err(INVALID_PARAMETER.into())
     }
@@ -955,6 +980,10 @@ pub fn dispatch(
     if api.dll == "ntdll.dll" {
         if let Some(service) = nt_service(api.name) {
             if service == Service::Close {
+                if toolhelp::is_handle(a[0]) {
+                    let status = toolhelp::close(image, a[0]).map_or(0xc000_0008u64, |()| 0);
+                    return Ok(Outcome::Return(status));
+                }
                 if mapping::close(image, services, a[0]) {
                     return Ok(Outcome::Return(0));
                 }
@@ -1002,7 +1031,9 @@ pub fn dispatch(
                 user::enter_callback(image,procedure,args).map_err(|_|StopReason::DataFault{pc:image.thread.context.rip})?;
                 return Ok(Outcome::Continue);
             }
-            if abi == GuestAbi::X86_32 && matches!(api.name, "GetTickCount64" | "VerSetConditionMask") {
+            if abi == GuestAbi::X86_32
+                && matches!(api.name, "GetTickCount64" | "VerSetConditionMask" | "GetTraceLoggerHandle")
+            {
                 image
                     .thread
                     .context
@@ -1040,6 +1071,8 @@ pub fn dispatch(
                 alloc::format!("length={} overlapped={}", a[2] as u32, a[4] != 0)
             } else if api.name == "GetTokenInformation" {
                 alloc::format!("information_class={} length={}", a[1] as u32, a[3] as u32)
+            } else if api.name == "CreateToolhelp32Snapshot" {
+                alloc::format!("flags={:#x} pid={}", a[0] as u32, a[1] as u32)
             } else if api.name == "GetProcAddress" {
                 if a[1] <= 0xffff {
                     alloc::format!("ordinal {}", a[1])
@@ -1066,7 +1099,8 @@ pub fn dispatch(
                 "TlsAlloc" | "ResumeThread" | "SuspendThread" | "WaitForSingleObject" | "WaitForSingleObjectEx"
                 | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" | "FindNLSString" => u32::MAX as u64,
                 "GlobalFree" | "LocalFree" | "FreeSid" => a[0],
-                "CreateFileA" | "CreateFileW" | "CreateTransaction" | "HeapSize" | "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" => {
+                "CreateFileA" | "CreateFileW" | "CreateTransaction" | "CreateToolhelp32Snapshot"
+                | "HeapSize" | "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" => {
                     if abi == GuestAbi::X86_32 {
                         u32::MAX as u64
                     } else {
@@ -1130,6 +1164,14 @@ fn mul_div(left: i32, right: i32, denominator: i32, x86: bool) -> i32 {
     } else {
         quotient
     }
+}
+
+fn is_wow64(x86: bool, services: &mut dyn GuestServices) -> Result<bool, ApiError> {
+    if !x86 {
+        return Ok(false);
+    }
+    let native = services.native_processor_info().map_err(status_error)?;
+    Ok(matches!(native.architecture, 6 | 9))
 }
 
 fn invoke(
@@ -1200,6 +1242,12 @@ fn invoke(
     if api.dll == "ntdll.dll" && api.name == "RtlLookupFunctionEntry" {
         return function_table::lookup(image, a);
     }
+    if api.dll == "ntdll.dll" && api.name == "RtlAddFunctionTable" {
+        return function_table::add(image, a);
+    }
+    if api.dll == "ntdll.dll" && api.name == "RtlDeleteFunctionTable" {
+        return function_table::delete(image, a[0]);
+    }
     if api.dll == "ntdll.dll" && api.name == "RtlVirtualUnwind" {
         return unwind::unwind(image, a);
     }
@@ -1241,7 +1289,7 @@ fn invoke(
     if api.dll == "oleaut32.dll" || (api.dll == "ole32.dll" && matches!(api.name,
         "CoInitialize" | "CoInitializeEx" | "CoUninitialize" | "CoGetContextToken"
             | "OleInitialize" | "OleUninitialize" | "IIDFromString" | "CLSIDFromString" | "StringFromGUID2")) {
-        return com::invoke(image, api.name, a);
+        return com::invoke(image, api.name, a, services);
     }
     if matches!(api.dll, "shell32.dll" | "ole32.dll" | "shlwapi.dll") {
         return shell::invoke(image, api.name, a, services);
@@ -1436,6 +1484,12 @@ fn invoke(
         return eventlog::invoke(image, api.name, a, services);
     }
     if api.dll == "advapi32.dll" {
+        if let Some(result) = advapi::etw::invoke(image, api.name, a) {
+            return Ok(result);
+        }
+        if matches!(api.name, "GetUserNameA" | "GetUserNameW") {
+            return advapi::get_user_name(image, a, services, api.name.ends_with('W'));
+        }
         if matches!(api.name, "CreateProcessAsUserA" | "CreateProcessAsUserW") {
             return process::create_as_user(image, a, services, api.name.ends_with('W'));
         }
@@ -1451,13 +1505,26 @@ fn invoke(
         if matches!(api.name, "GetFileSecurityW" | "SetFileSecurityW") {
             return advapi::file_security(image, api.name, a, services);
         }
+        if matches!(api.name, "GetNamedSecurityInfoW" | "GetSecurityInfo") {
+            let named = api.name == "GetNamedSecurityInfoW";
+            let status = advapi::query_file_security_info(image, a, services, named).err().unwrap_or(0);
+            return Ok(u64::from(status));
+        }
+        if matches!(api.name, "SetNamedSecurityInfoW" | "SetSecurityInfo") {
+            let named = api.name == "SetNamedSecurityInfoW";
+            let status = advapi::set_file_security_info(image, a, services, named).err().unwrap_or(0);
+            return Ok(u64::from(status));
+        }
         if let Some(result) = advapi::credential::invoke(image, api.name, a, services) {
             return result.map_err(ApiError::Windows);
         }
         if let Some(result) = advapi::token::invoke(image, api.name, a, services) {
             return result.map_err(ApiError::Windows);
         }
-        return advapi::invoke(image, api.name, a)
+        if api.name == "RegNotifyChangeKeyValue" {
+            return advapi::notify(image, a, services);
+        }
+        return advapi::invoke(image, api.name, a, services)
             .ok_or(ApiError::Unsupported)?
             .map_err(ApiError::Windows);
     }
@@ -1819,12 +1886,7 @@ fn invoke(
             let current = if x86 { u64::from(u32::MAX) } else { u64::MAX };
             if a[0] != current { return Err(6u32.into()); }
             if a[1] == 0 || !image.memory.probe_write(a[1], 4) { return Err(NOACCESS.into()); }
-            let wow64 = if x86 {
-                let native = services.native_processor_info().map_err(status_error)?;
-                matches!(native.architecture, 6 | 9)
-            } else {
-                false
-            };
+            let wow64 = is_wow64(x86, services)?;
             put(&mut image.memory, a[1], u64::from(wow64), 4)?;
             1
         }
@@ -2005,6 +2067,7 @@ fn invoke(
         "GetEnvironmentStrings" | "GetEnvironmentStringsW" => environment::get(image, name.ends_with('W'))?,
         "FreeEnvironmentStringsA" | "FreeEnvironmentStringsW" => environment::release(image, a[0], name.ends_with('W'))?,
         "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => environment::variable(image, a, name.ends_with('W'))?,
+        "SetEnvironmentVariableA" | "SetEnvironmentVariableW" => environment::set_variable(image, a, name.ends_with('W'))?,
         "GetTempPathA" | "GetTempPathW" => environment::temp_path(image, a, name.ends_with('W'))?,
         "GetTempFileNameA" | "GetTempFileNameW" => directory::temp_file_name(image, services, abi, a, name.ends_with('W'))?,
         "GetCurrentDirectoryA" | "GetCurrentDirectoryW" => directory::get_current_directory(image, a, name.ends_with('W'))?,
@@ -2520,10 +2583,11 @@ fn invoke(
             } else {
                 None
             };
-            let mut bytes = legacy_string_units(&mut image.memory, a[1], width, limit)?;
+            let mut bytes = Vec::new();
+            scan_legacy_string(&mut image.memory, a[1], width, limit, |chunk| bytes.extend_from_slice(chunk))?;
             let target = if name.starts_with("lstrcat") {
-                let prefix = legacy_string_units(&mut image.memory, a[0], width, None)?;
-                a[0].checked_add(prefix.len() as u64).ok_or(NOACCESS)?
+                let prefix = scan_legacy_string(&mut image.memory, a[0], width, None, |_| {})?;
+                a[0].checked_add(prefix as u64).ok_or(NOACCESS)?
             } else {
                 a[0]
             };
@@ -2538,8 +2602,8 @@ fn invoke(
                 0
             } else {
                 let width = if name.ends_with('W') { 2 } else { 1 };
-                let bytes = legacy_string_units(&mut image.memory, a[0], width, None)?;
-                (bytes.len() / width) as u64
+                let bytes = scan_legacy_string(&mut image.memory, a[0], width, None, |_| {})?;
+                (bytes / width) as u64
             }
         }
         "lstrcmpA" | "lstrcmpW" | "lstrcmpiA" | "lstrcmpiW" => {
@@ -2771,6 +2835,12 @@ fn invoke(
             1
         }
         "SetHandleInformation" if super::threads::is_handle(a[0]) => super::threads::set_handle_information(image, a)?,
+        "CreateToolhelp32Snapshot" => toolhelp::snapshot(image, a[0] as u32, a[1] as u32)?,
+        "Module32FirstW" | "Module32NextW" => toolhelp::module_entry(image, a[0], a[1], name == "Module32FirstW")?,
+        "CloseHandle" if toolhelp::is_handle(a[0]) => {
+            toolhelp::close(image, a[0])?;
+            1
+        }
         "CloseHandle" if sync::is_wait_handle(a[0]) => {
             sync::close_wait_object(image, a[0])?;
             1

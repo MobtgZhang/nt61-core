@@ -1088,6 +1088,7 @@ fn format_registry_type(value_type: crate::registry::hive::ValueType) -> &'stati
             "REG_RESOURCE_REQUIREMENTS_LIST"
         }
         crate::registry::hive::ValueType::QWord => "REG_QWORD",
+        _ => "REG_UNKNOWN",
     }
 }
 

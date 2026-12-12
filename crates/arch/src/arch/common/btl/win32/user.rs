@@ -309,7 +309,7 @@ fn pending_send(image: &mut GuestImage) -> Option<Result<u64, ApiError>> {
     })
 }
 
-fn send_wm_null(image: &mut GuestImage, window: &Window, args: &[u64]) -> Result<u64, ApiError> {
+fn send_to_window_thread(image: &mut GuestImage, window: &Window, args: &[u64]) -> Result<u64, ApiError> {
     if !image.has_live_thread(window.thread_id) {
         return Err(1400u32.into());
     }
@@ -321,7 +321,7 @@ fn send_wm_null(image: &mut GuestImage, window: &Window, args: &[u64]) -> Result
     sent.push(SentMessage {
         key,
         receiver: window.thread_id,
-        args: [args[0], u64::from(WM_NULL), args[2], args[3]],
+        args: [args[0], u64::from(args[1] as u32), args[2], args[3]],
         state: SentMessageState::Queued,
     });
     Err(ApiError::Retry)
@@ -848,7 +848,7 @@ pub(super) fn invoke(
     let x86 = image.thread.context.mode == DecodeMode::X86;
     let width = if x86 { 4 } else { 8 };
     let wide = name.ends_with('W');
-    if matches!(name, "SendMessageA" | "SendMessageW") && a[1] as u32 == WM_NULL {
+    if matches!(name, "SendMessageA" | "SendMessageW") {
         if let Some(result) = pending_send(image) {
             return result;
         }
@@ -1950,8 +1950,10 @@ pub(super) fn invoke(
                 }
                 "SendMessageW" | "SendMessageA" => {
                     if window.procedure != 0 && window.thread_id != image.thread_id() {
-                        if a[1] as u32 == WM_NULL {
-                            return send_wm_null(image, &window, a);
+                        let message = a[1] as u32;
+                        // Same-process private messages use unmodified WPARAM and LPARAM.
+                        if message == WM_NULL || (0x0400..=0xffff).contains(&message) {
+                            return send_to_window_thread(image, &window, a);
                         }
                         return Err(ApiError::Unsupported);
                     }

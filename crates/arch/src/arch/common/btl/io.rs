@@ -131,6 +131,12 @@ pub trait IoHost {
     fn allocate_luid(&mut self) -> Result<u64, u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
     fn effective_token_membership(&mut self, _sid: &[u8]) -> Result<bool, u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
     fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> { Err(nt61::STATUS_NOT_IMPLEMENTED) }
+    fn logon_local_user(&mut self, _name: &str, _password: &[u8]) -> Result<nt61::LogonToken, u32> { Err(120) }
+    fn lookup_account_name(&mut self, _system: &str, _name: &str) -> Result<nt61::AccountSid, u32> { Err(120) }
+    fn effective_account_name(&mut self) -> Result<String, u32> { Err(120) }
+    fn registry_access(&mut self, _access: &mut nt61::RegistryAccess<'_>) -> Result<(), u32> { Ok(()) }
+
+    fn flush_registry_software(&mut self) -> Result<(), u32> { Err(120) }
     fn session_credential(&mut self, _request: nt61::CredentialRequest<'_>) -> Result<Option<nt61::SessionCredential>, u32> {
         Err(1312)
     }
@@ -336,6 +342,12 @@ impl<H: IoHost> IoServices<H> {
         core::mem::replace(&mut self.fs_redirection, enabled)
     }
 
+    fn open_file_security_handle(&self, handle: u64) -> Result<(u64, u32), u32> {
+        let file = self.files.iter().find(|file| file.handle == handle).ok_or(INVALID_HANDLE)?;
+        let record = file.identity.ok_or(nt61::STATUS_NOT_IMPLEMENTED)?;
+        Ok((record, file.granted))
+    }
+
     fn tcp_index(&self, handle: u64) -> Result<usize, u32> {
         let index = self.sockets.iter().position(|socket| socket.handle == handle).ok_or(10038u32)?;
         if self.sockets[index].kind != SocketKind::TcpV4 { return Err(10045); }
@@ -460,17 +472,16 @@ impl<H: IoHost> IoServices<H> {
                 Ok(0)
             }
             Service::QuerySecurityObject | Service::SetSecurityObject => {
-                let file = self.files.iter().find(|file| file.handle == a[0]).ok_or(INVALID_HANDLE)?;
-                let record = file.identity.ok_or(nt61::STATUS_NOT_IMPLEMENTED)?;
                 let information = a[1] as u32;
                 if service == Service::QuerySecurityObject {
-                    let descriptor = self.host.query_open_file_security(record, file.granted, information)?;
+                    let descriptor = self.query_file_handle_security(a[0], information)?;
                     put(m, a[4], descriptor.len() as u64, 4)?;
                     if (a[3] as u32 as usize) < descriptor.len() { return Err(0xc000_0023); }
                     writable(m, a[2], descriptor.len())?;
                     if !m.write_virt(a[2], &descriptor) { return Err(nt61::STATUS_ACCESS_VIOLATION); }
                 } else {
-                    self.host.check_set_open_file_security(record, file.granted, information)?;
+                    let (record, granted) = self.open_file_security_handle(a[0])?;
+                    self.host.check_set_open_file_security(record, granted, information)?;
                     if information != 0 {
                         let descriptor = capture_security_descriptor(
                             a[2], width,
@@ -481,7 +492,7 @@ impl<H: IoHost> IoServices<H> {
                             0xc000_0079u32 as i32,
                             0xc000_0017u32 as i32,
                         ).map_err(|status| status as u32)?;
-                        self.host.set_open_file_security(record, file.granted, information, &descriptor)?;
+                        self.host.set_open_file_security(record, granted, information, &descriptor)?;
                     }
                 }
                 Ok(0)
@@ -969,9 +980,18 @@ impl<H: IoHost> GuestServices for IoServices<H> {
         let path = guest_file_path(abi, path, self.fs_redirection)?;
         self.host.query_file_security(&path, information)
     }
+    fn query_file_handle_security(&mut self, handle: u64, information: u32) -> Result<Vec<u8>, u32> {
+        let (record, granted) = self.open_file_security_handle(handle)?;
+        self.host.query_open_file_security(record, granted, information)
+    }
     fn set_file_security(&mut self, abi: GuestAbi, path: &str, information: u32, descriptor: &[u8]) -> Result<(), u32> {
         let path = guest_file_path(abi, path, self.fs_redirection)?;
         self.host.set_file_security(&path, information, descriptor)
+    }
+    fn set_file_handle_security(&mut self, handle: u64, information: u32, descriptor: &[u8]) -> Result<(), u32> {
+        let (record, granted) = self.open_file_security_handle(handle)?;
+        self.host.check_set_open_file_security(record, granted, information)?;
+        self.host.set_open_file_security(record, granted, information, descriptor)
     }
     fn file_basic_information(&mut self, abi: GuestAbi, path: &str) -> Result<nt61::FileBasicInformation, u32> {
         let path = guest_file_path(abi, path, self.fs_redirection)?;
@@ -1039,6 +1059,20 @@ impl<H: IoHost> GuestServices for IoServices<H> {
     fn allocate_luid(&mut self) -> Result<u64, u32> { self.host.allocate_luid() }
     fn effective_token_membership(&mut self, sid: &[u8]) -> Result<bool, u32> { self.host.effective_token_membership(sid) }
     fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> { self.host.process_token_user() }
+    fn logon_local_user(&mut self, name: &str, password: &[u8]) -> Result<nt61::LogonToken, u32> {
+        self.host.logon_local_user(name, password)
+    }
+    fn lookup_account_name(&mut self, system: &str, name: &str) -> Result<nt61::AccountSid, u32> {
+        self.host.lookup_account_name(system, name)
+    }
+    fn effective_account_name(&mut self) -> Result<String, u32> { self.host.effective_account_name() }
+    fn registry_access(&mut self, access: &mut nt61::RegistryAccess<'_>) -> Result<(), u32> {
+        self.host.registry_access(access)
+    }
+
+    fn flush_registry_software(&mut self) -> Result<(), u32> {
+        self.host.flush_registry_software()
+    }
     fn session_credential(&mut self, request: nt61::CredentialRequest<'_>) -> Result<Option<nt61::SessionCredential>, u32> {
         self.host.session_credential(request)
     }

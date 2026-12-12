@@ -24,6 +24,67 @@ fn win32_test_api_id(dll: &str, name: &str) -> u32 {
 }
 
 #[test]
+fn compare_string_ordinal_uses_utf16_units_and_sp1_invariant_case() {
+    let kernel = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let p = win32_value(&mut image, kernel, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let q = p + 32;
+        for (base, units) in [(p, [0x03b1u16, 0, 0xd801]), (q, [0x0391, 0, 0xd800])] {
+            for (index, unit) in units.into_iter().enumerate() {
+                assert!(image.memory.write_virt(base + index as u64 * 2, &unit.to_le_bytes()));
+            }
+        }
+        win32_value(&mut image, kernel, "SetLastError", &[123]);
+        let terminated = u32::MAX.into();
+        for (args, expected) in [
+            ([p, terminated, q, terminated, 1], 2),
+            ([p, terminated, q, terminated, 0], 3),
+            ([p, 3, q, 3, 1], 3),
+            ([p, 0, q, 1, 1], 1),
+        ] {
+            assert_eq!(win32_value(&mut image, kernel, "CompareStringOrdinal", &args), expected);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 123);
+        }
+        assert_eq!(win32_value(&mut image, kernel, "CompareStringOrdinal", &[0, 0, q, 1, 0]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 87);
+    }
+}
+
+#[test]
+fn toolhelp_module_snapshot_enumerates_and_closes_in_both_abis() {
+    let kernel = "kernel32.dll";
+    let path = r"C:\tests\toolhelp-probe.exe";
+    for (x64, size, name_offset) in [(false, 1064u64, 32), (true, 1080, 48)] {
+        let mut image = win32_image(x64);
+        image.set_process_parameters(path, path, r"C:\tests").unwrap();
+        let p = win32_value(&mut image, kernel, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let handle = win32_value(&mut image, kernel, "CreateToolhelp32Snapshot", &[8, 0]);
+        assert!(handle > 0 && handle < u32::MAX.into());
+        assert!(image.memory.write_virt(p, &4u32.to_le_bytes()));
+        assert_eq!(win32_value(&mut image, kernel, "Module32FirstW", &[handle, p]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 24);
+        assert!(image.memory.write_virt(p, &(size as u32).to_le_bytes()));
+        win32_value(&mut image, kernel, "SetLastError", &[123]);
+        assert_eq!(win32_value(&mut image, kernel, "Module32FirstW", &[handle, p]), 1);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 123);
+        let mut record = vec![0u8; size as usize];
+        assert_eq!(image.memory.read_virt(p, &mut record), size as usize);
+        let text = |offset: usize| String::from_utf16(&record[offset..].chunks_exact(2)
+            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .take_while(|unit| *unit != 0).collect::<Vec<_>>()).unwrap();
+        assert_eq!(text(name_offset), "toolhelp-probe.exe");
+        assert_eq!(text(name_offset + 512), path);
+        assert_eq!(u32::from_le_bytes(record[8..12].try_into().unwrap()), image.process_id());
+        assert_eq!(win32_value(&mut image, kernel, "Module32NextW", &[handle, p]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 18);
+        assert_eq!(win32_value(&mut image, kernel, "CloseHandle", &[handle]), 1);
+        assert_eq!(win32_value(&mut image, kernel, "Module32FirstW", &[handle, p]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 6);
+    }
+}
+
+#[test]
 fn processor_feature_query_reports_guest_sse_sse2_and_nx_in_both_abis() {
     let kernel = "kernel32.dll";
     for x64 in [false, true] {
@@ -572,6 +633,112 @@ fn win32_call_with_services(image: &mut GuestImage, dll: &str, name: &str, args:
 fn win32_value(image: &mut GuestImage, dll: &str, name: &str, args: &[u64]) -> u64 {
     assert_eq!(win32_call(image, dll, name, args), ImageRunResult::Yielded, "{dll}!{name}");
     image.thread.context.reg(X86Reg::Rax)
+}
+
+#[test]
+fn etw_provider_handles_use_64_bits_in_both_abis() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let mut other = win32_image(x64);
+        let guid = image.thread.context.reg(X86Reg::Rsp) - 0x300;
+        let descriptor = guid + 0x20;
+        let output = guid + 0x40;
+        let call = |image: &mut GuestImage, name, args: &[u64]| {
+            win32_value(image, "advapi32.dll", name, args)
+        };
+        let handle_args = |handle: u64| {
+            if x64 {
+                vec![handle]
+            } else {
+                vec![u64::from(handle as u32), handle >> 32]
+            }
+        };
+        let write = |image: &mut GuestImage, handle, descriptor, count| {
+            let mut args = handle_args(handle);
+            args.extend_from_slice(&[descriptor, count, 0]);
+            call(image, "EventWrite", &args)
+        };
+        assert!(image.memory.write_virt(guid, &[0x5a; 16]));
+        assert!(image.memory.write_virt(descriptor, &[0; 16]));
+        assert!(image.memory.write_virt(output - 1, &[0xa5; 10]));
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+        assert_eq!(call(&mut image, "EventRegister", &[guid, 0, 0, 0]), 998);
+        assert_eq!(call(&mut image, "EventRegister", &[0, 0, 0, output]), 87);
+        assert_eq!(win32_u64(&mut image, output), 0);
+        assert_eq!(call(&mut image, "EventRegister", &[guid, 0, 0, output]), 0);
+        let handle = win32_u64(&mut image, output);
+        assert_ne!(handle >> 32, 0);
+        let mut bytes = [0; 10];
+        assert_eq!(image.memory.read_virt(output - 1, &mut bytes), bytes.len());
+        assert_eq!((bytes[0], bytes[9]), (0xa5, 0xa5));
+
+        assert_eq!(write(&mut image, handle, descriptor, 0), 0);
+        assert_eq!(write(&mut image, handle, 0, 0), 87);
+        assert_eq!(write(&mut image, handle, descriptor, 129), 87);
+        assert_eq!(write(&mut other, handle, descriptor, 0), 6);
+        let args = handle_args(handle);
+        assert_eq!(call(&mut other, "EventUnregister", &args), 6);
+        assert_eq!(call(&mut image, "EventUnregister", &args), 0);
+        assert_eq!(call(&mut image, "EventUnregister", &args), 6);
+        assert_eq!(write(&mut image, handle, descriptor, 0), 6);
+        assert_eq!(call(&mut image, "EventUnregister", &handle_args(0)), 0);
+        assert_eq!(write(&mut image, 0, 0, 0), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
+    }
+}
+
+#[test]
+fn classic_etw_registration_uses_guest_structures_and_64_bit_provider_handles() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let mut other = win32_image(x64);
+        let width = if x64 { 8 } else { 4 };
+        let guid = image.thread.context.reg(X86Reg::Rsp) - 0x300;
+        let entry = guid + 0x20;
+        let output = guid + 0x60;
+        assert!(image.memory.write_virt(guid, &[0x43; 16]));
+        assert!(image.memory.write_virt(entry, &guid.to_le_bytes()[..width]));
+        assert!(image.memory.write_virt(entry + width as u64, &[0xa5; 9][..width + 1]));
+
+        let call = |image: &mut GuestImage, name, args: &[u64]| {
+            win32_value(image, "advapi32.dll", name, args)
+        };
+        let mut register = [0, 0, guid, 1, entry, 0, 0, output];
+        assert_eq!(call(&mut image, "RegisterTraceGuidsW", &register), 87);
+        register[0] = 1;
+        register[3] = 2;
+        assert_eq!(call(&mut image, "RegisterTraceGuidsW", &register), 998);
+        let mut class_output = [0; 9];
+        assert_eq!(image.memory.read_virt(entry + width as u64, &mut class_output[..width + 1]), width + 1);
+        assert_eq!(&class_output[..width + 1], &[0xa5; 9][..width + 1]);
+        register[3] = 1;
+        assert_eq!(call(&mut image, "RegisterTraceGuidsW", &register), 0);
+        assert_eq!(image.memory.read_virt(entry + width as u64, &mut class_output[..width + 1]), width + 1);
+        assert!(class_output[..width].iter().any(|byte| *byte != 0));
+        assert_eq!(class_output[width], 0xa5);
+
+        let provider = win32_u64(&mut image, output);
+        assert_ne!(provider >> 32, 0);
+        let mut provider_args = if x64 { vec![provider] } else { vec![u64::from(provider as u32), provider >> 32] };
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[1234]);
+        assert_eq!(call(&mut image, "EventUnregister", &provider_args), 6);
+        assert_eq!(call(&mut other, "UnregisterTraceGuids", &provider_args), 87);
+        provider_args.push(entry);
+        assert_eq!(call(&mut image, "TraceEvent", &provider_args), 6);
+        provider_args.pop();
+        assert_eq!(call(&mut image, "UnregisterTraceGuids", &provider_args), 0);
+        assert_eq!(call(&mut image, "UnregisterTraceGuids", &provider_args), 87);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1234);
+
+        assert_eq!(
+            call(&mut image, "GetTraceLoggerHandle", &[0]),
+            if x64 { u64::MAX } else { u64::from(u32::MAX) }
+        );
+        if !x64 {
+            assert_eq!(image.thread.context.reg(X86Reg::Rdx), u64::from(u32::MAX));
+        }
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
+    }
 }
 
 #[test]
@@ -3622,6 +3789,55 @@ fn environment_variable_reads_guest_block_with_windows_lengths_and_case() {
         assert!(image.memory.write_virt(slot, &[0; 8][..width]));
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetEnvironmentVariableW", &[p, 0, 0]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 203);
+    }
+}
+
+#[test]
+fn environment_variable_mutation_updates_guest_parameters_and_preserves_snapshots() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        image.set_process_parameters("C:\\tests\\app.exe", "app.exe", "C:\\tests").unwrap();
+        let name = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let value = name + 0x80;
+        let output = name + 0x180;
+        let snapshot = win32_value(&mut image, "kernel32.dll", "GetEnvironmentStringsW", &[]);
+        let mut original = [0; 512];
+        assert_eq!(image.memory.read_virt(snapshot, &mut original), original.len());
+        let dll = "kernel32.dll";
+        let wide = |s: &str| s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+
+        assert!(image.memory.write_virt(name, &wide("Temp")));
+        assert!(image.memory.write_virt(value, &wide("C:\\test")));
+        win32_value(&mut image, dll, "SetLastError", &[789]);
+        assert_eq!(win32_value(&mut image, dll, "SetEnvironmentVariableW", &[name, value]), 1);
+        assert_eq!(win32_value(&mut image, dll, "GetLastError", &[]), 789);
+        assert!(image.memory.write_virt(name, b"TEMP\0"));
+        assert_eq!(win32_value(&mut image, dll, "GetEnvironmentVariableA", &[name, output, 20]), 7);
+        let mut text = [0; 8];
+        assert_eq!(image.memory.read_virt(output, &mut text), text.len());
+        assert_eq!(&text, b"C:\\test\0");
+        let mut retained = [0; 512];
+        assert_eq!(image.memory.read_virt(snapshot, &mut retained), retained.len());
+        assert_eq!(retained, original);
+
+        assert!(image.memory.write_virt(value, &[0x80, 0]));
+        assert_eq!(win32_value(&mut image, dll, "SetEnvironmentVariableA", &[name, value]), 1);
+        assert!(image.memory.write_virt(name, &wide("temp")));
+        assert_eq!(win32_value(&mut image, dll, "GetEnvironmentVariableW", &[name, output, 2]), 1);
+        assert_eq!(win32_u32(&mut image, output), 0x20ac);
+        assert_eq!(win32_value(&mut image, dll, "SetEnvironmentVariableW", &[name, 0xdead]), 0);
+        assert_eq!(win32_value(&mut image, dll, "GetLastError", &[]), 998);
+        assert_eq!(win32_value(&mut image, dll, "GetEnvironmentVariableW", &[name, output, 2]), 1);
+        assert_eq!(win32_value(&mut image, dll, "SetEnvironmentVariableW", &[name, 0]), 1);
+        assert_eq!(win32_value(&mut image, dll, "GetEnvironmentVariableW", &[name, output, 2]), 0);
+        assert_eq!(win32_value(&mut image, dll, "GetLastError", &[]), 203);
+
+        let large = wide(&format!("LARGE={}\0", "z".repeat(31_000)));
+        let mut child = win32_image(x64);
+        child.set_process_parameters_with_environment("a.exe", "a.exe", "C:\\", Some(&large)).unwrap();
+        let child_name = child.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        assert!(child.memory.write_virt(child_name, &wide("large")));
+        assert_eq!(win32_value(&mut child, dll, "GetEnvironmentVariableW", &[child_name, 0, 0]), 31_001);
     }
 }
 

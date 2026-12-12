@@ -1,11 +1,9 @@
 //! Mounted-volume x86/x64 console PE execution using the portable backend.
-//! This is a bounded command invocation, not a substitute for a full Win32
-//! process (GUI dispatch, SEH and guest thread creation
-//! remain separate). Normal imports link only to checked guest DLL code.
+//! Normal imports link only to checked guest DLL code.
 use crate::arch::common::btl::{
     io::{guest_file_path, FileLockKey, IoHost, IoServices, OpenedFile},
     ir::DecodeMode,
-    nt61::{ChildProcess, ChildRequest, DcExtent, FileBasicInformation, FileHandleInformation, SocketKind, VolumeAllocation},
+    nt61::{ChildProcess, ChildRequest, DcExtent, FileBasicInformation, FileHandleInformation, RegistryAccess, SocketKind, VolumeAllocation},
     pe::{win32::catalog, GuestImage, ImageRunResult},
     runtime::StopReason,
 };
@@ -13,6 +11,9 @@ use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use crate::ps::impersonation::ImpersonationReference;
 use core::fmt::Display;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+#[path = "guest_registry.rs"]
+mod guest_registry;
 
 struct VolumeIo {
     attempt: GuestAttempt,
@@ -23,6 +24,37 @@ struct VolumeIo {
     application_directory: String,
     write_diagnostics_remaining: u8,
     library_diagnostics_remaining: u8,
+}
+
+fn encode_sid(sid: &crate::se::sid::sid) -> Result<Vec<u8>, u32> {
+    if !sid.is_valid() {
+        return Err(0xc000_0078);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(sid.size()).map_err(|_| 0xc000_0017u32)?;
+    bytes.extend_from_slice(&[sid.revision, sid.sub_authority_count]);
+    bytes.extend_from_slice(&sid.identifier_authority);
+    for authority in &sid.sub_authority[..sid.subauthority_count()] {
+        bytes.extend_from_slice(&authority.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+fn token_user_bytes(token: &crate::se::token::Token) -> Result<(Vec<u8>, u32), u32> {
+    Ok((encode_sid(&token.user)?, token.user_attributes))
+}
+
+struct GuestLogonToken(crate::se::logon::LocalLogonToken);
+
+impl crate::arch::common::btl::nt61::LogonIdentity for GuestLogonToken {
+    fn token_user(&self) -> Result<(Vec<u8>, u32), u32> {
+        token_user_bytes(self.0.token())
+    }
+
+    fn enabled_sid(&self, sid: &[u8]) -> bool {
+        crate::se::sid::sid::from_bytes(sid)
+            .is_some_and(|sid| crate::se::seaccess::token_sid_is_enabled(self.0.token(), &sid))
+    }
 }
 
 struct ChildJob {
@@ -36,6 +68,7 @@ struct ChildJob {
 }
 
 static ACTIVE_CHILDREN: AtomicU32 = AtomicU32::new(0);
+const GUEST_QUANTUM: u64 = 8_192;
 
 #[derive(Clone, Copy)]
 struct GuestAttempt(u64);
@@ -92,13 +125,13 @@ extern "C" fn run_child(context: u64) -> ! {
     report_guest_progress(attempt, &job.path, &job.image);
     let mut publisher = crate::mm::jit_code::KernelPublisher;
     let mut jit = crate::arch::common::btl::runtime::jit::Jit::new(&mut publisher);
-    let mut status = 0xc000_0044;
-    let mut finished = false;
     let mut last_progress = crate::ke::time::get_interrupt_time();
-    for quantum in 0..16384 {
-        let result = job.image.run_with_jit(8192, &mut job.services, &mut jit);
+    let mut first_batch = true;
+    let status = loop {
+        let result = job.image.run_with_jit(GUEST_QUANTUM, &mut job.services, &mut jit);
         if matches!(result, ImageRunResult::Yielded) {
-            report_progress_periodically(&mut last_progress, attempt, &job.path, &job.image, quantum == 0);
+            report_progress_periodically(&mut last_progress, attempt, &job.path, &job.image, first_batch);
+            first_batch = false;
         }
         if let Some(code) = job.image.primary_thread_exit_code() {
             job.thread_exit.store(u64::from(code), Ordering::Release);
@@ -106,24 +139,21 @@ extern "C" fn run_child(context: u64) -> ! {
         match result {
             ImageRunResult::Yielded => crate::ke::scheduler::yield_(),
             ImageRunResult::Exited(code) => {
-                status = code;
-                attempt.log(format_args!("Guest exited {}: {code}", job.path));
-                finished = true;
-                break;
+                report_guest_exit(attempt, &job.path, &job.image, code);
+                if let Err(error) = guest_registry::flush() {
+                    attempt.log(format_args!("Deferred SOFTWARE writeback for {}: {error}", job.path));
+                }
+                break code;
             }
             ImageRunResult::Fault(reason) => {
-                status = 0xc000_0142;
+                let status = 0xc000_0142;
                 attempt.log(format_args!(
                     "Guest execution fault in {}: {reason:?}; NTSTATUS 0x{status:08X}.", job.path,
                 ));
-                finished = true;
-                break;
+                break status;
             }
         }
-    }
-    if !finished {
-        attempt.log(format_args!("Guest instruction budget exceeded in {}; child invocation stopped.", job.path));
-    }
+    };
     drop(jit);
     let exit = Arc::clone(&job.exit);
     let thread_exit = Arc::clone(&job.thread_exit);
@@ -564,17 +594,19 @@ impl IoHost for VolumeIo {
     }
 
     fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> {
-        let token = self.file_identity()?;
-        let user = &token.user;
-        if !user.is_valid() { return Err(0xc000_0078); }
-        let mut sid = Vec::new();
-        sid.try_reserve_exact(user.size()).map_err(|_| 0xc000_0017u32)?;
-        sid.extend_from_slice(&[user.revision, user.sub_authority_count]);
-        sid.extend_from_slice(&user.identifier_authority);
-        for authority in &user.sub_authority[..user.subauthority_count()] {
-            sid.extend_from_slice(&authority.to_le_bytes());
-        }
-        Ok((sid, token.user_attributes))
+        token_user_bytes(self.file_identity()?)
+    }
+
+    fn logon_local_user(&mut self, name: &str, password: &[u8]) -> Result<crate::arch::common::btl::nt61::LogonToken, u32> {
+        let session = self.file_identity().map_err(|_| 5u32)?.session_id;
+        let token = crate::se::logon::LocalLogonToken::authenticate(name, password, session)?;
+        Ok(Arc::new(GuestLogonToken(token)))
+    }
+
+    fn lookup_account_name(&mut self, system: &str, name: &str) -> Result<crate::arch::common::btl::nt61::AccountSid, u32> {
+        use crate::arch::common::btl::nt61::AccountSid;
+        let (sid, domain, use_type) = crate::se::users::resolve_account_name(system, name)?;
+        Ok(AccountSid { bytes: encode_sid(&sid).map_err(|_| 8u32)?, domain, use_type })
     }
 
     fn session_credential(
@@ -583,6 +615,23 @@ impl IoHost for VolumeIo {
     ) -> Result<Option<crate::arch::common::btl::nt61::SessionCredential>, u32> {
         let identity = self.file_identity().map_err(|_| 1312u32)?;
         crate::se::logonsession::session_credential(identity, request)
+    }
+
+    fn effective_account_name(&mut self) -> Result<String, u32> {
+        let token = self.file_identity().map_err(|_| 1312u32)?;
+        crate::se::users::account_name(&token.user).ok_or(1332)
+    }
+
+    fn registry_access(&mut self, access: &mut RegistryAccess<'_>) -> Result<(), u32> {
+        let (sid, _) = self.process_token_user().map_err(|_| 5u32)?;
+        let token = self.file_identity().map_err(|_| 5u32)?;
+        let machine_write = token.is_local_system()
+            || crate::se::seaccess::token_sid_is_enabled(token, &crate::se::sid::SID_ADMINISTRATORS);
+        guest_registry::access(&sid, machine_write, access)
+    }
+
+    fn flush_registry_software(&mut self) -> Result<(), u32> {
+        guest_registry::flush()
     }
 
     fn printer_available(&mut self) -> bool { true }
@@ -871,23 +920,21 @@ pub fn try_execute(
         report_guest_progress(attempt, &candidate, &image);
         let identity = crate::ps::process::get_current_thread_token().snapshot_for_worker().ok();
         let mut services = IoServices::new(VolumeIo::new(attempt, &candidate, directory, output, identity));
-        // Bounded maintenance/desktop console execution. Every quantum lets
-        // runnable kernel/desktop threads proceed; no global BTL lock is held.
-        // Large SFX installers need more than 8M instructions just to inspect
-        // their embedded archive. Keep a finite 128M-instruction cap and
-        // retain a scheduler yield after every 8192-instruction quantum.
+        // Give runnable kernel and desktop threads a turn after each quantum.
         let execution_started = crate::ke::time::get_interrupt_time();
         let mut last_progress = execution_started;
         let mut run_elapsed = 0u64;
         let mut publisher = crate::mm::jit_code::KernelPublisher;
         let mut jit = crate::arch::common::btl::runtime::jit::Jit::new(&mut publisher);
-        for quantum in 0..16384 {
+        let mut batches = 0u64;
+        loop {
+            batches += 1;
             let run_started = crate::ke::time::get_interrupt_time();
-            let result = image.run_with_jit(8192, &mut services, &mut jit);
+            let result = image.run_with_jit(GUEST_QUANTUM, &mut services, &mut jit);
             run_elapsed = run_elapsed.saturating_add(
                 crate::ke::time::get_interrupt_time().saturating_sub(run_started));
             if matches!(result, ImageRunResult::Yielded) {
-                report_progress_periodically(&mut last_progress, attempt, &candidate, &image, quantum == 0);
+                report_progress_periodically(&mut last_progress, attempt, &candidate, &image, batches == 1);
             }
             if !matches!(result, ImageRunResult::Yielded) {
                 attempt.log(format_args!(
@@ -898,19 +945,14 @@ pub fn try_execute(
                     "Timing {candidate}: run_elapsed_ms={} wall_elapsed_ms={} batches={}",
                     run_elapsed / 10_000,
                     crate::ke::time::get_interrupt_time().saturating_sub(execution_started) / 10_000,
-                    quantum + 1,
+                    batches,
                 ));
             }
             match result {
                 ImageRunResult::Exited(code) => {
-                    attempt.log(format_args!("Guest exited {candidate}: {code}"));
-                    if code != 0 {
-                        for (id, error, detail) in &image.win32.failures {
-                            let name = crate::arch::common::btl::pe::win32::catalog::resolve(*id)
-                                .map_or("unknown", |api| api.name);
-                            let detail = detail.escape_debug().take(512).collect::<alloc::string::String>();
-                            attempt.log(format_args!("Recent API failure {name} ({id}): {error} {detail}"));
-                        }
+                    report_guest_exit(attempt, &candidate, &image, code);
+                    if let Err(error) = guest_registry::flush() {
+                        attempt.log(format_args!("Deferred SOFTWARE writeback for {candidate}: {error}"));
                     }
                     return Some(code);
                 }
@@ -977,13 +1019,6 @@ pub fn try_execute(
                 }
             }
         }
-        let diagnostic = format!("Guest instruction budget exceeded in {candidate}; console invocation stopped.");
-        report_guest_progress(attempt, &candidate, &image);
-        attempt.log(&diagnostic);
-        output(b"[PE] ");
-        output(diagnostic.as_bytes());
-        output(b"\r\n");
-        return Some(1460);
     }
     None
 }
@@ -1005,6 +1040,17 @@ fn report_guest_context(attempt: GuestAttempt, path: &str, image: &GuestImage) {
         "Context {path}: pe_machine={machine:04X} guest_abi={abi} host_arch={} backend=btl pid={} tid={}",
         host_arch(), image.process_id(), image.thread_id(),
     ));
+}
+
+fn report_guest_exit(attempt: GuestAttempt, path: &str, image: &GuestImage, code: u32) {
+    attempt.log(format_args!("Guest exited {path}: {code}"));
+    if code != 0 {
+        for (id, error, detail) in &image.win32.failures {
+            let name = catalog::resolve(*id).map_or("unknown", |api| api.name);
+            let detail = detail.escape_debug().take(512).collect::<String>();
+            attempt.log(format_args!("Recent API failure {name} ({id}): {error} {detail}"));
+        }
+    }
 }
 
 fn report_guest_progress(attempt: GuestAttempt, path: &str, image: &GuestImage) {

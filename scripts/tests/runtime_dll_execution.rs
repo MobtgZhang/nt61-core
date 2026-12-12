@@ -1216,6 +1216,7 @@ fn exact_api_set_facades_resolve_and_execute_real_kernel32_handler() {
 
 struct DynamicLibraries {
     x64: bool,
+    native_architecture: Option<u16>,
     reads: Vec<String>,
     files: std::collections::BTreeMap<String, Vec<u8>>,
 }
@@ -1223,6 +1224,7 @@ impl DynamicLibraries {
     fn new(x64: bool) -> Self {
         Self {
             x64,
+            native_architecture: None,
             reads: Vec::new(),
             files: std::collections::BTreeMap::new(),
         }
@@ -1242,6 +1244,12 @@ impl ImportResolver for DynamicLibraries {
     }
 }
 impl arch::common::btl::nt61::GuestServices for DynamicLibraries {
+    fn native_processor_info(&mut self) -> Result<arch::common::btl::nt61::NativeProcessorInfo, u32> {
+        use arch::common::btl::nt61::{NativeProcessorInfo, STATUS_NOT_IMPLEMENTED};
+        let architecture = self.native_architecture.ok_or(STATUS_NOT_IMPLEMENTED)?;
+        Ok(NativeProcessorInfo { architecture, processor_type: 0, level: 0, revision: 0 })
+    }
+
     fn read_library(&mut self, name: &str, _: DecodeMode) -> Result<Vec<u8>, u32> {
         self.read(name)
     }
@@ -1257,6 +1265,32 @@ impl arch::common::btl::nt61::GuestServices for DynamicLibraries {
         memory: &mut dyn GuestMemory,
     ) -> arch::common::btl::nt61::ServiceResult {
         arch::common::btl::nt61::GuestServices::call(&mut BasicServices, abi, service, args, memory)
+    }
+}
+
+#[test]
+fn shlwapi_ordinal_437_reports_the_callers_wow64_status() {
+    use Arg::{Slot as S, Value as V};
+    for (x64, native_architecture, expected) in [
+        (false, Some(9), 1), (true, Some(9), 0), (false, Some(0), 0), (false, None, 0),
+    ] {
+        let mut program = Program::new(x64);
+        program.text(0x100, "shlwapi.dll", false);
+        program.text(0x120, "IsOS", false);
+        program.call("kernel32.dll", "LoadLibraryA", &[V(program.address(0x100))], Some(0));
+        program.call("kernel32.dll", "GetProcAddress", &[S(0), V(437)], Some(8));
+        program.call("kernel32.dll", "GetProcAddress", &[S(0), V(program.address(0x120))], Some(16));
+        program.indirect_call(8, &[V(30)]);
+        program.require_result(expected);
+        program.call("kernel32.dll", "ExitProcess", &[V(37)], None);
+        let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        let mut services = DynamicLibraries::new(x64);
+        services.native_architecture = native_architecture;
+        assert_eq!(image.run(10_000, &mut services), ImageRunResult::Exited(37));
+        let width = if x64 { 8 } else { 4 };
+        let address = result_word(&mut image, 8, width);
+        assert_ne!(address, 0);
+        assert_eq!(address, result_word(&mut image, 16, width));
     }
 }
 fn dynamic_fixture(x64: bool, base: u64, entry: bool, imports: &[(&str, &'static str)]) -> Vec<u8> {
@@ -2203,21 +2237,16 @@ fn runtime_support_database_is_conservative_and_matches_unsupported_dispatch() {
     let mut stale = Vec::new();
     for x64 in [false, true] {
         let mut image = plain_runtime_image(x64);
-        let args = image.image_base + 0x3000;
-        image.thread.context.regs.fill(0);
-        image
-            .thread
-            .context
-            .set_reg(X86Reg::Rdx, if x64 { 0 } else { args });
-        image.thread.context.set_reg(X86Reg::Rsp, args);
+        let args = image.thread.context.reg(X86Reg::Rsp) - 0x100;
+        assert!(image.memory.write_virt(args, &[0; 0x80]));
         for api in win32_dlls::catalog::APIS
             .iter()
             .filter(|a| a.dll == "advapi32.dll")
         {
-            if matches!(api.name, "OpenThreadToken" | "SetThreadToken") {
-                // Export/forwarder ABI coverage is not a token backend. Keep
-                // these declarations explicitly unsupported until an owned
-                // caller token and checked access policy are wired through.
+            image.thread.context.regs.fill(0);
+            image.thread.context.set_reg(X86Reg::Rdx, if x64 { 0 } else { args });
+            image.thread.context.set_reg(X86Reg::Rsp, args);
+            if api.name == "SetThreadToken" {
                 assert_eq!(support(api.dll, api.name).status, U);
                 assert!(matches!(
                     win32::dispatch(&mut image,
@@ -2227,9 +2256,18 @@ fn runtime_support_database_is_conservative_and_matches_unsupported_dispatch() {
                 ));
                 continue;
             }
+            if matches!(api.name, "RegCreateKeyTransactedA" | "RegCreateKeyTransactedW") {
+                assert_eq!(support(api.dll, api.name).status, U);
+                continue;
+            }
             assert_eq!(support(api.dll, api.name).status, if matches!(api.name,
                 "SystemFunction036" | "RegisterEventSourceW" | "RegisterEventSourceA" | "DeregisterEventSource"
-                | "ReportEventW" | "ReportEventA" | "GetFileSecurityW" | "SetFileSecurityW") { H } else { L },
+                | "ReportEventW" | "ReportEventA" | "GetFileSecurityW" | "SetFileSecurityW"
+                | "GetNamedSecurityInfoW" | "GetSecurityInfo" | "SetNamedSecurityInfoW" | "SetSecurityInfo"
+                | "LogonUserW" | "LookupAccountNameW"
+                | "AllocateLocallyUniqueId" | "CheckTokenMembership" | "GetUserNameA" | "GetUserNameW"
+                | "CredDeleteA" | "CredDeleteW" | "CredFree" | "CredReadA" | "CredReadW"
+                | "CredWriteA" | "CredWriteW" | "CreateProcessAsUserA" | "CreateProcessAsUserW") { H } else { L },
                 "{} x64={x64}", api.name);
             assert!(
                 matches!(
@@ -2284,6 +2322,7 @@ fn runtime_support_database_is_conservative_and_matches_unsupported_dispatch() {
                     continue;
                 }
                 let fallback = match (api.dll, api.name) {
+                    ("advapi32.dll", "RegCreateKeyTransactedA" | "RegCreateKeyTransactedW") => Some((6700, None)),
                     ("ktmw32.dll", "CreateTransaction") =>
                         Some((if x64 { u64::MAX } else { u32::MAX.into() }, Some(50))),
                     ("ktmw32.dll", "CommitTransaction") => Some((0, Some(6))),
@@ -3415,24 +3454,96 @@ fn sp1_facade_generation_uses_original_importer_specific_hosts() {
 }
 
 #[test]
-fn sp1_token_exports_without_backend_stop_explicitly_through_real_dlls() {
-    use Arg::Value as V;
+fn sp1_thread_token_exports_through_generated_dlls() {
+    use Arg::{Slot as S, Value as V};
     for x64 in [false, true] {
         for dll in ["advapi32.dll", "kernel32.dll", "kernelbase.dll",
                     "api-ms-win-core-processthreads-l1-1-0.dll"] {
-            for (name, id, argc) in [("OpenThreadToken", 3941, 4),
-                                    ("SetThreadToken", 3942, 2)] {
-                let mut p = Program::new(x64);
-                p.call(dll, name, &vec![V(0); argc], None);
-                p.call("kernel32.dll", "ExitProcess", &[V(0)], None);
-                let mut image = GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64 })
-                    .unwrap_or_else(|error| panic!("{dll}/{name}/{x64}: {error:?}"));
-                assert_eq!(run_to_end(&mut image), ImageRunResult::Fault(StopReason::UnsupportedApi { id }),
-                           "{dll}/{name}/{x64}");
-                assert_eq!(win32_dlls::catalog::support("advapi32.dll", name).status,
-                           win32_dlls::catalog::SupportStatus::Unsupported);
+            let kernel = "kernel32.dll";
+            let mut p = Program::new(x64);
+            let output = p.address(0);
+            p.call(kernel, "GetCurrentThread", &[], Some(8));
+            p.call(kernel, "GetCurrentThreadId", &[], Some(16));
+            p.call(kernel, "OpenThread", &[V(0x100000), V(0), S(16)], Some(24));
+            p.call(kernel, "OpenThread", &[V(0x0800), V(0), S(16)], Some(32));
+            for (handle, address, code) in [
+                (S(8), output, 1008), (S(32), output, 1008),
+                (S(24), output, 5), (V(0), output, 6), (S(8), 1, 998),
+            ] {
+                p.call(dll, "OpenThreadToken", &[handle, V(8), V(1), V(address)], None);
+                p.require_result(0);
+                p.call(kernel, "GetLastError", &[], None);
+                p.require_result(code);
+                p.require_data32(0, 0);
             }
+            p.call(kernel, "ExitProcess", &[V(37)], None);
+            let mut image = GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64 })
+                .unwrap_or_else(|error| panic!("{dll}/OpenThreadToken/{x64}: {error:?}"));
+            assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37), "{dll}/{x64}");
+
+            let mut p = Program::new(x64);
+            p.call(dll, "SetThreadToken", &[V(0), V(0)], None);
+            let mut image = GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64 })
+                .unwrap_or_else(|error| panic!("{dll}/SetThreadToken/{x64}: {error:?}"));
+            assert_eq!(run_to_end(&mut image),
+                       ImageRunResult::Fault(StopReason::UnsupportedApi { id: 3942 }));
         }
+    }
+}
+
+#[test]
+fn revert_to_self_preserves_the_non_impersonating_thread_state() {
+    use Arg::{Slot as S, Value as V};
+    for x64 in [false, true] {
+        let mut program = Program::new(x64);
+        let advapi = "advapi32.dll";
+        let kernel = "kernel32.dll";
+        program.call(kernel, "GetCurrentThread", &[], Some(8));
+        program.call(kernel, "SetLastError", &[V(456)], None);
+        program.call(advapi, "RevertToSelf", &[], None);
+        program.require_result(1);
+        program.call(kernel, "GetLastError", &[], None);
+        program.require_result(456);
+        program.call(advapi, "OpenThreadToken", &[S(8), V(8), V(1), V(program.address(0))], None);
+        program.require_result(0);
+        program.call(kernel, "GetLastError", &[], None);
+        program.require_result(1008);
+        program.require_data32(0, 0);
+        program.call(kernel, "ExitProcess", &[V(37)], None);
+        let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 })
+            .unwrap_or_else(|error| panic!("RevertToSelf/{x64}: {error:?}"));
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37), "{x64}");
+    }
+}
+
+#[test]
+fn set_entries_in_acl_w_through_generated_dlls() {
+    use Arg::{Slot as S, Value as V};
+    for x64 in [false, true] {
+        let mut program = Program::new(x64);
+        let advapi = "advapi32.dll";
+        let kernel = "kernel32.dll";
+        let entry = program.address(32);
+        let sid = program.address(96);
+        program.data32(32, 0x0002_0000);
+        program.data32(36, 1); // GRANT_ACCESS
+        program.data[96..108].copy_from_slice(&[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]);
+        program.call(advapi, "BuildTrusteeWithSidW", &[V(entry + if x64 { 16 } else { 12 }), V(sid)], None);
+        program.call(kernel, "SetLastError", &[V(456)], None);
+        program.call(advapi, "SetEntriesInAclW", &[V(1), V(entry), V(0), V(program.address(0))], None);
+        program.require_result(0);
+        program.call(advapi, "IsValidAcl", &[S(0)], None);
+        program.require_result(1);
+        program.call(kernel, "LocalFree", &[S(0)], None);
+        program.require_result(0);
+        program.call(advapi, "SetEntriesInAclW", &[V(1), V(0), V(0), V(program.address(0))], None);
+        program.require_result(87);
+        program.call(kernel, "GetLastError", &[], None);
+        program.require_result(456);
+        program.call(kernel, "ExitProcess", &[V(37)], None);
+        let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 })
+            .unwrap_or_else(|error| panic!("SetEntriesInAclW/{x64}: {error:?}"));
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37), "{x64}");
     }
 }
 
@@ -3633,6 +3744,37 @@ fn sp1_static_function_entries_match_original_boundaries_and_indirection() {
         assert_eq!(result_word(&mut image, 8, 8), expected, "{line}");
         assert_eq!(result_word(&mut image, 0, 8), owner, "{line}");
         assert_eq!(result_word(&mut image, 16, 4), row[3].parse::<u64>().unwrap(), "{line}");
+    }
+}
+
+#[test]
+fn amd64_dynamic_function_tables_are_visible_through_both_dlls_until_deleted() {
+    use Arg::Value as V;
+    let table = 0x210;
+    let base = 0x6000_0000;
+    let mut p = Program::new(true);
+    for (index, field) in [0x1000u32, 0x1010, 0x2000, 0x1020, 0x1040, 0x2010]
+        .into_iter().enumerate()
+    {
+        let offset = table as usize + index * 4;
+        p.data[offset..offset + 4].copy_from_slice(&field.to_le_bytes());
+    }
+    p.call("kernel32.dll", "SetLastError", &[V(0x7654)], None);
+    p.call("ntdll.dll", "RtlAddFunctionTable", &[V(4), V(2), V(base)], Some(0));
+    p.call("kernel32.dll", "RtlAddFunctionTable", &[V(p.address(table)), V(2), V(base)], Some(8));
+    p.call("ntdll.dll", "RtlAddFunctionTable", &[V(p.address(table)), V(2), V(base)], Some(16));
+    p.call("ntdll.dll", "RtlLookupFunctionEntry", &[V(base + 0x1010), V(p.address(24)), V(0)], Some(32));
+    p.call("ntdll.dll", "RtlLookupFunctionEntry", &[V(base + 0x1020), V(p.address(40)), V(0)], Some(48));
+    p.call("kernel32.dll", "RtlDeleteFunctionTable", &[V(p.address(table))], Some(56));
+    p.call("ntdll.dll", "RtlDeleteFunctionTable", &[V(p.address(table))], Some(64));
+    p.call("ntdll.dll", "RtlLookupFunctionEntry", &[V(base + 0x1020), V(p.address(72)), V(0)], Some(80));
+    p.call("kernel32.dll", "GetLastError", &[], Some(88));
+    p.call("kernel32.dll", "ExitProcess", &[V(0)], None);
+    let expected = [0, 1, 0, 0, 0, base, p.address(table + 12), 1, 0, 0, 0, 0x7654];
+    let mut image = GuestImage::load_linked(&p.finish(), &mut RuntimeLibraries { x64: true }).unwrap();
+    assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(0));
+    for (index, value) in expected.into_iter().enumerate() {
+        assert_eq!(result_word(&mut image, index as u64 * 8, 8), value, "result {index}");
     }
 }
 

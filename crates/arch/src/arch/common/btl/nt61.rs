@@ -16,6 +16,23 @@ pub const STATUS_ACCESS_VIOLATION: u32 = 0xc000_0005;
 pub const STATUS_NOT_IMPLEMENTED: u32 = 0xc000_0002;
 pub const MAX_ARGUMENTS: usize = 17;
 
+/// Receives the live registry, effective user SID and machine-write permission.
+pub type RegistryAccess<'a> = dyn FnMut(&mut super::pe::win32::RegistryStore, &[u8], bool) + 'a;
+
+/// An authenticated local account retained by guest token handles.
+pub trait LogonIdentity: Send + Sync {
+    fn token_user(&self) -> Result<(Vec<u8>, u32), u32>;
+    fn enabled_sid(&self, sid: &[u8]) -> bool;
+}
+
+pub type LogonToken = alloc::sync::Arc<dyn LogonIdentity>;
+
+pub struct AccountSid {
+    pub bytes: Vec<u8>,
+    pub domain: &'static str,
+    pub use_type: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
     Close,
@@ -320,7 +337,13 @@ pub trait GuestServices {
     fn query_file_security(&mut self, _abi: GuestAbi, _path: &str, _information: u32) -> Result<alloc::vec::Vec<u8>, u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }
+    fn query_file_handle_security(&mut self, _handle: u64, _information: u32) -> Result<Vec<u8>, u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
     fn set_file_security(&mut self, _abi: GuestAbi, _path: &str, _information: u32, _descriptor: &[u8]) -> Result<(), u32> {
+        Err(STATUS_NOT_IMPLEMENTED)
+    }
+    fn set_file_handle_security(&mut self, _handle: u64, _information: u32, _descriptor: &[u8]) -> Result<(), u32> {
         Err(STATUS_NOT_IMPLEMENTED)
     }
     fn file_basic_information(&mut self, _abi: GuestAbi, _path: &str) -> Result<FileBasicInformation, u32> {
@@ -360,6 +383,15 @@ pub trait GuestServices {
     fn allocate_luid(&mut self) -> Result<u64, u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn effective_token_membership(&mut self, _sid: &[u8]) -> Result<bool, u32> { Err(STATUS_NOT_IMPLEMENTED) }
     fn process_token_user(&mut self) -> Result<(Vec<u8>, u32), u32> { Err(STATUS_NOT_IMPLEMENTED) }
+    fn logon_local_user(&mut self, _name: &str, _password: &[u8]) -> Result<LogonToken, u32> { Err(120) }
+    fn lookup_account_name(&mut self, _system: &str, _name: &str) -> Result<AccountSid, u32> { Err(120) }
+    /// Local name of the effective guest account. Errors are Win32 error codes.
+    fn effective_account_name(&mut self) -> Result<alloc::string::String, u32> { Err(120) }
+    /// Mounted guests invoke this once under the registry lock. An interpreter
+    /// with no mounted registry may use its own isolated state.
+    fn registry_access(&mut self, _access: &mut RegistryAccess<'_>) -> Result<(), u32> { Ok(()) }
+
+    fn flush_registry_software(&mut self) -> Result<(), u32> { Err(120) }
     /// Generic session credentials, scoped by the backend to the effective logon token.
     /// Errors are Win32 error codes.
     fn session_credential(&mut self, _request: CredentialRequest<'_>) -> Result<Option<SessionCredential>, u32> {

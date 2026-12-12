@@ -26,6 +26,7 @@ pub const APIS: &[Api] = &[
     Api { id: 5201, dll: "user32.dll", name: "wsprintfW", arguments: 2, x86_arguments: 2, cdecl: true },
     Api { id: 5202, dll: "user32.dll", name: "CharNextA", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 5203, dll: "user32.dll", name: "CharPrevW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 5204, dll: "shlwapi.dll", name: "IsOS", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 3944, dll: "kernel32.dll", name: "SetThreadPriority", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 3945, dll: "kernel32.dll", name: "GetThreadPriority", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 3946, dll: "kernel32.dll", name: "GetHandleInformation", arguments: 2, x86_arguments: 2, cdecl: false },
@@ -308,6 +309,9 @@ pub const APIS: &[Api] = &[
     Api { id: 4199, dll: "advapi32.dll", name: "CredReadW", arguments: 4, x86_arguments: 4, cdecl: false },
     Api { id: 4200, dll: "advapi32.dll", name: "CredWriteA", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 4201, dll: "advapi32.dll", name: "CredWriteW", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4202, dll: "advapi32.dll", name: "DuplicateToken", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 4203, dll: "advapi32.dll", name: "GetUserNameA", arguments: 2, x86_arguments: 2, cdecl: false },
+    Api { id: 4204, dll: "advapi32.dll", name: "GetUserNameW", arguments: 2, x86_arguments: 2, cdecl: false },
     // Process/thread token gateway used by the SP1 Kernel32 API-set
     // processthreads contract.
     Api { id: 3940, dll:"advapi32.dll", name:"OpenProcessToken", arguments:3, x86_arguments:3, cdecl:false },
@@ -355,6 +359,26 @@ pub const APIS: &[Api] = &[
     Api { id:3804, dll:"advapi32.dll", name:"DeregisterEventSource", arguments:1, x86_arguments:1, cdecl:false },
     Api { id:3805, dll:"advapi32.dll", name:"ReportEventW", arguments:9, x86_arguments:9, cdecl:false },
     Api { id:3806, dll:"advapi32.dll", name:"ReportEventA", arguments:9, x86_arguments:9, cdecl:false },
+    Api { id: 3813, dll: "advapi32.dll", name: "EventRegister", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3814, dll: "advapi32.dll", name: "EventUnregister", arguments: 1, x86_arguments: 2, cdecl: false },
+    Api { id: 3815, dll: "advapi32.dll", name: "EventWrite", arguments: 4, x86_arguments: 5, cdecl: false },
+    Api { id: 3816, dll: "advapi32.dll", name: "GetNamedSecurityInfoW", arguments: 8, x86_arguments: 8, cdecl: false },
+    Api { id: 3817, dll: "advapi32.dll", name: "GetSecurityInfo", arguments: 8, x86_arguments: 8, cdecl: false },
+    Api { id: 3818, dll: "advapi32.dll", name: "GetTraceLoggerHandle", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3819, dll: "advapi32.dll", name: "RegisterTraceGuidsA", arguments: 8, x86_arguments: 8, cdecl: false },
+    Api { id: 3820, dll: "advapi32.dll", name: "RegisterTraceGuidsW", arguments: 8, x86_arguments: 8, cdecl: false },
+    Api { id: 3821, dll: "advapi32.dll", name: "TraceEvent", arguments: 2, x86_arguments: 3, cdecl: false },
+    Api { id: 3822, dll: "advapi32.dll", name: "UnregisterTraceGuids", arguments: 1, x86_arguments: 2, cdecl: false },
+    Api { id: 3823, dll: "advapi32.dll", name: "LogonUserW", arguments: 6, x86_arguments: 6, cdecl: false },
+    Api { id: 3824, dll: "advapi32.dll", name: "LookupAccountNameW", arguments: 7, x86_arguments: 7, cdecl: false },
+    Api { id: 3825, dll: "advapi32.dll", name: "LsaNtStatusToWinError", arguments: 1, x86_arguments: 1, cdecl: false },
+    Api { id: 3826, dll: "advapi32.dll", name: "RegCreateKeyTransactedA", arguments: 11, x86_arguments: 11, cdecl: false },
+    Api { id: 3827, dll: "advapi32.dll", name: "RegCreateKeyTransactedW", arguments: 11, x86_arguments: 11, cdecl: false },
+    Api { id: 3828, dll: "advapi32.dll", name: "RegNotifyChangeKeyValue", arguments: 5, x86_arguments: 5, cdecl: false },
+    Api { id: 3829, dll: "advapi32.dll", name: "RevertToSelf", arguments: 0, x86_arguments: 0, cdecl: false },
+    Api { id: 3830, dll: "advapi32.dll", name: "SetEntriesInAclW", arguments: 4, x86_arguments: 4, cdecl: false },
+    Api { id: 3831, dll: "advapi32.dll", name: "SetNamedSecurityInfoW", arguments: 7, x86_arguments: 7, cdecl: false },
+    Api { id: 3832, dll: "advapi32.dll", name: "SetSecurityInfo", arguments: 7, x86_arguments: 7, cdecl: false },
 
     Api { id:3801, dll:"advapi32.dll", name:"SystemFunction036", arguments:2, x86_arguments:2, cdecl:false },
     Api { id:3800, dll:"bcrypt.dll", name:"BCryptGenRandom", arguments:4, x86_arguments:4, cdecl:false },
@@ -2583,6 +2607,7 @@ pub const APIS: &[Api] = &[
     Api { id: 1064, dll: "ntdll.dll", name: "NtQuerySecurityObject", arguments: 5, x86_arguments: 5, cdecl: false },
     Api { id: 1065, dll: "ntdll.dll", name: "NtSetSecurityObject", arguments: 3, x86_arguments: 3, cdecl: false },
     Api { id: 1066, dll: "ntdll.dll", name: "RtlInstallFunctionTableCallback", arguments: 6, x86_arguments: 8, cdecl: false },
+    Api { id: 1067, dll: "ntdll.dll", name: "RtlDeleteFunctionTable", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 324, dll: "kernel32.dll", name: "InitOnceInitialize", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 325, dll: "kernel32.dll", name: "InitOnceBeginInitialize", arguments: 4, x86_arguments: 4, cdecl: false },
     Api { id: 326, dll: "kernel32.dll", name: "InitOnceComplete", arguments: 3, x86_arguments: 3, cdecl: false },
@@ -3203,6 +3228,14 @@ pub const APIS: &[Api] = &[
         name: "GetVolumeInformationByHandleW",
         arguments: 8,
         x86_arguments: 8,
+        cdecl: false,
+    },
+    Api {
+        id: 290,
+        dll: "kernel32.dll",
+        name: "CompareStringOrdinal",
+        arguments: 5,
+        x86_arguments: 5,
         cdecl: false,
     },
     // Firefox 115 ESR primary VC runtime imports, verified against public MinGW
@@ -4707,6 +4740,7 @@ pub const APIS: &[Api] = &[
     Api { id: 3524, dll: "ktmw32.dll", name: "CommitTransaction", arguments: 1, x86_arguments: 1, cdecl: false },
     Api { id: 3525, dll: "propsys.dll", name: "PSCreateMemoryPropertyStore", arguments: 2, x86_arguments: 2, cdecl: false },
     Api { id: 3526, dll: "propsys.dll", name: "PropVariantToString", arguments: 3, x86_arguments: 3, cdecl: false },
+    Api { id: 3527, dll: "kernel32.dll", name: "SetEnvironmentVariableA", arguments: 2, x86_arguments: 2, cdecl: false },
 ];
 
 pub fn resolve(id: u32) -> Option<&'static Api> {
@@ -4842,7 +4876,10 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             _ => (L, "Process-owned BSTR allocation and release with a byte-length prefix and UTF-16 terminator"),
         }
     } else if dll.eq_ignore_ascii_case("shlwapi.dll") {
-        (L, "Bounded UTF-16 file-spec checks and duplication using the COM task allocator")
+        match name {
+            "IsOS" => (H, "Ordinal 437; OS_WOW6432 queries the native guest processor architecture; other predicates unsupported"),
+            _ => (L, "Bounded UTF-16 file-spec checks and duplication using the COM task allocator"),
+        }
     } else if dll.eq_ignore_ascii_case("bcrypt.dll") {
         match name {
             "BCryptGenRandom" => (H, "BCryptGenRandom with null algorithm and BCRYPT_USE_SYSTEM_PREFERRED_RNG only; bounded output from GuestServices entropy backend; unavailable entropy fails, no provider handles"),
@@ -4853,7 +4890,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         }
     } else if dll.eq_ignore_ascii_case("ntdll.dll") {
         match name {
-            "RtlLookupFunctionEntry" => (L, "AMD64 static PE exception-table binary search over loader-owned image identity and directory bounds; half-open ranges, indirect entries, image-base output and LastError match SP1; null history only; dynamic tables, callbacks, history caching, x86 unwind and unwind execution unsupported"),
+            "RtlLookupFunctionEntry" => (L, "AMD64 static PE and registered function-table binary search; half-open ranges, bounded indirect entries and image-base output; null history only"),
+            "RtlAddFunctionTable" | "RtlDeleteFunctionTable" => (L, "AMD64 process-owned registration of bounded sorted RUNTIME_FUNCTION entries in guest memory; callback tables are unsupported"),
             "RtlVirtualUnwind" => (L, "AMD64 version-1 virtual unwind: checked metadata/stack, partial prolog, nonvolatile integer/XMM saves, allocation, frame register, machine frames, chained records, handler location, add/lea/pop/ret epilogs and context pointers; bounded traversal and atomic output validation; tail jumps, other versions, x86 and exception dispatch unsupported"),
             "RtlCaptureContext" => (L, "Dedicated guest entry preserves original registers; SP1 x64 integer/control/segments and FXSAVE64, x86 caller-frame integer/control/segments with untouched floating state; Intel-compatible cleared FOP/FDP, MXCSR_MASK ffff; faults stop explicitly, exception dispatch unsupported"),
             "NtQueryVirtualMemory" => (L, "Current-process MemoryBasicInformation over actual loader and allocator mappings; SP1 x64/WOW64 layout, region splitting, protections, errors and address bounds; other classes and cross-process queries unsupported"),
@@ -5002,19 +5040,41 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         match name {
             "GetFileSecurityW" | "SetFileSecurityW" =>
                 (H, "Mounted NTFS descriptor access under the launcher identity and guest file view; DACL updates only"),
+            "GetNamedSecurityInfoW" =>
+                (H, "Named NTFS file security query under the launcher identity, returning a LocalFree-owned descriptor"),
+            "GetSecurityInfo" =>
+                (H, "NTFS file security query using granted handle access, returning a LocalFree-owned descriptor"),
+            "SetNamedSecurityInfoW" | "SetSecurityInfo" =>
+                (H, "Updates a mounted NTFS DACL by guest path or granted file handle, including explicit DACL protection"),
+            "LogonUserW" => (H, "Authenticates a nonblank password for a local interactive account and returns a primary token handle. Local default and WINNT50 providers only"),
+            "LookupAccountNameW" => (H, "Resolves local SAM and selected well-known names to a SID together with domain and SID_NAME_USE"),
+            "LsaNtStatusToWinError" => (L, "Converts common account and security statuses to Win32 errors, including embedded Win32 codes and an explicit unmapped result"),
+            "RegCreateKeyTransactedA" | "RegCreateKeyTransactedW" => (U, "Rejects transaction handles without creating a key or writing outputs; the guest registry has no transaction backend"),
             "OpenProcessToken" | "GetTokenInformation" | "AdjustTokenPrivileges" =>
-                (L, "Current-process token with the launcher's user SID, token type, elevation and process-local privilege state"),
+                (L, "Queries token user SID, type, elevation and change-notify privilege state for process and authenticated local tokens"),
+            "OpenThreadToken" => (L, "Checks the thread handle and query access, then reports ERROR_NO_TOKEN for translated threads without impersonation"),
+            "RevertToSelf" => (L, "Succeeds for translated threads running with their process primary token"),
+            "DuplicateToken" => (L, "Creates an independent queryable impersonation token from a token handle granted TOKEN_DUPLICATE"),
+            "GetUserNameA" | "GetUserNameW" => (H, "Reads the effective guest token's local account name with TCHAR buffer size validation"),
             "CredDeleteA" | "CredDeleteW" | "CredFree" | "CredReadA" | "CredReadW" | "CredWriteA" | "CredWriteW" =>
                 (H, "Reads, writes and deletes generic session credentials scoped to the guest logon session, with ANSI and Unicode buffers"),
             "AllocateLocallyUniqueId" => (H, "Allocates a boot-local LUID through the kernel allocator and writes the eight-byte guest structure"),
             "BuildTrusteeWithSidW" => (L, "Initializes a guest TRUSTEE_W with a borrowed SID pointer"),
-            "CheckTokenMembership" => (H, "Checks enabled SID membership on the effective guest token; explicit impersonation tokens are unavailable"),
+            "SetEntriesInAclW" => (L, "Merges ordinary access ACEs for SID trustees into a LocalFree-owned ACL"),
+            "CheckTokenMembership" => (H, "Checks enabled SID membership on the effective guest token or an impersonation token duplicated from an authenticated local account"),
             "CreateProcessAsUserA" | "CreateProcessAsUserW" => (H, "Starts a child under the calling process identity for a null token; explicit primary tokens require quota privileges outside the supported token model"),
             "RegisterEventSourceW" | "RegisterEventSourceA" | "DeregisterEventSource" | "ReportEventW" | "ReportEventA" =>
                 (H, "Local Application log only, bounded per-process source handles, full DWORD event IDs, checked ABI-width insertion pointers, UTF-16/CP1252 strings, SID and raw data; success requires backend commit; remote servers unsupported"),
+            "EventRegister" | "EventUnregister" | "EventWrite" =>
+                (L, "Per-process ETW registration and 64-bit handles in both ABIs, with writes succeeding when no trace session is listening"),
+            "RegisterTraceGuidsA" | "RegisterTraceGuidsW" | "UnregisterTraceGuids" =>
+                (L, "Classic ETW provider and event class registration for guests without trace sessions or enable callbacks"),
+            "GetTraceLoggerHandle" | "TraceEvent" =>
+                (L, "Classic ETW session queries and writes report errors because the session backend is unavailable"),
             "SystemFunction036" => (H, "RtlGenRandom BOOLEAN API using the host cryptographic entropy backend, bounded transactional guest output and no LastError mutation; unavailable entropy fails without generated fallback bytes"),
-            "RegOpenCurrentUser" => (L, "Opens a closable, access-checked handle to the process-private HKCU tree"),
-            "RegCopyTreeA" | "RegCopyTreeW" | "RegDeleteKeyValueA" | "RegDeleteKeyValueW" | "RegSetKeyValueA" | "RegSetKeyValueW" | "RegEnumKeyA" | "RegEnumKeyW" | "RegQueryValueA" | "RegQueryValueW" | "RegSetValueA" | "RegSetValueW" | "RegQueryMultipleValuesA" | "RegQueryMultipleValuesW" | "RegCloseKey" | "RegCreateKeyA" | "RegCreateKeyExA" | "RegCreateKeyExW" | "RegCreateKeyW" | "RegDeleteKeyA" | "RegDeleteKeyExA" | "RegDeleteKeyExW" | "RegDeleteKeyW" | "RegDeleteTreeA" | "RegDeleteTreeW" | "RegDeleteValueA" | "RegDeleteValueW" | "RegEnumKeyExA" | "RegEnumKeyExW" | "RegEnumValueA" | "RegEnumValueW" | "RegFlushKey" | "RegGetValueA" | "RegGetValueW" | "RegOpenKeyA" | "RegOpenKeyExA" | "RegOpenKeyExW" | "RegOpenKeyW" | "RegQueryInfoKeyA" | "RegQueryInfoKeyW" | "RegQueryValueExA" | "RegQueryValueExW" | "RegSetValueExA" | "RegSetValueExW" => (L, "Checked process-private registry keys, values, access masks and WOW64 views; no persistent hives, notifications, ACL enforcement, merged HKCR or environment expansion; RegFlushKey returns CALL_NOT_IMPLEMENTED; ANSI ASCII only"),
+            "RegNotifyChangeKeyValue" => (L, "One-shot translated registry notifications for key names and values, with subtree filtering, event signaling and synchronous guest waits"),
+            "RegOpenCurrentUser" => (L, "Opens a closable, access-checked handle to the effective user’s HKCU tree"),
+            "RegCopyTreeA" | "RegCopyTreeW" | "RegDeleteKeyValueA" | "RegDeleteKeyValueW" | "RegSetKeyValueA" | "RegSetKeyValueW" | "RegEnumKeyA" | "RegEnumKeyW" | "RegQueryValueA" | "RegQueryValueW" | "RegSetValueA" | "RegSetValueW" | "RegQueryMultipleValuesA" | "RegQueryMultipleValuesW" | "RegCloseKey" | "RegCreateKeyA" | "RegCreateKeyExA" | "RegCreateKeyExW" | "RegCreateKeyW" | "RegDeleteKeyA" | "RegDeleteKeyExA" | "RegDeleteKeyExW" | "RegDeleteKeyW" | "RegDeleteTreeA" | "RegDeleteTreeW" | "RegDeleteValueA" | "RegDeleteValueW" | "RegEnumKeyExA" | "RegEnumKeyExW" | "RegEnumValueA" | "RegEnumValueW" | "RegFlushKey" | "RegGetValueA" | "RegGetValueW" | "RegOpenKeyA" | "RegOpenKeyExA" | "RegOpenKeyExW" | "RegOpenKeyW" | "RegQueryInfoKeyA" | "RegQueryInfoKeyW" | "RegQueryValueExA" | "RegQueryValueExW" | "RegSetValueExA" | "RegSetValueExW" => (L, "Process-owned handles, shared machine keys and per-SID user trees on mounted guests; administrator-only machine writes and WOW64 views; mounted machine SOFTWARE writeback via RegFlushKey; user trees in memory; no per-key ACLs, merged HKCR or environment expansion; ANSI ASCII only"),
             "AddMandatoryAce" | "AddAccessAllowedObjectAce" | "AddAccessDeniedObjectAce" | "AddAuditAccessObjectAce" | "MakeAbsoluteSD" | "AddAccessAllowedAce" | "AddAccessAllowedAceEx" | "AddAccessDeniedAce" | "AddAccessDeniedAceEx" | "AddAce" | "AddAuditAccessAce" | "AddAuditAccessAceEx" | "AllocateAndInitializeSid" | "ConvertSidToStringSidA" | "ConvertSidToStringSidW" | "ConvertStringSidToSidA" | "ConvertStringSidToSidW" | "CopySid" | "DeleteAce" | "EqualPrefixSid" | "EqualSid" | "FreeSid" | "GetAce" | "GetAclInformation" | "GetLengthSid" | "GetSecurityDescriptorControl" | "GetSecurityDescriptorDacl" | "GetSecurityDescriptorGroup" | "GetSecurityDescriptorLength" | "GetSecurityDescriptorOwner" | "GetSecurityDescriptorSacl" | "GetSidIdentifierAuthority" | "GetSidLengthRequired" | "GetSidSubAuthority" | "GetSidSubAuthorityCount" | "InitializeAcl" | "InitializeSecurityDescriptor" | "InitializeSid" | "IsValidAcl" | "IsValidSecurityDescriptor" | "IsValidSid" | "MakeSelfRelativeSD" | "SetAclInformation" | "SetSecurityDescriptorControl" | "SetSecurityDescriptorDacl" | "SetSecurityDescriptorGroup" | "SetSecurityDescriptorOwner" | "SetSecurityDescriptorSacl" | "CreateWellKnownSid" | "IsWellKnownSid" | "GetWindowsAccountDomainSid" | "EqualDomainSid" | "GetSecurityDescriptorRMControl" | "SetSecurityDescriptorRMControl" => (L, "Checked guest SID, ACL and security descriptor binary operations; bounded buffers and heap ownership; no account lookup, tokens, access decisions or host authorization"),
             "CryptAcquireContextA" | "CryptAcquireContextW" | "CryptContextAddRef" | "CryptCreateHash" | "CryptDestroyHash" | "CryptDuplicateHash" | "CryptGenRandom" | "CryptGetHashParam" | "CryptGetProvParam" | "CryptHashData" | "CryptReleaseContext" | "CryptSetHashParam" => (L, "Isolated VERIFYCONTEXT hash provider only: MD5/SHA1 and AES-provider SHA256/384/512, bounded inputs and typed handles; no key containers, encryption or signatures; CryptGenRandom returns NTE_FAIL without entropy backend"),
             "ChangeServiceConfigA" | "ChangeServiceConfigW" | "CloseServiceHandle" | "ControlService" | "CreateServiceA" | "CreateServiceW" | "DeleteService" | "EnumServicesStatusA" | "EnumServicesStatusExA" | "EnumServicesStatusExW" | "EnumServicesStatusW" | "GetServiceDisplayNameA" | "GetServiceDisplayNameW" | "GetServiceKeyNameA" | "GetServiceKeyNameW" | "OpenSCManagerA" | "OpenSCManagerW" | "OpenServiceA" | "OpenServiceW" | "QueryServiceConfigA" | "QueryServiceConfigW" | "QueryServiceStatus" | "QueryServiceStatusEx" | "StartServiceA" | "StartServiceCtrlDispatcherA" | "StartServiceCtrlDispatcherW" | "StartServiceW" | "RegisterServiceCtrlHandlerA" | "RegisterServiceCtrlHandlerW" | "RegisterServiceCtrlHandlerExA" | "RegisterServiceCtrlHandlerExW" | "SetServiceStatus" => (L, "Isolated SCM configuration, handle access and stopped-service status; no host database, service execution or dispatcher; start/control/dispatcher calls return explicit backend-unavailable errors"),
@@ -5073,6 +5133,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "SetDllDirectoryW" => (L, "Empty string preserves application/system-only search excluding the current directory; custom directories and resetting the full default search remain unsupported"),
             "SetUnhandledExceptionFilter" => (L, "Process-local filter registration and previous pointer result only; callback dispatch remains unsupported"),
             "GetStringTypeW" | "LCMapStringW" | "LCMapStringEx" => (L, "Bounded Western CTYPE1 classification and Latin-1/CP1252 case mapping only; unsupported Unicode and locale modes fail explicitly"),
+            "CompareStringOrdinal" => (L, "Compares bounded UTF-16 strings by code unit with optional Windows 7 SP1 invariant uppercase mapping"),
             "FindNLSString" => (L, "Bounded invariant and en-US search for ASCII letters, digits and spaces, with direction and case options; general locale collation unsupported"),
             "FoldStringW" => (L, "Windows 7 SP1 digit folding for UTF-16, including supplementary code points; other folding modes unsupported"),
             "InitializeConditionVariable" | "WakeConditionVariable" | "WakeAllConditionVariable" => (L, "Pointer-sized condition initialization and empty wait queues only; nonempty queues and guest wait scheduling remain unsupported"),
@@ -5128,6 +5189,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             | "InterlockedIncrement" | "InterlockedDecrement" => (L, "SP1 I386 exports for serialized 32-bit atomic updates in process-owned guest memory"),
             "GetCurrentProcess" | "GetCurrentThread" => (L, "Guest-bitness pseudo-handle only"),
             "GetCurrentProcessId" => (L, "Identity of the current translated process"),
+            "CreateToolhelp32Snapshot" | "Module32FirstW" | "Module32NextW" => (L, "Stable module enumeration for the current translated process; cross-process, inherited and non-module snapshots are unsupported"),
             "GetPriorityClass" | "SetPriorityClass" => (L, "Current process pseudo-handle, class-relative guest thread scheduling and unprivileged real-time fallback to high. Cross-process and background mode scheduling unavailable."),
             "QueueUserAPC" => (L, "Process-owned target threads with THREAD_SET_CONTEXT access, FIFO callback delivery on alertable waits and before a new guest thread enters its start routine"),
             "OpenThread" => (L, "Thread ID lookup within the guest process, explicit thread access mask and independent handle lifetime and inheritance flag"),
@@ -5144,9 +5206,10 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "GetProcessHeap" | "GetProcessHeaps" => (L, "Default heap handle and guest-width enumeration of all live private heaps"),
             "GetStdHandle" => (L, "Known guest standard input/output/error handles only"),
             "GetCommandLineA" | "GetCommandLineW" => (L, "Reads current guest process parameters; ANSI result requires ASCII"),
-            "GetEnvironmentStringsW" | "FreeEnvironmentStringsW" => (L, "Owned UTF-16 snapshots of the current guest process environment, bounded to 1 MiB; exact pointer ownership on release; no host environment or mutation APIs"),
+            "GetEnvironmentStringsW" | "FreeEnvironmentStringsW" => (L, "Owned UTF-16 snapshots of the current guest process environment, bounded to 1 MiB; exact pointer ownership on release"),
             "GetEnvironmentStrings" | "FreeEnvironmentStringsA" => (L, "Owned guest environment snapshots limited to ASCII, independent of OEM code page; exact pointer ownership on release"),
-            "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => (L, "Reads current guest UTF-16 environment with required-size queries, empty/missing value distinction and checked outputs; A uses installed CP1252, unsupported best-fit tables stop explicitly; case folding uses installed NLS repertoire; no host environment or mutation APIs"),
+            "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => (L, "Reads current guest UTF-16 environment with required-size queries, empty/missing value distinction and checked outputs; A uses installed CP1252, unsupported best-fit tables stop explicitly; case folding uses installed NLS repertoire"),
+            "SetEnvironmentVariableA" | "SetEnvironmentVariableW" => (L, "Sets or removes a case-insensitive guest process variable, with CP1252 for the A entry point and child process inheritance"),
             "GetTempPathA" | "GetTempPathW" => (L, "Selects current guest TMP, TEMP, USERPROFILE, then the installed Windows directory; returns a trailing backslash with checked size queries and output; A uses CP1252"),
             "GetTempFileNameA" | "GetTempFileNameW" => (H, "Formats a numeric temporary name or exclusively creates and closes an empty file on the mounted volume; retries collisions; A uses CP1252"),
             "InitializeSRWLock" => (L, "Zero-initialize one guest pointer-sized SRWLOCK; uncontended acquire/release supported; contended acquisition yields to the bounded guest scheduler"),

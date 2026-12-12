@@ -376,6 +376,14 @@ fn copy_operation(image: &mut GuestImage, operation: u64, services: &mut dyn Gue
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn GuestServices) -> Result<u64, ApiError> {
     match name {
+        "IsOS" => {
+            const OS_WOW6432: u32 = 30;
+            if a[0] as u32 != OS_WOW6432 {
+                return Err(ApiError::Unsupported);
+            }
+            let x86 = image.thread.context.mode == DecodeMode::X86;
+            Ok(u64::from(is_wow64(x86, services).unwrap_or(false)))
+        }
         "SHFileOperationW" => match copy_operation(image, a[0], services) {
             Ok(()) => Ok(0),
             Err(ApiError::Windows(code)) => Err(ApiError::Hresult(code, "Shell file copy")),

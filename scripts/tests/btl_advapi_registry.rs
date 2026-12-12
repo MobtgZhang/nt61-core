@@ -53,6 +53,36 @@ fn registry_create(
 }
 
 #[test]
+fn registry_transacted_create_rejects_invalid_handles_without_writes() {
+    for x64 in [false, true] {
+        let mut image = registry_image(x64);
+        let p = image.thread.context.reg(X86Reg::Rsp) - 0x1800;
+        let root = 0x8000_0001;
+        let output = p + 0x100;
+        let disposition = output + 8;
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1248]);
+
+        for (create, open, wide) in [
+            ("RegCreateKeyTransactedA", "RegOpenKeyExA", false),
+            ("RegCreateKeyTransactedW", "RegOpenKeyExW", true),
+        ] {
+            registry_text(&mut image, p, "Software\\UncommittedFixture", wide);
+            assert!(image.memory.write_virt(output, &[0x5a; 12]));
+            assert_eq!(
+                registry_call(&mut image, create, &[root, p, 0, 0, 0, 0xf003f, 0,
+                    output, disposition, 0x1234, 0]),
+                6700
+            );
+            assert_eq!(registry_call(&mut image, open, &[root, p, 0, 1, output]), 2);
+            let mut bytes = [0; 12];
+            assert_eq!(image.memory.read_virt(output, &mut bytes), bytes.len());
+            assert_eq!(bytes, [0x5a; 12]);
+        }
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1248);
+    }
+}
+
+#[test]
 fn registry_program_files_directory_follows_the_selected_view() {
     for x64 in [false, true] {
         let mut image = registry_image(x64);
@@ -75,6 +105,73 @@ fn registry_program_files_directory_follows_the_selected_view() {
             assert_eq!(image.memory.read_virt(p + 0x400, &mut returned), expected.len());
             assert_eq!(returned, expected);
             assert_eq!(registry_call(&mut image, "RegCloseKey", &[handle]), 0);
+        }
+    }
+}
+
+#[test]
+fn mounted_registry_shares_across_processes_enforces_sid_and_machine_writes() {
+    use arch::common::btl::{nt61::RegistryAccess, pe::win32::RegistryStore};
+
+    struct MountedRegistry {
+        tree: RegistryStore,
+        sid: &'static [u8],
+        admin: bool,
+    }
+    impl GuestServices for MountedRegistry {
+        fn registry_access(&mut self, access: &mut RegistryAccess<'_>) -> Result<(), u32> {
+            access(&mut self.tree, self.sid, self.admin);
+            Ok(())
+        }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+    }
+    fn reg(image: &mut GuestImage, host: &mut MountedRegistry, name: &str, args: &[u64]) -> u64 {
+        assert_eq!(
+            win32_call_with_services(image, "advapi32.dll", name, args, host),
+            ImageRunResult::Yielded,
+            "{name}"
+        );
+        image.thread.context.reg(X86Reg::Rax)
+    }
+
+    const HKCU: u64 = 0x8000_0001;
+    const HKLM: u64 = 0x8000_0002;
+    const SID_A: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0];
+    const SID_B: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 5, 22, 0, 0, 0];
+    let mut host = MountedRegistry { tree: RegistryStore::new(), sid: SID_A, admin: true };
+    for (root, flag) in [(HKLM, 0x100), (HKCU, 0)] {
+        let mut writer = registry_image(false);
+        let p = writer.thread.context.reg(X86Reg::Rsp) - 0x1800;
+        registry_text(&mut writer, p, "Software\\SharedFixture", true);
+        assert_eq!(reg(&mut writer, &mut host, "RegCreateKeyExW", &[root, p, 0, 0, 0, flag | 3, 0, p + 256, 0]), 0);
+        let writer_handle = registry_handle(&mut writer, p + 256, false);
+        assert!(writer.memory.write_virt(p + 260, &73u32.to_le_bytes()));
+        assert_eq!(reg(&mut writer, &mut host, "RegSetValueExW", &[writer_handle, 0, 0, 4, p + 260, 4]), 0);
+        drop(writer);
+
+        let mut reader = registry_image(true);
+        let p = reader.thread.context.reg(X86Reg::Rsp) - 0x1800;
+        registry_text(&mut reader, p, "Software\\SharedFixture", true);
+        assert_eq!(reg(&mut reader, &mut host, "RegCloseKey", &[writer_handle]), 6);
+        host.admin = false;
+        assert_eq!(reg(&mut reader, &mut host, "RegOpenKeyExW", &[root, p, 0, 1, p + 256]), 0);
+        let reader_handle = registry_handle(&mut reader, p + 256, true);
+        assert!(reader.memory.write_virt(p + 272, &4u32.to_le_bytes()));
+        assert_eq!(reg(&mut reader, &mut host, "RegQueryValueExW", &[reader_handle, 0, 0, 0, p + 276, p + 272]), 0);
+        assert_eq!(win32_u32(&mut reader, p + 276), 73);
+        if root == HKLM {
+            assert_eq!(reg(&mut reader, &mut host, "RegOpenKeyExW", &[root, p, 0, 0x201, p + 256]), 2);
+            assert_eq!(reg(&mut reader, &mut host, "RegOpenKeyExW", &[root, p, 0, 2, p + 256]), 5);
+            assert_eq!(reg(&mut reader, &mut host, "RegDeleteKeyW", &[root, p]), 5);
+        } else {
+            host.sid = SID_B;
+            assert_eq!(reg(&mut reader, &mut host, "RegOpenKeyExW", &[root, p, 0, 1, p + 256]), 2);
+            assert_eq!(reg(&mut reader, &mut host, "RegQueryValueExW", &[reader_handle, 0, 0, 0, p + 276, p + 272]), 6);
+            host.sid = SID_A;
+            assert_eq!(reg(&mut reader, &mut host, "RegDeleteKeyW", &[root, p]), 0);
+            assert_eq!(reg(&mut reader, &mut host, "RegQueryValueExW", &[reader_handle, 0, 0, 0, p + 276, p + 272]), 1018);
         }
     }
 }
@@ -1009,5 +1106,97 @@ fn registry_copy_tree_merges_values_subkeys_and_views_without_recursive_overlap(
                 "source requires KEY_READ"
             );
         }
+    }
+}
+
+#[test]
+fn registry_notify_filters_shared_changes_and_completes_once() {
+    use arch::common::btl::{nt61::RegistryAccess, pe::win32::RegistryStore};
+
+    struct Host {
+        store: RegistryStore,
+        sid: &'static [u8],
+        signaled: bool,
+    }
+    impl GuestServices for Host {
+        fn registry_access(&mut self, access: &mut RegistryAccess<'_>) -> Result<(), u32> {
+            access(&mut self.store, self.sid, true);
+            Ok(())
+        }
+        fn validate_wait_event(&self, handle: u64) -> Result<(), u32> {
+            if handle == 4 { Ok(()) } else { Err(0xc0000008) }
+        }
+        fn change_event(&mut self, handle: u64, signal: bool) -> Result<(), u32> {
+            self.validate_wait_event(handle)?;
+            self.signaled = signal;
+            Ok(())
+        }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut host = Host { store: RegistryStore::new(), sid: b"alice", signaled: false };
+        let mut reader = registry_image(x64);
+        let mut writer = registry_image(!x64);
+        let reg = |image: &mut GuestImage, host: &mut Host, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, "advapi32.dll", name, args, host),
+                ImageRunResult::Yielded, "{name}");
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let setup = |image: &mut GuestImage, host: &mut Host, subkey, rights| {
+            let data = image.thread.context.reg(X86Reg::Rsp) - 0x1800;
+            registry_text(image, data, subkey, true);
+            assert_eq!(reg(image, host, "RegCreateKeyExW",
+                &[0x8000_0001, data, 0, 0, 0, rights, 0, data + 0x100, 0]), 0);
+            let handle = registry_handle(image, data + 0x100, image.thread.context.mode == DecodeMode::X64);
+            (handle, data + 0x200)
+        };
+        let (key, _) = setup(&mut reader, &mut host, "Software\\Watched", 0x10);
+        let (read_only, _) = setup(&mut reader, &mut host, "Software\\Watched", 1);
+        let (child, data) = setup(&mut writer, &mut host, "Software\\Watched\\Child", 2);
+        win32_value(&mut reader, "kernel32.dll", "SetLastError", &[0x1248]);
+        assert_eq!(reg(&mut reader, &mut host, "RegNotifyChangeKeyValue", &[read_only, 1, 4, 4, 1]), 5);
+        assert_eq!(reg(&mut reader, &mut host, "RegNotifyChangeKeyValue", &[key, 1, 0, 4, 1]), 87);
+        assert_eq!(reg(&mut reader, &mut host, "RegNotifyChangeKeyValue", &[key, 1, 4, 5, 1]), 6);
+        assert_eq!(reg(&mut reader, &mut host, "RegNotifyChangeKeyValue", &[key, 1, 4, 4, 1]), 0);
+
+        let poll = |image: &mut GuestImage, host: &mut Host| {
+            assert_eq!(win32_call_with_services(image, "kernel32.dll", "GetLastError", &[], host),
+                ImageRunResult::Yielded);
+            assert_eq!(image.thread.context.reg(X86Reg::Rax), 0x1248);
+        };
+        setup(&mut writer, &mut host, "Software\\Watched\\Other", 2);
+        poll(&mut reader, &mut host);
+        assert!(!host.signaled, "name change must not complete a value watch");
+        host.sid = b"bob";
+        let (other_user, other_data) = setup(&mut writer, &mut host, "Software\\Watched\\Child", 2);
+        assert_eq!(reg(&mut writer, &mut host, "RegSetValueExW", &[other_user, 0, 0, 4, other_data, 4]), 0);
+        host.sid = b"alice";
+        poll(&mut reader, &mut host);
+        assert!(!host.signaled, "a different SID's HKCU tree must not signal");
+
+        assert_eq!(reg(&mut writer, &mut host, "RegSetValueExW", &[child, 0, 0, 4, data, 4]), 0);
+        poll(&mut reader, &mut host);
+        assert!(host.signaled, "a value change under a watched subtree must signal");
+        host.signaled = false;
+        assert_eq!(reg(&mut writer, &mut host, "RegDeleteValueW", &[child, 0]), 0);
+        poll(&mut reader, &mut host);
+        assert!(!host.signaled, "the registration must complete only once");
+
+        assert_eq!(reg(&mut reader, &mut host, "RegNotifyChangeKeyValue", &[key, 1, 4, 4, 1]), 0);
+        assert_eq!(reg(&mut reader, &mut host, "RegCloseKey", &[key]), 0);
+        poll(&mut reader, &mut host);
+        assert!(host.signaled, "closing the watched key must signal");
+
+        let (sync_key, _) = setup(&mut reader, &mut host, "Software\\Watched", 0x10);
+        assert_eq!(win32_call_with_services(&mut reader, "advapi32.dll", "RegNotifyChangeKeyValue",
+            &[sync_key, 0, 1, 0, 0], &mut host), ImageRunResult::Yielded);
+        assert_eq!(reader.thread_progress().next().unwrap().state, "waiting");
+        setup(&mut writer, &mut host, "Software\\Watched\\NewChild", 2);
+        assert_eq!(reader.run(4, &mut host), ImageRunResult::Yielded);
+        assert_eq!(reader.thread.context.reg(X86Reg::Rax), 0);
+        assert_eq!(reader.thread_progress().next().unwrap().state, "runnable");
     }
 }

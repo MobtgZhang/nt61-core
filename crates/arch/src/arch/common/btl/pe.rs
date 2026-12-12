@@ -334,6 +334,7 @@ impl GuestImage {
                     return self.complete_exit(code, services);
                 }
             }
+            win32::poll_registry_notifications(self, services);
             let scheduled = if self.shutdown_code.is_some() {
                 self.schedule_shutdown(services)
             } else {
@@ -595,8 +596,6 @@ impl GuestImage {
             "TMP=C:\\Users\\Administrator\\AppData\\Local\\Temp\0ProgramData=C:\\ProgramData\0\0"
         );
         let env_offset = if x86 { 0x48 } else { 0x80 };
-        params.bytes[env_offset..env_offset + width]
-            .copy_from_slice(&(base + cursor as u64).to_le_bytes()[..width]);
         let default_environment;
         let environment = match environment {
             Some(bytes) => bytes,
@@ -608,8 +607,14 @@ impl GuestImage {
         if environment.len() % 2 != 0 || !environment.ends_with(&[0; 4]) {
             return Err(LoadError::InvalidImage);
         }
-        params.bytes.get_mut(cursor..cursor + environment.len()).ok_or(LoadError::InvalidImage)?
-            .copy_from_slice(environment);
+        let inline_environment = if let Some(destination) = params.bytes.get_mut(cursor..cursor + environment.len()) {
+            destination.copy_from_slice(environment);
+            params.bytes[env_offset..env_offset + width]
+                .copy_from_slice(&(base + cursor as u64).to_le_bytes()[..width]);
+            true
+        } else {
+            false
+        };
         let structure_size = if x86 { 0x290u32 } else { 0x400u32 };
         params.bytes[..4].copy_from_slice(&(length as u32).to_le_bytes());
         params.bytes[4..8].copy_from_slice(&structure_size.to_le_bytes());
@@ -629,6 +634,9 @@ impl GuestImage {
             return Err(LoadError::InvalidImage);
         }
         self.memory.regions.push(params);
+        if !inline_environment {
+            win32::install_process_environment(self, environment).map_err(|_| LoadError::InvalidImage)?;
+        }
         self.process_image_path = image_path.into();
         win32::crt_startup::initialize_data(self, command_line).map_err(|_| LoadError::InvalidImage)?;
         Ok(())

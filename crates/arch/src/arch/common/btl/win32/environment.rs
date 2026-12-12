@@ -4,13 +4,19 @@ use super::*;
 #[derive(Default)]
 pub(super) struct State {
     blocks: Vec<(u64, bool)>,
+    current: Option<(u64, usize)>,
 }
 
-pub(super) fn snapshot(image: &mut GuestImage) -> Result<Vec<u8>, ApiError> {
+fn environment_slot(image: &mut GuestImage) -> Result<(u64, usize), ApiError> {
     let x86 = image.thread.context.mode == DecodeMode::X86;
     let width = if x86 { 4 } else { 8 };
     let parameters = word(&mut image.memory, image.peb + if x86 { 0x10 } else { 0x20 }, width)?;
     let slot = parameters.checked_add(if x86 { 0x48 } else { 0x80 }).ok_or(NOACCESS)?;
+    Ok((slot, width))
+}
+
+pub(super) fn snapshot(image: &mut GuestImage) -> Result<Vec<u8>, ApiError> {
+    let (slot, width) = environment_slot(image)?;
     let source = word(&mut image.memory, slot, width)?;
     capture(&mut image.memory, source, true)
 }
@@ -58,17 +64,23 @@ pub(super) fn get(image: &mut GuestImage, wide: bool) -> Result<u64, ApiError> {
     Ok(result)
 }
 
-pub(super) fn variable(image: &mut GuestImage, a: &[u64], wide: bool) -> Result<u64, ApiError> {
-    let mut name = Vec::new();
+fn read_text(memory: &mut dyn GuestMemory, pointer: u64, wide: bool) -> Result<Vec<u16>, ApiError> {
+    let mut units = Vec::new();
     let width = if wide { 2 } else { 1 };
     for index in 0..32768u64 {
-        let address = a[0].checked_add(index * width).ok_or(NOACCESS)?;
-        let raw = word(&mut image.memory, address, width as usize)? as u16;
+        let address = pointer.checked_add(index * width).ok_or(NOACCESS)?;
+        let raw = word(memory, address, width as usize)? as u16;
         let unit = if wide { raw } else { nls::decode_ansi(raw as u8) };
-        if unit == 0 { break; }
-        if index == 32767 { return Err(INVALID_PARAMETER.into()); }
-        name.push(unit);
+        if unit == 0 {
+            return Ok(units);
+        }
+        units.push(unit);
     }
+    Err(INVALID_PARAMETER.into())
+}
+
+pub(super) fn variable(image: &mut GuestImage, a: &[u64], wide: bool) -> Result<u64, ApiError> {
+    let name = read_text(&mut image.memory, a[0], wide)?;
     if name.is_empty() { return Err(203u32.into()); }
     if let Some(value) = lookup(image, &name)? {
         let output: Vec<u8> = if wide {
@@ -90,29 +102,109 @@ pub(super) fn variable(image: &mut GuestImage, a: &[u64], wide: bool) -> Result<
     Err(203u32.into()) // ERROR_ENVVAR_NOT_FOUND
 }
 
-pub(super) fn lookup(image: &mut GuestImage, name: &[u16]) -> Result<Option<Vec<u16>>, ApiError> {
-    let bytes = snapshot(image)?;
-    let units: Vec<u16> = bytes.chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-    for entry in units.split(|&unit| unit == 0).take_while(|entry| !entry.is_empty()) {
-        // Drive-current-directory variables start with '='; the following
-        // equals sign separates the name and value in that case.
-        let start = usize::from(entry[0] == b'=' as u16);
-        let Some(separator) = entry[start..].iter().position(|&unit| unit == b'=' as u16)
-            .map(|offset| start + offset) else { continue; };
-        let candidate = &entry[..separator];
-        if candidate.len() != name.len() { continue; }
-        let mut same = true;
-        for (&left, &right) in candidate.iter().zip(name) {
-            if left != right && nls::map_case(left, true)? != nls::map_case(right, true)? {
-                same = false;
-                break;
-            }
+fn variable_separator(entry: &[u16], name: &[u16]) -> Result<Option<usize>, ApiError> {
+    // Drive-current-directory variables begin with a leading equals sign.
+    let start = usize::from(entry[0] == u16::from(b'='));
+    let Some(separator) = entry[start..].iter().position(|&unit| unit == u16::from(b'='))
+        .map(|offset| start + offset) else { return Ok(None); };
+    let candidate = &entry[..separator];
+    if candidate.len() != name.len() {
+        return Ok(None);
+    }
+    for (&left, &right) in candidate.iter().zip(name) {
+        if left != right && nls::map_case(left, true)? != nls::map_case(right, true)? {
+            return Ok(None);
         }
-        if !same { continue; }
-        return Ok(Some(entry[separator + 1..].to_vec()));
+    }
+    Ok(Some(separator))
+}
+
+fn entries(units: &[u16]) -> impl Iterator<Item = &[u16]> {
+    units.split(|&unit| unit == 0).take_while(|entry| !entry.is_empty())
+}
+
+fn utf16_units(bytes: &[u8]) -> Vec<u16> {
+    bytes.chunks_exact(2).map(|unit| u16::from_le_bytes([unit[0], unit[1]])).collect()
+}
+
+pub(super) fn lookup(image: &mut GuestImage, name: &[u16]) -> Result<Option<Vec<u16>>, ApiError> {
+    let units = utf16_units(&snapshot(image)?);
+    for entry in entries(&units) {
+        if let Some(separator) = variable_separator(entry, name)? {
+            return Ok(Some(entry[separator + 1..].to_vec()));
+        }
     }
     Ok(None)
+}
+
+pub(super) fn install(image: &mut GuestImage, bytes: &[u8]) -> Result<(), ApiError> {
+    if bytes.len() > MAX_BUFFER {
+        return Err(INVALID_PARAMETER.into());
+    }
+    let (slot, width) = environment_slot(image)?;
+    if !image.memory.probe_write(slot, width) {
+        return Err(NOACCESS.into());
+    }
+    let previous = image.win32.environment.current;
+    let current_pointer = word(&mut image.memory, slot, width)?;
+    if let Some((address, capacity)) = previous {
+        if current_pointer == address && bytes.len() <= capacity
+            && image.memory.write_virt(address, bytes)
+        {
+            return Ok(());
+        }
+    }
+
+    let capacity = bytes.len().next_multiple_of(PAGE);
+    let address = allocate(image, 0, capacity as u64, READ | WRITE)?;
+    if !image.memory.write_virt(address, bytes)
+        || put(&mut image.memory, slot, address, width).is_err()
+    {
+        let _ = free(image, address);
+        return Err(NOACCESS.into());
+    }
+    image.win32.environment.current = Some((address, capacity));
+    if let Some((old, _)) = previous {
+        let _ = free(image, old);
+    }
+    Ok(())
+}
+
+pub(super) fn set_variable(image: &mut GuestImage, a: &[u64], wide: bool) -> Result<u64, ApiError> {
+    if a[0] == 0 {
+        return Err(INVALID_PARAMETER.into());
+    }
+    let name = read_text(&mut image.memory, a[0], wide)?;
+    if name.is_empty() || name.contains(&u16::from(b'=')) {
+        return Err(INVALID_PARAMETER.into());
+    }
+    let value = (a[1] != 0).then(|| read_text(&mut image.memory, a[1], wide)).transpose()?;
+    let old = utf16_units(&snapshot(image)?);
+    let mut output = Vec::with_capacity(old.len());
+    let mut found = false;
+    for entry in entries(&old) {
+        if variable_separator(entry, &name)?.is_some() {
+            found = true;
+        } else {
+            output.extend_from_slice(entry);
+            output.push(0);
+        }
+    }
+    if let Some(value) = value {
+        output.extend_from_slice(&name);
+        output.push(u16::from(b'='));
+        output.extend_from_slice(&value);
+        output.push(0);
+    } else if !found {
+        return Err(203u32.into()); // ERROR_ENVVAR_NOT_FOUND
+    }
+    if output.is_empty() {
+        output.push(0);
+    }
+    output.push(0);
+    let bytes: Vec<u8> = output.into_iter().flat_map(u16::to_le_bytes).collect();
+    install(image, &bytes)?;
+    Ok(1)
 }
 
 

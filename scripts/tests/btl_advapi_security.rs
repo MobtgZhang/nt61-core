@@ -29,6 +29,48 @@ fn advapi_security_sid(image: &mut GuestImage, p: u64, sub: &[u32]) {
 }
 
 #[test]
+fn set_entries_in_acl_merges_explicit_permissions_and_preserves_inherited_aces() {
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let acl = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let sid = acl + 0x80;
+        let entries = acl + 0x100;
+        let result = acl + 0x200;
+        advapi_security_sid(&mut image, sid, &[545]);
+        assert_eq!(advapi_security_call(&mut image, "InitializeAcl", &[acl, 0x80, 2]), 1);
+        for (flags, mask) in [(0, 1), (0x10, 2)] {
+            assert_eq!(advapi_security_call(&mut image, "AddAccessAllowedAceEx", &[acl, 2, flags, mask, sid]), 1);
+        }
+
+        let (trustee, stride) = if x64 { (16, 48) } else { (12, 32) };
+        for (index, (mode, mask)) in [(1u32, 4u32), (3, 8)].into_iter().enumerate() {
+            let entry = entries + (index * stride) as u64;
+            assert!(image.memory.write_virt(entry, &mask.to_le_bytes()));
+            assert!(image.memory.write_virt(entry + 4, &mode.to_le_bytes()));
+            advapi_security_call(&mut image, "BuildTrusteeWithSidW", &[entry + trustee, sid]);
+        }
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[123]);
+        assert_eq!(advapi_security_call(&mut image, "SetEntriesInAclW", &[2, entries, acl, result]), 0);
+        let merged = advapi_security_ptr(&mut image, result);
+        let mut bytes = [0; 68];
+        assert_eq!(image.memory.read_virt(merged, &mut bytes), bytes.len());
+        assert_eq!(&bytes[..8], &[2, 0, 68, 0, 3, 0, 0, 0]);
+        let expected = [(1, 0, 8), (0, 0, 5), (0, 0x10, 2)];
+        for (ace, (kind, flags, mask)) in bytes[8..].chunks_exact(20).zip(expected) {
+            assert_eq!(&ace[..8], &[kind, flags, 20, 0, mask, 0, 0, 0]);
+            assert_eq!(&ace[8..], &[1, 1, 0, 0, 0, 0, 0, 5, 33, 2, 0, 0]);
+        }
+        let mut old_header = [0; 8];
+        image.memory.read_virt(acl, &mut old_header);
+        assert_eq!(old_header, [2, 0, 128, 0, 2, 0, 0, 0]);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "LocalFree", &[merged]), 0);
+        assert_eq!(advapi_security_call(&mut image, "SetEntriesInAclW", &[1, entries, 1, result]), 998);
+        assert_eq!(advapi_security_ptr(&mut image, result), merged);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 123);
+    }
+}
+
+#[test]
 fn build_trustee_with_sid_preserves_adjacent_bytes_and_padding() {
     for x64 in [false, true] {
         let mut image = advapi_security_image(x64);
@@ -45,6 +87,50 @@ fn build_trustee_with_sid_preserves_adjacent_bytes_and_padding() {
         assert_eq!(image.memory.read_virt(trustee - 1, &mut actual), actual.len());
         assert_eq!(actual, expected);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 123);
+    }
+}
+
+#[test]
+fn get_user_name_uses_guest_identity_and_tchar_capacity() {
+    struct GuestAccount;
+    impl GuestServices for GuestAccount {
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+
+        fn effective_account_name(&mut self) -> Result<String, u32> { Ok("Alice".into()) }
+    }
+
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let buffer = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let count = buffer + 0x100;
+        for (name, expected) in [
+            ("GetUserNameA", b"Alice\0".as_slice()),
+            ("GetUserNameW", b"A\0l\0i\0c\0e\0\0\0".as_slice()),
+        ] {
+            let mut bytes = vec![0x5a; expected.len() + 1];
+            assert!(image.memory.write_virt(buffer, &bytes));
+            for (capacity, result) in [(5u32, 0), (6, 1)] {
+                win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x1234]);
+                assert!(image.memory.write_virt(count, &capacity.to_le_bytes()));
+                assert_eq!(win32_call_with_services(&mut image, "advapi32.dll", name,
+                    &[buffer, count], &mut GuestAccount), ImageRunResult::Yielded);
+                assert_eq!(image.thread.context.reg(X86Reg::Rax), result);
+                let mut written = [0; 4];
+                assert_eq!(image.memory.read_virt(count, &mut written), written.len());
+                assert_eq!(u32::from_le_bytes(written), 6);
+                assert_eq!(image.memory.read_virt(buffer, &mut bytes), bytes.len());
+                if result == 0 {
+                    assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 122);
+                    assert!(bytes.iter().all(|&byte| byte == 0x5a));
+                } else {
+                    assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x1234);
+                    assert_eq!(&bytes[..expected.len()], expected);
+                    assert_eq!(bytes[expected.len()], 0x5a);
+                }
+            }
+        }
     }
 }
 
@@ -1413,5 +1499,220 @@ fn generic_session_credential_round_trip_through_advapi() {
         assert_eq!(call(&mut image, "CredReadA", &[target_ansi, 1, 0, output]), 0);
         assert_eq!(advapi_security_ptr(&mut image, output), credential);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1168);
+    }
+}
+
+#[test]
+fn duplicate_token_requires_access_and_returns_an_impersonation_token() {
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let primary_out = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let duplicate_out = primary_out + 8;
+        let return_length = duplicate_out + 8;
+        let query_out = return_length + 8;
+        let current = if x64 { u64::MAX } else { u64::from(u32::MAX) };
+        assert_eq!(advapi_security_call(&mut image, "OpenProcessToken", &[current, 8, primary_out]), 1);
+        let query_only = advapi_security_ptr(&mut image, primary_out);
+        assert!(image.memory.write_virt(duplicate_out, &[0x5a; 8]));
+        assert_eq!(advapi_security_call(&mut image, "DuplicateToken", &[query_only, 2, duplicate_out]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 5);
+        assert_eq!(win32_u32(&mut image, duplicate_out), 0x5a5a5a5a);
+        assert_eq!(advapi_security_call(&mut image, "OpenProcessToken", &[current, 0x2a, primary_out]), 1);
+        let primary = advapi_security_ptr(&mut image, primary_out);
+        assert_eq!(advapi_security_call(&mut image, "DuplicateToken", &[primary, 4, duplicate_out]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
+        assert_eq!(advapi_security_call(&mut image, "DuplicateToken", &[primary, 2, duplicate_out]), 1);
+        let duplicate = advapi_security_ptr(&mut image, duplicate_out);
+        assert_ne!(primary, duplicate);
+        for class in [8, 9] {
+            assert_eq!(advapi_security_call(&mut image, "GetTokenInformation",
+                &[duplicate, class, query_out, 4, return_length]), 1);
+            assert_eq!(win32_u32(&mut image, query_out), 2);
+        }
+        assert_eq!(advapi_security_call(&mut image, "AdjustTokenPrivileges", &[primary, 1, 0, 0, 0, 0]), 1);
+        for (handle, attributes) in [(primary, 1), (duplicate, 3)] {
+            assert_eq!(advapi_security_call(&mut image, "GetTokenInformation",
+                &[handle, 3, query_out, 16, return_length]), 1);
+            assert_eq!(win32_u32(&mut image, query_out + 12), attributes);
+        }
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "CloseHandle", &[duplicate]), 1);
+        assert_eq!(advapi_security_call(&mut image, "GetTokenInformation", &[duplicate, 8, query_out, 4, return_length]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 6);
+    }
+}
+
+#[test]
+fn local_logon_token_has_its_own_identity_and_lifetime() {
+    use arch::common::btl::nt61::{LogonIdentity, LogonToken};
+    use std::sync::{Arc, Weak};
+
+    const SID: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 42, 0, 0, 0];
+    struct Account;
+    impl LogonIdentity for Account {
+        fn token_user(&self) -> Result<(Vec<u8>, u32), u32> { Ok((SID.to_vec(), 0)) }
+        fn enabled_sid(&self, sid: &[u8]) -> bool { sid == SID }
+    }
+
+    #[derive(Default)]
+    struct LocalAccounts {
+        identity: Option<Weak<Account>>,
+        requests: usize,
+    }
+    impl GuestServices for LocalAccounts {
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+
+        fn logon_local_user(&mut self, name: &str, password: &[u8]) -> Result<LogonToken, u32> {
+            self.requests += 1;
+            if name != "LocalUser" || password != "Tést🧪".as_bytes() {
+                return Err(1326);
+            }
+            let identity = Arc::new(Account);
+            self.identity = Some(Arc::downgrade(&identity));
+            Ok(identity)
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let base = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let user = base;
+        let domain = base + 0x80;
+        let password = base + 0x100;
+        let primary_out = base + 0x200;
+        let duplicate_out = primary_out + 8;
+        let returned = duplicate_out + 8;
+        let query = returned + 8;
+        let mut accounts = LocalAccounts::default();
+        let call = |image: &mut GuestImage, services: &mut LocalAccounts, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, "advapi32.dll", name, args, services),
+                ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let write_wide = |image: &mut GuestImage, at, value: &str| {
+            let bytes: Vec<_> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            assert!(image.memory.write_virt(at, &bytes));
+        };
+        write_wide(&mut image, user, "LocalUser");
+        write_wide(&mut image, domain, ".");
+        write_wide(&mut image, password, "wrong");
+        assert!(image.memory.write_virt(primary_out, &[0xa5; 8]));
+        let args = [user, domain, password, 2, 0, primary_out];
+        assert_eq!(call(&mut image, &mut accounts, "LogonUserW", &args), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1326);
+        assert_eq!(win32_u32(&mut image, primary_out), 0xa5a5a5a5);
+        write_wide(&mut image, password, "Tést🧪");
+        let invalid_output = [user, domain, password, 2, 0, 0xdead];
+        assert_eq!(call(&mut image, &mut accounts, "LogonUserW", &invalid_output), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
+        assert_eq!(accounts.requests, 1);
+        assert_eq!(call(&mut image, &mut accounts, "LogonUserW", &args), 1);
+        let primary = advapi_security_ptr(&mut image, primary_out);
+        assert_eq!(call(&mut image, &mut accounts, "DuplicateToken", &[primary, 2, duplicate_out]), 1);
+        let duplicate = advapi_security_ptr(&mut image, duplicate_out);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "CloseHandle", &[primary]), 1);
+        assert!(accounts.identity.as_ref().unwrap().upgrade().is_some());
+
+        assert_eq!(call(&mut image, &mut accounts, "GetTokenInformation", &[duplicate, 1, query, 32, returned]), 1);
+        let inline_sid = advapi_security_ptr(&mut image, query);
+        let mut bytes = [0; SID.len()];
+        assert_eq!(image.memory.read_virt(inline_sid, &mut bytes), bytes.len());
+        assert_eq!(bytes, SID);
+        assert_eq!(call(&mut image, &mut accounts, "CheckTokenMembership", &[duplicate, inline_sid, returned]), 1);
+        assert_eq!(win32_u32(&mut image, returned), 1);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "CloseHandle", &[duplicate]), 1);
+        assert!(accounts.identity.as_ref().unwrap().upgrade().is_none());
+    }
+}
+
+#[test]
+fn lookup_account_name_negotiates_sid_bytes_and_domain_characters_in_both_abis() {
+    use arch::common::btl::nt61::AccountSid;
+
+    const SID: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    struct LocalAccounts;
+    impl GuestServices for LocalAccounts {
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+
+        fn lookup_account_name(&mut self, system: &str, name: &str) -> Result<AccountSid, u32> {
+            assert_eq!(system, "");
+            match name {
+                "LocalUser" => Ok(AccountSid { bytes: SID.to_vec(), domain: "NT61", use_type: 1 }),
+                "Everyone" => Ok(AccountSid { bytes: SID.to_vec(), domain: "", use_type: 5 }),
+                _ => Err(1332),
+            }
+        }
+    }
+
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        let base = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let sid_length = base + 0x40;
+        let domain_length = sid_length + 4;
+        let use_type = domain_length + 4;
+        let sid = base + 0x80;
+        let domain = base + 0xc0;
+        let call = |image: &mut GuestImage, sid, domain| {
+            let args = [0, base, sid, sid_length, domain, domain_length, use_type];
+            assert_eq!(win32_call_with_services(image, "advapi32.dll", "LookupAccountNameW",
+                &args, &mut LocalAccounts), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let write_name = |image: &mut GuestImage, name: &str| {
+            let bytes: Vec<_> = name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            assert!(image.memory.write_virt(base, &bytes));
+        };
+        write_name(&mut image, "LocalUser");
+        assert!(image.memory.write_virt(sid_length, &[0; 8]));
+        assert!(image.memory.write_virt(use_type, &[0xa5; 4]));
+        assert_eq!(call(&mut image, 0, 0), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 122);
+        assert_eq!(win32_u32(&mut image, sid_length), 12);
+        assert_eq!(win32_u32(&mut image, domain_length), 5);
+        assert_eq!(win32_u32(&mut image, use_type), 0xa5a5a5a5);
+
+        assert!(image.memory.write_virt(sid, &[0xa5; SID.len()]));
+        assert_eq!(call(&mut image, sid, 0xdead), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
+        assert_eq!(win32_u32(&mut image, sid), 0xa5a5a5a5);
+        assert_eq!(call(&mut image, sid, domain), 1);
+        let mut bytes = [0; SID.len()];
+        assert_eq!(image.memory.read_virt(sid, &mut bytes), bytes.len());
+        assert_eq!(bytes, SID);
+        assert_eq!(win32_u32(&mut image, domain), u32::from_le_bytes([b'N', 0, b'T', 0]));
+        assert_eq!(win32_u32(&mut image, domain_length), 4);
+        assert_eq!(win32_u32(&mut image, use_type), 1);
+
+        write_name(&mut image, "Everyone");
+        assert_eq!(call(&mut image, sid, domain), 1);
+        assert_eq!(win32_u32(&mut image, domain) & 0xffff, 0);
+        assert_eq!(win32_u32(&mut image, domain_length), 0);
+        assert_eq!(win32_u32(&mut image, use_type), 5);
+
+        write_name(&mut image, "unknown");
+        assert_eq!(call(&mut image, sid, domain), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1332);
+        assert_eq!(win32_u32(&mut image, use_type), 5);
+    }
+}
+
+#[test]
+fn lsa_ntstatus_to_win_error_maps_account_status_without_changing_last_error() {
+    for x64 in [false, true] {
+        let mut image = advapi_security_image(x64);
+        win32_value(&mut image, "kernel32.dll", "SetLastError", &[0x4242]);
+        for (status, error) in [
+            (0, 0), (0x106, 1300), (0xc000_0022, 5), (0xc000_0064, 1317),
+            (0xc000_006d, 1326), (0xc000_0073, 1332), (0xc000_0224, 1907),
+            (0xc000_0234, 1909), (0xd000_0022, 5), (0xc007_052e, 1326),
+            (0xe123_4567, 0xe123_4567), (0xc123_4567, 317),
+        ] {
+            let status = if x64 { status | 0xdead_beef_0000_0000 } else { status };
+            assert_eq!(advapi_security_call(&mut image, "LsaNtStatusToWinError", &[status]), error);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 0x4242);
+        }
     }
 }

@@ -38,7 +38,8 @@ pub(super) fn handles(name: &str) -> bool {
     matches!(name, "GetUserDefaultUILanguage" | "GetACP" | "GetCPInfo" | "IsValidCodePage"
         | "AreFileApisANSI" | "GetLocaleInfoW" | "GetUserDefaultLCID"
         | "MultiByteToWideChar" | "WideCharToMultiByte" | "GetStringTypeW" | "LCMapStringW" | "FindNLSString"
-        | "FoldStringW" | "LCMapStringEx" | "SetThreadPreferredUILanguages" | "GetThreadUILanguage")
+        | "FoldStringW" | "LCMapStringEx" | "SetThreadPreferredUILanguages" | "GetThreadUILanguage"
+        | "CompareStringOrdinal")
 }
 
 fn set_thread_ui_languages(image: &mut GuestImage, args: &[u64]) -> Result<u64, ApiError> {
@@ -171,6 +172,27 @@ fn source(image: &mut GuestImage, address: u64, count: u64, width: usize) -> Res
     Err(INVALID_PARAMETER)
 }
 
+fn ordinal_source(image: &mut GuestImage, address: u64, count: u64) -> Result<Vec<u8>, u32> {
+    if address == 0 { return Err(INVALID_PARAMETER); }
+    let count = count as u32 as i32;
+    match count {
+        0 => Ok(Vec::new()),
+        1.. => source(image, address, count as u64, 2),
+        _ => {
+            let mut bytes = source(image, address, u32::MAX.into(), 2)?;
+            bytes.truncate(bytes.len() - 2);
+            Ok(bytes)
+        }
+    }
+}
+
+fn ordinal_units(bytes: &[u8], ignore_case: bool) -> impl Iterator<Item = u16> + '_ {
+    bytes.chunks_exact(2).map(move |bytes| {
+        let unit = u16::from_le_bytes([bytes[0], bytes[1]]);
+        if ignore_case { nt61_boot_types::unicode::uppercase_unit(unit) } else { unit }
+    })
+}
+
 pub(super) fn uppercase_in_place(image: &mut GuestImage, address: u64) -> Result<u64, ApiError> {
     if let Ok(unit) = u16::try_from(address) {
         return Ok(u64::from(map_case(unit, true)?));
@@ -288,6 +310,20 @@ fn fold_string(image: &mut GuestImage, args: &[u64]) -> Result<u64, ApiError> {
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, ApiError> {
     Ok(match name {
+        "CompareStringOrdinal" => {
+            let ignore_case = match a[4] as u32 {
+                0 => false,
+                1 => true,
+                _ => return Err(INVALID_PARAMETER.into()),
+            };
+            let left = ordinal_source(image, a[0], a[1])?;
+            let right = ordinal_source(image, a[2], a[3])?;
+            match ordinal_units(&left, ignore_case).cmp(ordinal_units(&right, ignore_case)) {
+                core::cmp::Ordering::Less => 1,
+                core::cmp::Ordering::Equal => 2,
+                core::cmp::Ordering::Greater => 3,
+            }
+        }
         "LCMapStringW" | "LCMapStringEx" => {
             let flags = a[1] as u32;
             if flags == 0 || flags & 0x300 == 0x300 { return Err(INVALID_FLAGS.into()); }
