@@ -192,15 +192,15 @@ fn unavailable_thread_operation(handle: HANDLE, access: u32) -> NTSTATUS {
         .map_or_else(|status| status, |_| STATUS_NOT_IMPLEMENTED)
 }
 
-fn unavailable_thread_creation(thread_handle: *mut HANDLE, start_routine: PVOID) -> NTSTATUS {
-    if thread_handle.is_null() || start_routine.is_null() {
+fn unavailable_thread_creation(thread_handle: *mut HANDLE, entry: *const core::ffi::c_void) -> NTSTATUS {
+    if thread_handle.is_null() || entry.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
     probe_user_write(thread_handle as u64, core::mem::size_of::<HANDLE>())
         .map_or_else(|status| status, |()| STATUS_NOT_IMPLEMENTED)
 }
 
-/// No user thread is published until native stack, TEB and startup dispatch exist.
+/// Legacy thread creation uses the caller's initial CONTEXT and INITIAL_TEB.
 ///
 /// # Safety
 /// Pointer arguments are untrusted user addresses.
@@ -210,12 +210,14 @@ pub unsafe extern "C" fn nt_create_thread(
     _object_attributes: *mut super::types::ObjectAttributes,
     _process_handle: HANDLE,
     _client_id: *mut client_id,
-    _start_context: PVOID,
-    start_routine: PVOID,
-    _stack_committed: usize,
-    _stack_size: usize,
+    context: *const Context,
+    initial_teb: PVOID,
+    _create_suspended: u8,
 ) -> NTSTATUS {
-    unavailable_thread_creation(thread_handle, start_routine)
+    if context.is_null() || initial_teb.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    unavailable_thread_creation(thread_handle, context.cast())
 }
 
 /// Open the calling thread. Other threads require a pinned lifetime and access policy.

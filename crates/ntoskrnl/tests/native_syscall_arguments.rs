@@ -86,10 +86,19 @@ fn unreadable_or_wrapped_trailing_slots_fail_before_handler_runs() {
 }
 
 #[test]
-fn create_thread_trailing_slots_begin_at_argument_seven() {
-    let captured = capture_register_arguments(&fixture(7), 9).unwrap();
-    assert_eq!(read_argument(&captured, 7), Ok(0xA7));
-    assert_eq!(read_argument(&captured, 8), Ok(0xA8));
+fn create_thread_captures_exactly_eight_arguments() {
+    for registers in [4, SEVEN_REGISTER_ARCHITECTURES, INTEGER_REGISTER_ARGUMENTS] {
+        let args = fixture(registers);
+        STACK.with(|stack| stack.borrow_mut().truncate(8 - registers));
+        let captured = capture_register_arguments(&args, 8).unwrap();
+        assert_eq!(captured.register_args, [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7]);
+        READS.with(|reads| assert_eq!(reads.borrow().len(), 8 - registers));
+
+        if registers < 8 {
+            STACK.with(|stack| { stack.borrow_mut().pop(); });
+            assert_eq!(capture_register_arguments(&args, 8).unwrap_err(), 0xC0000005);
+        }
+    }
 }
 
 #[test]

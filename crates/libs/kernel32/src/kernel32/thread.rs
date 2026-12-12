@@ -24,19 +24,20 @@ pub unsafe extern "C" fn create_thread(
     creation_flags: DWORD,
     thread_id: *mut DWORD,
 ) -> HANDLE {
-    let _ = creation_flags;
     let mut h: HANDLE = ptr::null_mut();
     let mut oa = crate::libs::ntdll::types::ObjectAttributes::new();
-    let status = ntdll_thread::nt_create_thread(
+    let status = ntdll_thread::nt_create_thread_ex(
         &mut h,
         0,
         &mut oa,
-        ptr::null_mut(),
-        ptr::null_mut(),
-        parameter as PVOID,
+        crate::libs::ntdll::process::nt_current_process(),
         start_routine as PVOID,
+        parameter as PVOID,
+        u32::from(creation_flags & 4 != 0),
+        0,
         stack_size,
         stack_size,
+        ptr::null_mut(),
     );
     if status != STATUS_SUCCESS {
         set_last_error(8);

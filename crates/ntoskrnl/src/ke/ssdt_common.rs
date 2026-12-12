@@ -237,9 +237,7 @@ pub fn register_common_syscalls() {
         );
         let _ = register_syscall(0x0030, nt_open_file, 6, "NtOpenFile");
         let _ = register_syscall(0x0031, nt_delay_execution, 2, "NtDelayExecution");
-        // NtCreateThread's historical helper has nine arguments and a
-        // project-specific context layout; it is not the native eight-argument
-        // Windows contract. Keep that service unavailable until it is corrected.
+        let _ = register_syscall(0x004B, nt_create_thread, 8, "NtCreateThread");
         let _ = register_syscall(0x004F, nt_resume_thread, 2, "NtResumeThread");
         let _ = register_syscall(0x0050, nt_terminate_thread, 2, "NtTerminateThread");
         let _ = register_syscall(
@@ -470,26 +468,17 @@ unsafe extern "C" fn nt_delay_execution(arguments: &SyscallArguments) -> u32 {
 }
 
 unsafe extern "C" fn nt_create_thread(arguments: &SyscallArguments) -> u32 {
-    let [thread_handle, desired_access, object_attributes, process_handle, client_id, start_context, start_routine, ..] =
+    let [thread_handle, desired_access, object_attributes, process_handle, client_id, context, initial_teb, create_suspended] =
         arguments.register_args;
-    let stack_committed = match read_argument(arguments, 7) {
-        Ok(value) => value,
-        Err(status) => return status,
-    };
-    let stack_size = match read_argument(arguments, 8) {
-        Ok(value) => value,
-        Err(status) => return status,
-    };
     let status = crate::libs::ntdll::thread::nt_create_thread(
         thread_handle as *mut crate::libs::ntdll::types::HANDLE,
         desired_access as u32,
         object_attributes as *mut crate::libs::ntdll::types::ObjectAttributes,
         process_handle as crate::libs::ntdll::types::HANDLE,
         client_id as *mut crate::libs::ntdll::types::client_id,
-        start_context as crate::libs::ntdll::types::PVOID,
-        start_routine as crate::libs::ntdll::types::PVOID,
-        stack_committed,
-        stack_size,
+        context as *const crate::libs::ntdll::thread::Context,
+        initial_teb as crate::libs::ntdll::types::PVOID,
+        create_suspended as u8,
     );
     status as u32
 }

@@ -463,57 +463,12 @@ unsafe extern "C" fn nt_set_information_process_thunk(args: *const u32) -> ULONG
 // =============================================================================
 
 unsafe extern "C" fn nt_create_thread_thunk(args: *const u32) -> ULONG32 {
-    let thread_handle_ptr = args.add(0) as *mut u32;
-    let desired_access = *args.add(1);
-    let object_attributes = *args.add(2);
-    let process_handle = *args.add(3);
-    let client_id_ptr = args.add(4) as *mut ClientId32;
-    let thread_context = args.add(5) as *const Context32;
-    let user_stack = args.add(6);
-    let start_routine = *args.add(7);
-
-    crate::wow64_klog!(
-        "NtCreateThread proc=0x{:08x} start=0x{:08x} access=0x{:08x}",
-        process_handle,
-        start_routine,
-        desired_access
-    );
-    if process_handle == 0 || start_routine == 0 {
+    if args.is_null() || *args == 0 || *args.add(5) == 0 || *args.add(6) == 0 {
         return STATUS_INVALID_PARAMETER_32;
     }
-    let _ = (
-        thread_handle_ptr,
-        object_attributes,
-        client_id_ptr,
-        thread_context,
-        user_stack,
-    );
-    let proc64 = process_handle as usize as *mut core::ffi::c_void;
-    let mut handle64: crate::libs::ntdll::types::HANDLE = core::ptr::null_mut();
-    let mut tid64 = NtClientId::new();
-    let stack64 = user_stack as usize as *mut core::ffi::c_void;
-    let start64 = start_routine as usize as *mut core::ffi::c_void;
-    let status = crate::libs::ntdll::thread::nt_create_thread(
-        &mut handle64,
-        desired_access,
-        core::ptr::null_mut(),
-        proc64,
-        &mut tid64,
-        stack64,
-        start64,
-        0, // stack_committed
-        0, // stack_size
-    );
-    if status >= 0 {
-        if !thread_handle_ptr.is_null() {
-            *thread_handle_ptr = handle64 as usize as u32;
-        }
-        if !client_id_ptr.is_null() {
-            (*client_id_ptr).unique_thread = tid64.unique_thread as usize as u32;
-            (*client_id_ptr).unique_process = process_handle;
-        }
-    }
-    status as u32
+    // CONTEXT and INITIAL_TEB need their 32-bit layouts translated before
+    // this service can dispatch to native thread creation.
+    STATUS_NOT_IMPLEMENTED
 }
 
 unsafe extern "C" fn nt_open_thread_thunk(args: *const u32) -> ULONG32 {
