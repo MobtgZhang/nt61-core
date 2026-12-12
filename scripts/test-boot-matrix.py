@@ -45,7 +45,7 @@ def main():
     parser.add_argument("--reuse-staging", action="store_true", help="skip compilation; use existing build/<arch>/ntfs trees")
     parser.add_argument("--resume", action="store_true", help="retain passed cells from this output directory and retry remaining cells")
     parser.add_argument("--timeout", type=float, default=600)
-    parser.add_argument("--size-mb", type=int, default=1024)
+    parser.add_argument("--size-mb", type=int, default=1536)
     parser.add_argument("--compact", action="store_true", help="convert screenshots losslessly to PNG after checks")
     parser.add_argument("--output", type=pathlib.Path, default=ROOT / "build/boot-matrix" / time.strftime("%Y%m%d-%H%M%S"))
     args = parser.parse_args()

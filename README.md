@@ -147,8 +147,10 @@ make build ARCH=loongarch64 FORMAT=ntfs
 make build ARCH=mips64el FORMAT=ntfs
 
 # Example: increase the system partition size in MiB.
-make build ARCH=x86_64 FORMAT=ntfs SYSTEM_SIZE_MB=1024
+make build ARCH=x86_64 FORMAT=ntfs SYSTEM_SIZE_MB=2048
 ```
+
+The default system partition is 1,536 MiB (1.5 GiB) on x86-64, AArch64, RISC-V 64, and LoongArch64. The experimental MIPS64EL build uses its own boot image sizes.
 
 `make system-pe` is an alias for the same architecture-aware build, not a separate x86-64 build.
 

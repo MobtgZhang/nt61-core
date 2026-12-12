@@ -759,8 +759,10 @@ impl OpenedImage {
         } else {
             self.splice_partition(&new_part);
         }
-        std::fs::write(image_path, &self.raw).map_err(BuildError::Io)?;
-        Ok(())
+        match self.container {
+            ContainerKind::Partitioned => write_sparse_disk(image_path, &self.raw),
+            _ => std::fs::write(image_path, &self.raw).map_err(BuildError::Io),
+        }
     }
 
     fn splice_partition(&mut self, new_part: &[u8]) {

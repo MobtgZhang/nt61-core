@@ -216,7 +216,7 @@ VERIFY_DIR ?= build/verify-strict
 # ============================================================
 # Main targets
 # ============================================================
-SYSTEM_SIZE_MB ?= 1024
+SYSTEM_SIZE_MB ?= 1536
 SP1_WIM ?= /data/nt61-sp1-audit-reference/install.wim
 
 all: build

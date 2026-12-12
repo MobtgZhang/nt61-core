@@ -178,7 +178,7 @@ fn build_cli() -> Command {
                 .long("size-mb")
                 .value_name("MB")
                 .default_value("64")
-                .help("Image size in MB for --build all / --create / --format"),
+                .help("Image size in MiB (default: 1536 for system images, 64 for create/format; MIPS64EL uses smaller boot images)"),
         )
         .arg(
             Arg::new("iso-mode")
@@ -333,10 +333,12 @@ fn run_build(sub: &str, m: &ArgMatches) -> error::Result<()> {
     if arch == "mips64el" && !matches!(sub, "all" | "boot" | "kernel" | "kernel-check") {
         return Err(error::BuildError::NotImplemented(format!("--build {sub} for MIPS64EL; use --build all --format-flag fat32 or ntfs")));
     }
-    let size_mb = if arch == "mips64el" && m.value_source("size-mb") == Some(clap::parser::ValueSource::DefaultValue) {
-        if fmt == "ntfs" { 96 } else { 80 }
-    } else {
-        size_mb
+    let size_mb = match (m.value_source("size-mb"), arch.as_str()) {
+        (Some(clap::parser::ValueSource::DefaultValue), "mips64el") => {
+            if fmt == "ntfs" { 96 } else { 80 }
+        }
+        (Some(clap::parser::ValueSource::DefaultValue), _) => 1536,
+        _ => size_mb,
     };
     match sub {
         "system" => build_system(&build_dir, m).map(|_| ()),
