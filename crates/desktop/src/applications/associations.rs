@@ -3,6 +3,7 @@
 use super::AppId;
 
 pub const ASSOCIATIONS: &[(&str, AppId)] = &[
+    ("msrcincident", AppId::RemoteAssistance),
     ("wpl", AppId::MediaPlayer),
     ("wav", AppId::MediaPlayer),
     ("mp3", AppId::MediaPlayer),

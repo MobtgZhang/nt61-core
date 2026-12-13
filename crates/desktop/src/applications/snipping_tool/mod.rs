@@ -47,7 +47,7 @@ impl Selection {
         ))
     }
 
-    pub fn capture(self) -> Option<Surface> {
+    pub fn capture(&self) -> Option<Surface> {
         let bounds = self.bounds()?;
         if bounds.width == 1 && bounds.height == 1 {
             return None;

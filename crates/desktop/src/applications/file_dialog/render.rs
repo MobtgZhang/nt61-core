@@ -52,11 +52,7 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     label(
         text,
         frame,
-        if d.mode == Mode::Open {
-            "Open"
-        } else {
-            "Save As"
-        },
+        d.caption(),
         Rect::new(b.x + 28, b.y + 1, b.width.saturating_sub(32), 26),
         0xFF172635,
     );
@@ -299,7 +295,9 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         );
     }
     if d.text_encoding && d.overwrite.is_none() {
-        let encoding = d.guest_encodings.get(d.guest_encoding_index)
+        let encoding = d
+            .guest_encodings
+            .get(d.guest_encoding_index)
             .map_or_else(|| encoding_label(d.encoding), |label| label.as_str());
         border(
             frame,
@@ -366,7 +364,12 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             0xFFFAFAFA,
         );
         if let Some(font) = &button_font {
-            let label = Rect::new(r.x + 2, r.y + 2, r.width.saturating_sub(4), r.height.saturating_sub(4));
+            let label = Rect::new(
+                r.x + 2,
+                r.y + 2,
+                r.width.saturating_sub(4),
+                r.height.saturating_sub(4),
+            );
             font.draw_centered_line(frame, value, label, UI_FONT_SIZE, 0xFF172635);
         }
     }

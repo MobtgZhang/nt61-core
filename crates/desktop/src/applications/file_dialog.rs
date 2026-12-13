@@ -28,6 +28,11 @@ pub enum Filter {
     Images,
     Media,
     Playlist,
+    Zip,
+    Registry,
+    DiscImage,
+    PowerShellScript,
+    RemoteAssistanceInvitation,
     All,
 }
 impl Filter {
@@ -47,6 +52,11 @@ impl Filter {
                 name.ends_with(".wav") || name.ends_with(".mp3") || name.ends_with(".wpl")
             }
             Self::Playlist => name.ends_with(".wpl"),
+            Self::Zip => name.ends_with(".zip"),
+            Self::Registry => name.ends_with(".reg"),
+            Self::DiscImage => name.ends_with(".iso"),
+            Self::PowerShellScript => name.ends_with(".ps1"),
+            Self::RemoteAssistanceInvitation => name.ends_with(".msrcincident"),
             Self::All => true,
         }
     }
@@ -61,6 +71,11 @@ impl Filter {
             Self::Wave => "Wave Sound (*.wav)",
             Self::Media => "Media Files (*.wav;*.mp3;*.wpl)",
             Self::Playlist => "Windows Media Playlist (*.wpl)",
+            Self::Zip => "ZIP Archive (*.zip)",
+            Self::Registry => "Registration Files (*.reg)",
+            Self::DiscImage => "Disc Image Files (*.iso)",
+            Self::PowerShellScript => "Windows PowerShell Scripts (*.ps1)",
+            Self::RemoteAssistanceInvitation => "Remote Assistance Invitations (*.msrcIncident)",
             Self::All => "All Files (*.*)",
         }
     }
@@ -74,6 +89,11 @@ impl Filter {
             Self::Wave => ".wav",
             Self::Media => ".wav",
             Self::Playlist => ".wpl",
+            Self::Zip => ".zip",
+            Self::Registry => ".reg",
+            Self::DiscImage => ".iso",
+            Self::PowerShellScript => ".ps1",
+            Self::RemoteAssistanceInvitation => ".msrcIncident",
             Self::All => "",
         }
     }
@@ -150,6 +170,14 @@ pub enum Result {
     },
 }
 impl FileDialog {
+    fn caption(&self) -> &'static str {
+        match (self.mode, self.default_filter) {
+            (Mode::SaveAs, Filter::Registry) => "Export Registry File",
+            (Mode::SaveAs, _) => "Save As",
+            (Mode::Open, _) => "Open",
+        }
+    }
+
     pub fn new(
         files: &mut FileSystem,
         mode: Mode,
@@ -157,9 +185,23 @@ impl FileDialog {
         name: &str,
         filter: Filter,
     ) -> Self {
-        let directory = current
-            .and_then(|id| files.node(id).map(|n| n.parent))
-            .filter(|id| *id != 0)
+        Self::new_at(files, mode, current, name, filter, None)
+    }
+
+    pub(super) fn new_at(
+        files: &mut FileSystem,
+        mode: Mode,
+        current: Option<u32>,
+        name: &str,
+        filter: Filter,
+        initial_directory: Option<u32>,
+    ) -> Self {
+        let directory = initial_directory
+            .or_else(|| {
+                current
+                    .and_then(|id| files.node(id).map(|n| n.parent))
+                    .filter(|id| *id != 0)
+            })
             .or_else(|| files.resolve("C:\\Users\\Administrator\\Documents"))
             .unwrap_or(files.root_id());
         let mut dialog = Self {
