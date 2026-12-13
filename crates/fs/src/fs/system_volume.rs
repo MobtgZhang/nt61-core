@@ -316,8 +316,24 @@ pub fn space(path: &str) -> Result<(u64, u64), u32> {
             let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
             ntfs::query_space_bytes(fs).ok_or(IO_ERROR)
         }
+        FsType::Fat32 => {
+            let fs = fat32::get_mounted_fs().ok_or(NOT_FOUND)?;
+            fat32::extended_api::query_space_bytes(fs).map_err(|status| status as u32)
+        }
         _ => Err(UNSUPPORTED),
     }
+}
+
+pub fn fragmentation(path: &str) -> Result<[u64; 7], u32> {
+    if normalize(path)? != "C:\\" {
+        return Err(INVALID);
+    }
+    let _guard = VolumeGuard::acquire()?;
+    if super::detect_system_partition_type() != FsType::Ntfs {
+        return Err(UNSUPPORTED);
+    }
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    ntfs::analyze_fragmentation(fs).ok_or(IO_ERROR)
 }
 
 pub fn allocation_units(directory: &str) -> Result<(u32, u32, u64, u64), u32> {

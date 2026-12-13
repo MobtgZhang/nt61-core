@@ -13,11 +13,12 @@ pub mod dns;
 pub mod e2e_test;
 pub mod eth;
 pub mod ethif;
-pub mod icmp;
 pub mod http;
+pub mod icmp;
 pub mod ipif;
 pub mod ipv4;
 pub mod ipv6;
+pub mod iscsi;
 pub mod socket;
 pub mod tcp;
 pub mod udp;
@@ -31,26 +32,26 @@ static INITIALIZE: spin::Once<()> = spin::Once::new();
 /// Initialize the network stack
 pub fn init() {
     INITIALIZE.call_once(|| {
-    // kprintln!("    Network stack: initializing...");
+        // kprintln!("    Network stack: initializing...");
 
-    // Initialize submodules
-    ethif::init();
-    ipif::init();
-    arp::init();
-    icmp::init();
-    tcp::init();
-    udp::init();
-    socket::init();
-    fragmentation::init();
-    routing::init();
-    nat::init();
-    ipsec::init();
-    wfp::init();
-    dns::flush_cache();
-    ipif::seed_loopback();
-    autoconfig::init();
+        // Initialize submodules
+        ethif::init();
+        ipif::init();
+        arp::init();
+        icmp::init();
+        tcp::init();
+        udp::init();
+        socket::init();
+        fragmentation::init();
+        routing::init();
+        nat::init();
+        ipsec::init();
+        wfp::init();
+        dns::flush_cache();
+        ipif::seed_loopback();
+        autoconfig::init();
 
-    NETWORK_STACK_INITIALIZED.store(true, Ordering::Release);
+        NETWORK_STACK_INITIALIZED.store(true, Ordering::Release);
     });
 
     // kprintln!("    Network stack: ready");
