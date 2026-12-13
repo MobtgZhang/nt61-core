@@ -39,6 +39,66 @@ fn guest_threads_suspend_resume_join_return_and_keep_closed_handles_invalid() {
 }
 
 #[test]
+fn thread_times_keep_creation_and_exit_with_the_handle_in_both_abis() {
+    #[derive(Default)]
+    struct Clock { elapsed: u64 }
+    impl GuestServices for Clock {
+        fn thread_wall_time(&mut self) -> Option<u64> { Some(132_000_000_000_000_000 + self.elapsed) }
+        fn thread_counter(&mut self) -> Option<u64> {
+            self.elapsed += 50;
+            Some(self.elapsed)
+        }
+        fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
+            unreachable!()
+        }
+    }
+    const DLL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let worker: &[u8] = if x64 { &[0x31, 0xc0, 0xc3] } else { &[0x31, 0xc0, 0xc2, 4, 0] };
+        let mut image = thread_test_image(x64, worker);
+        let mut clock = Clock::default();
+        let fields = image.thread.context.reg(X86Reg::Rsp) - 0x200;
+        let worker_entry = image.image_base + 0x1040;
+        let call = |image: &mut GuestImage, clock: &mut Clock, name, args: &[u64]| {
+            assert_eq!(win32_call_with_services(image, DLL, name, args, clock), ImageRunResult::Yielded);
+            image.thread.context.reg(X86Reg::Rax)
+        };
+        let thread = call(&mut image, &mut clock, "CreateThread", &[0, 0, worker_entry, 0, 4, fields + 32]);
+        assert_ne!(thread, 0);
+        let tid = win32_u32(&mut image, fields + 32);
+        let wait_only = call(&mut image, &mut clock, "OpenThread", &[0x0010_0000, 0, u64::from(tid)]);
+        let args = [thread, fields, fields + 8, fields + 16, fields + 24];
+        assert!(image.memory.write_virt(fields, &[0xa5; 32]));
+        assert_eq!(call(&mut image, &mut clock, "GetThreadTimes",
+            &[wait_only, fields, fields + 8, fields + 16, fields + 24]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 5);
+        assert_eq!(call(&mut image, &mut clock, "GetThreadTimes",
+            &[thread, fields, fields + 8, fields + 16, 1]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 998);
+        let read = |image: &mut GuestImage| {
+            let mut data = [0; 32];
+            assert_eq!(image.memory.read_virt(fields, &mut data), data.len());
+            core::array::from_fn::<_, 4, _>(|i| u64::from_le_bytes(data[i * 8..(i + 1) * 8].try_into().unwrap()))
+        };
+        assert_eq!(read(&mut image), [0xa5a5_a5a5_a5a5_a5a5; 4]);
+        assert_eq!(call(&mut image, &mut clock, "GetThreadTimes", &args), 1);
+        let before = read(&mut image);
+        assert!(before[0] > 132_000_000_000_000_000);
+        assert_eq!(before[1..], [0, 0, 0]);
+
+        assert_eq!(call(&mut image, &mut clock, "ResumeThread", &[thread]), 1);
+        call(&mut image, &mut clock, "WaitForSingleObject", &[wait_only, u64::from(u32::MAX)]);
+        assert_eq!(image.run(1000, &mut clock), ImageRunResult::Yielded);
+        assert_eq!(call(&mut image, &mut clock, "GetThreadTimes", &args), 1);
+        let after = read(&mut image);
+        assert_eq!(after[0], before[0]);
+        assert!(after[1] > after[0]);
+        assert_eq!(after[2], 0);
+        assert!(after[3] >= 50);
+    }
+}
+
+#[test]
 fn cancel_synchronous_io_checks_thread_handle_and_terminate_access() {
     let kernel = "kernel32.dll";
     for x64 in [false, true] {
@@ -56,6 +116,57 @@ fn cancel_synchronous_io_checks_thread_handle_and_terminate_access() {
         assert_eq!(win32_value(&mut image, kernel, "CloseHandle", &[terminate]), 1);
         assert_eq!(win32_value(&mut image, kernel, "CancelSynchronousIo", &[terminate]), 0);
         assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 6);
+    }
+}
+
+#[test]
+fn completion_port_batches_packets_and_resumes_a_waiting_guest_thread() {
+    const DLL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = thread_test_image(x64, &[]);
+        let invalid = if x64 { u64::MAX } else { u64::from(u32::MAX) };
+        let width = if x64 { 8 } else { 4 };
+        let entry_size = 4 * width;
+        let entries = image.thread.context.reg(X86Reg::Rsp) - 0x200;
+        let removed = entries + 0x100;
+        let port = win32_value(&mut image, DLL, "CreateIoCompletionPort", &[invalid, 0, 0, 0]);
+        assert_ne!(port, 0);
+        let key = if x64 { 0x1122_3344_5566_7788 } else { 0x5566_7788 };
+        for (bytes, key, overlapped) in [(11, key, 0x3450), (17, 23, 0x6670)] {
+            assert_eq!(win32_value(&mut image, DLL, "PostQueuedCompletionStatus", &[port, bytes, key, overlapped]), 1);
+        }
+        assert!(image.memory.write_virt(entries, &[0xa5; 96]));
+        assert_eq!(win32_value(&mut image, DLL, "GetQueuedCompletionStatusEx", &[port, entries, 3, 1, 0, 0]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 998);
+        assert_eq!(win32_value(&mut image, DLL, "GetQueuedCompletionStatusEx", &[port, entries, 3, removed, 0, 0]), 1);
+        assert_eq!(win32_u32(&mut image, removed), 2);
+        let mut bytes = [0; 96];
+        assert_eq!(image.memory.read_virt(entries, &mut bytes), bytes.len());
+        assert_eq!(&bytes[..width], &key.to_le_bytes()[..width]);
+        assert_eq!(&bytes[width..2 * width], &0x3450u64.to_le_bytes()[..width]);
+        assert_eq!(&bytes[2 * width..3 * width], &[0; 8][..width]);
+        assert_eq!(bytes[3 * width], 11);
+        assert_eq!(bytes[entry_size + 3 * width], 17);
+        assert_eq!(&bytes[2 * entry_size..], &[0xa5; 96][2 * entry_size..]);
+        assert_eq!(win32_value(&mut image, DLL, "GetQueuedCompletionStatusEx", &[port, entries, 1, removed, 0, 0]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 258);
+
+        let mut code = Vec::new();
+        thread_inline_api(&mut code, x64, "PostQueuedCompletionStatus", &[port, 29, 31, 0x7780]);
+        code.extend_from_slice(if x64 { &[0xc3] } else { &[0xc2, 4, 0] });
+        let worker = win32_value(&mut image, DLL, "VirtualAlloc", &[0, 4096, 0x3000, 0x40]);
+        assert!(image.memory.write_virt(worker, &code));
+        assert_ne!(win32_value(&mut image, DLL, "CreateThread", &[0, 0, worker, 0, 0, 0]), 0);
+        assert_eq!(win32_call(&mut image, DLL, "GetQueuedCompletionStatusEx", &[port, entries, 1, removed, u64::from(u32::MAX), 0]), ImageRunResult::Yielded);
+        assert_eq!(image.run(1000, &mut BasicServices), ImageRunResult::Yielded);
+        assert_eq!(image.thread_id(), 1);
+        assert_eq!(image.thread.context.reg(X86Reg::Rax), 1);
+        assert_eq!(win32_u32(&mut image, removed), 1);
+        assert_eq!(win32_u32(&mut image, entries), 31);
+        assert_eq!(win32_u32(&mut image, entries + (3 * width) as u64), 29);
+        assert_eq!(win32_value(&mut image, DLL, "CloseHandle", &[port]), 1);
+        assert_eq!(win32_value(&mut image, DLL, "PostQueuedCompletionStatus", &[port, 0, 0, 0]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 6);
     }
 }
 

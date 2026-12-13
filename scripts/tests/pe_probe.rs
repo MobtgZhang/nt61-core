@@ -131,7 +131,17 @@ impl IoHost for ProbeFileHost {
     }
 }
 
+fn monotonic_nanoseconds() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_nanos().min(u64::MAX as u128) as u64
+}
+
 impl GuestServices for ProbeServices<'_> {
+ fn thread_counter(&mut self) -> Option<u64> { Some(monotonic_nanoseconds() / 100) }
+ fn thread_wall_time(&mut self) -> Option<u64> {
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+    116_444_736_000_000_000u64.checked_add(u64::try_from(unix.as_nanos() / 100).ok()?)
+ }
  fn select_file_view(&mut self, redirection_enabled: bool) {
     self.redirection_enabled = redirection_enabled;
     self.file_io.select_file_view(redirection_enabled);
@@ -204,16 +214,14 @@ impl GuestServices for ProbeServices<'_> {
     // Probe clocks come from the host OS, solely for interpreter diagnosis.
     // Production guests use their own kernel GuestServices implementation.
     if service == Service::QueryPerformanceCounter {
-        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let count = EPOCH.get_or_init(std::time::Instant::now).elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let count = monotonic_nanoseconds();
         if !memory.probe_write(args[0],8) || (args[1] != 0 && !memory.probe_write(args[1],8)) { return ServiceResult::Return(0xc0000005); }
         memory.write_virt(args[0],&count.to_le_bytes());
         if args[1] != 0 { memory.write_virt(args[1],&1_000_000_000u64.to_le_bytes()); }
         return ServiceResult::Return(0);
     }
     if service == Service::QuerySystemTime {
-        let unix = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) { Ok(d) => d, Err(_) => return ServiceResult::Return(0xc0000001) };
-        let time = 116444736000000000u64 + (unix.as_nanos()/100) as u64;
+        let Some(time) = self.thread_wall_time() else { return ServiceResult::Return(0xc0000001); };
         return ServiceResult::Return(if memory.write_virt(args[0],&time.to_le_bytes()) {0} else {0xc0000005});
     }
     self.file_io.call(abi,service,args,memory)
@@ -299,6 +307,10 @@ fn main() {
         Some((module, rva)) => format!("{{\"module\":{},\"rva\":{rva}}}", json(module)),
         None => "null".to_string(),
     };
-    println!("{{\"last_api\":{},\"last_api_arguments\":{:?},\"exception_record\":{},\"api_failures\":[{}],\"phase\":\"execute\",\"result\":{},\"pc\":\"0x{pc:X}\",\"instruction_location\":{location},\"instruction_bytes\":{:?},\"retired\":{},\"installation_verified\":false,\"passed\":false}}",json(last_api),image.win32.last_arguments,exception,failures.join(","),json(&format!("{result:?}")),&instruction[..valid],image.retired());
+    let delay_load_failure = win32::delay_load_fault(&mut image).map_or_else(
+        || "null".to_string(),
+        |(dll, symbol)| format!("{{\"dll\":{},\"symbol\":{}}}", json(&dll), json(&symbol)),
+    );
+    println!("{{\"last_api\":{},\"last_api_arguments\":{:?},\"exception_record\":{},\"delay_load_failure\":{delay_load_failure},\"api_failures\":[{}],\"phase\":\"execute\",\"result\":{},\"pc\":\"0x{pc:X}\",\"instruction_location\":{location},\"instruction_bytes\":{:?},\"retired\":{},\"installation_verified\":false,\"passed\":false}}",json(last_api),image.win32.last_arguments,exception,failures.join(","),json(&format!("{result:?}")),&instruction[..valid],image.retired());
     std::process::exit(1); // Execution alone is not proof of installation.
 }
