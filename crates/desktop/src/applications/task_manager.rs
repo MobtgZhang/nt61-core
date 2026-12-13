@@ -37,6 +37,7 @@ pub enum Command {
     Confirm(bool),
     All,
     Resource,
+    OpenServices,
     Dismiss,
     Column(usize),
     ColumnsDone(bool),
@@ -496,6 +497,12 @@ pub fn buttons(app: &ApplicationSession, b: Rect, e: &Environment) -> Vec<Button
                 "Stop Service",
                 Command::Start(false),
             );
+            add(
+                &mut out,
+                Rect::new(b.x + b.width as i32 - 103, y, 86, 23),
+                "Services...",
+                Command::OpenServices,
+            );
         }
         3 => add(
             &mut out,
@@ -722,6 +729,7 @@ fn execute(app: &mut ApplicationSession, c: Command, e: &Environment) -> AppActi
         }
         Command::New => return AppAction::Manage(Action::NewTask),
         Command::Resource => return AppAction::Launch(AppId::ResourceMonitor),
+        Command::OpenServices => return AppAction::Launch(AppId::Services),
         Command::All => {
             m.show_all = !m.show_all;
             m.offset = 0;
@@ -1628,6 +1636,9 @@ impl crate::shell::ShellModel {
         let mut refresh_services = self.service_snapshot.is_empty();
         if let Ok(sample) = crate::platform::services::monitor() {
             for app in &mut self.applications {
+                if let super::AppState::PerformanceMonitor(console) = &mut app.state {
+                    console.observe(&sample);
+                }
                 if app.id == AppId::TaskManager {
                     if (!app.manager.paused || app.manager.refresh)
                         && (app.manager.refresh
@@ -1866,7 +1877,7 @@ mod tests {
     }
 }
 
-fn service_error(code: u32) -> &'static str {
+pub(super) fn service_error(code: u32) -> &'static str {
     match code {
         1051 => "A dependent service is still running.",
         1052 => "This service does not accept this control.",

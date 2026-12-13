@@ -10,6 +10,10 @@ use crate::{
     graphics::{Rect, Surface},
 };
 use alloc::{format, string::String, vec::Vec};
+
+pub const TITLE: &str = "Device Manager";
+pub const FONT: &[u8] = crate::graphics::font::UI_FONT;
+const MENUS: [&str; 4] = ["File", "Action", "View", "Help"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub bus: u32,
@@ -94,7 +98,7 @@ impl Device {
                 "Currently, this hardware device is not connected to the computer. (Code 45)"
             }
             (_, false) => "The drivers for this device are not installed. (Code 28)",
-            _ => "This device has not completed its Plug and Play start sequence.",
+            _ => "This device has not completed Plug and Play startup.",
         }
     }
     fn hidden(&self) -> bool {
@@ -119,6 +123,7 @@ const CLASSES: [(&str, Glyph); 16] = [
     ("Processors", Glyph::Processor),
     ("DVD/CD-ROM drives", Glyph::Optical),
 ];
+const CLASS_ORDER: [usize; 16] = [15, 9, 14, 0, 8, 12, 13, 10, 7, 4, 3, 11, 5, 2, 6, 1];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
     Root,
@@ -213,10 +218,11 @@ impl Manager {
         if !self.root_open {
             return rows;
         }
-        let mut classes: Vec<_> = (0..if self.connections { 13 } else { CLASSES.len() }).collect();
-        if !self.connections {
-            classes.sort_by_key(|i| CLASSES[*i].0);
-        }
+        let classes = if self.connections {
+            (0..self.buses.len()).collect()
+        } else {
+            CLASS_ORDER.to_vec()
+        };
         for c in classes {
             let group: Vec<_> = self
                 .devices
@@ -415,9 +421,7 @@ fn tree_layout(m: &Manager, b: Rect) -> TreeLayout {
     // each label to this estimated extent; it must not clip to the window width.
     let width = rows
         .iter()
-        .map(|(_, depth, name, _)| {
-            4 + *depth as u32 * 18 + 32 + name.chars().count() as u32 * 8 + 7
-        })
+        .map(|(_, depth, name, _)| 4 + *depth as u32 * 18 + 32 + tree_label_width(name))
         .max()
         .unwrap_or(0);
     let mut viewport = t;
@@ -454,7 +458,14 @@ fn tree_layout(m: &Manager, b: Rect) -> TreeLayout {
         )),
     }
 }
-fn popup(kind: u8, m: &Manager) -> Vec<(&'static str, Command)> {
+
+fn tree_label_width(name: &str) -> u32 {
+    7 + name
+        .chars()
+        .map(|ch| if ch.is_ascii() { 8 } else { 12 })
+        .sum::<u32>()
+}
+fn popup(kind: u8, _manager: &Manager) -> Vec<(&'static str, Command)> {
     match kind {
         0 => alloc::vec![("Exit", Command::Close)],
         1 => alloc::vec![
@@ -464,14 +475,7 @@ fn popup(kind: u8, m: &Manager) -> Vec<(&'static str, Command)> {
         2 => alloc::vec![
             ("Devices by type", Command::Connections(false)),
             ("Devices by connection", Command::Connections(true)),
-            (
-                if m.hidden {
-                    "Hide hidden devices"
-                } else {
-                    "Show hidden devices"
-                },
-                Command::Hidden
-            ),
+            ("Show hidden devices", Command::Hidden),
             ("Expand", Command::Expand),
             ("Collapse", Command::Collapse)
         ],
@@ -495,8 +499,8 @@ fn menu_bounds(b: Rect, m: &Manager, kind: u8) -> Rect {
     )
 }
 const DETAILS: [&str; 4] = [
-    "Hardware IDs",
-    "Compatible IDs",
+    "Hardware Ids",
+    "Compatible Ids",
     "Location information",
     "Device status",
 ];
@@ -591,7 +595,7 @@ pub fn buttons(app: &ApplicationSession, b: Rect) -> Vec<Button> {
         }
         return out;
     }
-    for (i, label) in ["File", "Action", "View", "Help"].iter().enumerate() {
+    for (i, label) in MENUS.iter().enumerate() {
         push(
             Rect::new(b.x + 3 + i as i32 * 56, b.y, 55, 23),
             label,
@@ -916,7 +920,14 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     b: Rect,
     text: &F,
 ) {
-    let raw_text = text;
+    let font = app.notepad.fonts.get(FONT).ok();
+    let raw_text = &|surface: &mut Surface, value: &str, bounds: Rect, color: u32| {
+        if let Some(font) = &font {
+            crate::control_browser::paint::label(font, surface, value, bounds, color, 12);
+        } else {
+            text(surface, value, bounds, color);
+        }
+    };
     let text = &|s: &mut Surface, value: &str, r: Rect, color: u32| {
         super::system_text::paragraph(s, value, r, color, raw_text)
     };
@@ -927,7 +938,7 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     s.fill_rect(b.x, b.y, b.width, 23, 0xfff5f6fa);
     s.fill_rect(b.x, b.y + 24, b.width, 29, 0xffd8dfed);
     s.fill_rect(b.x, b.y + 53, b.width, 1, 0xff929aa5);
-    for (i, label) in ["File", "Action", "View", "Help"].iter().enumerate() {
+    for (i, label) in MENUS.iter().enumerate() {
         let r = Rect::new(b.x + 3 + i as i32 * 56, b.y, 55, 23);
         if app.hot == Some(r) {
             aero::menu_item(s, r, true);
@@ -1004,7 +1015,7 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             }
         }
         system_icons::draw(&mut tree_surface, Rect::new(x + 13, y + 2, 16, 16), *glyph);
-        let label = Rect::new(x + 32, y + 1, name.chars().count() as u32 * 8 + 7, 18);
+        let label = Rect::new(x + 32, y + 1, tree_label_width(name), 18);
         if &m.selected == r {
             tree_surface.fill_rect(label.x, label.y, label.width, label.height, 0xffcce8ff);
             tree_surface.stroke_rounded_rect(label, 0, 1, 0xff8ec4e8);
@@ -1116,7 +1127,23 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
                 Rect::new(p.x + 65, p.y + 80, 350, 28),
                 0xff111111,
             );
-            let content=match m.tab {0=>format!("Device type: {}\nManufacturer: Not reported\nLocation: {} / device {} / function {}\n\nDevice status\n\n{}",CLASSES[d.class()].0,bus_name(d.bus),d.address,d.function,d.status()),1=>format!("Driver provider: Not reported\nDriver date: Not reported\nDriver version: Not reported\nDigital signer: Not reported\nDriver bound: {}",if d.bound{"Yes"}else{"No"}),2=>match m.detail{0=>d.hardware.clone(),1=>d.compatible.clone(),2=>format!("{} / device {} / function {}",bus_name(d.bus),d.address,d.function),_=>format!("PnP state: {}\n{}",d.state,d.status())},_=>"Resource settings\n\nThe Plug and Play service has not published resource descriptors for this device.".into()};
+            let content = match m.tab {
+                0 => format!(
+                    "Device type: {}\nManufacturer: Unknown\nLocation: {} / device {} / function {}\n\nDevice status\n\n{}",
+                    CLASSES[d.class()].0, bus_name(d.bus), d.address, d.function, d.status(),
+                ),
+                1 => format!(
+                    "Driver Provider: Not available\nDriver Date: Not available\nDriver Version: Not available\nDigital Signer: Not available\nDriver bound: {}",
+                    if d.bound { "Yes" } else { "No" },
+                ),
+                2 => match m.detail {
+                    0 => d.hardware.clone(),
+                    1 => d.compatible.clone(),
+                    2 => format!("{} / device {} / function {}", bus_name(d.bus), d.address, d.function),
+                    _ => format!("Plug and Play state: {}\n{}", d.state, d.status()),
+                },
+                _ => "Resource settings\n\nThe Plug and Play service did not publish resource descriptors for this device.".into(),
+            };
             text(
                 s,
                 &content,
@@ -1335,7 +1362,7 @@ mod tests {
         assert_eq!(m.rows().len(), 2);
         m.expanded[1] = true;
         assert_eq!(m.rows().len(), 3);
-        assert!(m.devices[0].status().contains("working properly"));
+        assert_eq!(m.devices[0].status(), "This device is working properly.");
         m.devices[0].bound = false;
         assert!(m.devices[0].status().contains("Code 28"));
     }
