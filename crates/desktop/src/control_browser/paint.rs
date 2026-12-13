@@ -94,8 +94,21 @@ pub fn button(f: &mut Surface, b: Rect, value: &str, enabled: bool, font: &FontL
 fn chrome(browser: &Browser, f: &mut Surface, b: Rect, font: &FontLib, account_page: AccountPage) {
     f.blend_rect(Rect::new(b.x, b.y, b.width, TOOLBAR), 0xA0EFF5FA);
     let has_account_parent = browser.current().kind == WindowKind::UserAccounts
-        && matches!(account_page, AccountPage::Create | AccountPage::Details | AccountPage::Pictures | AccountPage::Password);
-    theme::navigation(f, back(b), false, browser.can_back() || has_account_parent, false, false);
+        && matches!(
+            account_page,
+            AccountPage::Create
+                | AccountPage::Details
+                | AccountPage::Pictures
+                | AccountPage::Password
+        );
+    theme::navigation(
+        f,
+        back(b),
+        false,
+        browser.can_back() || has_account_parent,
+        false,
+        false,
+    );
     theme::navigation(f, forward(b), true, browser.can_forward(), false, false);
     let a = address(b);
     f.fill_rect(a.x - 1, a.y - 1, a.width + 25, a.height + 2, 0xFF91A7BA);
@@ -489,6 +502,9 @@ pub fn property_tab(b: Rect, i: usize) -> Rect {
 pub fn property_device_link(b: Rect) -> Rect {
     Rect::new(b.x + 40, b.y + 115, 170, 28)
 }
+pub fn property_restore_link(b: Rect) -> Rect {
+    Rect::new(b.x + 40, b.y + 198, 120, 26)
+}
 pub fn property_ok(b: Rect) -> Rect {
     Rect::new(
         b.x + b.width as i32 - 258,
@@ -627,27 +643,15 @@ fn draw_page(model: &ShellModel, page: Page, f: &mut Surface, b: Rect, font: &Fo
                     );
                     t(
                         f,
-                        strings::AVAILABLE_DRIVES_PROTECTION,
+                        strings::SYSTEM_RESTORE_REGISTRY_SCOPE,
                         Rect::new(x, b.y + 165, w, 24),
                         TEXT,
                     );
-                    t(
-                        f,
-                        strings::LOCAL_DISK_C_OFF,
-                        Rect::new(x, b.y + 200, w, 24),
-                        TEXT,
-                    );
-                    t(
-                        f,
-                        strings::SYSTEM_RESTORE_SNAPSHOTS_ARE_NOT_AVAILABLE,
-                        Rect::new(x, b.y + 245, w, 24),
-                        0xFF666666,
-                    );
                     button(
                         f,
-                        Rect::new(x, b.y + 285, 110, 26),
+                        property_restore_link(b),
                         strings::SYSTEM_RESTORE,
-                        false,
+                        true,
                         font,
                     );
                 }

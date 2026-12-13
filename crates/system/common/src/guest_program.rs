@@ -17,6 +17,130 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 #[path = "guest_registry.rs"]
 mod guest_registry;
+pub(crate) use guest_registry::{apply_for_restart, restore_points};
+
+/// Read the same Run registrations seen by the guest Win32 registry APIs.
+pub fn startup_registry(token: &crate::se::token::Token) -> Result<Vec<u8>, u32> {
+    use nt61_abi::{desktop_bridge::*, session_bridge::*};
+    let sid = encode_sid(&token.user)?;
+    let mut bytes = Vec::new();
+    let mut result = Ok(());
+    guest_registry::access(token, &sid, false, &mut |store, sid, _| {
+        for (source, owner, view) in [
+            (STARTUP_RUN_USER, Some(sid), 64),
+            (STARTUP_RUN_MACHINE, None, 64),
+            (STARTUP_RUN_MACHINE_32, None, 32),
+        ] {
+            for (name, command) in store.run_commands(owner, view) {
+                if bytes.len() + STARTUP_RUN_HEADER + name.len() + command.len() > MAX_TRANSFER {
+                    result = Err(STATUS_BUFFER_TOO_SMALL);
+                    return;
+                }
+                for field in [source, name.len() as u32, command.len() as u32] {
+                    bytes.extend_from_slice(&field.to_le_bytes());
+                }
+                bytes.extend_from_slice(name.as_bytes());
+                bytes.extend_from_slice(command.as_bytes());
+            }
+        }
+    }).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    result.map(|()| bytes)
+}
+
+pub fn desktop_registry(
+    token: &crate::se::token::Token,
+    path: &str,
+    edit: Option<(u32, &str, &[u8])>,
+) -> Result<Vec<u8>, u32> {
+    use nt61_abi::desktop_bridge::*;
+    let (root_name, key) = path.split_once('\\').unwrap_or((path, ""));
+    let roots = ["HKEY_CLASSES_ROOT", "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE",
+        "HKEY_USERS", "HKEY_CURRENT_CONFIG"];
+    let root = roots.iter().position(|name| name.eq_ignore_ascii_case(root_name))
+        .ok_or(STATUS_INVALID_PARAMETER)? as u8;
+    if key.starts_with('\\') || key.ends_with('\\') || key.contains("\\\\") || key.contains('\0') {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let machine_write = token.is_local_system()
+        || crate::se::seaccess::token_sid_is_enabled(token, &crate::se::sid::SID_ADMINISTRATORS);
+    let (hive, _) = key.split_once('\\').unwrap_or((key, ""));
+    if root == 2 && (hive.eq_ignore_ascii_case("SAM") || hive.eq_ignore_ascii_case("SECURITY")) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    let system_path = if root == 2 && hive.eq_ignore_ascii_case("SYSTEM") {
+        Some(alloc::format!(r"\Registry\Machine\{key}"))
+    } else if root == 3 && hive.eq_ignore_ascii_case(".DEFAULT") {
+        Some(alloc::format!(r"\Registry\User\{key}"))
+    } else {
+        None
+    };
+    if let Some(path) = system_path {
+        if edit.is_some() {
+            return Err(STATUS_NOT_SUPPORTED);
+        }
+        let keys = crate::registry::cm::enumerate_subkeys(&path).ok_or(STATUS_NOT_FOUND)?;
+        let values = crate::registry::cm::enumerate_values(&path).ok_or(STATUS_NOT_FOUND)?;
+        let mut output = Vec::new();
+        output.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+        output.extend_from_slice(&(values.len() as u32).to_le_bytes());
+        let field = |output: &mut Vec<u8>, bytes: &[u8]| -> Result<(), u32> {
+            if output.len() + 4 + bytes.len() > MAX_TRANSFER {
+                return Err(STATUS_BUFFER_TOO_SMALL);
+            }
+            output.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            output.extend_from_slice(bytes);
+            Ok(())
+        };
+        for key in keys {
+            field(&mut output, key.as_bytes())?;
+        }
+        for name in values {
+            let value = crate::registry::cm::query_value(&path, &name).ok_or(STATUS_NOT_FOUND)?;
+            output.extend_from_slice(&value.value_type.to_u32().to_le_bytes());
+            field(&mut output, name.as_bytes())?;
+            field(&mut output, &value.data)?;
+        }
+        return Ok(output);
+    }
+    if edit.is_some() && !(root == 1 || root == 2 && hive.eq_ignore_ascii_case("Software")) {
+        return Err(STATUS_NOT_SUPPORTED);
+    }
+    if edit.is_some() && crate::fs::detect_system_partition_type() != crate::fs::FsType::Ntfs {
+        return Err(STATUS_NOT_SUPPORTED);
+    }
+    let status = |code| match code {
+        2 => STATUS_NOT_FOUND,
+        5 => STATUS_ACCESS_DENIED,
+        8 => 0xc000_009a, // STATUS_INSUFFICIENT_RESOURCES
+        87 => STATUS_INVALID_PARAMETER,
+        183 => STATUS_OBJECT_NAME_COLLISION,
+        50 | 120 => STATUS_NOT_SUPPORTED,
+        1015 => 0xc000_014c, // STATUS_REGISTRY_CORRUPT
+        1016 => 0xc000_014d, // STATUS_REGISTRY_IO_FAILED
+        _ => 0xc000_0001,
+    };
+    let sid = encode_sid(&token.user)?;
+    let mut output = Vec::new();
+    let mut result = Err(5);
+    guest_registry::access(token, &sid, machine_write, &mut |store, sid, allowed| {
+        result = store.desktop_access(sid, allowed, |state| {
+            if let Some((action, name, data)) = edit {
+                state.desktop_edit(root, key, action, name, data)
+            } else {
+                state.desktop_snapshot(root, key, &mut output)
+            }
+        });
+    }).map_err(status)?;
+    result.map_err(status)?;
+    if edit.is_some() {
+        if root == 1 {
+            guest_registry::flush_user(token, &sid).map_err(status)?;
+        } else {
+            guest_registry::flush().map_err(status)?;
+        }
+    }
+    Ok(output)
+}
 
 struct VolumeIo {
     attempt: GuestAttempt,

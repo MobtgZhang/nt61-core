@@ -32,11 +32,11 @@
 //! https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey
 //! https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-key-security-and-access-rights
 //! https://learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys
-use super::super::{status_error, ApiError, PROGRAM_FILES, PROGRAM_FILES_X86};
+use super::super::{status_error, sync, ApiError, PROGRAM_FILES, PROGRAM_FILES_X86};
 use crate::arch::common::btl::{
     ir::DecodeMode,
-    nt61::GuestServices,
     memory::GuestMemory,
+    nt61::GuestServices,
     pe::{
         threads::{Target, Wait},
         win32::{put, read, string, word, write_string},
@@ -64,6 +64,7 @@ const NOACCESS: u32 = 998;
 const MAX_DATA: usize = 1024 * 1024;
 const MAX_TOTAL: usize = 16 * MAX_DATA;
 const MAX_KEYS: usize = 4096;
+const MAX_VALUES_PER_KEY: usize = 16_384;
 const MAX_HANDLES: usize = 4096;
 const MAX_CHANGED_VALUES: usize = 4096;
 const ALL: u32 = 0xf003f;
@@ -190,7 +191,11 @@ impl State {
             s.insert(2, "Software\\Microsoft", view, "");
             s.insert(2, "Software\\Microsoft\\Windows", view, "");
             let key = s.insert(2, "Software\\Microsoft\\Windows\\CurrentVersion", view, "");
-            let data = directory.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+            let data = directory
+                .encode_utf16()
+                .chain(core::iter::once(0))
+                .flat_map(u16::to_le_bytes)
+                .collect();
             s.set_value(key, "ProgramFilesDir".to_string(), 1, data)
                 .expect("initial directory fits registry limits");
         }
@@ -198,7 +203,11 @@ impl State {
         s
     }
     fn owner_for(&self, root: u8) -> Option<Arc<[u8]>> {
-        if matches!(root, 0 | 1) { self.owner.clone() } else { None }
+        if matches!(root, 0 | 1) {
+            self.owner.clone()
+        } else {
+            None
+        }
     }
 
     fn owned(&self, key: &Key) -> bool {
@@ -220,7 +229,9 @@ impl State {
         }
         self.owner = Some(sid.into());
         if self.find(1, "", 64).is_none() {
-            if self.store.keys.len() + 3 > MAX_KEYS || self.store.bytes + "Software".len() > MAX_TOTAL {
+            if self.store.keys.len() + 3 > MAX_KEYS
+                || self.store.bytes + "Software".len() > MAX_TOTAL
+            {
                 return Err(8);
             }
             self.insert(0, "", 64, "");
@@ -252,16 +263,18 @@ impl State {
     }
     fn find(&self, root: u8, path: &str, view: u8) -> Option<usize> {
         let v = physical_view(root, path, view);
-        self.store.keys
-            .iter()
-            .position(|k| k.live && k.root == root && k.view == v && self.owned(k) && equal(&k.path, path))
+        self.store.keys.iter().position(|k| {
+            k.live && k.root == root && k.view == v && self.owned(k) && equal(&k.path, path)
+        })
     }
     pub(super) fn class_id(&self, prog_id: &str, view: u8) -> Option<&[u8]> {
         if prog_id.is_empty() || prog_id.contains('\\') {
             return None;
         }
         let key = self.find(0, &alloc::format!("{prog_id}\\CLSID"), view)?;
-        self.store.keys[key].values.iter()
+        self.store.keys[key]
+            .values
+            .iter()
             .find(|value| value.name.is_empty() && value.kind == 1)
             .map(|value| value.data.as_slice())
     }
@@ -316,11 +329,16 @@ impl State {
         Ok(h)
     }
     fn children(&self, l: &Location) -> Vec<usize> {
-        self.store.keys
+        self.store
+            .keys
             .iter()
             .enumerate()
             .filter_map(|(i, k)| {
-                if !k.live || k.root != l.root || !self.owned(k) || k.view != physical_view(k.root, &k.path, l.view) {
+                if !k.live
+                    || k.root != l.root
+                    || !self.owned(k)
+                    || k.view != physical_view(k.root, &k.path, l.view)
+                {
                     return None;
                 }
                 let (parent, _) = k.path.rsplit_once('\\').unwrap_or(("", k.path.as_str()));
@@ -368,7 +386,8 @@ impl State {
             }
         }
         if self.store.keys.len() + missing.len() > MAX_KEYS
-            || self.store.bytes + missing.iter().map(|p| p.len()).sum::<usize>() + class.len() > MAX_TOTAL
+            || self.store.bytes + missing.iter().map(|p| p.len()).sum::<usize>() + class.len()
+                > MAX_TOTAL
         {
             return Err(8);
         }
@@ -387,7 +406,14 @@ impl State {
         self.update_value(key, name, kind, data, true)
     }
 
-    fn update_value(&mut self, key: usize, name: String, kind: u32, data: Vec<u8>, track: bool) -> Result<(), u32> {
+    fn update_value(
+        &mut self,
+        key: usize,
+        name: String,
+        kind: u32,
+        data: Vec<u8>,
+        track: bool,
+    ) -> Result<(), u32> {
         if data.len() > MAX_DATA {
             return Err(8);
         }
@@ -403,7 +429,7 @@ impl State {
             .unwrap_or(0);
         let bytes = data.len() + name.len();
         if self.store.bytes - old_size + bytes > MAX_TOTAL
-            || old.is_none() && self.store.keys[key].values.len() >= 1024
+            || old.is_none() && self.store.keys[key].values.len() >= MAX_VALUES_PER_KEY
         {
             return Err(8);
         }
@@ -427,12 +453,23 @@ impl State {
         self.store.record_change(key, CHANGE_LAST_SET);
     }
 
-    fn record_value_name(&mut self, key: usize, name: &str, resulting_bytes: usize) -> Result<(), u32> {
+    fn record_value_name(
+        &mut self,
+        key: usize,
+        name: &str,
+        resulting_bytes: usize,
+    ) -> Result<(), u32> {
         let entry = &mut self.store.keys[key];
-        if entry.root == 1 && !entry.volatile
-            && !entry.changed_values.iter().any(|existing| equal(existing, name))
+        if entry.root == 1
+            && !entry.volatile
+            && !entry
+                .changed_values
+                .iter()
+                .any(|existing| equal(existing, name))
         {
-            if entry.changed_values.len() >= MAX_CHANGED_VALUES || resulting_bytes + name.len() > MAX_TOTAL {
+            if entry.changed_values.len() >= MAX_CHANGED_VALUES
+                || resulting_bytes + name.len() > MAX_TOTAL
+            {
                 return Err(8);
             }
             entry.changed_values.push(name.into());
@@ -459,16 +496,188 @@ impl State {
             .map(|v| v.data.len() + v.name.len())
             .sum::<usize>();
         self.store.keys[id].values.clear();
-        self.store.bytes -= self.store.keys[id].changed_values.iter().map(String::len).sum::<usize>();
+        self.store.bytes -= self.store.keys[id]
+            .changed_values
+            .iter()
+            .map(String::len)
+            .sum::<usize>();
         self.store.keys[id].changed_values.clear();
         self.store.keys[id].live = false;
         self.store.keys[id].modified = true;
         self.store.record_change(id, CHANGE_NAME);
     }
+
+    fn remove_subkeys(&mut self, parent: &Location) {
+        let mut pending = self.children(parent);
+        let mut victims = Vec::new();
+        while let Some(key) = pending.pop() {
+            let location = Location {
+                path: self.store.keys[key].path.clone(),
+                key,
+                ..parent.clone()
+            };
+            pending.extend(self.children(&location));
+            victims.push(key);
+        }
+        for key in victims.into_iter().rev() {
+            self.remove(key);
+        }
+    }
 }
+impl State {
+    pub fn desktop_key(&self, root: u8, path: &str) -> Result<usize, u32> {
+        self.check_access(root, QUERY | ENUM)?;
+        self.find(root, path, 64).ok_or(NOT_FOUND)
+    }
+
+    pub fn desktop_snapshot(
+        &self,
+        root: u8,
+        path: &str,
+        write: &mut Vec<u8>,
+    ) -> Result<(), u32> {
+        let key = self.desktop_key(root, path)?;
+        let location = Location { root, path: path.into(), view: 64, key, rights: QUERY | ENUM };
+        let children = self.children(&location);
+        let values = &self.store.keys[key].values;
+        write.extend_from_slice(&(children.len() as u32).to_le_bytes());
+        write.extend_from_slice(&(values.len() as u32).to_le_bytes());
+        for child in children {
+            let name = self.store.keys[child].path.rsplit('\\').next().unwrap_or("");
+            desktop_field(write, name.as_bytes())?;
+        }
+        for value in values {
+            write.extend_from_slice(&value.kind.to_le_bytes());
+            desktop_field(write, value.name.as_bytes())?;
+            desktop_field(write, &value.data)?;
+        }
+        Ok(())
+    }
+
+    pub fn desktop_edit(
+        &mut self,
+        root: u8,
+        path: &str,
+        action: u32,
+        name: &str,
+        data: &[u8],
+    ) -> Result<(), u32> {
+        use nt61_abi::session_bridge::{
+            REGISTRY_CREATE_KEY, REGISTRY_CREATE_VALUE, REGISTRY_DELETE_KEY, REGISTRY_DELETE_VALUE,
+            REGISTRY_SET_VALUE,
+        };
+        let key = self.desktop_key(root, path)?;
+        let rights = match action {
+            REGISTRY_CREATE_KEY => CREATE,
+            REGISTRY_DELETE_KEY => DELETE,
+            _ => SET,
+        };
+        self.check_access(root, rights)?;
+        if name.contains('\0') || name.encode_utf16().count() > 255 {
+            return Err(INVALID);
+        }
+        match action {
+            REGISTRY_CREATE_KEY if !name.is_empty() && !name.contains('\\') => {
+                let location = Location { root, path: path.into(), view: 64, key, rights: CREATE };
+                self.ensure_path(&location, name, "")?;
+                Ok(())
+            }
+            REGISTRY_DELETE_KEY if !name.is_empty() && !name.contains('\\') && data.is_empty() => {
+                let target = joined(path, name)?;
+                let key = self.find(root, &target, 64).ok_or(NOT_FOUND)?;
+                self.remove_subkeys(&Location { root, path: target, view: 64, key, rights });
+                self.remove(key);
+                Ok(())
+            }
+            REGISTRY_DELETE_VALUE if data.is_empty() => {
+                let index = self.store.keys[key].values.iter()
+                    .position(|value| equal(&value.name, name)).ok_or(NOT_FOUND)?;
+                self.delete_value(key, index)
+            }
+            REGISTRY_SET_VALUE | REGISTRY_CREATE_VALUE if data.len() >= 4 => {
+                let (kind, raw) = data.split_at(4);
+                let kind = u32::from_le_bytes(kind.try_into().unwrap());
+                match kind {
+                    1 | 2 if raw.len() % 2 == 0 && raw.ends_with(&[0, 0]) => {}
+                    3 => {}
+                    4 if raw.len() == 4 => {}
+                    7 if raw.len() % 2 == 0 && raw.ends_with(&[0, 0, 0, 0]) => {}
+                    11 if raw.len() == 8 => {}
+                    _ => return Err(INVALID),
+                }
+                if let Some(existing) = self.store.keys[key].values.iter().find(|value| equal(&value.name, name)) {
+                    if action == REGISTRY_CREATE_VALUE {
+                        return Err(183); // ERROR_ALREADY_EXISTS
+                    }
+                    if existing.kind != kind {
+                        return Err(50);
+                    }
+                }
+                self.set_value(key, name.into(), kind, raw.to_vec())
+            }
+            _ => Err(INVALID),
+        }
+    }
+}
+
+fn desktop_field(output: &mut Vec<u8>, data: &[u8]) -> Result<(), u32> {
+    if output.len() + 4 + data.len() > nt61_abi::desktop_bridge::MAX_TRANSFER {
+        return Err(8);
+    }
+    output.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    output.extend_from_slice(data);
+    Ok(())
+}
+
 impl RegistryStore {
     pub fn new() -> Self {
         State::new().store
+    }
+
+    /// Enumerate string commands from the Run key in the specified registry view.
+    pub fn run_commands(&self, user: Option<&[u8]>, view: u8) -> impl Iterator<Item = (&str, String)> {
+        const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        let root = if user.is_some() { 1 } else { 2 };
+        let view = physical_view(root, RUN, view);
+        self.keys
+            .iter()
+            .find(|key| {
+                key.live && key.root == root && key.owner.as_deref() == user
+                    && key.view == view && equal(&key.path, RUN)
+            })
+            .into_iter()
+            .flat_map(|key| &key.values)
+            .filter_map(|value| {
+                if !matches!(value.kind, 1 | 2) || value.data.len() % 2 != 0 {
+                    return None;
+                }
+                let units: Vec<_> = value.data.chunks_exact(2)
+                    .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                    .take_while(|&unit| unit != 0)
+                    .collect();
+                let command = String::from_utf16(&units).ok()?;
+                (!command.is_empty()).then_some((value.name.as_str(), command))
+            })
+    }
+
+    pub fn desktop_access<R>(
+        &mut self,
+        sid: &[u8],
+        machine_write: bool,
+        operation: impl FnOnce(&mut State) -> Result<R, u32>,
+    ) -> Result<R, u32> {
+        let mut state = State {
+            store: core::mem::take(self),
+            handles: Vec::new(),
+            notifications: Vec::new(),
+            next: 0,
+            owner: None,
+            machine_write,
+        };
+        let result = state.mount_user(sid).and_then(|()| operation(&mut state));
+        state.store.publish_changes();
+        *self = state.store;
+        result
     }
 
     fn record_change(&mut self, key: usize, kind: u32) {
@@ -482,27 +691,32 @@ impl RegistryStore {
             return;
         }
         self.subscriptions.retain(|watch| {
-            let Some(ready) = watch.ready.upgrade() else { return false };
+            let Some(ready) = watch.ready.upgrade() else {
+                return false;
+            };
             if ready.load(Ordering::Acquire) {
                 return false;
             }
             let watched = &self.keys[watch.key];
-            let matched = !watched.live || self.changes.iter().any(|&(index, kind)| {
-                let key = &self.keys[index];
-                if watch.filter & kind == 0 || key.root != watched.root || key.owner != watched.owner
-                    || key.view != physical_view(key.root, &key.path, watch.view)
-                {
-                    return false;
-                }
-                // A name change affects the parent; a value change affects the key itself.
-                let path = if kind == CHANGE_NAME {
-                    key.path.rsplit_once('\\').map_or("", |(parent, _)| parent)
-                } else {
-                    &key.path
-                };
-                equal(&watched.path, path)
-                    || watch.subtree && (watched.path.is_empty() || below(path, &watched.path))
-            });
+            let matched = !watched.live
+                || self.changes.iter().any(|&(index, kind)| {
+                    let key = &self.keys[index];
+                    if watch.filter & kind == 0
+                        || key.root != watched.root
+                        || key.owner != watched.owner
+                        || key.view != physical_view(key.root, &key.path, watch.view)
+                    {
+                        return false;
+                    }
+                    // A name change affects the parent; a value change affects the key itself.
+                    let path = if kind == CHANGE_NAME {
+                        key.path.rsplit_once('\\').map_or("", |(parent, _)| parent)
+                    } else {
+                        &key.path
+                    };
+                    equal(&watched.path, path)
+                        || watch.subtree && (watched.path.is_empty() || below(path, &watched.path))
+                });
             if matched {
                 ready.store(true, Ordering::Release);
             }
@@ -536,9 +750,9 @@ impl RegistryStore {
         sid: &[u8],
         import: impl FnOnce(&mut RegistryStore) -> Result<(), u32>,
     ) -> Result<(), u32> {
-        if self.keys.iter().any(|key| key.root == 1 && key.live && key.path.is_empty()
-            && key.owner.as_deref() == Some(sid))
-        {
+        if self.keys.iter().any(|key| {
+            key.root == 1 && key.live && key.path.is_empty() && key.owner.as_deref() == Some(sid)
+        }) {
             return Ok(());
         }
         let mut user = RegistryStore::default();
@@ -560,15 +774,16 @@ impl RegistryStore {
         class: &str,
         values: impl IntoIterator<Item = (String, u32, Vec<u8>)>,
     ) -> Result<(), u32> {
-        let (logical, view) = if let Some(relative) = registry_suffix(path, "Software\\Classes\\Wow6432Node") {
-            let logical = joined("Software\\Classes", relative)?;
-            if physical_view(1, &logical, 32) != 32 {
-                return Ok(());
-            }
-            (logical, 32)
-        } else {
-            (path.into(), 64)
-        };
+        let (logical, view) =
+            if let Some(relative) = registry_suffix(path, "Software\\Classes\\Wow6432Node") {
+                let logical = joined("Software\\Classes", relative)?;
+                if physical_view(1, &logical, 32) != 32 {
+                    return Ok(());
+                }
+                (logical, 32)
+            } else {
+                (path.into(), 64)
+            };
         self.import_key(Some(sid), 0x8000_0001, &logical, view, class, values)
     }
 
@@ -583,7 +798,11 @@ impl RegistryStore {
     ) -> Result<(), u32> {
         let mut state = State {
             store: core::mem::take(self),
-            handles: Vec::new(), notifications: Vec::new(), next: 0, owner: None, machine_write: true,
+            handles: Vec::new(),
+            notifications: Vec::new(),
+            next: 0,
+            owner: None,
+            machine_write: true,
         };
         let add = (|| {
             if let Some(sid) = owner {
@@ -620,10 +839,17 @@ impl RegistryStore {
             } else {
                 key.path.clone()
             };
-            let values = key.changed_values.iter().map(|name| {
-                let value = key.values.iter().find(|value| equal(&value.name, name));
-                (name.as_str(), value.map(|value| (value.kind, value.data.as_slice())))
-            }).collect();
+            let values = key
+                .changed_values
+                .iter()
+                .map(|name| {
+                    let value = key.values.iter().find(|value| equal(&value.name, name));
+                    (
+                        name.as_str(),
+                        value.map(|value| (value.kind, value.data.as_slice())),
+                    )
+                })
+                .collect();
             Some(UserHiveChange {
                 path,
                 new_class: key.new_class.then_some(key.class.as_str()),
@@ -638,7 +864,11 @@ impl RegistryStore {
             if key.root == 1 && key.owner.as_deref() == Some(sid) {
                 key.modified = false;
                 key.new_class = false;
-                self.bytes -= key.changed_values.drain(..).map(|name| name.len()).sum::<usize>();
+                self.bytes -= key
+                    .changed_values
+                    .drain(..)
+                    .map(|name| name.len())
+                    .sum::<usize>();
             }
         }
     }
@@ -658,11 +888,18 @@ impl RegistryStore {
             } else {
                 alloc::format!("Wow6432Node\\{path}")
             };
-            let values = key.live.then(|| key.values.iter().map(|v| {
-                (v.name.as_str(), v.kind, v.data.as_slice())
-            }).collect());
+            let values = key.live.then(|| {
+                key.values
+                    .iter()
+                    .map(|v| (v.name.as_str(), v.kind, v.data.as_slice()))
+                    .collect()
+            });
             let new_class = key.new_class.then_some(key.class.as_str());
-            Some(SoftwareChange { path, new_class, values })
+            Some(SoftwareChange {
+                path,
+                new_class,
+                values,
+            })
         })
     }
 
@@ -676,7 +913,9 @@ impl RegistryStore {
     }
 
     pub fn software_dirty(&self) -> bool {
-        self.keys.iter().any(|key| key.root == 2 && key.modified && !key.volatile && below(&key.path, "Software"))
+        self.keys.iter().any(|key| {
+            key.root == 2 && key.modified && !key.volatile && below(&key.path, "Software")
+        })
     }
 }
 
@@ -711,8 +950,15 @@ pub(in super::super) fn shared_class_id(
     view: u8,
 ) -> Option<Vec<u8>> {
     with_store(image, services, |image| {
-        image.win32.advapi.registry.class_id(prog_id, view).map(<[u8]>::to_vec)
-    }).ok().flatten()
+        image
+            .win32
+            .advapi
+            .registry
+            .class_id(prog_id, view)
+            .map(<[u8]>::to_vec)
+    })
+    .ok()
+    .flatten()
 }
 
 fn predefined(h: u64) -> Option<u8> {
@@ -1138,7 +1384,10 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
                     return Err(8);
                 }
                 image.win32.advapi.registry.ensure_path_with_options(
-                    &l, &sub, &class, ex && arg(4) as u32 == 1,
+                    &l,
+                    &sub,
+                    &class,
+                    ex && arg(4) as u32 == 1,
                 )?
             } else {
                 let target = joined(&l.path, &sub)?;
@@ -1399,7 +1648,10 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
             let s = &image.win32.advapi.registry;
             if source.root == destination.root
                 && (source.path.is_empty()
-                    || destination.path.split('\\').zip(source.path.split('\\'))
+                    || destination
+                        .path
+                        .split('\\')
+                        .zip(source.path.split('\\'))
                         .all(|(destination, source)| equal(destination, source))
                         && destination.path.split('\\').count() > source.path.split('\\').count())
                 && s.find(source.root, &destination.path, source.view) == Some(destination.key)
@@ -1549,26 +1801,13 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
                 ..l.clone()
             };
             if tree {
-                if !image.win32.advapi.registry.store.keys[id].values.is_empty() && l.rights & SET == 0 {
+                if !image.win32.advapi.registry.store.keys[id].values.is_empty()
+                    && l.rights & SET == 0
+                {
                     return Err(DENIED);
                 }
-                let mut pending = vec![dest];
-                let mut victims = Vec::new();
-                while let Some(p) = pending.pop() {
-                    for i in image.win32.advapi.registry.children(&p) {
-                        let k = &image.win32.advapi.registry.store.keys[i];
-                        pending.push(Location {
-                            path: k.path.clone(),
-                            key: i,
-                            ..p.clone()
-                        });
-                        victims.push(i)
-                    }
-                }
                 let s = &mut image.win32.advapi.registry;
-                for i in victims {
-                    s.remove(i)
-                }
+                s.remove_subkeys(&dest);
                 if !sub.is_empty() {
                     s.remove(id)
                 } else {
@@ -1698,42 +1937,71 @@ fn execute(image: &mut GuestImage, name: &str, a: &[u64]) -> Result<u64, u32> {
         _ => Err(120),
     }
 }
-pub(in super::super) fn notify(image: &mut GuestImage, args: &[u64], services: &mut dyn GuestServices) -> Result<u64, ApiError> {
+pub(in super::super) fn notify(
+    image: &mut GuestImage,
+    args: &[u64],
+    services: &mut dyn GuestServices,
+) -> Result<u64, ApiError> {
     let filter = args[2] as u32;
     let event = (args[4] as u32 != 0).then_some(args[3]);
     let result = (|| {
         if filter == 0 || filter & !0xf != 0 {
             return Err(INVALID);
         }
-        let default = if image.thread.context.mode == DecodeMode::X64 { 64 } else { 32 };
+        let default = if image.thread.context.mode == DecodeMode::X64 {
+            64
+        } else {
+            32
+        };
         let thread = image.thread_id();
         let ready = Arc::new(AtomicBool::new(false));
         let registered = with_store(image, services, |image| {
             let state = &mut image.win32.advapi.registry;
             let key = state.locate(args[0], default, NOTIFY)?;
-            state.store.subscriptions.retain(|watch| watch.ready.strong_count() != 0);
-            if state.store.subscriptions.len() >= MAX_HANDLES || state.notifications.len() >= MAX_HANDLES {
+            state
+                .store
+                .subscriptions
+                .retain(|watch| watch.ready.strong_count() != 0);
+            if state.store.subscriptions.len() >= MAX_HANDLES
+                || state.notifications.len() >= MAX_HANDLES
+            {
                 return Err(8);
             }
-            if state.notifications.iter().any(|pending| pending.handle == args[0]
-                && pending.thread == thread && !pending.ready.load(Ordering::Acquire))
-            {
+            if state.notifications.iter().any(|pending| {
+                pending.handle == args[0]
+                    && pending.thread == thread
+                    && !pending.ready.load(Ordering::Acquire)
+            }) {
                 return Err(INVALID);
             }
             state.store.subscriptions.push(Subscription {
-                key: key.key, view: key.view, subtree: args[1] as u32 != 0,
-                filter, ready: Arc::downgrade(&ready),
+                key: key.key,
+                view: key.view,
+                subtree: args[1] as u32 != 0,
+                filter,
+                ready: Arc::downgrade(&ready),
             });
             Ok(())
         })?;
         registered?;
         if let Some(event) = event {
-            // This also validates that the handle refers to an event, not a child process.
-            services.change_event(event, false).map_err(status_error)?;
+            if sync::is_wait_handle(event) {
+                *sync::local_event(&mut image.win32.sync, event)? = false;
+            } else {
+                services.change_event(event, false).map_err(status_error)?;
+            }
         }
-        image.win32.advapi.registry.notifications.push(PendingNotification {
-            handle: args[0], thread, event, ready: ready.clone(),
-        });
+        image
+            .win32
+            .advapi
+            .registry
+            .notifications
+            .push(PendingNotification {
+                handle: args[0],
+                thread,
+                event,
+                ready: ready.clone(),
+            });
         Ok(ready)
     })();
     match result {
@@ -1743,11 +2011,22 @@ pub(in super::super) fn notify(image: &mut GuestImage, args: &[u64], services: &
     }
 }
 
-pub(in super::super) fn poll_notifications(image: &mut GuestImage, services: &mut dyn GuestServices) {
+pub(in super::super) fn poll_notifications(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+) {
+    let sync = &mut image.win32.sync;
     image.win32.advapi.registry.notifications.retain(|pending| {
         let ready = pending.ready.load(Ordering::Acquire);
         if let Some(event) = pending.event {
-            if ready {
+            if sync::is_wait_handle(event) {
+                if let Ok(signaled) = sync::local_event(sync, event) {
+                    if !ready {
+                        return true;
+                    }
+                    *signaled = true;
+                }
+            } else if ready {
                 let _ = services.change_event(event, true);
             } else if services.validate_wait_event(event).is_ok() {
                 return true;
@@ -1761,7 +2040,14 @@ pub(in super::super) fn poll_notifications(image: &mut GuestImage, services: &mu
 
 pub(in super::super) fn cancel_thread_notifications(image: &mut GuestImage) {
     let thread = image.thread_id();
-    for pending in image.win32.advapi.registry.notifications.iter().filter(|pending| pending.thread == thread) {
+    for pending in image
+        .win32
+        .advapi
+        .registry
+        .notifications
+        .iter()
+        .filter(|pending| pending.thread == thread)
+    {
         pending.ready.store(true, Ordering::Release);
     }
 }

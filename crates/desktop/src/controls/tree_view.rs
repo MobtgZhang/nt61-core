@@ -47,14 +47,17 @@ impl TreeView {
     }
     pub fn for_folder_picker(id: u32) -> Self {
         let mut tree = Self::new(id);
-        tree.folder_icons = Some(Rc::new([
-            include_bytes!("../../assets/folder-picker/folder.png").as_slice(),
-            include_bytes!("../../assets/folder-picker/user-desktop.png").as_slice(),
-            include_bytes!("../../assets/folder-picker/computer.png").as_slice(),
-            include_bytes!("../../assets/folder-picker/drive-harddisk.png").as_slice(),
-            include_bytes!("../../assets/folder-picker/user-home.png").as_slice(),
-            include_bytes!("../../assets/folder-picker/x-office-address-book.png").as_slice(),
-        ].map(|bytes| crate::png::decode_png(bytes).ok())));
+        tree.folder_icons = Some(Rc::new(
+            [
+                include_bytes!("../../assets/folder-picker/folder.png").as_slice(),
+                include_bytes!("../../assets/folder-picker/user-desktop.png").as_slice(),
+                include_bytes!("../../assets/folder-picker/computer.png").as_slice(),
+                include_bytes!("../../assets/folder-picker/drive-harddisk.png").as_slice(),
+                include_bytes!("../../assets/folder-picker/user-home.png").as_slice(),
+                include_bytes!("../../assets/folder-picker/x-office-address-book.png").as_slice(),
+            ]
+            .map(|bytes| crate::png::decode_png(bytes).ok()),
+        ));
         tree
     }
     pub fn items(&self) -> &[TreeItem] {
@@ -70,12 +73,29 @@ impl TreeView {
         self.offset
     }
     pub fn insert(&mut self, parent: Option<u64>, text: &str, data: isize) -> Option<u64> {
+        self.insert_before(parent, text, data, None)
+    }
+
+    pub fn insert_before(
+        &mut self,
+        parent: Option<u64>,
+        text: &str,
+        data: isize,
+        sibling: Option<u64>,
+    ) -> Option<u64> {
         if parent.is_some_and(|parent| self.item(parent).is_none()) {
             return None;
         }
+        let index = match sibling {
+            Some(id) => self
+                .items
+                .iter()
+                .position(|item| item.id == id && item.parent == parent)?,
+            None => self.items.len(),
+        };
         let id = self.next_id;
         self.next_id = id.checked_add(1)?;
-        self.items.push(TreeItem {
+        self.items.insert(index, TreeItem {
             id,
             parent,
             text: text.into(),
@@ -236,14 +256,23 @@ impl TreeView {
     }
 
     fn folder_bounds(&self, bounds: Rect) -> (Rect, Option<Scrollbar>) {
-        let inner = Rect::new(bounds.x + 1, bounds.y + 1,
-            bounds.width.saturating_sub(2), bounds.height.saturating_sub(2));
+        let inner = Rect::new(
+            bounds.x + 1,
+            bounds.y + 1,
+            bounds.width.saturating_sub(2),
+            bounds.height.saturating_sub(2),
+        );
         if inner.width <= 16 {
             return (inner, None);
         }
         let content = Rect::new(inner.x, inner.y, inner.width - 16, inner.height);
         let track = Rect::new(inner.x + content.width as i32, inner.y, 16, inner.height);
-        let scrollbar = Scrollbar::new(track, self.visible_items().len(), Self::folder_rows_in(bounds), self.offset);
+        let scrollbar = Scrollbar::new(
+            track,
+            self.visible_items().len(),
+            Self::folder_rows_in(bounds),
+            self.offset,
+        );
         (if scrollbar.is_some() { content } else { inner }, scrollbar)
     }
 
@@ -276,12 +305,25 @@ impl TreeView {
             } else if bar.thumb.contains(x, y) {
                 self.scroll_grab = Some(y - bar.thumb.y);
             } else {
-                self.scroll(if y < bar.thumb.y { -(page as i32) } else { page as i32 }, page);
+                self.scroll(
+                    if y < bar.thumb.y {
+                        -(page as i32)
+                    } else {
+                        page as i32
+                    },
+                    page,
+                );
             }
             return None;
         }
         let event = self.click(content, x, y, double_click);
-        if matches!(event, Some(CommonNotification::Expanded { expanded: false, .. })) {
+        if matches!(
+            event,
+            Some(CommonNotification::Expanded {
+                expanded: false,
+                ..
+            })
+        ) {
             self.scroll(0, Self::folder_rows_in(bounds));
         }
         event
@@ -407,7 +449,11 @@ impl TreeView {
     }
 
     pub fn draw_folders<F: Fn(&mut Surface, &str, Rect, u32)>(
-        &self, frame: &mut Surface, bounds: Rect, focused: bool, text: &F,
+        &self,
+        frame: &mut Surface,
+        bounds: Rect,
+        focused: bool,
+        text: &F,
     ) {
         let (content, scrollbar) = self.folder_bounds(bounds);
         self.draw_items(frame, content, focused, true, text);
@@ -418,7 +464,12 @@ impl TreeView {
     }
 
     fn draw_items<F: Fn(&mut Surface, &str, Rect, u32)>(
-        &self, frame: &mut Surface, bounds: Rect, focused: bool, folders: bool, text: &F,
+        &self,
+        frame: &mut Surface,
+        bounds: Rect,
+        focused: bool,
+        folders: bool,
+        text: &F,
     ) {
         let old_clip = frame.drawing_bounds();
         frame.set_draw_clip(Some(
@@ -440,14 +491,25 @@ impl TreeView {
             let y = bounds.y + row as i32 * ROW_HEIGHT as i32;
             let x = bounds.x.saturating_add(((*depth).min(1024) as i32) * 18);
             let selected = self.selected == Some(*id);
-            let inset = if self.check_boxes { 40 } else if folders { 39 } else { 20 };
+            let inset = if self.check_boxes {
+                40
+            } else if folders {
+                39
+            } else {
+                20
+            };
             let right = i64::from(bounds.x) + i64::from(bounds.width);
             let width = (right - i64::from(x) - inset).clamp(0, i64::from(u32::MAX)) as u32;
             if selected {
                 fill(
                     frame,
                     if folders {
-                        Rect::new(x + inset as i32 - 2, y + 2, (item.text.chars().count() as u32 * 8 + 6).min(width), ROW_HEIGHT - 4)
+                        Rect::new(
+                            x + inset as i32 - 2,
+                            y + 2,
+                            (item.text.chars().count() as u32 * 8 + 6).min(width),
+                            ROW_HEIGHT - 4,
+                        )
                     } else {
                         Rect::new(bounds.x, y, bounds.width, ROW_HEIGHT)
                     },
@@ -470,9 +532,21 @@ impl TreeView {
             if folders && self.has_children(*id) {
                 for step in 0..4 {
                     if item.expanded {
-                        frame.fill_rect(x + 4 + step, y + 9 + step, 7 - step as u32 * 2, 1, 0xff53636f);
+                        frame.fill_rect(
+                            x + 4 + step,
+                            y + 9 + step,
+                            7 - step as u32 * 2,
+                            1,
+                            0xff53636f,
+                        );
                     } else {
-                        frame.fill_rect(x + 6 + step, y + 7 + step, 1, 7 - step as u32 * 2, 0xff53636f);
+                        frame.fill_rect(
+                            x + 6 + step,
+                            y + 7 + step,
+                            1,
+                            7 - step as u32 * 2,
+                            0xff53636f,
+                        );
                     }
                 }
             } else if self.has_children(*id) {
@@ -485,9 +559,11 @@ impl TreeView {
                     frame.fill_rect(x + 8, y + 9, 1, 5, INK);
                 }
             }
-            if let Some(image) = self.folder_icons.as_ref().and_then(|icons| {
-                icons.get(item.data as usize).and_then(Option::as_ref)
-            }) {
+            if let Some(image) = self
+                .folder_icons
+                .as_ref()
+                .and_then(|icons| icons.get(item.data as usize).and_then(Option::as_ref))
+            {
                 for (index, rgba) in image.pixels.chunks_exact(4).enumerate() {
                     let column = x + 19 + (index % image.width as usize) as i32;
                     let row = y + 3 + (index / image.width as usize) as i32;

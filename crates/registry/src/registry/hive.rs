@@ -68,7 +68,7 @@ const VK_FLAG_ASCII_NAME: u32 = 0x0000_0001;
 const VK_DATA_INLINE_FLAG: u32 = 0x8000_0000;
 const VK_INLINE_MAX: usize = 4;
 // SP1 REGF 1.5 splits large values into db segments of this payload size.
-const BIG_DATA_SEGMENT_SIZE: usize = 0x3fd8;
+pub(super) const BIG_DATA_SEGMENT_SIZE: usize = 0x3fd8;
 const NO_OFFSET: u32 = 0xFFFF_FFFF;
 
 #[derive(Debug)]
@@ -275,7 +275,10 @@ impl<'a> Hive<'a> {
 
     pub fn last_write_time(&self, node: &KeyNode) -> Result<u64, HiveError> {
         let start = node.offset as usize + NK_LAST_WRITE;
-        let bytes = self.data.get(start..start + 8).ok_or(HiveError::Truncated)?;
+        let bytes = self
+            .data
+            .get(start..start + 8)
+            .ok_or(HiveError::Truncated)?;
         Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
     }
 
@@ -289,18 +292,24 @@ impl<'a> Hive<'a> {
             return Err(HiveError::BadCellKind(b's'));
         }
         let length = read_u32(cell, 16).ok_or(HiveError::Truncated)? as usize;
-        let descriptor = cell.get(20..).and_then(|data| data.get(..length))
-            .filter(|data| data.len() >= 20).ok_or(HiveError::Truncated)?;
+        let descriptor = cell
+            .get(20..)
+            .and_then(|data| data.get(..length))
+            .filter(|data| data.len() >= 20)
+            .ok_or(HiveError::Truncated)?;
         Ok(Some(descriptor))
     }
 
     pub fn key_class(&self, node: &KeyNode) -> Result<&'a [u8], HiveError> {
-        let length = read_u16(self.data, node.offset as usize + NK_CLASS_LEN).ok_or(HiveError::Truncated)? as usize;
+        let length = read_u16(self.data, node.offset as usize + NK_CLASS_LEN)
+            .ok_or(HiveError::Truncated)? as usize;
         if length == 0 {
             return Ok(&[]);
         }
         let relative = offset_field(self.data, node.offset, NK_CLASS)?;
-        self.allocated_payload(relative)?.get(..length).ok_or(HiveError::Truncated)
+        self.allocated_payload(relative)?
+            .get(..length)
+            .ok_or(HiveError::Truncated)
     }
 
     fn read_nk(&self, offset: usize) -> Result<KeyNode, HiveError> {
@@ -327,7 +336,11 @@ impl<'a> Hive<'a> {
         }
 
         let name = if flags & NK_FLAG_ASCII_NAME != 0 {
-            self.data[name_start..name_start + name_len].iter().copied().map(char::from).collect()
+            self.data[name_start..name_start + name_len]
+                .iter()
+                .copied()
+                .map(char::from)
+                .collect()
         } else {
             decode_hive_name(&self.data[name_start..name_start + name_len])
         };
@@ -489,7 +502,11 @@ impl<'a> Hive<'a> {
         }
 
         let name = if flags & VK_FLAG_ASCII_NAME != 0 {
-            self.data[name_start..name_start + name_len].iter().copied().map(char::from).collect()
+            self.data[name_start..name_start + name_len]
+                .iter()
+                .copied()
+                .map(char::from)
+                .collect()
         } else {
             decode_hive_name(&self.data[name_start..name_start + name_len])
         };

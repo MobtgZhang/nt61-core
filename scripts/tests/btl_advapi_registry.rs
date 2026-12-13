@@ -28,6 +28,35 @@ fn registry_handle(image: &mut GuestImage, p: u64, x64: bool) -> u64 {
 fn registry_call(image: &mut GuestImage, name: &str, a: &[u64]) -> u64 {
     win32_value(image, "advapi32.dll", name, a)
 }
+
+#[test]
+fn registry_desktop_delete_removes_branch_and_preserves_siblings() {
+    use arch::common::btl::pe::win32::RegistryStore;
+    use nt61_abi::session_bridge::{REGISTRY_CREATE_KEY, REGISTRY_DELETE_KEY};
+    let mut store = RegistryStore::new();
+    for sid in [b"first".as_slice(), b"second".as_slice()] {
+        store.desktop_access(sid, false, |state| {
+            state.desktop_edit(1, "", REGISTRY_CREATE_KEY, "Parent", &[])?;
+            state.desktop_edit(1, "Parent", REGISTRY_CREATE_KEY, "Selected", &[])?;
+            state.desktop_edit(1, r"Parent\Selected", REGISTRY_CREATE_KEY, "Child", &[])?;
+            state.desktop_edit(1, "Parent", REGISTRY_CREATE_KEY, "Sibling", &[])
+        }).unwrap();
+    }
+    store.desktop_access(b"first", false, |state| {
+        assert_eq!(state.desktop_edit(1, "Parent", REGISTRY_DELETE_KEY, "", &[]), Err(87));
+        assert_eq!(state.desktop_edit(2, "", REGISTRY_DELETE_KEY, "Software", &[]), Err(5));
+        state.desktop_edit(1, "Parent", REGISTRY_DELETE_KEY, "Selected", &[])?;
+        assert!(state.desktop_key(1, r"Parent\Selected").is_err());
+        assert!(state.desktop_key(1, r"Parent\Selected\Child").is_err());
+        assert!(state.desktop_key(1, r"Parent\Sibling").is_ok());
+        Ok::<_, u32>(())
+    }).unwrap();
+    store.desktop_access(b"second", false, |state| {
+        assert!(state.desktop_key(1, r"Parent\Selected\Child").is_ok());
+        Ok(())
+    }).unwrap();
+}
+
 fn registry_create(
     image: &mut GuestImage,
     root: u64,
@@ -107,6 +136,23 @@ fn registry_program_files_directory_follows_the_selected_view() {
             assert_eq!(registry_call(&mut image, "RegCloseKey", &[handle]), 0);
         }
     }
+}
+
+#[test]
+fn mounted_registry_imports_the_full_fonts_key() {
+    use arch::common::btl::pe::win32::RegistryStore;
+
+    let mut store = RegistryStore::new();
+    let path = r"Microsoft\Windows NT\CurrentVersion\Fonts";
+    let values = (0..1091).map(|index| (format!("Font {index}"), 1, vec![0, 0]));
+    store.import_software_key(path, "", values).unwrap();
+    let mut output = Vec::new();
+    store
+        .desktop_access(b"alice", false, |state| {
+            state.desktop_snapshot(2, &format!(r"Software\{path}"), &mut output)
+        })
+        .unwrap();
+    assert_eq!(u32::from_le_bytes(output[4..8].try_into().unwrap()), 1091);
 }
 
 #[test]
@@ -1191,6 +1237,23 @@ fn registry_notify_filters_shared_changes_and_completes_once() {
         assert!(host.signaled, "closing the watched key must signal");
 
         let (sync_key, _) = setup(&mut reader, &mut host, "Software\\Watched", 0x10);
+        let event_name = reader.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        registry_text(&mut reader, event_name, "registry-watch", true);
+        let event = win32_value(&mut reader, "kernel32.dll", "CreateEventW", &[0, 0, 1, event_name]);
+        let waiter = win32_value(&mut reader, "kernel32.dll", "OpenEventW", &[0x0010_0000, 0, event_name]);
+        assert_ne!(event, 0);
+        assert_ne!(waiter, 0);
+        assert_eq!(reg(&mut reader, &mut host, "RegNotifyChangeKeyValue", &[sync_key, 1, 4, waiter, 1]), 5);
+        assert_eq!(reg(&mut reader, &mut host, "RegNotifyChangeKeyValue", &[sync_key, 1, 4, event, 1]), 0);
+        let wait = |reader: &mut GuestImage, host: &mut Host| {
+            assert_eq!(win32_call_with_services(reader, "kernel32.dll", "WaitForSingleObject",
+                &[waiter, 0], host), ImageRunResult::Yielded);
+            reader.thread.context.reg(X86Reg::Rax)
+        };
+        assert_eq!(wait(&mut reader, &mut host), 258);
+        assert_eq!(reg(&mut writer, &mut host, "RegSetValueExW", &[child, 0, 0, 4, data, 4]), 0);
+        assert_eq!(wait(&mut reader, &mut host), 0);
+        assert_eq!(wait(&mut reader, &mut host), 258);
         assert_eq!(win32_call_with_services(&mut reader, "advapi32.dll", "RegNotifyChangeKeyValue",
             &[sync_key, 0, 1, 0, 0], &mut host), ImageRunResult::Yielded);
         assert_eq!(reader.thread_progress().next().unwrap().state, "waiting");

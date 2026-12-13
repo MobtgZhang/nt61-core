@@ -561,51 +561,47 @@ fn dispatch_service(syscall_num: u32, tf: &TrapFrame) -> SyscallResult {
 
     match syscall_num {
         // ---- Process / Thread ----
-        nums::NT_CREATE_PROCESS => {
-            unsafe {
-                crate::libs::ntdll::process::nt_create_process(
-                    arg0(tf) as *mut HANDLE,
-                    arg1(tf) as u32,
-                    arg2(tf) as *mut ObjectAttributes,
-                    arg3(tf) as HANDLE,
-                    arg4(tf) as u8,
-                    arg5(tf) as HANDLE,
-                    stack_arg(tf, 0) as PVOID,
-                    stack_arg(tf, 1) as PVOID,
-                ) as i64
-            }
-        }
-        nums::NT_CREATE_PROCESS_EX => {
-            unsafe {
-                crate::libs::ntdll::process::nt_create_process_ex(
-                    arg0(tf) as *mut HANDLE,
-                    arg1(tf) as u32,
-                    arg2(tf) as *mut ObjectAttributes,
-                    arg3(tf) as HANDLE,
-                    arg4(tf) as u32,
-                    arg5(tf) as HANDLE,
-                    stack_arg(tf, 0) as PVOID,
-                    stack_arg(tf, 1) as PVOID,
-                    stack_arg(tf, 2) as u32,
-                ) as i64
-            }
-        }
-        nums::NT_OPEN_PROCESS => {
-            unsafe {
-                crate::libs::ntdll::process::nt_open_process(
-                    arg0(tf) as *mut HANDLE,
-                    arg1(tf) as u32,
-                    arg2(tf) as *mut ObjectAttributes,
-                    arg3(tf) as *mut client_id,
-                ) as i64
-            }
-        }
+        nums::NT_CREATE_PROCESS => unsafe {
+            crate::libs::ntdll::process::nt_create_process(
+                arg0(tf) as *mut HANDLE,
+                arg1(tf) as u32,
+                arg2(tf) as *mut ObjectAttributes,
+                arg3(tf) as HANDLE,
+                arg4(tf) as u8,
+                arg5(tf) as HANDLE,
+                stack_arg(tf, 0) as PVOID,
+                stack_arg(tf, 1) as PVOID,
+            ) as i64
+        },
+        nums::NT_CREATE_PROCESS_EX => unsafe {
+            crate::libs::ntdll::process::nt_create_process_ex(
+                arg0(tf) as *mut HANDLE,
+                arg1(tf) as u32,
+                arg2(tf) as *mut ObjectAttributes,
+                arg3(tf) as HANDLE,
+                arg4(tf) as u32,
+                arg5(tf) as HANDLE,
+                stack_arg(tf, 0) as PVOID,
+                stack_arg(tf, 1) as PVOID,
+                stack_arg(tf, 2) as u32,
+            ) as i64
+        },
+        nums::NT_OPEN_PROCESS => unsafe {
+            crate::libs::ntdll::process::nt_open_process(
+                arg0(tf) as *mut HANDLE,
+                arg1(tf) as u32,
+                arg2(tf) as *mut ObjectAttributes,
+                arg3(tf) as *mut client_id,
+            ) as i64
+        },
         nums::NT_TERMINATE_PROCESS => unsafe {
             // Terminate takes only a kernel HANDLE and an exit status:
             // there is no user pointer to probe here, and the helper
             // validates the handle against the process table.
-            crate::libs::ntdll::process::nt_terminate_process_from_user(arg0(tf) as HANDLE, arg1(tf) as i32)
-                as i64
+            crate::libs::ntdll::process::nt_terminate_process_from_user(
+                arg0(tf) as HANDLE,
+                arg1(tf) as i32,
+            ) as i64
         },
         nums::NT_QUERY_INFORMATION_PROCESS => {
             let length = arg3(tf) as usize;
@@ -987,7 +983,9 @@ fn dispatch_service(syscall_num: u32, tf: &TrapFrame) -> SyscallResult {
                 arg5(tf) as *mut u32,
             ) as i64
         },
-        nums::NT_FLUSH_KEY => STATUS_SUCCESS as i64,
+        nums::NT_FLUSH_KEY => unsafe {
+            crate::libs::ntdll::registry::nt_flush_key(arg0(tf) as HANDLE) as i64
+        },
         nums::NT_LOAD_KEY => not_implemented(),
         nums::NT_UNLOAD_KEY => not_implemented(),
         nums::NT_SAVE_KEY => not_implemented(),

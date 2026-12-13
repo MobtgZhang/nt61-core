@@ -100,11 +100,7 @@ pub const THESE_SYSTEM_CONFIGURATION_SERVICES_ARE_NOT_AVAILABLE: &str =
 pub const USE_SYSTEM_PROTECTION_TO_UNDO_UNWANTED_SYSTEM_CHANGES: &str =
     "Use system protection to undo unwanted system changes.";
 pub const PROTECTION_SETTINGS: &str = "Protection Settings";
-pub const AVAILABLE_DRIVES_PROTECTION: &str =
-    "Available Drives                           Protection";
-pub const LOCAL_DISK_C_OFF: &str = "Local Disk (C:)                             Off";
-pub const SYSTEM_RESTORE_SNAPSHOTS_ARE_NOT_AVAILABLE: &str =
-    "System Restore snapshots are not available.";
+pub const SYSTEM_RESTORE_REGISTRY_SCOPE: &str = "Machine SOFTWARE registry settings";
 pub const SYSTEM_RESTORE: &str = "System Restore...";
 pub const REMOTE_ASSISTANCE: &str = "Remote Assistance";
 pub const ALLOW_REMOTE_ASSISTANCE_CONNECTIONS_TO_THIS_COMPUTER: &str =

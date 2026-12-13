@@ -11,8 +11,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::hive::{
-    Hive, HiveError, KeyNode, ValueType, HBIN_BASE, HBIN_HEADER_SIZE, HBIN_MAGIC, HBIN_SIZE, REGF_HEADER_SIZE, REGF_MAGIC,
-    REGF_MAJOR_VERSION,
+    Hive, HiveError, KeyNode, ValueType, BIG_DATA_SEGMENT_SIZE, HBIN_BASE, HBIN_HEADER_SIZE,
+    HBIN_MAGIC, HBIN_SIZE, REGF_HEADER_SIZE, REGF_MAGIC, REGF_MAJOR_VERSION,
 };
 
 const ID_NK: &[u8; 2] = b"nk";
@@ -82,7 +82,12 @@ impl HiveKey {
     /// Copy the key tree, including its timestamps and security descriptors,
     /// within the writer's supported depth and a caller-supplied node limit.
     pub fn from_hive(hive: &Hive<'_>, max_keys: usize) -> Result<Self, HiveError> {
-        fn copy(hive: &Hive<'_>, node: &KeyNode, depth: usize, budget: &mut usize) -> Result<HiveKey, HiveError> {
+        fn copy(
+            hive: &Hive<'_>,
+            node: &KeyNode,
+            depth: usize,
+            budget: &mut usize,
+        ) -> Result<HiveKey, HiveError> {
             if depth > 64 || *budget == 0 {
                 return Err(HiveError::OutOfBounds);
             }
@@ -114,7 +119,7 @@ pub struct HiveWriter {
     /// `hbin_headers[i]`. File offset of body[i] is HBIN_BASE + i.
     body: Vec<u8>,
     /// Body offsets where each HBIN header starts.
-    hbin_headers: Vec<usize>,
+    hbins: Vec<(usize, usize)>,
     security_cells: Vec<(u32, usize)>,
 }
 
@@ -122,39 +127,38 @@ impl HiveWriter {
     pub fn new() -> Self {
         Self {
             body: Vec::with_capacity(HBIN_SIZE),
-            hbin_headers: Vec::new(),
+            hbins: Vec::new(),
             security_cells: Vec::new(),
         }
     }
 
-    /// Make room for one cell of `total_aligned` bytes. Cells never cross
-    /// an HBIN boundary (the parser walks cells strictly inside one HBIN),
-    /// so a cell that does not fit closes the current HBIN and opens a
-    /// fresh one. A cell larger than a whole HBIN cannot be represented.
+    /// Allocate each cell inside one HBIN. HBIN sizes are multiples of 4 KiB.
     fn ensure_room(&mut self, total_aligned: usize) -> Result<(), &'static str> {
-        let hbin_data_cap = HBIN_SIZE - HBIN_HEADER_SIZE;
-        if total_aligned > hbin_data_cap {
-            return Err("cell too large for one HBIN");
+        let (start, size) = *self.hbins.last().unwrap();
+        let end = start + size;
+        if total_aligned <= end - self.body.len() {
+            return Ok(());
         }
-        let cur_header = match self.hbin_headers.last() {
-            Some(pos) => *pos,
-            None => {
-                self.hbin_headers.push(0);
-                self.body
-                    .extend(core::iter::repeat_n(0u8, HBIN_HEADER_SIZE));
-                0
-            }
-        };
-        let hbin_end = cur_header + HBIN_SIZE;
-        if self.body.len() + total_aligned > hbin_end {
-            // Close the current HBIN (padded to its full declared size) and
-            // open a new one.
-            self.body.resize(hbin_end, 0);
-            self.hbin_headers.push(self.body.len());
-            self.body
-                .extend(core::iter::repeat_n(0u8, HBIN_HEADER_SIZE));
-        }
+        let size = total_aligned.checked_add(HBIN_HEADER_SIZE + HBIN_SIZE - 1)
+            .map(|size| size / HBIN_SIZE * HBIN_SIZE)
+            .filter(|size| *size <= i32::MAX as usize)
+            .ok_or("cell too large for one HBIN")?;
+        end.checked_add(size + HBIN_BASE)
+            .filter(|end| *end <= u32::MAX as usize)
+            .ok_or("hive too large")?;
+        self.finish_hbin(end);
+        self.hbins.push((end, size));
+        self.body.resize(end + HBIN_HEADER_SIZE, 0);
         Ok(())
+    }
+
+    fn finish_hbin(&mut self, end: usize) {
+        let start = self.body.len();
+        self.body.resize(end, 0);
+        if start < end {
+            let free = (end - start) as i32;
+            self.body[start..start + 4].copy_from_slice(&free.to_le_bytes());
+        }
     }
 
     fn align_up(offset: usize, alignment: usize) -> usize {
@@ -191,6 +195,36 @@ impl HiveWriter {
             .extend_from_slice(&(-(total_size as i32)).to_le_bytes());
         self.body.extend(core::iter::repeat_n(0u8, total_size - 4));
         Ok(file_off)
+    }
+
+    fn write_value_data(&mut self, data: &[u8]) -> Result<u32, &'static str> {
+        if data.len() <= BIG_DATA_SEGMENT_SIZE {
+            return self.write_data_cell(data);
+        }
+
+        let count = u16::try_from(data.len().div_ceil(BIG_DATA_SEGMENT_SIZE))
+            .map_err(|_| "registry value too large")?;
+        let list = self.append_raw_cell(Self::align_up(4 + usize::from(count) * 4, 8))?;
+        let start = list as usize + 4 - HBIN_BASE;
+        for (index, segment) in data.chunks(BIG_DATA_SEGMENT_SIZE).enumerate() {
+            let offset = self.write_data_cell(segment)?;
+            let slot = start + index * 4;
+            self.body[slot..slot + 4].copy_from_slice(&offset.to_le_bytes());
+        }
+        // The db count immediately follows its signature, unlike the cells
+        // written by append_cell, which reserve two bytes after the signature.
+        let mut record = [0u8; 8];
+        record[..2].copy_from_slice(b"db");
+        record[2..4].copy_from_slice(&count.to_le_bytes());
+        record[4..].copy_from_slice(&Self::to_hbin_rel(list).to_le_bytes());
+        self.write_data_cell(&record)
+    }
+
+    fn write_data_cell(&mut self, data: &[u8]) -> Result<u32, &'static str> {
+        let offset = self.append_raw_cell(Self::align_up(4 + data.len(), 8))?;
+        let start = offset as usize + 4 - HBIN_BASE;
+        self.body[start..start + data.len()].copy_from_slice(data);
+        Ok(Self::to_hbin_rel(offset))
     }
 
     fn to_hbin_rel(abs: u32) -> u32 {
@@ -327,7 +361,8 @@ impl HiveWriter {
         let nk = nk_off as usize - HBIN_BASE;
         let class_length = u16::try_from(key.class.len()).map_err(|_| "class too long")?;
         self.body[nk + NK_CLASS..nk + NK_CLASS + 4].copy_from_slice(&class.to_le_bytes());
-        self.body[nk + NK_CLASS_LEN..nk + NK_CLASS_LEN + 2].copy_from_slice(&class_length.to_le_bytes());
+        self.body[nk + NK_CLASS_LEN..nk + NK_CLASS_LEN + 2]
+            .copy_from_slice(&class_length.to_le_bytes());
         Ok(nk_off)
     }
 
@@ -337,10 +372,17 @@ impl HiveWriter {
         }
         for &(offset, length) in &self.security_cells {
             let position = offset as usize;
-            if descriptor.len() == length && self.body[position + 24..position + 24 + length] == *descriptor {
+            if descriptor.len() == length
+                && self.body[position + 24..position + 24 + length] == *descriptor
+            {
                 let count = &mut self.body[position + 16..position + 20];
                 let references = u32::from_le_bytes(count.try_into().unwrap());
-                count.copy_from_slice(&references.checked_add(1).ok_or("too many security references")?.to_le_bytes());
+                count.copy_from_slice(
+                    &references
+                        .checked_add(1)
+                        .ok_or("too many security references")?
+                        .to_le_bytes(),
+                );
                 return Ok(offset);
             }
         }
@@ -350,7 +392,10 @@ impl HiveWriter {
         payload.extend_from_slice(&(descriptor.len() as u32).to_le_bytes());
         payload.extend_from_slice(descriptor);
         let offset = Self::to_hbin_rel(self.append_cell(ID_SK, &payload)?);
-        let first = self.security_cells.first().map_or(offset, |&(first, _)| first);
+        let first = self
+            .security_cells
+            .first()
+            .map_or(offset, |&(first, _)| first);
         let last = self.security_cells.last().map_or(offset, |&(last, _)| last);
         let position = offset as usize;
         self.body[position + 8..position + 12].copy_from_slice(&first.to_le_bytes());
@@ -446,16 +491,7 @@ impl HiveWriter {
             }
             (ds, u32::from_le_bytes(le))
         } else {
-            let ds_size = Self::align_up(4 + v.data.len(), 8);
-            let ds_off = self.append_raw_cell(ds_size)?;
-
-            // Fill data bytes starting at ds_off + 4 (right after seg_len)
-            let ds_body = (ds_off + 4) as usize;
-            for (j, &b) in v.data.iter().enumerate() {
-                self.body[ds_body - HBIN_BASE + j] = b;
-            }
-
-            (v.data.len() as u32, Self::to_hbin_rel(ds_off))
+            (v.data.len() as u32, self.write_value_data(&v.data)?)
         };
 
         // Patch the vk cell fields
@@ -480,26 +516,24 @@ impl HiveWriter {
 
     pub fn serialise(&mut self, root: &HiveKey, timestamp: u64) -> Result<Vec<u8>, &'static str> {
         self.body.clear();
-        self.hbin_headers.clear();
+        self.hbins.clear();
         self.security_cells.clear();
         // Reserve the first HBIN header; magic and size are stamped in
         // below once the final HBIN count is known.
-        self.hbin_headers.push(0);
+        self.hbins.push((0, HBIN_SIZE));
         self.body
             .extend(core::iter::repeat_n(0u8, HBIN_HEADER_SIZE));
 
         // Write the tree (returns absolute file offset of root nk)
         let root_abs = self.write_key(root, 0)?;
 
-        // Pad the last HBIN to its full declared size so the file is
-        // header + n * HBIN_SIZE, then stamp every HBIN header.
-        let hbin_count = self.hbin_headers.len();
-        let data_len = hbin_count * HBIN_SIZE;
-        self.body.resize(data_len, 0);
-        for &pos in &self.hbin_headers {
+        let (start, size) = *self.hbins.last().unwrap();
+        let data_len = start + size;
+        self.finish_hbin(data_len);
+        for &(pos, size) in &self.hbins {
             self.body[pos..pos + 4].copy_from_slice(HBIN_MAGIC);
             self.body[pos + 4..pos + 8].copy_from_slice(&(pos as u32).to_le_bytes());
-            self.body[pos + 8..pos + 12].copy_from_slice(&(HBIN_SIZE as u32).to_le_bytes());
+            self.body[pos + 8..pos + 12].copy_from_slice(&(size as u32).to_le_bytes());
         }
 
         // Build the REGF header (4096 bytes)
@@ -600,6 +634,24 @@ mod tests {
         assert_eq!(vs.len(), 1);
         assert_eq!(vs[0].name, "FriendlyName");
         assert_eq!(vs[0].as_utf16_string().as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn large_values_round_trip_across_hbin_and_segment_boundaries() {
+        for length in [HBIN_SIZE, BIG_DATA_SEGMENT_SIZE, BIG_DATA_SEGMENT_SIZE + 1,
+            BIG_DATA_SEGMENT_SIZE * 2 + 7] {
+            let data = (0..length).map(|index| (index % 251) as u8).collect();
+            let mut root = HiveKey::new("SOFTWARE");
+            root.values.push(HiveValue {
+                name: "Large".into(),
+                value_type: ValueType::Binary,
+                data,
+            });
+            let bytes = HiveWriter::new().serialise(&root, 0).unwrap();
+            let parsed = Hive::parse(&bytes).unwrap();
+            let value = parsed.find_value(&parsed.root().unwrap(), "Large").unwrap().unwrap();
+            assert_eq!(value.data, root.values[0].data);
+        }
     }
 
     #[test]
