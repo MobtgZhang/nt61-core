@@ -9,14 +9,14 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use super::file::reference_process_with_access;
 use super::status::{
     STATUS_ACCESS_DENIED, STATUS_ACCESS_VIOLATION, STATUS_BUFFER_TOO_SMALL,
     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
 };
-use super::file::reference_process_with_access;
 use super::types::{SizeT, HANDLE, NTSTATUS, PVOID};
 use crate::mm::private_vm::with_current;
+use alloc::vec::Vec;
 
 const PROCESS_VM_OPERATION: u32 = 0x0008;
 const PROCESS_VM_READ: u32 = 0x0010;
@@ -34,6 +34,17 @@ fn check_current_process(handle: HANDLE, access: u32) -> Result<(), NTSTATUS> {
     } else {
         Err(STATUS_ACCESS_DENIED)
     }
+}
+
+fn query_target(handle: HANDLE) -> Result<Option<u64>, NTSTATUS> {
+    if handle == -1isize as HANDLE {
+        return Ok(None);
+    }
+    let pid = reference_process_with_access(handle, PROCESS_QUERY_INFORMATION)?;
+    let current = crate::arch::common::percpu::get_current_process();
+    let is_current =
+        unsafe { current.as_ref() }.is_some_and(|process| process.unique_process_id == pid);
+    Ok((!is_current).then_some(pid))
 }
 
 /// # Safety
@@ -80,7 +91,14 @@ pub unsafe extern "C" fn nt_allocate_virtual_memory(
         Err(_) => return STATUS_INVALID_PARAMETER,
     };
     let (virt_addr, actual_size) = match with_current(|vm, root| {
-        vm.allocate(root, base_pointer as u64, requested_size as u64, allocation_type, protect, zero_bits)
+        vm.allocate(
+            root,
+            base_pointer as u64,
+            requested_size as u64,
+            allocation_type,
+            protect,
+            zero_bits,
+        )
     }) {
         Ok(result) => result,
         Err(status) => return status,
@@ -111,7 +129,16 @@ pub unsafe fn nt_allocate_virtual_memory_kernel(
     if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
         return status;
     }
-    match with_current(|vm, root| vm.allocate(root, *base_address as u64, *region_size as u64, allocation_type, protect, zero_bits)) {
+    match with_current(|vm, root| {
+        vm.allocate(
+            root,
+            *base_address as u64,
+            *region_size as u64,
+            allocation_type,
+            protect,
+            zero_bits,
+        )
+    }) {
         Ok((base, size)) => {
             *base_address = base as PVOID;
             *region_size = size as SizeT;
@@ -143,7 +170,8 @@ pub unsafe extern "C" fn nt_free_virtual_memory(
         return STATUS_INVALID_PARAMETER;
     }
     if probe_user_write(base_address as u64, core::mem::size_of::<PVOID>()).is_err()
-        || probe_user_write(region_size as u64, core::mem::size_of::<SizeT>()).is_err() {
+        || probe_user_write(region_size as u64, core::mem::size_of::<SizeT>()).is_err()
+    {
         return STATUS_ACCESS_VIOLATION;
     }
 
@@ -157,12 +185,14 @@ pub unsafe extern "C" fn nt_free_virtual_memory(
     let Ok(size) = read_user_object::<SizeT>(region_size as u64) else {
         return STATUS_ACCESS_VIOLATION;
     };
-    let (base, size) = match with_current(|vm, root| vm.free(root, base_pointer as u64, size as u64, free_type)) {
-        Ok(result) => result,
-        Err(status) => return status,
-    };
+    let (base, size) =
+        match with_current(|vm, root| vm.free(root, base_pointer as u64, size as u64, free_type)) {
+            Ok(result) => result,
+            Err(status) => return status,
+        };
     if write_user_object(base_address as u64, &(base as PVOID)).is_err()
-        || write_user_object(region_size as u64, &(size as SizeT)).is_err() {
+        || write_user_object(region_size as u64, &(size as SizeT)).is_err()
+    {
         return STATUS_ACCESS_VIOLATION;
     }
 
@@ -181,7 +211,9 @@ pub unsafe fn nt_free_virtual_memory_kernel(
     if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
         return status;
     }
-    match with_current(|vm, root| vm.free(root, *base_address as u64, *region_size as u64, free_type)) {
+    match with_current(|vm, root| {
+        vm.free(root, *base_address as u64, *region_size as u64, free_type)
+    }) {
         Ok((base, size)) => {
             *base_address = base as PVOID;
             *region_size = size as SizeT;
@@ -237,13 +269,21 @@ pub unsafe extern "C" fn nt_protect_virtual_memory(
         return STATUS_INVALID_PARAMETER;
     }
 
-    let (base, size, old) = match with_current(|vm, root| vm.protect(root, base_pointer as u64, region_size_value as u64, new_protect)) {
+    let (base, size, old) = match with_current(|vm, root| {
+        vm.protect(
+            root,
+            base_pointer as u64,
+            region_size_value as u64,
+            new_protect,
+        )
+    }) {
         Ok(result) => result,
         Err(status) => return status,
     };
     if write_user_object(base_address as u64, &(base as PVOID)).is_err()
         || write_user_object(region_size as u64, &(size as SizeT)).is_err()
-        || write_user_object(old_protect as u64, &old).is_err() {
+        || write_user_object(old_protect as u64, &old).is_err()
+    {
         return STATUS_ACCESS_VIOLATION;
     }
 
@@ -263,7 +303,9 @@ pub unsafe fn nt_protect_virtual_memory_kernel(
     if let Err(status) = check_current_process(process_handle, PROCESS_VM_OPERATION) {
         return status;
     }
-    match with_current(|vm, root| vm.protect(root, *base_address as u64, *region_size as u64, new_protect)) {
+    match with_current(|vm, root| {
+        vm.protect(root, *base_address as u64, *region_size as u64, new_protect)
+    }) {
         Ok((base, size, old)) => {
             *base_address = base as PVOID;
             *region_size = size as SizeT;
@@ -304,9 +346,10 @@ pub unsafe extern "C" fn nt_query_virtual_memory(
     use super::status::STATUS_ACCESS_VIOLATION;
     use crate::mm::user_copy::{copy_to_user, probe_user_write, write_user_object};
 
-    if let Err(status) = check_current_process(process_handle, PROCESS_QUERY_INFORMATION) {
-        return status;
-    }
+    let remote_pid = match query_target(process_handle) {
+        Ok(pid) => pid,
+        Err(status) => return status,
+    };
     if memory_information.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
@@ -325,6 +368,7 @@ pub unsafe extern "C" fn nt_query_virtual_memory(
     }
 
     let (status, mbi, required_size) = query_virtual_memory_common(
+        remote_pid,
         base_address,
         memory_information_class,
         memory_information_length,
@@ -357,6 +401,7 @@ pub unsafe extern "C" fn nt_query_virtual_memory(
 }
 
 fn query_virtual_memory_common(
+    remote_pid: Option<u64>,
     base_address: PVOID,
     memory_information_class: u32,
     memory_information_length: SizeT,
@@ -372,7 +417,12 @@ fn query_virtual_memory_common(
     }
 
     use super::types::mem;
-    let region = match with_current(|vm, root| vm.query(root, base_address as u64)) {
+    let address = base_address as u64;
+    let region = match remote_pid {
+        Some(pid) => crate::ps::process::query_private_memory(pid, address),
+        None => with_current(|vm, root| vm.query(root, address)),
+    };
+    let region = match region {
         Ok(region) => region,
         Err(status) => return (status, None, None),
     };
@@ -384,7 +434,11 @@ fn query_virtual_memory_common(
         region_size: region.size,
         state: region.state,
         protect: region.protect,
-        type_: if region.state == mem::MEM_FREE { 0 } else { mem::MEM_PRIVATE },
+        type_: if region.state == mem::MEM_FREE {
+            0
+        } else {
+            mem::MEM_PRIVATE
+        },
         _pad2: 0,
     };
     (STATUS_SUCCESS, Some(information), Some(required_size))
@@ -458,9 +512,15 @@ unsafe fn rw_virtual_memory_impl(
     bytes_transferred: *mut SizeT,
     is_read: bool,
 ) -> NTSTATUS {
-    use crate::mm::user_copy::{copy_from_user, copy_to_user, probe_user_read, probe_user_write, write_user_object};
+    use crate::mm::user_copy::{
+        copy_from_user, copy_to_user, probe_user_read, probe_user_write, write_user_object,
+    };
 
-    let access = if is_read { PROCESS_VM_READ } else { PROCESS_VM_WRITE };
+    let access = if is_read {
+        PROCESS_VM_READ
+    } else {
+        PROCESS_VM_WRITE
+    };
     if let Err(status) = check_current_process(process_handle, access) {
         return status;
     }
@@ -505,11 +565,15 @@ pub unsafe fn nt_query_virtual_memory_kernel(
     memory_information_length: SizeT,
     return_length: &mut SizeT,
 ) -> NTSTATUS {
-    if let Err(status) = check_current_process(process_handle, PROCESS_QUERY_INFORMATION) {
-        return status;
-    }
+    let remote_pid = match query_target(process_handle) {
+        Ok(pid) => pid,
+        Err(status) => return status,
+    };
     let (status, information, required) = query_virtual_memory_common(
-        base_address, memory_information_class, memory_information_length,
+        remote_pid,
+        base_address,
+        memory_information_class,
+        memory_information_length,
     );
     if let Some(information) = information {
         *memory_information = information;

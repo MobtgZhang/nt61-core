@@ -1066,7 +1066,6 @@ impl Eprocess {
         // threads; thread-list mutation is serialized in the helper.
         unsafe { super::thread_list::count(self) }
     }
-
 }
 
 impl Default for Eprocess {
@@ -1635,9 +1634,12 @@ impl ProcessList {
     }
 
     fn index_of(&self, pid: u64) -> Option<usize> {
-        self.processes[..self.process_count].iter().position(|&process| {
-            !process.is_null() && unsafe { core::ptr::addr_of!((*process).unique_process_id).read() } == pid
-        })
+        self.processes[..self.process_count]
+            .iter()
+            .position(|&process| {
+                !process.is_null()
+                    && unsafe { core::ptr::addr_of!((*process).unique_process_id).read() } == pid
+            })
     }
 
     fn can_insert(&self, pid: u64) -> bool {
@@ -1820,7 +1822,9 @@ pub fn create_user_process_with_publish(
         ) as *mut VadEntry;
         if stack_vad.is_null() {
             let _ = crate::mm::vas::unmap_user_pages(
-                pml4_phys, crate::mm::vas::USER_STACK_BASE, crate::mm::vas::USER_STACK_SIZE,
+                pml4_phys,
+                crate::mm::vas::USER_STACK_BASE,
+                crate::mm::vas::USER_STACK_SIZE,
             );
             crate::mm::pfn::free_pfn(pml4_phys >> 12);
             crate::mm::pool::free(thread_buf);
@@ -1837,7 +1841,9 @@ pub fn create_user_process_with_publish(
         );
         if ht_buf.is_null() {
             let _ = crate::mm::vas::unmap_user_pages(
-                pml4_phys, crate::mm::vas::USER_STACK_BASE, crate::mm::vas::USER_STACK_SIZE,
+                pml4_phys,
+                crate::mm::vas::USER_STACK_BASE,
+                crate::mm::vas::USER_STACK_SIZE,
             );
             crate::mm::pool::free(stack_vad.cast());
             crate::mm::pfn::free_pfn(pml4_phys >> 12);
@@ -2003,12 +2009,18 @@ pub(crate) fn create_user_process_from_path_with_publish(
     publish: impl FnOnce() -> bool,
 ) -> Option<&'static mut Eprocess> {
     let image = crate::userspace::loader::find_image_bytes(image_path)?;
-    create_user_process_with_publish(&image, pid, None, |process| {
-        crate::loader::load_into_process_address_space(process, &image).is_some_and(|mapping| {
-            process.user_rip = mapping.entry_point;
-            true
-        })
-    }, publish)
+    create_user_process_with_publish(
+        &image,
+        pid,
+        None,
+        |process| {
+            crate::loader::load_into_process_address_space(process, &image).is_some_and(|mapping| {
+                process.user_rip = mapping.entry_point;
+                true
+            })
+        },
+        publish,
+    )
 }
 
 pub(crate) fn is_only_user_thread(thread: *mut crate::ps::thread::Ethread) -> bool {
@@ -2050,7 +2062,8 @@ pub fn process_exit(exit_code: u32) -> ! {
     let owner = crate::arch::common::percpu::get_current_process();
     let exit_pid = unsafe {
         current.as_ref().and_then(|thread| {
-            if owner.is_null() || thread.threads_process != owner || thread.kthread.process != owner {
+            if owner.is_null() || thread.threads_process != owner || thread.kthread.process != owner
+            {
                 return None;
             }
             let pid = (*owner).unique_process_id;
@@ -2061,12 +2074,13 @@ pub fn process_exit(exit_code: u32) -> ! {
         })
     };
     let Some(exit_pid) = exit_pid else {
-        crate::hal::serial::write_string_always("PS: refusing exit without a current user process\r\n");
+        crate::hal::serial::write_string_always(
+            "PS: refusing exit without a current user process\r\n",
+        );
         crate::arch::halt_loop();
     };
     let can_reclaim = unsafe {
-        is_only_user_thread(current)
-            && crate::ke::scheduler::release_direct_exit_thread(current)
+        is_only_user_thread(current) && crate::ke::scheduler::release_direct_exit_thread(current)
     };
     if !can_reclaim {
         let list = PROCESS_LIST.lock();
@@ -2091,7 +2105,7 @@ pub fn process_exit(exit_code: u32) -> ! {
 
     if exit_pid == crate::servers::smss::PID_LOGONUI {
         if exit_code == 0 && INTERACTIVE_AUTHENTICATED.load(Ordering::Acquire) {
-            LOGON_HANDOFF_READY.store(true,Ordering::Release);
+            LOGON_HANDOFF_READY.store(true, Ordering::Release);
         } else {
             clear_logon_handoff();
         }
@@ -2104,7 +2118,8 @@ pub fn process_exit(exit_code: u32) -> ! {
         crate::ps::job::remove_process_from_all_jobs(exit_pid);
         // Tear down the address space and resources.
         if let Some(process) = unsafe { process.as_mut() } {
-            let information = crate::libs::ntdll::process::process_information(process, exit_code as i32);
+            let information =
+                crate::libs::ntdll::process::process_information(process, exit_code as i32);
             unsafe {
                 let pml4_phys = process.pml4_phys;
                 let handle_table = process.object_table;
@@ -2125,7 +2140,9 @@ pub fn process_exit(exit_code: u32) -> ! {
                 if !main_thread.is_null() {
                     super::thread_list::detach(main_thread);
                     crate::libs::ntdll::thread::publish_thread_exit(
-                        &*main_thread, exit_code, (*main_thread).kthread.teb as u64,
+                        &*main_thread,
+                        exit_code,
+                        (*main_thread).kthread.teb as u64,
                     );
                     crate::mm::pool::free(main_thread as *mut u8);
                 }
@@ -2179,11 +2196,15 @@ pub fn process_exit(exit_code: u32) -> ! {
 /// is dispatched into Ring 3. Non-zero ROOT means: when the logon
 /// process exits, immediately enter Ring 3 for the ready explorer
 /// image with the saved (root, rip, rsp).
-static INTERACTIVE_AUTHENTICATED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static LOGON_HANDOFF_READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static INTERACTIVE_AUTHENTICATED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+static LOGON_HANDOFF_READY: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// Called only after kernel credential verification and token installation.
-pub fn authorize_logon_handoff() { INTERACTIVE_AUTHENTICATED.store(true,Ordering::Release); }
+pub fn authorize_logon_handoff() {
+    INTERACTIVE_AUTHENTICATED.store(true, Ordering::Release);
+}
 
 static LOGON_HANDOFF_ROOT: AtomicU64 = AtomicU64::new(0);
 static LOGON_HANDOFF_RIP: AtomicU64 = AtomicU64::new(0);
@@ -2196,8 +2217,8 @@ static LOGON_HANDOFF_THREAD: AtomicU64 = AtomicU64::new(0);
 /// Arm the logon-handoff target used by `process_exit`. Called from
 /// SMSS after explorer.exe is created but before LogonUI starts.
 pub fn set_logon_handoff(root_table_phys: u64, user_rip: u64, user_rsp: u64) {
-    INTERACTIVE_AUTHENTICATED.store(false,Ordering::Release);
-    LOGON_HANDOFF_READY.store(false,Ordering::Release);
+    INTERACTIVE_AUTHENTICATED.store(false, Ordering::Release);
+    LOGON_HANDOFF_READY.store(false, Ordering::Release);
     LOGON_HANDOFF_ROOT.store(root_table_phys, Ordering::Release);
     LOGON_HANDOFF_RIP.store(user_rip, Ordering::Release);
     LOGON_HANDOFF_RSP.store(user_rsp, Ordering::Release);
@@ -2222,7 +2243,9 @@ pub fn set_logon_handoff_thread(thread: u64) {
 /// Consume the pending logon handoff from the idle loop: returns the
 /// (root, rip, rsp, main_thread) quadruple exactly once.
 pub fn take_logon_handoff() -> Option<(u64, u64, u64, u64)> {
-    if !LOGON_HANDOFF_READY.swap(false,Ordering::AcqRel) { return None; }
+    if !LOGON_HANDOFF_READY.swap(false, Ordering::AcqRel) {
+        return None;
+    }
     let root = LOGON_HANDOFF_ROOT.swap(0, Ordering::AcqRel);
     if root == 0 {
         return None;
@@ -2236,6 +2259,24 @@ pub fn take_logon_handoff() -> Option<(u64, u64, u64, u64)> {
 /// Check membership without obtaining an unretained process reference.
 pub fn process_exists(pid: u64) -> bool {
     PROCESS_LIST.lock().index_of(pid).is_some()
+}
+
+/// Query a registered process while excluding removal and address-space teardown.
+pub(crate) fn query_private_memory(
+    pid: u64,
+    address: u64,
+) -> Result<crate::mm::private_vm::Region, i32> {
+    use crate::libs::ntdll::status::{STATUS_ACCESS_DENIED, STATUS_PROCESS_IS_TERMINATING};
+    let list = PROCESS_LIST.lock();
+    let index = list.index_of(pid).ok_or(STATUS_PROCESS_IS_TERMINATING)?;
+    // This entry remains registered for the duration of the query. PrivateVm
+    // serializes its own range metadata and uses a nonblocking lock.
+    let process = unsafe { &*list.processes[index] };
+    let root = process.pml4_phys;
+    if root == 0 || root == crate::mm::vas::system_root_phys() {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    process.private_vm.query(root, address)
 }
 
 pub fn explorer_identity() -> Option<(crate::se::sid::sid, bool)> {
@@ -2266,7 +2307,8 @@ pub(crate) fn system_process_ptr() -> Option<*mut Eprocess> {
 /// Destroy a process whose initial thread has not been dispatched.
 /// Running processes must exit through their own dispatcher context.
 pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
-    if pid <= PID_SYSTEM || pid == crate::servers::smss::PID_EXPLORER
+    if pid <= PID_SYSTEM
+        || pid == crate::servers::smss::PID_EXPLORER
         || pid == crate::servers::smss::PID_LOGONUI
     {
         return false;
@@ -2277,7 +2319,8 @@ pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
         if main.is_null() {
             return members == 0;
         }
-        members == 1 && (*main).kthread.state == KThreadState::Initialized
+        members == 1
+            && (*main).kthread.state == KThreadState::Initialized
             && !(*main).execution_request.is_terminating()
     }) else {
         return false;
@@ -2307,13 +2350,17 @@ pub fn terminate_process(pid: u64, exit_code: i32) -> bool {
         crate::servers::smss::release_initial_user_environment(process);
         release_bootstrap_image(process);
         let _ = crate::mm::vas::unmap_user_pages(
-            pml4_phys, crate::mm::vas::USER_STACK_BASE, crate::mm::vas::USER_STACK_SIZE,
+            pml4_phys,
+            crate::mm::vas::USER_STACK_BASE,
+            crate::mm::vas::USER_STACK_SIZE,
         );
 
         if !main_thread.is_null() {
             super::thread_list::detach(main_thread);
             crate::libs::ntdll::thread::publish_thread_exit(
-                &*main_thread, exit_code as u32, (*main_thread).kthread.teb as u64,
+                &*main_thread,
+                exit_code as u32,
+                (*main_thread).kthread.teb as u64,
             );
             crate::mm::pool::free(main_thread as *mut u8);
         }
@@ -2342,22 +2389,33 @@ fn release_bootstrap_image(process: &mut Eprocess) {
     let dependencies = core::mem::take(&mut process.bootstrap_system_dlls);
     for module in dependencies.modules.iter().rev() {
         let _ = crate::mm::vas::unmap_user_pages(
-            process.pml4_phys, module.mapping.image_base, module.mapping.image_size);
+            process.pml4_phys,
+            module.mapping.image_base,
+            module.mapping.image_size,
+        );
     }
     #[cfg(target_arch = "x86_64")]
     {
         let base = process.user_image_base;
         let size = process.user_image_size;
-        let Some(end) = base.checked_add(size).and_then(|e| e.checked_sub(1)) else { return; };
-        if base == 0 || size == 0 || process.pml4_phys == 0 { return; }
-        let Some(node) = process.vad_root.find_by_start(base >> 12) else { return; };
+        let Some(end) = base.checked_add(size).and_then(|e| e.checked_sub(1)) else {
+            return;
+        };
+        if base == 0 || size == 0 || process.pml4_phys == 0 {
+            return;
+        }
+        let Some(node) = process.vad_root.find_by_start(base >> 12) else {
+            return;
+        };
         // SAFETY: the stopped process exclusively owns this pool VAD. Remove
         // it under the tree lock before clearing markers or releasing frames.
         unsafe {
             if (*node).vad_type != VadType::VadImage || (*node).ending_vpn != end >> 12 {
                 return;
             }
-            if process.vad_root.remove(&mut *node).is_err() { return; }
+            if process.vad_root.remove(&mut *node).is_err() {
+                return;
+            }
             let _ = crate::mm::vas::unmap_user_pages(process.pml4_phys, base, size);
             crate::mm::pool::free(node as *mut u8);
         }
@@ -2365,10 +2423,12 @@ fn release_bootstrap_image(process: &mut Eprocess) {
         process.user_image_size = 0;
     }
     #[cfg(not(target_arch = "x86_64"))]
-    if process.user_image_base != 0 && process.user_image_size != 0
-    {
+    if process.user_image_base != 0 && process.user_image_size != 0 {
         let _ = crate::mm::vas::unmap_user_pages(
-            process.pml4_phys, process.user_image_base, process.user_image_size);
+            process.pml4_phys,
+            process.user_image_base,
+            process.user_image_size,
+        );
         process.user_image_base = 0;
         process.user_image_size = 0;
     }
@@ -2664,7 +2724,9 @@ pub unsafe fn build_process_security_descriptor(
 pub fn gui_resource_process(handle: u64) -> Option<u64> {
     if handle == u64::MAX {
         let thread = super::thread::get_current_ethread();
-        if thread.is_null() { return None; }
+        if thread.is_null() {
+            return None;
+        }
         // SAFETY: the running thread remains alive for this syscall.
         return Some(unsafe { (*thread).client_id.unique_process });
     }
@@ -2674,18 +2736,27 @@ pub fn gui_resource_process(handle: u64) -> Option<u64> {
             return Err(0xc0000024u32 as i32);
         }
         Ok(entry.target)
-    }).ok()
+    })
+    .ok()
 }
 
 /// # Safety
 /// Caller must hold the process registry lock and retain all member threads.
 /// Only records requests; the scheduler owns state changes and stack lifetime.
-pub unsafe fn request_process_members_termination(process:*mut Eprocess){
-    unsafe{super::thread_list::request_termination(process);}
+pub unsafe fn request_process_members_termination(process: *mut Eprocess) {
+    unsafe {
+        super::thread_list::request_termination(process);
+    }
 }
 
 /// # Safety
 /// The process registry must retain the process and all linked threads.
-pub unsafe fn configure_process_members(process:*mut Eprocess,priority:Option<i8>,affinity:Option<u64>){
-    unsafe{crate::ps::thread_list::configure(process,priority,affinity);}
+pub unsafe fn configure_process_members(
+    process: *mut Eprocess,
+    priority: Option<i8>,
+    affinity: Option<u64>,
+) {
+    unsafe {
+        crate::ps::thread_list::configure(process, priority, affinity);
+    }
 }
