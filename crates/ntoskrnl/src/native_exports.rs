@@ -9,12 +9,14 @@
 #[allow(dead_code)]
 mod bitmap;
 pub use bitmap::{RtlBitmap, RtlBitmapRun};
-#[path = "../../libs/ntdll/src/ntdll/rtl_integer.rs"]
-mod integer;
-#[path = "../../libs/ntdll/src/ntdll/rtl_epoch.rs"]
-mod epoch;
 #[path = "ke/clock_rate.rs"]
 mod clock_rate;
+#[path = "rtl/crc32.rs"]
+pub mod crc32;
+#[path = "../../libs/ntdll/src/ntdll/rtl_epoch.rs"]
+mod epoch;
+#[path = "../../libs/ntdll/src/ntdll/rtl_integer.rs"]
+mod integer;
 
 #[repr(C)]
 struct AbsoluteSecurityDescriptor {
@@ -60,7 +62,11 @@ fn nt_time_fields(time: i64) -> [i16; 8] {
     let years = (day / 365).min(3);
     day -= years * 365;
     let year = 1601 + (days / 146_097) * 400 + centuries * 100 + four_years * 4 + years;
-    let february = if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 };
+    let february = if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+        29
+    } else {
+        28
+    };
     let mut month = 1;
     for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
         if day < length {
@@ -70,9 +76,13 @@ fn nt_time_fields(time: i64) -> [i16; 8] {
         month += 1;
     }
     [
-        year as i16, month, (day + 1) as i16,
-        (elapsed / 3_600_000) as i16, (elapsed / 60_000 % 60) as i16,
-        (elapsed / 1000 % 60) as i16, (elapsed % 1000) as i16,
+        year as i16,
+        month,
+        (day + 1) as i16,
+        (elapsed / 3_600_000) as i16,
+        (elapsed / 60_000 % 60) as i16,
+        (elapsed / 1000 % 60) as i16,
+        (elapsed % 1000) as i16,
         (days.wrapping_add(1) % 7) as i16,
     ]
 }
@@ -87,26 +97,42 @@ fn valid_acl_ace(ace: &[u8], revision: u8) -> bool {
     let sid_at = |offset| ace.get(offset..).and_then(acl_sid_size);
     match ace[0] {
         0..=3 => ace.len() % 4 == 0 && sid_at(8).is_some(),
-        4 => revision >= 3 && ace.len() % 4 == 0 && ace.get(8..10) == Some(&[1, 0])
-            && sid_at(12).is_some_and(|size| size + 24 <= ace.len() && sid_at(12 + size).is_some()),
+        4 => {
+            revision >= 3
+                && ace.len() % 4 == 0
+                && ace.get(8..10) == Some(&[1, 0])
+                && sid_at(12)
+                    .is_some_and(|size| size + 24 <= ace.len() && sid_at(12 + size).is_some())
+        }
         5..=8 => {
-            let Some(flags) = ace.get(8) else { return false };
+            let Some(flags) = ace.get(8) else {
+                return false;
+            };
             let sid_offset = 12 + 16 * ((flags & 3).count_ones() as usize);
-            revision == 4 && ace.len() % 4 == 0 && ace.len() >= sid_offset + 12
+            revision == 4
+                && ace.len() % 4 == 0
+                && ace.len() >= sid_offset + 12
                 && sid_at(sid_offset).is_some()
         }
         _ => true,
     }
 }
 
-unsafe fn acl_used_bytes(acl: *const u8, capacity: usize, count: u16, revision: u8) -> Option<usize> {
+unsafe fn acl_used_bytes(
+    acl: *const u8,
+    capacity: usize,
+    count: u16,
+    revision: u8,
+) -> Option<usize> {
     let mut used = 8;
     for _ in 0..count {
         if used % 2 != 0 || used + 4 >= capacity {
             return None;
         }
         let ace = unsafe { acl.add(used) };
-        let size = usize::from(u16::from_le_bytes(unsafe { ace.add(2).cast::<[u8; 2]>().read() }));
+        let size = usize::from(u16::from_le_bytes(unsafe {
+            ace.add(2).cast::<[u8; 2]>().read()
+        }));
         if size < 4 || used + size > capacity {
             return None;
         }
@@ -952,22 +978,6 @@ pub unsafe extern $abi fn nt61_export_RtlCompareMemoryUlong(
     length
 }
 
-const CRC32_TABLE: [u32; 256] = {
-    let mut table = [0; 256];
-    let mut index = 0;
-    while index < table.len() {
-        let mut remainder = index as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            remainder = (remainder >> 1) ^ (0xedb8_8320 & (remainder & 1).wrapping_neg());
-            bit += 1;
-        }
-        table[index] = remainder;
-        index += 1;
-    }
-    table
-};
-
 /// # Safety
 /// For nonzero length, `buffer` must be readable for `length` bytes.
 #[no_mangle]
@@ -975,11 +985,7 @@ const CRC32_TABLE: [u32; 256] = {
 pub unsafe extern $abi fn nt61_export_RtlComputeCrc32(initial: u32, buffer: *const u8, length: u32) -> u32 {
     if length == 0 { return initial; }
     let bytes = unsafe { core::slice::from_raw_parts(buffer, length as usize) };
-    let mut crc = !initial;
-    for &byte in bytes {
-        crc = (crc >> 8) ^ CRC32_TABLE[usize::from(crc as u8 ^ byte)];
-    }
-    !crc
+    crc32::compute(initial, bytes)
 }
 
 #[no_mangle]

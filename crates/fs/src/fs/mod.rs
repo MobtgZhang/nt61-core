@@ -1817,3 +1817,5 @@ pub mod notify;
 pub mod section;
 pub mod tests;
 pub mod vss;
+
+pub mod bitlocker;
