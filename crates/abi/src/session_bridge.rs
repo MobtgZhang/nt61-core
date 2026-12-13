@@ -124,3 +124,46 @@ pub const ISCSI_DISCOVER: u32 = 89;
 pub const SYSTEM_RESTORE: u32 = 90;
 pub const RESTORE_POINT_LIMIT: usize = 32;
 pub const RESTORE_DESCRIPTION_LIMIT: usize = 96;
+/// Read the UAC slider position with "get" or persist a position with "0" through "3".
+pub const UAC_SETTINGS: u32 = 91;
+pub const UAC_DEFAULT_LEVEL: u8 = 1;
+/// Read the installed TFTP Client state ("get") or set it ("on"/"off").
+pub const TFTP_CLIENT_FEATURE: u32 = 92;
+/// "get" returns the enabled bit mask. "set" takes [changed, enabled] atomically.
+pub const OPTIONAL_WINDOWS_FEATURES: u32 = 93;
+pub const OPTIONAL_CLIENT_FEATURES: u32 = OPTIONAL_WINDOWS_FEATURES;
+pub const FEATURE_TFTP_CLIENT: u8 = 1;
+pub const FEATURE_TELNET_CLIENT: u8 = 2;
+pub const FEATURE_TELNET_SERVER: u8 = 4;
+pub const FEATURE_XPS_SERVICES: u8 = 8;
+pub const FEATURE_IIS_WEB_SERVER: u8 = 16;
+/// Start an interactive Telnet job with the command's arguments. Reply is a LE u64 ticket.
+pub const TELNET_START: u32 = 94;
+/// Exchange console input and output for a ticket. Input begins with a LE u16 byte count.
+pub const TELNET_IO: u32 = 95;
+pub const TELNET_INPUT_MAX: usize = 256;
+pub const TELNET_OUTPUT_MAX: usize = 4096;
+pub const TELNET_FINISHED: u32 = 1;
+pub const TELNET_INPUT_ACCEPTED: u32 = 2;
+/// Read the active IPv4 firewall state with "get" or persist it with "on"/"off".
+pub const FIREWALL_SETTINGS: u32 = 96;
+/// "list:<offset>" returns a has-more byte followed by rows. Each row has two
+/// LE u16 code-unit lengths and the UTF-16LE target and user name. "remove"
+/// accepts a UTF-16LE target. "save" accepts three LE u16 code-unit lengths
+/// followed by the UTF-16LE target, user name and password. Replies omit secrets.
+pub const SESSION_CREDENTIALS: u32 = 97;
+pub const CREDENTIAL_PAGE_SIZE: usize = 8;
+pub const CREDENTIAL_TARGET_LIMIT: usize = 32767;
+pub const CREDENTIAL_USERNAME_LIMIT: usize = 513;
+pub const CREDENTIAL_PASSWORD_LIMIT: usize = 1280;
+pub const CREDENTIAL_SAVE_MAX_BYTES: usize =
+    6 + 2 * (CREDENTIAL_TARGET_LIMIT + CREDENTIAL_USERNAME_LIMIT + CREDENTIAL_PASSWORD_LIMIT);
+/// "list" returns consecutive rule records. "add" and "remove" take one
+/// exact record. Each record contains direction, block, IP protocol, UTF-8
+/// name length, two LE u16 ports (local then remote), then the name bytes.
+/// Zero protocol or port means any. Direction is 0 for inbound, 1 for outbound.
+pub const FIREWALL_RULES: u32 = 98;
+pub const FIREWALL_RULE_NAME_LIMIT: usize = 255;
+pub const FIREWALL_RULE_HEADER_BYTES: usize = 8;
+pub const FIREWALL_RULE_MAX_BYTES: usize = FIREWALL_RULE_HEADER_BYTES + FIREWALL_RULE_NAME_LIMIT;
+pub const FIREWALL_RULE_LIMIT: usize = 128;

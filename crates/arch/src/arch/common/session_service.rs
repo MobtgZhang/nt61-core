@@ -362,7 +362,7 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
                 return Err(STATUS_ACCESS_DENIED);
             }
             let restore = if action == "restart-system-restore" {
-                restore_admin()?;
+                desktop_admin()?;
                 let id = u64::from_le_bytes(input.try_into().map_err(|_| STATUS_INVALID_PARAMETER)?);
                 Some(id)
             } else {
@@ -1161,7 +1161,7 @@ pub fn local_security_policy() -> Result<Vec<u8>, u32> {
     Ok(alloc::vec![u8::from(crate::registry::cm::allow_blank_interactive_password())])
 }
 
-fn available_desktop() -> Result<(), u32> {
+pub(super) fn available_desktop() -> Result<(), u32> {
     desktop()?;
     if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
         return Err(STATUS_ACCESS_DENIED);
@@ -1169,7 +1169,7 @@ fn available_desktop() -> Result<(), u32> {
     Ok(())
 }
 
-fn restore_admin() -> Result<(), u32> {
+fn desktop_admin() -> Result<(), u32> {
     use crate::se::{seaccess::token_sid_is_enabled, sid::SID_ADMINISTRATORS, token::ImpersonationLevel};
     desktop()?;
     let identity = crate::ps::effective_token::get_current_thread_token()
@@ -1186,8 +1186,172 @@ fn restore_admin() -> Result<(), u32> {
 
 pub fn restore_points(action: &str) -> Result<Vec<u8>, u32> {
     available_desktop()?;
-    restore_admin()?;
+    desktop_admin()?;
     crate::servers::guest_program::restore_points(action)
+}
+
+pub fn uac_settings(action: &str) -> Result<Vec<u8>, u32> {
+    available_desktop()?;
+    if action == "get" {
+        return Ok(alloc::vec![crate::servers::guest_program::uac_level()?]);
+    }
+    let [level @ b'0'..=b'3'] = action.as_bytes() else {
+        return Err(STATUS_INVALID_PARAMETER);
+    };
+    desktop_admin()?;
+    crate::servers::guest_program::set_uac_level(level - b'0')?;
+    Ok(Vec::new())
+}
+
+pub fn firewall_settings(action: &str) -> Result<Vec<u8>, u32> {
+    available_desktop()?;
+    let enabled = match action {
+        "get" => return Ok(alloc::vec![u8::from(crate::netstack::wfp::firewall_enabled())]),
+        "on" => true,
+        "off" => false,
+        _ => return Err(STATUS_INVALID_PARAMETER),
+    };
+    desktop_admin()?;
+    crate::servers::guest_program::update_firewall_policy(|policy| {
+        policy.enabled = enabled;
+        Ok(())
+    })
+    .map_err(firewall_status)?;
+    Ok(Vec::new())
+}
+
+fn firewall_status(error: u32) -> u32 {
+    match error {
+        8 => 0xC000_009A, // STATUS_INSUFFICIENT_RESOURCES
+        50 => STATUS_NOT_SUPPORTED,
+        87 => STATUS_INVALID_PARAMETER,
+        1015 => 0xC000_014C, // STATUS_REGISTRY_CORRUPT
+        1168 => STATUS_NOT_FOUND,
+        _ => 0xC000_0185, // STATUS_IO_DEVICE_ERROR
+    }
+}
+
+pub fn firewall_rules(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
+    available_desktop()?;
+    match action {
+        "list" if input.is_empty() => {
+            crate::servers::guest_program::firewall_rules().map_err(firewall_status)
+        }
+        "add" | "remove" => {
+            desktop_admin()?;
+            crate::servers::guest_program::change_firewall_rule(action == "add", input)
+                .map_err(firewall_status)?;
+            Ok(Vec::new())
+        }
+        _ => Err(STATUS_INVALID_PARAMETER),
+    }
+}
+
+pub fn session_credentials(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
+    use crate::arch::common::btl::nt61::CredentialRequest;
+    use crate::se::{logonsession, token::ImpersonationLevel};
+    use nt61_abi::session_bridge::{CREDENTIAL_PAGE_SIZE, CREDENTIAL_TARGET_LIMIT};
+
+    available_desktop()?;
+    let identity = crate::ps::effective_token::get_current_thread_token()
+        .snapshot_for_worker()
+        .map_err(|_| STATUS_ACCESS_DENIED)?;
+    if matches!(identity.level, ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    let token = identity.token.token();
+    let error = |error| match error {
+        1168 => STATUS_NOT_FOUND,
+        1312 => STATUS_ACCESS_DENIED,
+        183 => STATUS_OBJECT_NAME_COLLISION,
+        8 => 0xC000_009A,
+        _ => STATUS_INVALID_PARAMETER,
+    };
+    if let Some(offset) = action.strip_prefix("list:").filter(|_| input.is_empty()) {
+        let offset = offset.parse::<usize>().map_err(|_| STATUS_INVALID_PARAMETER)?;
+        let (more, rows) = logonsession::session_credential_names(token, offset, CREDENTIAL_PAGE_SIZE)
+            .map_err(error)?;
+        let mut output = alloc::vec![u8::from(more)];
+        for (target, username) in rows {
+            output.extend_from_slice(&(target.len() as u16).to_le_bytes());
+            output.extend_from_slice(&(username.len() as u16).to_le_bytes());
+            output.extend(target.into_iter().chain(username).flat_map(u16::to_le_bytes));
+        }
+        return Ok(output);
+    }
+    if action == "save" {
+        let credential = decode_session_credential(input).ok_or(STATUS_INVALID_PARAMETER)?;
+        logonsession::create_session_credential(token, credential).map_err(error)?;
+        return Ok(Vec::new());
+    }
+    if action != "remove" || input.is_empty() || input.len() > CREDENTIAL_TARGET_LIMIT * 2 || input.len() % 2 != 0 {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let target: Vec<_> = input.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    logonsession::session_credential(token, CredentialRequest::Delete(&target)).map_err(error)?;
+    Ok(Vec::new())
+}
+
+fn decode_session_credential(
+    bytes: &[u8],
+) -> Option<crate::arch::common::btl::nt61::SessionCredential> {
+    use crate::arch::common::btl::nt61::SessionCredential;
+    use nt61_abi::session_bridge::{CREDENTIAL_PASSWORD_LIMIT, CREDENTIAL_TARGET_LIMIT, CREDENTIAL_USERNAME_LIMIT};
+
+    let (&[a, b, c, d, e, f], bytes) = bytes.split_first_chunk::<6>()?;
+    let target_len = u16::from_le_bytes([a, b]) as usize;
+    let username_len = u16::from_le_bytes([c, d]) as usize;
+    let password_len = u16::from_le_bytes([e, f]) as usize;
+    if !(1..=CREDENTIAL_TARGET_LIMIT).contains(&target_len)
+        || !(1..=CREDENTIAL_USERNAME_LIMIT).contains(&username_len)
+        || password_len > CREDENTIAL_PASSWORD_LIMIT
+        || bytes.len() != 2 * (target_len + username_len + password_len)
+    {
+        return None;
+    }
+    let (target, bytes) = bytes.split_at(target_len * 2);
+    let (username, password) = bytes.split_at(username_len * 2);
+    let decode_name = |name: &[u8]| {
+        let units: Vec<_> = name.chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        (!units.contains(&0)).then_some(units)
+    };
+    Some(SessionCredential {
+        target: decode_name(target)?,
+        username: decode_name(username)?,
+        comment: Vec::new(),
+        alias: Vec::new(),
+        blob: password.to_vec(),
+        last_written: 0,
+    })
+}
+
+pub fn tftp_client_feature(action: &str) -> Result<Vec<u8>, u32> {
+    available_desktop()?;
+    let enabled = match action {
+        "get" => return Ok(alloc::vec![u8::from(crate::servers::guest_program::tftp_client_enabled()?)]),
+        "on" => true,
+        "off" => false,
+        _ => return Err(STATUS_INVALID_PARAMETER),
+    };
+    desktop_admin()?;
+    crate::servers::guest_program::set_tftp_client_enabled(enabled)?;
+    Ok(Vec::new())
+}
+
+pub fn optional_windows_features(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
+    match (action, input) {
+        // These machine-wide settings are also read by standalone desktop applications.
+        ("get", []) => Ok(alloc::vec![crate::servers::guest_program::optional_features()?]),
+        ("set", [changed, enabled]) => {
+            available_desktop()?;
+            desktop_admin()?;
+            crate::servers::guest_program::set_optional_features(*changed, *enabled)?;
+            Ok(Vec::new())
+        }
+        _ => Err(STATUS_INVALID_PARAMETER),
+    }
 }
 
 pub fn desktop_registry(path: &str, input: Option<&[u8]>) -> Result<Vec<u8>, u32> {

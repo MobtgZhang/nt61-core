@@ -61,6 +61,50 @@ fn execute(request: &mut Request) -> Result<Vec<u8>, u32> {
         }
         nt61_abi::session_bridge::REGISTRY_BROWSE => super::session_service::desktop_registry(path, None),
         nt61_abi::session_bridge::SYSTEM_RESTORE => super::session_service::restore_points(path),
+        nt61_abi::session_bridge::UAC_SETTINGS => super::session_service::uac_settings(path),
+        nt61_abi::session_bridge::FIREWALL_SETTINGS => super::session_service::firewall_settings(path),
+        nt61_abi::session_bridge::FIREWALL_RULES => {
+            let input = match path {
+                "list" => Vec::new(),
+                "add" | "remove"
+                    if request.capacity <= nt61_abi::session_bridge::FIREWALL_RULE_MAX_BYTES as u64 =>
+                {
+                    copy_input(request.data, request.capacity as usize)?
+                }
+                _ => return Err(STATUS_INVALID_PARAMETER),
+            };
+            super::session_service::firewall_rules(path, &input)
+        }
+        nt61_abi::session_bridge::SESSION_CREDENTIALS => {
+            use nt61_abi::session_bridge::{CREDENTIAL_SAVE_MAX_BYTES, CREDENTIAL_TARGET_LIMIT};
+
+            let limit = match path {
+                "remove" => CREDENTIAL_TARGET_LIMIT * 2,
+                "save" => CREDENTIAL_SAVE_MAX_BYTES,
+                _ => 0,
+            };
+            if limit == 0 {
+                return super::session_service::session_credentials(path, &[]);
+            }
+            if request.capacity > limit as u64 {
+                return Err(STATUS_INVALID_PARAMETER);
+            }
+            let mut input = vec![0; request.capacity as usize];
+            let result = crate::mm::user_copy::copy_from_user(&mut input, request.data)
+                .map_err(|status| status as u32)
+                .and_then(|()| super::session_service::session_credentials(path, &input));
+            for byte in &mut input {
+                // SAFETY: byte is an exclusive reference into the request buffer.
+                unsafe { core::ptr::write_volatile(byte, 0) };
+            }
+            result
+        }
+        nt61_abi::session_bridge::TFTP_CLIENT_FEATURE => super::session_service::tftp_client_feature(path),
+        nt61_abi::session_bridge::OPTIONAL_WINDOWS_FEATURES if request.capacity <= 2 => {
+            let length = if path == "get" { 0 } else { request.capacity as usize };
+            let input = copy_input(request.data, length)?;
+            super::session_service::optional_windows_features(path, &input)
+        }
         nt61_abi::session_bridge::REGISTRY_EDIT if request.capacity <= 65536 => {
             let input = copy_input(request.data, request.capacity as usize)?;
             super::session_service::desktop_registry(path, Some(&input))
@@ -118,6 +162,18 @@ fn execute(request: &mut Request) -> Result<Vec<u8>, u32> {
         }
         nt61_abi::session_bridge::ISCSI_DISCOVER => {
             Ok(super::dialog_broker::iscsi_discover(path)?.to_le_bytes().to_vec())
+        }
+        nt61_abi::session_bridge::TELNET_START => {
+            Ok(super::dialog_broker::telnet_start(path)?.to_le_bytes().to_vec())
+        }
+        nt61_abi::session_bridge::TELNET_IO => {
+            let id = path.parse::<u64>().map_err(|_| STATUS_INVALID_PARAMETER)?;
+            let buffer = copy_input(request.data, 2 + nt61_abi::session_bridge::TELNET_INPUT_MAX)?;
+            let length = u16::from_le_bytes([buffer[0], buffer[1]]) as usize;
+            let input = buffer[2..].get(..length).ok_or(STATUS_INVALID_PARAMETER)?;
+            let (output, flags) = super::dialog_broker::telnet_io(id, input)?;
+            request.flags = flags;
+            Ok(output)
         }
         nt61_abi::dialog_bridge::COMMAND_POLL => {
             let id = path.parse::<u64>().map_err(|_| STATUS_INVALID_PARAMETER)?;
@@ -346,6 +402,8 @@ pub unsafe fn dispatch(address: u64) -> u64 {
         nt61_abi::dialog_bridge::POLL => 8 + nt61_abi::dialog_bridge::PACKET_SIZE,
         nt61_abi::dialog_bridge::COMMAND_START => CWD_BYTES,
         nt61_abi::dialog_bridge::COMMAND_POLL => CWD_BYTES + 65536,
+        nt61_abi::session_bridge::TELNET_START => 8,
+        nt61_abi::session_bridge::TELNET_IO => nt61_abi::session_bridge::TELNET_OUTPUT_MAX,
         nt61_abi::dialog_bridge::PRINT_WRITE => 4,
         _ => 0,
     };

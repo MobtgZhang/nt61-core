@@ -686,8 +686,12 @@ const BOOTSTRAP_PAGE_SIZE: u64 = 0x1000;
 fn map_bootstrap_page(root: u64, base: u64) -> bool {
     use crate::mm::vas;
     vas::private_range_empty(root, base, BOOTSTRAP_PAGE_SIZE)
-        && vas::map_user_pages(root, base, BOOTSTRAP_PAGE_SIZE,
-            vas::PTE_RW | vas::PTE_US | vas::PTE_NX) == vas::MmStatus::Ok
+        && vas::map_user_pages(
+            root,
+            base,
+            BOOTSTRAP_PAGE_SIZE,
+            vas::PTE_RW | vas::PTE_US | vas::PTE_NX,
+        ) == vas::MmStatus::Ok
 }
 
 pub(crate) fn release_initial_user_environment(process: &mut crate::ps::process::Eprocess) {
@@ -1357,10 +1361,13 @@ pub fn load_and_create_process(
     crate::hal::serial::write_string_always("[SMSS] create process begin\r\n");
     let mut failure = ExeLoadError::ProcessCreationFailed;
     let process = crate::ps::process::create_user_process_with_publish(
-        &pe_data, base_pid, None,
+        &pe_data,
+        base_pid,
+        None,
         |process| {
             failure = ExeLoadError::LoadFailed;
-            let Some(mapping) = crate::loader::load_into_process_address_space(process, &pe_data) else {
+            let Some(mapping) = crate::loader::load_into_process_address_space(process, &pe_data)
+            else {
                 return false;
             };
             process.user_rip = mapping.entry_point;
@@ -1372,7 +1379,8 @@ pub fn load_and_create_process(
             true
         },
         || true,
-    ).ok_or(failure)?;
+    )
+    .ok_or(failure)?;
 
     let r = SystemExeLoadResult {
         pid: base_pid,
@@ -1680,10 +1688,7 @@ fn read_pe_from_ntfs(path: &str) -> Option<PeFileBytes> {
 
 /// internal NTFS read helper. Must be called with
 /// `active_partition_ramdisk` set to the system mirror.
-fn read_pe_from_ntfs_impl(
-    fs: &crate::fs::ntfs::NtfsFileSystem,
-    path: &str,
-) -> Option<PeFileBytes> {
+fn read_pe_from_ntfs_impl(fs: &crate::fs::ntfs::NtfsFileSystem, path: &str) -> Option<PeFileBytes> {
     // Convert path to UTF-16 (simple ASCII conversion)
     let path_bytes = path.as_bytes();
     let path_len = core::cmp::min(path_bytes.len(), 255);
@@ -2436,6 +2441,8 @@ pub fn launch_cmd_shell() -> ! {
                     if !main_thread.is_null() {
                         crate::hal::serial::write_string_always("[CMD] main thread ok\r\n");
                         crate::ke::scheduler::setup_bsp(main_thread);
+                        // Optional service workers need the BSP ready queues.
+                        crate::servers::start_optional_services();
                         let root_table_phys = result.root_table_phys;
                         let user_rip = result.entry_point;
                         let user_rsp = result.user_rsp;
@@ -2519,7 +2526,11 @@ pub fn launch_logonui_then_explorer() -> ! {
         match explorer_result {
             Ok(result) => {
                 if !result.main_thread.is_null() {
-                    crate::ps::process::set_logon_handoff(result.root_table_phys, result.entry_point, result.user_rsp);
+                    crate::ps::process::set_logon_handoff(
+                        result.root_table_phys,
+                        result.entry_point,
+                        result.user_rsp,
+                    );
                     crate::ps::process::set_logon_handoff_thread(result.main_thread as u64);
                     boot_println!(
                         "[BOOT]   explorer.exe pending (root=0x{:x} RIP=0x{:x} RSP=0x{:x})",
@@ -2576,6 +2587,7 @@ pub fn launch_logonui_then_explorer() -> ! {
                         crate::drivers::bootvid::vid_set_cursor_position(0, 0);
                         crate::hal::serial::write_string_always("[LOGONUI] enter ring3\r\n");
                         crate::ke::scheduler::setup_bsp(main_thread);
+                        crate::servers::start_optional_services();
                         crate::arch::common::user_entry::enter_first_user_thread(
                             root_table_phys,
                             user_rip,
@@ -2595,7 +2607,9 @@ pub fn launch_logonui_then_explorer() -> ! {
                     error
                 );
                 crate::ps::process::clear_logon_handoff();
-                crate::ke::bugcheck::bugcheck(crate::ke::bugcheck::BugCheckCode::ProcessInitializationFailed);
+                crate::ke::bugcheck::bugcheck(
+                    crate::ke::bugcheck::BugCheckCode::ProcessInitializationFailed,
+                );
             }
         }
     }

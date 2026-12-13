@@ -63,10 +63,15 @@ static COMMAND_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 struct CommandGuard;
 impl CommandGuard {
     fn acquire() -> Result<Self, &'static str> {
-        COMMAND_BUSY.compare_exchange(false, true,
-            core::sync::atomic::Ordering::Acquire,
-            core::sync::atomic::Ordering::Relaxed)
-            .map(|_| Self).map_err(|_| "command service is busy")
+        COMMAND_BUSY
+            .compare_exchange(
+                false,
+                true,
+                core::sync::atomic::Ordering::Acquire,
+                core::sync::atomic::Ordering::Relaxed,
+            )
+            .map(|_| Self)
+            .map_err(|_| "command service is busy")
     }
 }
 impl Drop for CommandGuard {
@@ -77,7 +82,10 @@ impl Drop for CommandGuard {
 
 /// Begin a silent redirection sink. The outer capture resumes when it ends.
 pub fn begin_output_capture() {
-    OUTPUT_CAPTURE.lock().push(OutputCapture { bytes: Vec::new(), mirror: false });
+    OUTPUT_CAPTURE.lock().push(OutputCapture {
+        bytes: Vec::new(),
+        mirror: false,
+    });
 }
 pub fn take_output_capture() -> Option<Vec<u8>> {
     OUTPUT_CAPTURE.lock().pop().map(|capture| capture.bytes)
@@ -86,9 +94,30 @@ pub fn take_output_capture() -> Option<Vec<u8>> {
 /// Capture a byte, returning whether it should also reach the text console.
 pub fn capture_output_byte(byte: u8) -> bool {
     let mut sinks = OUTPUT_CAPTURE.lock();
-    let Some(capture) = sinks.last_mut() else { return true; };
-    if capture.bytes.len() < OUTPUT_CAPTURE_LIMIT { capture.bytes.push(byte); }
+    let Some(capture) = sinks.last_mut() else {
+        return true;
+    };
+    if capture.bytes.len() < OUTPUT_CAPTURE_LIMIT {
+        capture.bytes.push(byte);
+    }
     capture.mirror
+}
+
+pub(super) fn telnet_console(arguments: &str) -> u32 {
+    let thread = crate::ps::thread::get_current_ethread();
+    // SAFETY: the caller is the running thread and holds its process alive.
+    let console_owner = !thread.is_null() && unsafe {
+        let process = (*thread).threads_process;
+        !process.is_null() && (*process).unique_process_id == crate::servers::smss::PID_CMD
+    };
+    if !console_owner || !OUTPUT_CAPTURE.lock().is_empty() {
+        serial_print(b"Start Telnet directly from an interactive console.\r\n");
+        return 1;
+    }
+    super::telnet_client::run(arguments, |output| {
+        serial_print(output);
+        Some(core::iter::from_fn(crate::hal::keyboard_input::try_read_byte).take(32).collect())
+    })
 }
 
 pub struct CommandOutput {
@@ -100,15 +129,21 @@ pub struct CommandOutput {
 /// Execute with caller-owned cwd and a private output sink. No spinlock is held
 /// across filesystem/command execution, so interrupts remain serviceable.
 /// A second caller gets a busy error instead of stealing the active output.
-pub fn execute_captured_command(line: &str, directory: &[u8]) -> Result<CommandOutput, &'static str> {
+pub fn execute_captured_command(
+    line: &str,
+    directory: &[u8],
+) -> Result<CommandOutput, &'static str> {
     let _guard = CommandGuard::acquire()?;
     let mut cwd = Cwd::new();
-    if !directory.is_empty() { cwd.set_str(directory); }
+    if !directory.is_empty() {
+        cwd.set_str(directory);
+    }
     begin_output_capture();
-    let exit=process_command_chain(line.trim(), &ShellMode::Ring3, &mut cwd);
+    let exit = process_command_chain(line.trim(), &ShellMode::Ring3, &mut cwd);
     let output = take_output_capture().unwrap_or_default();
     Ok(CommandOutput {
-        directory: cwd.as_cstr().to_vec(), output,
+        directory: cwd.as_cstr().to_vec(),
+        output,
         exit,
     })
 }
@@ -692,29 +727,45 @@ fn process_command_chain(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> bool
 fn execute_command_chain(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> CommandResult {
     let Ok(parts) = split_command_chain(cmd_str) else {
         serial_print(b"Invalid or unsupported command chain.\r\n");
-        return CommandResult { exit: false, error_level: 1 };
+        return CommandResult {
+            exit: false,
+            error_level: 1,
+        };
     };
     let mut error_level = 0;
     for (operator, part) in parts {
         if matches!(operator, ChainOperator::And) && error_level != 0
-            || matches!(operator, ChainOperator::Or) && error_level == 0 { continue; }
+            || matches!(operator, ChainOperator::Or) && error_level == 0
+        {
+            continue;
+        }
         let Ok((command, redirect, append)) = parse_redirection(part) else {
             serial_print(b"Invalid or unsupported output redirection.\r\n");
             error_level = 1;
             continue;
         };
-        if redirect.is_some() { begin_output_capture(); }
+        if redirect.is_some() {
+            begin_output_capture();
+        }
         let result = execute_single_command(&command, mode, cwd);
         error_level = result.error_level;
         if let Some(path) = redirect {
             let output = take_output_capture().unwrap_or_default();
-            if !write_command_output(&path, &output, append, cwd) { error_level = 1; }
+            if !write_command_output(&path, &output, append, cwd) {
+                error_level = 1;
+            }
         }
         if result.exit {
-            return CommandResult { exit: true, error_level };
+            return CommandResult {
+                exit: true,
+                error_level,
+            };
         }
     }
-    CommandResult { exit: false, error_level }
+    CommandResult {
+        exit: false,
+        error_level,
+    }
 }
 
 fn write_command_output(path: &str, output: &[u8], append: bool, cwd: &Cwd) -> bool {
@@ -734,7 +785,9 @@ fn write_command_output(path: &str, output: &[u8], append: bool, cwd: &Cwd) -> b
                 return false;
             }
         }
-    } else { Vec::new() };
+    } else {
+        Vec::new()
+    };
     if content.len().saturating_add(output.len()) > 4 * 1024 * 1024 {
         serial_print(b"Output redirection failed: file exceeds transfer limit.\r\n");
         return false;
@@ -755,91 +808,142 @@ struct CommandResult {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum ChainOperator { None, And, Or }
+enum ChainOperator {
+    None,
+    And,
+    Or,
+}
 
 /// Preserve operators, quotes and caret escapes until each command is parsed.
 /// A single pipe needs a streaming input backend; reject it without running a
 /// misleading partial command. No operation executes on a malformed chain.
 fn split_command_chain(cmd: &str) -> Result<Vec<(ChainOperator, &str)>, ()> {
-    if cmd.trim().is_empty() { return Ok(Vec::new()); }
-    let bytes=cmd.as_bytes();
-    let mut parts=Vec::new();
-    let (mut start,mut index,mut quoted,mut operator)=(0,0,false,ChainOperator::None);
-    while index<bytes.len() {
-        match bytes[index] {
-            b'^' if !quoted => { if index+1==bytes.len(){return Err(());} index+=2; continue; },
-            b'"' => quoted=!quoted,
-            b'&'|b'|' if !quoted => {
-                let part=cmd[start..index].trim();
-                if part.is_empty(){return Err(());}
-                parts.push((operator,part));
-                let doubled=bytes.get(index+1)==Some(&bytes[index]);
-                operator=match (bytes[index],doubled) {
-                    (b'&',true)=>ChainOperator::And,
-                    (b'&',false)=>ChainOperator::None,
-                    (b'|',true)=>ChainOperator::Or,
-                    _=>return Err(()),
-                };
-                index+=if doubled{2}else{1};start=index;continue;
-            },
-            _=>{},
-        }
-        index+=1;
+    if cmd.trim().is_empty() {
+        return Ok(Vec::new());
     }
-    let tail=cmd[start..].trim();
-    if quoted||tail.is_empty(){return Err(());}
-    parts.push((operator,tail));Ok(parts)
+    let bytes = cmd.as_bytes();
+    let mut parts = Vec::new();
+    let (mut start, mut index, mut quoted, mut operator) = (0, 0, false, ChainOperator::None);
+    while index < bytes.len() {
+        match bytes[index] {
+            b'^' if !quoted => {
+                if index + 1 == bytes.len() {
+                    return Err(());
+                }
+                index += 2;
+                continue;
+            }
+            b'"' => quoted = !quoted,
+            b'&' | b'|' if !quoted => {
+                let part = cmd[start..index].trim();
+                if part.is_empty() {
+                    return Err(());
+                }
+                parts.push((operator, part));
+                let doubled = bytes.get(index + 1) == Some(&bytes[index]);
+                operator = match (bytes[index], doubled) {
+                    (b'&', true) => ChainOperator::And,
+                    (b'&', false) => ChainOperator::None,
+                    (b'|', true) => ChainOperator::Or,
+                    _ => return Err(()),
+                };
+                index += if doubled { 2 } else { 1 };
+                start = index;
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let tail = cmd[start..].trim();
+    if quoted || tail.is_empty() {
+        return Err(());
+    }
+    parts.push((operator, tail));
+    Ok(parts)
 }
 
 /// Remove caret escapes only after syntax has been recognized. Carets inside
 /// double quotes remain literal, matching CMD's quoted argument behavior.
-fn unescape_command(command:&str)->String {
-    let (mut quoted,mut chars,mut output)=(false,command.chars(),String::new());
-    while let Some(ch)=chars.next() {
-        if ch=='"' {quoted=!quoted;}
-        if ch=='^'&&!quoted {if let Some(next)=chars.next(){output.push(next);}}
-        else {output.push(ch);}
+fn unescape_command(command: &str) -> String {
+    let (mut quoted, mut chars, mut output) = (false, command.chars(), String::new());
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            quoted = !quoted;
+        }
+        if ch == '^' && !quoted {
+            if let Some(next) = chars.next() {
+                output.push(next);
+            }
+        } else {
+            output.push(ch);
+        }
     }
     output
 }
 
 /// Output redirection is scoped to one chain segment. Reject unsupported
 /// descriptors and multiple destinations instead of creating a wrongly named file.
-fn parse_redirection(cmd:&str)->Result<(String,Option<String>,bool),()> {
-    let bytes=cmd.as_bytes();let (mut index,mut quoted)=(0,false);
-    while index<bytes.len() {
+fn parse_redirection(cmd: &str) -> Result<(String, Option<String>, bool), ()> {
+    let bytes = cmd.as_bytes();
+    let (mut index, mut quoted) = (0, false);
+    while index < bytes.len() {
         match bytes[index] {
-            b'^' if !quoted=>{index+=2;continue;},
-            b'"'=>quoted=!quoted,
-            b'<' if !quoted=>return Err(()),
-            b'>' if !quoted=>{
-                if index>0&&bytes[index-1].is_ascii_digit(){return Err(());}
-                let append=bytes.get(index+1)==Some(&b'>');
-                let tail=cmd[index+if append{2}else{1}..].trim();
-                let mut quoted=false;let mut escaped=false;
-                for ch in tail.chars() {
-                    if escaped {escaped=false;continue;}
-                    if ch=='^'&&!quoted {escaped=true;continue;}
-                    if ch=='"' {quoted=!quoted;continue;}
-                    if !quoted&&(ch.is_whitespace()||matches!(ch,'>'|'<'|'&'|'|')){return Err(());}
+            b'^' if !quoted => {
+                index += 2;
+                continue;
+            }
+            b'"' => quoted = !quoted,
+            b'<' if !quoted => return Err(()),
+            b'>' if !quoted => {
+                if index > 0 && bytes[index - 1].is_ascii_digit() {
+                    return Err(());
                 }
-                if quoted||escaped||tail.is_empty(){return Err(());}
-                let path=unescape_command(tail).trim_matches('"').to_string();
-                if path.is_empty(){return Err(());}
-                return Ok((unescape_command(cmd[..index].trim()),Some(path),append));
-            },
-            _=>{},
+                let append = bytes.get(index + 1) == Some(&b'>');
+                let tail = cmd[index + if append { 2 } else { 1 }..].trim();
+                let mut quoted = false;
+                let mut escaped = false;
+                for ch in tail.chars() {
+                    if escaped {
+                        escaped = false;
+                        continue;
+                    }
+                    if ch == '^' && !quoted {
+                        escaped = true;
+                        continue;
+                    }
+                    if ch == '"' {
+                        quoted = !quoted;
+                        continue;
+                    }
+                    if !quoted && (ch.is_whitespace() || matches!(ch, '>' | '<' | '&' | '|')) {
+                        return Err(());
+                    }
+                }
+                if quoted || escaped || tail.is_empty() {
+                    return Err(());
+                }
+                let path = unescape_command(tail).trim_matches('"').to_string();
+                if path.is_empty() {
+                    return Err(());
+                }
+                return Ok((unescape_command(cmd[..index].trim()), Some(path), append));
+            }
+            _ => {}
         }
-        index+=1;
+        index += 1;
     }
-    Ok((unescape_command(cmd),None,false))
+    Ok((unescape_command(cmd), None, false))
 }
 
 /// Execute a single command and return success/failure
 fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> CommandResult {
     let mut error_level = 0;
     if cmd_str.is_empty() {
-        return CommandResult { exit:false, error_level:0 };
+        return CommandResult {
+            exit: false,
+            error_level: 0,
+        };
     }
 
     // Expand environment variables
@@ -854,7 +958,10 @@ fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> Com
                 serial_print(b"\r\n");
             }
         }
-        return CommandResult { exit:false, error_level:0 };
+        return CommandResult {
+            exit: false,
+            error_level: 0,
+        };
     }
 
     // Preserve the user-visible spelling of the command name while
@@ -862,10 +969,15 @@ fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> Com
     // select the same implementation.
     let command_name = expanded.split_whitespace().next().unwrap_or("");
     let canonical_name = command_name.to_uppercase();
-    let cmd_name = canonical_name.strip_suffix(".EXE").unwrap_or(&canonical_name);
+    let cmd_name = canonical_name
+        .strip_suffix(".EXE")
+        .unwrap_or(&canonical_name);
 
     if cmd_name.is_empty() {
-        return CommandResult { exit:false, error_level:1 };
+        return CommandResult {
+            exit: false,
+            error_level: 1,
+        };
     }
 
     // Keep the Ring-0 shell small and auditable.  The full Windows 7
@@ -888,7 +1000,10 @@ fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> Com
         )
     {
         serial_print(b"The command is not supported by the kernel maintenance shell.\r\n");
-        return CommandResult { exit:false, error_level:1 };
+        return CommandResult {
+            exit: false,
+            error_level: 1,
+        };
     }
 
     // Get arguments
@@ -901,7 +1016,7 @@ fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> Com
             serial_print(b"\r\n");
         }
         "DIR" | "LS" => error_level = cmd_dir(cwd, args),
-        "CLS" if !OUTPUT_CAPTURE.lock().is_empty() => {},
+        "CLS" if !OUTPUT_CAPTURE.lock().is_empty() => {}
         "CLS" => {
             crate::hal::text_console::clear();
             crate::drivers::bootvid::vid_clear_black();
@@ -919,7 +1034,12 @@ fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> Com
         "DATE" => cmd_date(args),
         "TIME" => cmd_time(args),
         "HELP" | "?" => cmd_help(),
-        "EXIT" => return CommandResult {exit:true,error_level:0},
+        "EXIT" => {
+            return CommandResult {
+                exit: true,
+                error_level: 0,
+            }
+        }
         "HALT" => cmd_halt(),
         "REBOOT" => cmd_reboot(),
         "MOUNTVOL" => cmd_mountvol(),
@@ -934,8 +1054,12 @@ fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> Com
         "SET" => cmd_set(args),
         // NTFS-specific commands
         "NTFS" => cmd_ntfs_info(),
-        _ if super::cmd_extensions::is_reference_command(cmd_name) => {
-            error_level=super::cmd_extensions::execute_status(cmd_name.to_lowercase().as_str(), args, cwd.as_cstr());
+        _ if super::cmd_extensions::is_command(cmd_name) => {
+            error_level = super::cmd_extensions::execute_status(
+                cmd_name.to_lowercase().as_str(),
+                args,
+                cwd.as_cstr(),
+            );
         }
         "KDBG" => {
             if matches!(mode, ShellMode::SafeModeDebug) {
@@ -949,11 +1073,24 @@ fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> Com
             // Not a built-in command — try as a batch file (.bat/.cmd)
             // or a DOS-style executable on the FAT32 volume.
             if let Some(error_level) = try_run_batch_file(cmd_str, cwd) {
-                return CommandResult { exit: false, error_level };
+                return CommandResult {
+                    exit: false,
+                    error_level,
+                };
             }
-            let directory = core::str::from_utf8(cwd.as_cstr()).unwrap_or("C:\\").trim_end_matches('\0');
-            if let Some(error_level) = super::guest_program::try_execute(&expanded, directory, &get_env_var("PATH"), serial_print) {
-                return CommandResult { exit: false, error_level };
+            let directory = core::str::from_utf8(cwd.as_cstr())
+                .unwrap_or("C:\\")
+                .trim_end_matches('\0');
+            if let Some(error_level) = super::guest_program::try_execute(
+                &expanded,
+                directory,
+                &get_env_var("PATH"),
+                serial_print,
+            ) {
+                return CommandResult {
+                    exit: false,
+                    error_level,
+                };
             }
             serial_print(b"'");
             serial_print(command_name.as_bytes());
@@ -963,7 +1100,10 @@ fn execute_single_command(cmd_str: &str, mode: &ShellMode, cwd: &mut Cwd) -> Com
         }
     }
 
-    CommandResult {exit:false,error_level}
+    CommandResult {
+        exit: false,
+        error_level,
+    }
 }
 
 // ============================================================================
@@ -1402,27 +1542,73 @@ fn cmd_dir(cwd: &Cwd, args: &str) -> u32 {
         serial_print(b"DIR /S is not supported by this console service.\r\n");
         return 1;
     }
-    let path = if target.is_empty() { String::from_utf8_lossy(cwd.as_cstr()).into_owned() }
-        else { String::from_utf16_lossy(&command_path_utf16(target, cwd)) };
+    let path = if target.is_empty() {
+        String::from_utf8_lossy(cwd.as_cstr()).into_owned()
+    } else {
+        String::from_utf16_lossy(&command_path_utf16(target, cwd))
+    };
     let mut entries = match fs::system_volume::list(&path) {
         Ok(entries) => entries,
-        Err(status) => {serial_print(format!("Cannot list directory (0x{status:08X}).\r\n").as_bytes());return 1;}
+        Err(status) => {
+            serial_print(format!("Cannot list directory (0x{status:08X}).\r\n").as_bytes());
+            return 1;
+        }
     };
-    entries.sort_by(|a,b| match options.sort_order & 0x7f {
+    entries.sort_by(|a, b| match options.sort_order & 0x7f {
         2 => a.size.cmp(&b.size),
-        _ => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+        _ => a
+            .name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase()),
     });
-    if options.sort_order & 0x80 != 0 {entries.reverse();}
-    if !options.brief {serial_print(format!(" Directory of {path}\r\n\r\n").as_bytes());}
-    let (mut files,mut directories,mut size) = (0u32,0u32,0u64);
-    for entry in entries {
-        if options.attr_filter != 0xff && (options.attr_filter & 0x10 != 0) != entry.directory {continue;}
-        if entry.directory {directories+=1;} else {files+=1;size=size.saturating_add(entry.size);}
-        if options.brief {serial_print(format!("{}\r\n",entry.name).as_bytes());}
-        else if options.wide {serial_print(format!("{}{}  ",if entry.directory{"[DIR] "}else{""},entry.name).as_bytes());}
-        else {serial_print(format!("{:>16}  {}\r\n",if entry.directory{"<DIR>".into()}else{format!("{}",entry.size)},entry.name).as_bytes());}
+    if options.sort_order & 0x80 != 0 {
+        entries.reverse();
     }
-    if !options.brief {serial_print(format!("\r\n{files} File(s) {size} bytes\r\n{directories} Dir(s)\r\n").as_bytes());}
+    if !options.brief {
+        serial_print(format!(" Directory of {path}\r\n\r\n").as_bytes());
+    }
+    let (mut files, mut directories, mut size) = (0u32, 0u32, 0u64);
+    for entry in entries {
+        if options.attr_filter != 0xff && (options.attr_filter & 0x10 != 0) != entry.directory {
+            continue;
+        }
+        if entry.directory {
+            directories += 1;
+        } else {
+            files += 1;
+            size = size.saturating_add(entry.size);
+        }
+        if options.brief {
+            serial_print(format!("{}\r\n", entry.name).as_bytes());
+        } else if options.wide {
+            serial_print(
+                format!(
+                    "{}{}  ",
+                    if entry.directory { "[DIR] " } else { "" },
+                    entry.name
+                )
+                .as_bytes(),
+            );
+        } else {
+            serial_print(
+                format!(
+                    "{:>16}  {}\r\n",
+                    if entry.directory {
+                        "<DIR>".into()
+                    } else {
+                        format!("{}", entry.size)
+                    },
+                    entry.name
+                )
+                .as_bytes(),
+            );
+        }
+    }
+    if !options.brief {
+        serial_print(
+            format!("\r\n{files} File(s) {size} bytes\r\n{directories} Dir(s)\r\n").as_bytes(),
+        );
+    }
     0
 }
 
@@ -1550,8 +1736,17 @@ fn print_builtin_dir(cwd: &Cwd, options: &DirOptions) {
 fn cmd_type(path: &str, cwd: &Cwd) -> u32 {
     let path = String::from_utf16_lossy(&command_path_utf16(path, cwd));
     match fs::system_volume::read(&path) {
-        Ok(bytes) => {serial_print(&bytes);if !bytes.ends_with(b"\n"){serial_print(b"\r\n");}0},
-        Err(status) => {serial_print(format!("Cannot read file (0x{status:08X}).\r\n").as_bytes());1},
+        Ok(bytes) => {
+            serial_print(&bytes);
+            if !bytes.ends_with(b"\n") {
+                serial_print(b"\r\n");
+            }
+            0
+        }
+        Err(status) => {
+            serial_print(format!("Cannot read file (0x{status:08X}).\r\n").as_bytes());
+            1
+        }
     }
 }
 
@@ -1846,10 +2041,18 @@ fn cmd_kdbg(args: &str) {
 /// Syntax: COPY source [+source2...] dest
 fn cmd_copy(args: &str, cwd: &Cwd) -> u32 {
     let Some(parts) = file_command_arguments(args) else {
-        serial_print(b"Unmatched quote.\r\n"); return 1;
+        serial_print(b"Unmatched quote.\r\n");
+        return 1;
     };
-    if parts.len() != 2 || parts.iter().any(|part| part.contains(['*', '?', '+']) || part.starts_with('/')) {
-        serial_print(b"Syntax: COPY source destination (wildcards and concatenation are not supported).\r\n"); return 1;
+    if parts.len() != 2
+        || parts
+            .iter()
+            .any(|part| part.contains(['*', '?', '+']) || part.starts_with('/'))
+    {
+        serial_print(
+            b"Syntax: COPY source destination (wildcards and concatenation are not supported).\r\n",
+        );
+        return 1;
     }
     let source = String::from_utf16_lossy(&command_path_utf16(&parts[0], cwd));
     let mut destination = String::from_utf16_lossy(&command_path_utf16(&parts[1], cwd));
@@ -1860,15 +2063,23 @@ fn cmd_copy(args: &str, cwd: &Cwd) -> u32 {
     let result = (|| {
         let source = fs::system_volume::normalize(&source)?;
         let destination = fs::system_volume::normalize(&destination)?;
-        if source.eq_ignore_ascii_case(&destination) { return Err(0xC000000Du32); }
+        if source.eq_ignore_ascii_case(&destination) {
+            return Err(0xC000000Du32);
+        }
         // Read the entire bounded source before writing; failed reads leave
         // the destination untouched. No delete-and-recreate replacement.
         let data = fs::system_volume::read(&source)?;
         fs::system_volume::write(&destination, &data)
     })();
     match result {
-        Ok(()) => {serial_print(b"        1 file(s) copied.\r\n");0},
-        Err(status) => {serial_print(format!("Copy failed (0x{status:08X}).\r\n").as_bytes());1},
+        Ok(()) => {
+            serial_print(b"        1 file(s) copied.\r\n");
+            0
+        }
+        Err(status) => {
+            serial_print(format!("Copy failed (0x{status:08X}).\r\n").as_bytes());
+            1
+        }
     }
 }
 
@@ -1880,15 +2091,28 @@ fn file_command_arguments(args: &str) -> Option<Vec<String>> {
     let mut present = false;
     for ch in args.chars() {
         match ch {
-            '"' => { quoted = !quoted; present = true; },
+            '"' => {
+                quoted = !quoted;
+                present = true;
+            }
             ch if ch.is_whitespace() && !quoted => {
-                if present { result.push(core::mem::take(&mut word)); present = false; }
-            },
-            ch => { word.push(ch); present = true; },
+                if present {
+                    result.push(core::mem::take(&mut word));
+                    present = false;
+                }
+            }
+            ch => {
+                word.push(ch);
+                present = true;
+            }
         }
     }
-    if quoted { return None; }
-    if present { result.push(word); }
+    if quoted {
+        return None;
+    }
+    if present {
+        result.push(word);
+    }
     Some(result)
 }
 
@@ -1896,25 +2120,35 @@ fn file_command_arguments(args: &str) -> Option<Vec<String>> {
 /// Syntax: DEL [/F] [/Q] pathname
 fn cmd_del(args: &str, cwd: &Cwd) -> u32 {
     let Some(parts) = file_command_arguments(args) else {
-        serial_print(b"Unmatched quote.\r\n"); return 1;
+        serial_print(b"Unmatched quote.\r\n");
+        return 1;
     };
     let mut paths = Vec::new();
     for part in &parts {
-        if part.eq_ignore_ascii_case("/F") || part.eq_ignore_ascii_case("/Q") { continue; }
+        if part.eq_ignore_ascii_case("/F") || part.eq_ignore_ascii_case("/Q") {
+            continue;
+        }
         if part.starts_with('/') || part.contains(['*', '?']) {
-            serial_print(b"This DEL option or wildcard is not supported.\r\n"); return 1;
+            serial_print(b"This DEL option or wildcard is not supported.\r\n");
+            return 1;
         }
         paths.push(part);
     }
-    if paths.is_empty() { serial_print(b"Syntax: DEL [/F] [/Q] pathname\r\n"); return 1; }
-    let mut error_level=0;
+    if paths.is_empty() {
+        serial_print(b"Syntax: DEL [/F] [/Q] pathname\r\n");
+        return 1;
+    }
+    let mut error_level = 0;
     for path in paths {
         let path = String::from_utf16_lossy(&command_path_utf16(path, cwd));
         if fs::system_volume::list(&path).is_ok() {
-            serial_print(b"DEL requires a file; use RD for empty directories.\r\n"); error_level=1;continue;
+            serial_print(b"DEL requires a file; use RD for empty directories.\r\n");
+            error_level = 1;
+            continue;
         }
         if let Err(status) = fs::system_volume::remove(&path) {
-            serial_print(format!("Cannot delete {path} (0x{status:08X}).\r\n").as_bytes());error_level=1;
+            serial_print(format!("Cannot delete {path} (0x{status:08X}).\r\n").as_bytes());
+            error_level = 1;
         }
     }
     error_level
@@ -1951,7 +2185,8 @@ fn cmd_mkdir(args: &str, cwd: &Cwd) -> u32 {
 
     let path = String::from_utf16_lossy(&command_path_utf16(path, cwd));
     if let Err(status) = fs::system_volume::mkdir(&path) {
-        serial_print(format!("Cannot create directory (0x{status:08X}).\r\n").as_bytes());return 1;
+        serial_print(format!("Cannot create directory (0x{status:08X}).\r\n").as_bytes());
+        return 1;
     }
     0
 }
@@ -1960,22 +2195,34 @@ fn cmd_mkdir(args: &str, cwd: &Cwd) -> u32 {
 /// Syntax: RD [/S] [/Q] pathname
 fn cmd_rmdir(args: &str, cwd: &Cwd) -> u32 {
     let Some(parts) = file_command_arguments(args) else {
-        serial_print(b"Unmatched quote.\r\n"); return 1;
+        serial_print(b"Unmatched quote.\r\n");
+        return 1;
     };
-    let paths: Vec<_> = parts.iter().filter(|part| !part.eq_ignore_ascii_case("/Q")).collect();
+    let paths: Vec<_> = parts
+        .iter()
+        .filter(|part| !part.eq_ignore_ascii_case("/Q"))
+        .collect();
     if paths.len() != 1 || paths[0].starts_with('/') {
-        serial_print(b"Syntax: RD [/Q] pathname (recursive removal is not supported).\r\n"); return 1;
+        serial_print(b"Syntax: RD [/Q] pathname (recursive removal is not supported).\r\n");
+        return 1;
     }
     let path = String::from_utf16_lossy(&command_path_utf16(paths[0], cwd));
     match fs::system_volume::list(&path) {
         Ok(entries) if entries.is_empty() => {
             if let Err(status) = fs::system_volume::remove(&path) {
-                serial_print(format!("Cannot remove directory (0x{status:08X}).\r\n").as_bytes());return 1;
+                serial_print(format!("Cannot remove directory (0x{status:08X}).\r\n").as_bytes());
+                return 1;
             }
             0
-        },
-        Ok(_) => {serial_print(b"The directory is not empty.\r\n");1},
-        Err(status) => {serial_print(format!("Cannot open directory (0x{status:08X}).\r\n").as_bytes());1},
+        }
+        Ok(_) => {
+            serial_print(b"The directory is not empty.\r\n");
+            1
+        }
+        Err(status) => {
+            serial_print(format!("Cannot open directory (0x{status:08X}).\r\n").as_bytes());
+            1
+        }
     }
 }
 
@@ -1993,29 +2240,50 @@ fn cmd_rename(args: &str, cwd: &Cwd) -> u32 {
 
 fn rename_command(args: &str, cwd: &Cwd, leaf_only: bool) -> u32 {
     let Some(parts) = file_command_arguments(args) else {
-        serial_print(b"Unmatched quote.\r\n"); return 1;
+        serial_print(b"Unmatched quote.\r\n");
+        return 1;
     };
-    if parts.len() != 2 || parts.iter().any(|part| part.is_empty() || part.contains(['*', '?']) || part.starts_with('/')) {
-        serial_print(b"Syntax: REN source new_name / MOVE source destination\r\n"); return 1;
+    if parts.len() != 2
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || part.contains(['*', '?']) || part.starts_with('/'))
+    {
+        serial_print(b"Syntax: REN source new_name / MOVE source destination\r\n");
+        return 1;
     }
     let result = (|| {
-        let source = fs::system_volume::normalize(&String::from_utf16_lossy(&command_path_utf16(&parts[0], cwd)))?;
+        let source = fs::system_volume::normalize(&String::from_utf16_lossy(&command_path_utf16(
+            &parts[0], cwd,
+        )))?;
         let destination = if leaf_only {
-            if parts[1].contains([':', '\\', '/']) { return Err(0xC000000Du32); }
+            if parts[1].contains([':', '\\', '/']) {
+                return Err(0xC000000Du32);
+            }
             let (parent, _) = source.rsplit_once('\\').ok_or(0xC000000Du32)?;
             format!("{parent}\\{}", parts[1])
         } else {
             let mut path = String::from_utf16_lossy(&command_path_utf16(&parts[1], cwd));
             if fs::system_volume::list(&path).is_ok() {
-                path.push('\\');path.push_str(source.rsplit('\\').next().unwrap_or_default());
+                path.push('\\');
+                path.push_str(source.rsplit('\\').next().unwrap_or_default());
             }
             fs::system_volume::normalize(&path)?
         };
         fs::system_volume::rename(&source, &destination)
     })();
     match result {
-        Ok(()) => {serial_print(if leaf_only { b"        1 file(s) renamed.\r\n" } else { b"        1 file(s) moved.\r\n" });0},
-        Err(status) => {serial_print(format!("Rename/move failed (0x{status:08X}).\r\n").as_bytes());1},
+        Ok(()) => {
+            serial_print(if leaf_only {
+                b"        1 file(s) renamed.\r\n"
+            } else {
+                b"        1 file(s) moved.\r\n"
+            });
+            0
+        }
+        Err(status) => {
+            serial_print(format!("Rename/move failed (0x{status:08X}).\r\n").as_bytes());
+            1
+        }
     }
 }
 
@@ -2668,12 +2936,19 @@ pub fn run_batch_from_user_ptr(user_ptr: *const u8) -> Option<()> {
 /// their original case. Command matching remains case-insensitive in
 /// `execute_single_command`.
 pub fn execute_command_line(command_line: &str) -> bool {
-    let Ok(_guard) = CommandGuard::acquire() else { return false; };
-    let mut cwd = RING3_CWD.lock();
-    if cwd.len == 0 {
-        *cwd = Cwd::new();
+    let Ok(_guard) = CommandGuard::acquire() else {
+        return false;
+    };
+    let mut cwd = Cwd::new();
+    {
+        let current = RING3_CWD.lock();
+        if current.len != 0 {
+            cwd.set_str(current.as_cstr());
+        }
     }
-    process_command_chain(command_line.trim(), &ShellMode::Ring3, &mut cwd)
+    let exit = process_command_chain(command_line.trim(), &ShellMode::Ring3, &mut cwd);
+    *RING3_CWD.lock() = cwd;
+    exit
 }
 
 /// Copy a NUL-terminated UTF-8 command line from user memory and run it.

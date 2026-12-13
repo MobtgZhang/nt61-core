@@ -20,7 +20,7 @@ use crate::ke::sync::Spinlock;
 use crate::ps::thread::{create_idle_thread as create_thread_idle, Ethread, KThreadState};
 use core::ptr::null_mut;
 use core::ptr::null_mut as atomic_null_mut;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 static SCHED_SWITCH_DIAG: AtomicU8 = AtomicU8::new(0);
 
@@ -892,6 +892,11 @@ fn prcb_ptr(cpu: usize) -> *mut Prcb {
     PRCB_PTRS[cpu].load(Ordering::Acquire)
 }
 
+/// Whether the boot processor can accept newly created system threads.
+pub fn bsp_ready_queue_initialized() -> bool {
+    !prcb_ptr(0).is_null()
+}
+
 // Per-CPU dispatcher locks for improved SMP scalability
 // Each CPU has its own lock for local scheduler operations,
 // reducing contention compared to a single global lock.
@@ -1141,7 +1146,9 @@ pub unsafe fn setup_bsp(thread: *mut Ethread) -> bool {
         if !thread.is_null() {
             // Direct Ring-3 entry must satisfy the same running-state
             // contract as schedule(), or the first preemption loses it.
-            unsafe { (*thread).kthread.state = KThreadState::Running; }
+            unsafe {
+                (*thread).kthread.state = KThreadState::Running;
+            }
         }
     }
     if sched.num_cpus == 0 {
@@ -1169,16 +1176,26 @@ pub unsafe fn setup_bsp(thread: *mut Ethread) -> bool {
 /// must stay disabled until the caller switches out of its address space.
 pub(crate) unsafe fn release_direct_exit_thread(thread: *mut Ethread) -> bool {
     use crate::arch::common::percpu;
-    if thread.is_null() || get_current_cpu() != 0 || percpu::get_current_thread() != thread
-        || unsafe { (*thread).kthread.context.kernel_rsp } != 0
+    if thread.is_null()
+        || get_current_cpu() != 0
+        || percpu::get_current_thread() != thread
+        // Direct-entry threads use the bootstrap stack. Preemption can save
+        // a resumable RSP for them without giving them a separately owned stack.
+        || unsafe { (*thread).kthread.stack_limit } != 0
     {
         return false;
     }
     let mut scheduler = SCHEDULER.lock();
-    if (1..MAX_CPUS).any(|cpu| scheduler.prcb(cpu).is_some_and(|prcb| prcb.current_thread == thread)) {
+    if (1..MAX_CPUS).any(|cpu| {
+        scheduler
+            .prcb(cpu)
+            .is_some_and(|prcb| prcb.current_thread == thread)
+    }) {
         return false;
     }
-    let Some(prcb) = scheduler.prcb_mut(0) else { return false; };
+    let Some(prcb) = scheduler.prcb_mut(0) else {
+        return false;
+    };
     if prcb.current_thread != thread || prcb.idle_thread == thread {
         return false;
     }
@@ -1510,7 +1527,9 @@ pub fn schedule() -> bool {
     }
 
     let active = crate::ps::thread::get_current_ethread();
-    let active_stack = if active.is_null() { 0 } else {
+    let active_stack = if active.is_null() {
+        0
+    } else {
         // SAFETY: this CPU owns its executing ETHREAD while interrupts are masked.
         unsafe { (*active).kthread.stack_limit }
     };
@@ -1542,40 +1561,43 @@ pub fn schedule() -> bool {
 
     // Try to pick the next thread from per-CPU PRCB queue
     let next = loop {
-    let candidate = if SMP_INITIALIZED.load(Ordering::SeqCst) && cpu < MAX_CPUS {
-        if let Some(ref mut prcb) = scheduler.prcb_mut(cpu) {
-            // Find highest priority non-empty queue
-            let summary = prcb.ready_summary.load(Ordering::Acquire);
-            if summary != 0 {
-                // Find MSB (highest priority) set
-                let priority = 31 - summary.leading_zeros() as u8;
-                let _queue_guard = match lock_ready_queue(cpu, priority as usize) {
-                    Some(guard) => guard,
-                    None => {
-                        drop(scheduler);
-                        unlock_prcb(cpu);
-                        return false;
-                    }
-                };
-                if let Some(entry) = prcb.ready_queues[priority as usize].remove_head() {
-                    // Convert ListEntry to Ethread
-                    // The queue stores pointers to global_thread_list_entry
-                    let ethread_ptr = unsafe {
-                        let kthread_offset = core::mem::offset_of!(Ethread, kthread)
-                            + core::mem::offset_of!(
-                                crate::ps::thread::Kthread,
-                                global_thread_list_entry
-                            );
-                        (entry as *mut u8).offset(-(kthread_offset as isize)) as *mut Ethread
+        let candidate = if SMP_INITIALIZED.load(Ordering::SeqCst) && cpu < MAX_CPUS {
+            if let Some(ref mut prcb) = scheduler.prcb_mut(cpu) {
+                // Find highest priority non-empty queue
+                let summary = prcb.ready_summary.load(Ordering::Acquire);
+                if summary != 0 {
+                    // Find MSB (highest priority) set
+                    let priority = 31 - summary.leading_zeros() as u8;
+                    let _queue_guard = match lock_ready_queue(cpu, priority as usize) {
+                        Some(guard) => guard,
+                        None => {
+                            drop(scheduler);
+                            unlock_prcb(cpu);
+                            return false;
+                        }
                     };
+                    if let Some(entry) = prcb.ready_queues[priority as usize].remove_head() {
+                        // Convert ListEntry to Ethread
+                        // The queue stores pointers to global_thread_list_entry
+                        let ethread_ptr = unsafe {
+                            let kthread_offset = core::mem::offset_of!(Ethread, kthread)
+                                + core::mem::offset_of!(
+                                    crate::ps::thread::Kthread,
+                                    global_thread_list_entry
+                                );
+                            (entry as *mut u8).offset(-(kthread_offset as isize)) as *mut Ethread
+                        };
 
-                    // Clear the ready summary bit atomically if queue is now empty
-                    if prcb.ready_queues[priority as usize].is_empty() {
-                        prcb.ready_summary
-                            .fetch_and(!(1u32 << priority), Ordering::AcqRel);
+                        // Clear the ready summary bit atomically if queue is now empty
+                        if prcb.ready_queues[priority as usize].is_empty() {
+                            prcb.ready_summary
+                                .fetch_and(!(1u32 << priority), Ordering::AcqRel);
+                        }
+
+                        Some(ethread_ptr)
+                    } else {
+                        None
                     }
-
-                    Some(ethread_ptr)
                 } else {
                     None
                 }
@@ -1583,69 +1605,78 @@ pub fn schedule() -> bool {
                 None
             }
         } else {
-            None
-        }
-    } else {
-        // Single-CPU or uninitialized mode: use CPU 0's queue
-        if let Some(ref mut prcb) = scheduler.prcb_mut(0) {
-            let summary = prcb.ready_summary.load(Ordering::Acquire);
-            if summary != 0 {
-                let priority = 31 - summary.leading_zeros() as u8;
-                let _queue_guard = match lock_ready_queue(0, priority as usize) {
-                    Some(guard) => guard,
-                    None => {
-                        drop(scheduler);
-                        unlock_prcb(cpu);
-                        return false;
-                    }
-                };
-                if let Some(entry) = prcb.ready_queues[priority as usize].remove_head() {
-                    let ethread_ptr = unsafe {
-                        let kthread_offset = core::mem::offset_of!(Ethread, kthread)
-                            + core::mem::offset_of!(
-                                crate::ps::thread::Kthread,
-                                global_thread_list_entry
-                            );
-                        (entry as *mut u8).offset(-(kthread_offset as isize)) as *mut Ethread
+            // Single-CPU or uninitialized mode: use CPU 0's queue
+            if let Some(ref mut prcb) = scheduler.prcb_mut(0) {
+                let summary = prcb.ready_summary.load(Ordering::Acquire);
+                if summary != 0 {
+                    let priority = 31 - summary.leading_zeros() as u8;
+                    let _queue_guard = match lock_ready_queue(0, priority as usize) {
+                        Some(guard) => guard,
+                        None => {
+                            drop(scheduler);
+                            unlock_prcb(cpu);
+                            return false;
+                        }
                     };
-                    if prcb.ready_queues[priority as usize].is_empty() {
-                        // Update ready_summary atomically
-                        prcb.ready_summary
-                            .fetch_and(!(1u32 << priority), Ordering::AcqRel);
+                    if let Some(entry) = prcb.ready_queues[priority as usize].remove_head() {
+                        let ethread_ptr = unsafe {
+                            let kthread_offset = core::mem::offset_of!(Ethread, kthread)
+                                + core::mem::offset_of!(
+                                    crate::ps::thread::Kthread,
+                                    global_thread_list_entry
+                                );
+                            (entry as *mut u8).offset(-(kthread_offset as isize)) as *mut Ethread
+                        };
+                        if prcb.ready_queues[priority as usize].is_empty() {
+                            // Update ready_summary atomically
+                            prcb.ready_summary
+                                .fetch_and(!(1u32 << priority), Ordering::AcqRel);
+                        }
+                        Some(ethread_ptr)
+                    } else {
+                        None
                     }
-                    Some(ethread_ptr)
                 } else {
                     None
                 }
             } else {
                 None
             }
+        };
+
+        // Drain terminated ready entries in this dispatch, rather than returning
+        // to a terminating current thread for another user-mode instruction.
+        if let Some(thread) = candidate {
+            if unsafe { (*thread).execution_request.is_terminating() } {
+                unsafe {
+                    (*thread).kthread.state = KThreadState::Terminated;
+                }
+                continue;
+            }
+            break Some(thread);
+        }
+        let exiting = current.is_some_and(|t| unsafe { (*t).execution_request.is_terminating() });
+        break if exiting {
+            scheduler.prcb(cpu).and_then(|p| {
+                if p.idle_thread.is_null() {
+                    None
+                } else {
+                    Some(p.idle_thread)
+                }
+            })
         } else {
             None
-        }
-    };
-
-    // Drain terminated ready entries in this dispatch, rather than returning
-    // to a terminating current thread for another user-mode instruction.
-    if let Some(thread)=candidate {
-        if unsafe{(*thread).execution_request.is_terminating()} {
-            unsafe{(*thread).kthread.state=KThreadState::Terminated;}
-            continue;
-        }
-        break Some(thread);
-    }
-    let exiting=current.is_some_and(|t|unsafe{(*t).execution_request.is_terminating()});
-    break if exiting {scheduler.prcb(cpu).and_then(|p|if p.idle_thread.is_null(){None}else{Some(p.idle_thread)})}else{None};
+        };
     };
     // Update current_thread in PRCB
     if let Some(next_thread) = next {
         if Some(next_thread) != current {
             // Keep the boot trace bounded across long-running guest workloads.
-            if let Ok(diag_index) = SCHED_SWITCH_DIAG.try_update(
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-                |count| (count < 200).then(|| count + 1),
-            ) {
+            if let Ok(diag_index) =
+                SCHED_SWITCH_DIAG.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    (count < 200).then(|| count + 1)
+                })
+            {
                 crate::hal::serial::write_string_always("[SCHED-SWITCH] n=");
                 crate::hal::serial::write_hex_u64_always(diag_index as u64);
                 crate::hal::serial::write_string_always(" cur=");
@@ -1665,7 +1696,9 @@ pub fn schedule() -> bool {
                     // semantics) so it is not lost when we switch away.
                     // Blocked/terminated threads have already left the
                     // Running state and must not be re-queued.
-                    if (*cur).execution_request.is_terminating() {(*cur).kthread.state=KThreadState::Terminated;}
+                    if (*cur).execution_request.is_terminating() {
+                        (*cur).kthread.state = KThreadState::Terminated;
+                    }
                     if (*cur).kthread.state == KThreadState::Running {
                         let prio = ((*cur).kthread.priority as i32).clamp(0, 31) as usize;
                         if let Some(ref mut prcb) = scheduler.prcb_mut(cpu) {
@@ -1775,10 +1808,22 @@ unsafe fn publish_switch_context(current: Option<*mut Ethread>, next: *mut Ethre
     let process = (*next).threads_process;
     if !incoming.initialized {
         let system_root = percpu::try_get_current().map_or(root, |area| {
-            if area.system_pml4 == 0 { root } else { area.system_pml4 }
+            if area.system_pml4 == 0 {
+                root
+            } else {
+                area.system_pml4
+            }
         });
-        let process_root = if process.is_null() { 0 } else { (*process).pml4_phys };
-        incoming.active_root = if process_root == 0 { system_root } else { process_root };
+        let process_root = if process.is_null() {
+            0
+        } else {
+            (*process).pml4_phys
+        };
+        incoming.active_root = if process_root == 0 {
+            system_root
+        } else {
+            process_root
+        };
         incoming.system_root = system_root;
         incoming.user_root = process_root;
         incoming.user_rsp = (*next).kthread.context.user_rsp;
@@ -1809,15 +1854,30 @@ unsafe fn publish_switch_context(current: Option<*mut Ethread>, next: *mut Ethre
 /// Also implements priority decay mechanism (P2 Enhancement).
 static ACTIVITY_TOTAL: AtomicU64 = AtomicU64::new(0);
 static ACTIVITY_IDLE: AtomicU64 = AtomicU64::new(0);
-pub fn activity_ticks()->(u64,u64){(ACTIVITY_TOTAL.load(Ordering::Relaxed),ACTIVITY_IDLE.load(Ordering::Relaxed))}
-static CPU_TOTAL:[AtomicU64;MAX_CPUS]=[const{AtomicU64::new(0)};MAX_CPUS];
-static CPU_IDLE:[AtomicU64;MAX_CPUS]=[const{AtomicU64::new(0)};MAX_CPUS];
-static CPU_KERNEL:[AtomicU64;MAX_CPUS]=[const{AtomicU64::new(0)};MAX_CPUS];
-pub fn cpu_activity()->alloc::vec::Vec<(u64,u64,u64)>{
-    (0..(get_cpu_count() as usize).min(MAX_CPUS)).map(|i|(CPU_TOTAL[i].load(Ordering::Relaxed),CPU_IDLE[i].load(Ordering::Relaxed),CPU_KERNEL[i].load(Ordering::Relaxed))).collect()
+pub fn activity_ticks() -> (u64, u64) {
+    (
+        ACTIVITY_TOTAL.load(Ordering::Relaxed),
+        ACTIVITY_IDLE.load(Ordering::Relaxed),
+    )
 }
-pub fn tick(){tick_with_mode(false);}
-pub fn tick_with_mode(user:bool) {
+static CPU_TOTAL: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static CPU_IDLE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static CPU_KERNEL: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+pub fn cpu_activity() -> alloc::vec::Vec<(u64, u64, u64)> {
+    (0..(get_cpu_count() as usize).min(MAX_CPUS))
+        .map(|i| {
+            (
+                CPU_TOTAL[i].load(Ordering::Relaxed),
+                CPU_IDLE[i].load(Ordering::Relaxed),
+                CPU_KERNEL[i].load(Ordering::Relaxed),
+            )
+        })
+        .collect()
+}
+pub fn tick() {
+    tick_with_mode(false);
+}
+pub fn tick_with_mode(user: bool) {
     let previous_irql = irql::raise_irql(Irql::ClockLevel);
     crate::ke::time::advance_tick();
     crate::libs::ntdll::file::tick_timers();
@@ -1849,13 +1909,24 @@ fn tick_current_processor(user: bool) -> bool {
             if current.is_null() {
                 return true;
             }
-            ACTIVITY_TOTAL.fetch_add(1,Ordering::Relaxed);
-            if cpu<MAX_CPUS {CPU_TOTAL[cpu].fetch_add(1,Ordering::Relaxed);if current==prcb.idle_thread{CPU_IDLE[cpu].fetch_add(1,Ordering::Relaxed);}else if !user{CPU_KERNEL[cpu].fetch_add(1,Ordering::Relaxed);}}
-            let process=(*current).threads_process;
-            if !process.is_null(){(*process).activity_ticks.fetch_add(1,Ordering::Relaxed);}
-            if current==prcb.idle_thread {ACTIVITY_IDLE.fetch_add(1,Ordering::Relaxed);}
+            ACTIVITY_TOTAL.fetch_add(1, Ordering::Relaxed);
+            if cpu < MAX_CPUS {
+                CPU_TOTAL[cpu].fetch_add(1, Ordering::Relaxed);
+                if current == prcb.idle_thread {
+                    CPU_IDLE[cpu].fetch_add(1, Ordering::Relaxed);
+                } else if !user {
+                    CPU_KERNEL[cpu].fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let process = (*current).threads_process;
+            if !process.is_null() {
+                (*process).activity_ticks.fetch_add(1, Ordering::Relaxed);
+            }
+            if current == prcb.idle_thread {
+                ACTIVITY_IDLE.fetch_add(1, Ordering::Relaxed);
+            }
             if (*current).execution_request.is_terminating() {
-                (*current).kthread.state=KThreadState::Terminated;
+                (*current).kthread.state = KThreadState::Terminated;
                 request_reschedule(cpu);
                 return false;
             }
@@ -1877,7 +1948,6 @@ fn tick_current_processor(user: bool) -> bool {
                 check_and_decay_priority(current);
             }
         }
-
     }
     true
 }
@@ -1976,10 +2046,15 @@ pub fn idle_loop() -> ! {
         let cpu = get_current_cpu();
         if cpu == 0 && !AP_IDLE_REPORTED.load(Ordering::Relaxed) {
             let count = (get_cpu_count() as usize).min(MAX_CPUS);
-            if count != 0 && AP_IDLE_ENTERED[1..count].iter().all(|entered| entered.load(Ordering::Acquire)) {
+            if count != 0
+                && AP_IDLE_ENTERED[1..count]
+                    .iter()
+                    .all(|entered| entered.load(Ordering::Acquire))
+            {
                 AP_IDLE_REPORTED.store(true, Ordering::Relaxed);
                 crate::hal::serial::write_string_always(&alloc::format!(
-                    "\r\n[SMP] scheduler_ap_count={}\r\n", count - 1,
+                    "\r\n[SMP] scheduler_ap_count={}\r\n",
+                    count - 1,
                 ));
             }
         }

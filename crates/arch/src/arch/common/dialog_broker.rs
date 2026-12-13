@@ -2,6 +2,9 @@
 use crate::ke::sync::Spinlock;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use nt61_abi::{desktop_bridge::*, dialog_bridge as wire};
+use nt61_abi::session_bridge::{
+    TELNET_FINISHED, TELNET_INPUT_ACCEPTED, TELNET_INPUT_MAX, TELNET_OUTPUT_MAX,
+};
 
 struct Pending {
     id: u64,
@@ -127,6 +130,15 @@ pub fn complete(id: u64, packet: Box<wire::Packet>) -> Result<(), u32> {
 enum Job {
     Command { line: String, directory: Vec<u8> },
     IscsiDiscovery(String),
+    Telnet(String),
+}
+
+const TERMINAL_LEASE: u64 = 30 * 10_000_000;
+
+struct TerminalIo {
+    input: Vec<u8>,
+    output: Vec<u8>,
+    touched: u64,
 }
 
 struct Command {
@@ -136,6 +148,7 @@ struct Command {
     result: Option<Result<Vec<u8>, u32>>,
     exit: bool,
     discard_result: bool,
+    terminal: Option<TerminalIo>,
 }
 static COMMANDS: Spinlock<Vec<Command>> = Spinlock::new(Vec::new());
 static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
@@ -145,6 +158,11 @@ pub fn command_start(line: &str, directory: &[u8]) -> Result<u64, u32> {
 
 pub fn iscsi_discover(portal: &str) -> Result<u64, u32> {
     start_job(Job::IscsiDiscovery(portal.into()))
+}
+
+pub fn telnet_start(arguments: &str) -> Result<u64, u32> {
+    super::session_service::available_desktop()?;
+    start_job(Job::Telnet(arguments.into()))
 }
 
 fn start_job(job: Job) -> Result<u64, u32> {
@@ -157,9 +175,20 @@ fn start_job(job: Job) -> Result<u64, u32> {
     let id = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     {
         let mut commands = COMMANDS.lock();
+        let now = clock();
+        commands.retain(|command| {
+            command.result.is_none() || command.terminal.as_ref().is_none_or(|terminal| {
+                now.saturating_sub(terminal.touched) <= TERMINAL_LEASE
+            })
+        });
         if commands.len() >= 16 {
             return Err(0xc000009a);
         }
+        let terminal = matches!(job, Job::Telnet(_)).then(|| TerminalIo {
+            input: Vec::new(),
+            output: Vec::new(),
+            touched: now,
+        });
         commands.push(Command {
             id,
             job,
@@ -167,6 +196,7 @@ fn start_job(job: Job) -> Result<u64, u32> {
             result: None,
             exit: false,
             discard_result: false,
+            terminal,
         });
     }
     let context = Box::into_raw(Box::new(id));
@@ -208,6 +238,10 @@ extern "C" fn command_worker(context: u64) {
                 bytes.extend(crate::netstack::iscsi::discover(&portal)?);
                 Ok((bytes, false))
             }
+            Job::Telnet(arguments) => {
+                crate::servers::telnet_client::run(&arguments, |output| terminal_exchange(id, output));
+                Ok((Vec::new(), false))
+            }
         })
         .map_err(|_| STATUS_ACCESS_DENIED)
         .and_then(|result| result);
@@ -226,6 +260,54 @@ extern "C" fn command_worker(context: u64) {
     }
     crate::ps::thread::ps_exit_system_thread(0)
 }
+
+fn terminal_exchange(id: u64, output: &[u8]) -> Option<Vec<u8>> {
+    for chunk in output.chunks(TELNET_OUTPUT_MAX).chain(core::iter::once(&[][..])) {
+        loop {
+            {
+                let mut commands = COMMANDS.lock();
+                let command = commands.iter_mut().find(|command| command.id == id)?;
+                let terminal = command.terminal.as_mut()?;
+                if command.discard_result || clock().saturating_sub(terminal.touched) > TERMINAL_LEASE {
+                    command.discard_result = true;
+                    return None;
+                }
+                if chunk.is_empty() {
+                    return Some(core::mem::take(&mut terminal.input));
+                }
+                if terminal.output.len() + chunk.len() <= TELNET_OUTPUT_MAX {
+                    terminal.output.extend_from_slice(chunk);
+                    break;
+                }
+            }
+            crate::ke::scheduler::yield_();
+        }
+    }
+    None
+}
+
+pub fn telnet_io(id: u64, input: &[u8]) -> Result<(Vec<u8>, u32), u32> {
+    if !desktop_caller() {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    let mut commands = COMMANDS.lock();
+    let index = commands.iter().position(|command| command.id == id && !command.discard_result)
+        .ok_or(STATUS_NOT_FOUND)?;
+    let command = &mut commands[index];
+    let terminal = command.terminal.as_mut().ok_or(STATUS_NOT_FOUND)?;
+    if command.result.is_some() {
+        let mut command = commands.remove(index);
+        command.result.take().ok_or(STATUS_NOT_FOUND)??;
+        return Ok((command.terminal.take().ok_or(STATUS_NOT_FOUND)?.output, TELNET_FINISHED));
+    }
+    terminal.touched = clock();
+    let accepted = terminal.input.len() + input.len() <= TELNET_INPUT_MAX;
+    if accepted {
+        terminal.input.extend_from_slice(input);
+    }
+    Ok((core::mem::take(&mut terminal.output), if accepted { TELNET_INPUT_ACCEPTED } else { 0 }))
+}
+
 pub fn command_discard(id: u64) -> Result<(), u32> {
     if !desktop_caller() {
         return Err(STATUS_ACCESS_DENIED);
@@ -249,7 +331,7 @@ pub fn command_poll(id: u64) -> Result<(Vec<u8>, bool), u32> {
         let mut commands = COMMANDS.lock();
         let index = commands
             .iter()
-            .position(|command| command.id == id)
+            .position(|command| command.id == id && command.terminal.is_none())
             .ok_or(STATUS_NOT_FOUND)?;
         commands[index]
             .result

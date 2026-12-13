@@ -354,12 +354,24 @@ fn decode_event(event: &[u8; EVENT_SIZE]) {
         return;
     }
     if value != KEY_VALUE_RELEASE {
-        let usage = match code { 111 => 0x4c, 62 => 0x3d, 1 => 0x29, 38=>0x0f, 105=>0x50, 106=>0x4f, 103=>0x52, 108=>0x51, _ => 0 };
+        let usage = match code {
+            111 => 0x4c,
+            62 => 0x3d,
+            1 => 0x29,
+            38 => 0x0f,
+            105 => 0x50,
+            106 => 0x4f,
+            103 => 0x52,
+            108 => 0x51,
+            _ => 0,
+        };
         let modifiers = u8::from(CONTROL_KEYS.load(Ordering::Relaxed) != 0)
             | (u8::from(ALT_KEYS.load(Ordering::Relaxed) != 0) << 2)
             | (u8::from(shift_state()) << 1)
-            | (u8::from(GUI_KEYS.load(Ordering::Relaxed)!=0)<<3);
-        if crate::hal::common::desktop_hotkeys::intercept(usage, modifiers) { return; }
+            | (u8::from(GUI_KEYS.load(Ordering::Relaxed) != 0) << 3);
+        if crate::hal::common::desktop_hotkeys::intercept(usage, modifiers) {
+            return;
+        }
     }
     // Linux key codes 1..=83 retain set-1 make codes; navigation and right
     // modifiers require E0. Unknown/media keys have no set-1 representation.
@@ -392,7 +404,15 @@ fn decode_event(event: &[u8; EVENT_SIZE]) {
             extended,
         );
     }
-    if code==125||code==126 {let bit=if code==125{1}else{2};if value==KEY_VALUE_RELEASE{GUI_KEYS.fetch_and(!bit,Ordering::Relaxed);}else{GUI_KEYS.fetch_or(bit,Ordering::Relaxed);}return;}
+    if code == 125 || code == 126 {
+        let bit = if code == 125 { 1 } else { 2 };
+        if value == KEY_VALUE_RELEASE {
+            GUI_KEYS.fetch_and(!bit, Ordering::Relaxed);
+        } else {
+            GUI_KEYS.fetch_or(bit, Ordering::Relaxed);
+        }
+        return;
+    }
     // Control keys produce ASCII control bytes for the shared desktop ABI.
     if code == 29 || code == 97 {
         let bit = if code == 29 { 1 } else { 2 };
@@ -426,7 +446,8 @@ fn decode_event(event: &[u8; EVENT_SIZE]) {
         set_caps_lock(!caps_lock());
     } else {
         let bytes = translate_key(code);
-        if !bytes.is_empty() && ALT_KEYS.load(Ordering::Relaxed) != 0 && !matches!(code, 105 | 106) {
+        if !bytes.is_empty() && ALT_KEYS.load(Ordering::Relaxed) != 0 && !matches!(code, 105 | 106)
+        {
             enqueue_byte(27);
         }
         for byte in bytes {
@@ -497,6 +518,7 @@ fn translate_key(code: u16) -> &'static [u8] {
     if control_state() {
         match code {
             35 => return b"\x8e",
+            27 => return b"\x1d",
             102 => return b"\x1b[1;5H",
             107 => return b"\x1b[1;5F",
             _ => {}
@@ -983,7 +1005,7 @@ fn translate(virtual_address: u64) -> Option<u64> {
 }
 
 static CONTROL_KEYS: AtomicU8 = AtomicU8::new(0);
-static GUI_KEYS:AtomicU8=AtomicU8::new(0);
+static GUI_KEYS: AtomicU8 = AtomicU8::new(0);
 static ALT_KEYS: AtomicU8 = AtomicU8::new(0);
 static DEVICE: AtomicPtr<Device> = AtomicPtr::new(core::ptr::null_mut());
 static MOUSE_DEVICE: AtomicPtr<Device> = AtomicPtr::new(core::ptr::null_mut());

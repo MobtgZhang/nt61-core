@@ -849,6 +849,21 @@ pub fn copy_guest_open_file(
     Ok(())
 }
 
+/// Create or replace a file as the effective caller, with its existing ACL and
+/// the sharing checks used by guest file opens.
+pub fn replace_guest_file(path: &str, data: &[u8], token: &Token) -> Result<(), u32> {
+    let path = normalize(path)?;
+    let _guard = VolumeGuard::acquire()?;
+    if super::detect_system_partition_type() != FsType::Ntfs {
+        return Err(UNSUPPORTED);
+    }
+    let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
+    open_ntfs_file(
+        fs, &path, 5, 0x60, token, 2, 0, true, Some(InitialFileData::Bytes(data)),
+    )?;
+    super::system_mirror::flush()
+}
+
 pub fn open_guest_file(
     path: &str,
     disposition: u32,

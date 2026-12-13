@@ -536,8 +536,23 @@ impl State {
         path: &str,
         write: &mut Vec<u8>,
     ) -> Result<(), u32> {
-        let key = self.desktop_key(root, path)?;
-        let location = Location { root, path: path.into(), view: 64, key, rights: QUERY | ENUM };
+        self.check_access(root, QUERY | ENUM)?;
+        let (path, view) = match root {
+            2 => {
+                if let Some(relative) = registry_suffix(path, "Software\\Wow6432Node") {
+                    (joined("Software", relative)?, 32)
+                } else if let Some(relative) =
+                    registry_suffix(path, "Software\\Classes\\Wow6432Node")
+                {
+                    (joined("Software\\Classes", relative)?, 32)
+                } else {
+                    (path.into(), 64)
+                }
+            }
+            _ => (path.into(), 64),
+        };
+        let key = self.find(root, &path, view).ok_or(NOT_FOUND)?;
+        let location = Location { root, path, view, key, rights: QUERY | ENUM };
         let children = self.children(&location);
         let values = &self.store.keys[key].values;
         write.extend_from_slice(&(children.len() as u32).to_le_bytes());
@@ -680,13 +695,60 @@ impl RegistryStore {
         result
     }
 
+    pub fn machine_software_dword(&self, path: &str, name: &str) -> Option<u32> {
+        let value = self.machine_software_value(path, name, 4)?;
+        Some(u32::from_le_bytes(value.try_into().ok()?))
+    }
+
+    pub fn machine_software_value(&self, path: &str, name: &str, kind: u32) -> Option<&[u8]> {
+        let view = physical_view(2, path, 64);
+        let key = self.keys.iter().find(|key| {
+            key.live && key.root == 2 && key.view == view && equal(&key.path, path)
+        })?;
+        let value = key.values.iter().find(|value| value.kind == kind && equal(&value.name, name))?;
+        Some(&value.data)
+    }
+
+    /// Stage changes on a private copy. The caller publishes this store only after saving it.
+    pub fn stage_software_dwords(
+        &self,
+        path: &str,
+        values: &[(&str, u32)],
+    ) -> Result<Self, u32> {
+        self.stage_software_values(path, values.iter().map(|&(name, value)| {
+            (name, 4, value.to_le_bytes().to_vec())
+        }))
+    }
+
+    pub fn stage_software_values<'a>(
+        &self,
+        path: &str,
+        values: impl IntoIterator<Item = (&'a str, u32, Vec<u8>)>,
+    ) -> Result<Self, u32> {
+        let mut state = State {
+            store: self.clone(),
+            handles: Vec::new(),
+            notifications: Vec::new(),
+            next: 0,
+            owner: None,
+            machine_write: true,
+        };
+        let root = Location { root: 2, path: String::new(), view: 64,
+            key: state.desktop_key(2, "")?, rights: CREATE | SET };
+        let (key, _) = state.ensure_path(&root, path, "")?;
+        for (name, kind, value) in values {
+            state.set_value(key, name.into(), kind, value)?;
+        }
+        Ok(state.store)
+    }
+
     fn record_change(&mut self, key: usize, kind: u32) {
         if !self.subscriptions.is_empty() {
             self.changes.push((key, kind));
         }
     }
 
-    fn publish_changes(&mut self) {
+    pub fn publish_changes(&mut self) {
         if self.changes.is_empty() {
             return;
         }

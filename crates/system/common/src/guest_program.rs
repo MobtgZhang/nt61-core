@@ -18,6 +18,13 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[path = "guest_registry.rs"]
 mod guest_registry;
 pub(crate) use guest_registry::{apply_for_restart, restore_points};
+pub(crate) use guest_registry::{
+    change_firewall_rule, firewall_policy, firewall_rules, restore_firewall_policy,
+    update_firewall_policy,
+};
+pub(crate) use guest_registry::{optional_features, restore_optional_services, set_optional_features};
+pub use guest_registry::start_optional_services;
+pub(crate) use guest_registry::{set_tftp_client_enabled, set_uac_level, tftp_client_enabled, uac_level};
 
 /// Read the same Run registrations seen by the guest Win32 registry APIs.
 pub fn startup_registry(token: &crate::se::token::Token) -> Result<Vec<u8>, u32> {
@@ -970,6 +977,14 @@ impl IoHost for VolumeIo {
     ) -> Result<Option<crate::arch::common::btl::nt61::SessionCredential>, u32> {
         let identity = self.file_identity().map_err(|_| 1312u32)?;
         crate::se::logonsession::session_credential(identity, request)
+    }
+
+    fn enumerate_session_credentials(
+        &mut self,
+        prefix: &[u16],
+    ) -> Result<Vec<crate::arch::common::btl::nt61::SessionCredential>, u32> {
+        let identity = self.file_identity().map_err(|_| 1312u32)?;
+        crate::se::logonsession::enumerate_session_credentials(identity, prefix)
     }
 
     fn effective_account_name(&mut self) -> Result<String, u32> {

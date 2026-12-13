@@ -177,6 +177,7 @@ pub struct ScmState {
     pub debug: bool,
     pub services: [ServiceEntry; 256],
     pub service_count: usize,
+    optional_indices: [Option<usize>; 2],
 }
 
 impl ScmState {
@@ -186,6 +187,7 @@ impl ScmState {
             debug: false,
             services: [const { ServiceEntry::new() }; 256],
             service_count: 0,
+            optional_indices: [None; 2],
         }
     }
 }
@@ -462,6 +464,105 @@ struct BaselineService {
 }
 include!("win7_baseline.rs");
 
+#[derive(Clone, Copy)]
+pub(crate) enum OptionalService {
+    Telnet,
+    Web,
+}
+
+impl OptionalService {
+    fn entry(self) -> ServiceEntry {
+        let (name, display, image, start, dependencies): (_, _, _, _, &[_]) = match self {
+            Self::Telnet => (
+                "TlntSvr", "Telnet", r"C:\Windows\System32\tlntsvr.exe",
+                ServiceStartType::Disabled, &["RPCSS", "TCPIP", "seclogon"],
+            ),
+            Self::Web => (
+                "W3SVC", "World Wide Web Publishing Service", r"C:\Windows\System32\svchost.exe -k iissvcs",
+                ServiceStartType::AutoStart, &[],
+            ),
+        };
+        let mut entry = ServiceEntry::new();
+        copy_str_utf16(&mut entry.name, name);
+        copy_str_utf16(&mut entry.display_name, display);
+        copy_str_utf16(&mut entry.image_path, image);
+        copy_str_utf16(&mut entry.service_start_name, r"NT AUTHORITY\LocalService");
+        entry.service_type = match self {
+            Self::Telnet => ServiceType::DriverOwnProcess,
+            Self::Web => ServiceType::ShareProcess,
+        };
+        entry.status.service_type = entry.service_type;
+        entry.start_type = start;
+        entry.dependency_count = dependencies.len();
+        for (target, dependency) in entry.dependencies.iter_mut().zip(dependencies) {
+            copy_str_utf16(target, dependency);
+        }
+        entry
+    }
+}
+
+/// The registry caller serializes optional feature updates. Keep SCM indices
+/// stable when one component is removed and another remains registered.
+pub(crate) fn update_optional_services(
+    changes: &[(OptionalService, bool)],
+    persist: impl FnOnce() -> Result<(), u32>,
+) -> Result<(), u32> {
+    let mut reserved = Vec::new();
+    let mut added = Vec::new();
+    {
+        let mut state = SCM_STATE.lock();
+        let mut next = state.service_count;
+        for &(component, installed) in changes {
+            let slot = component as usize;
+            let entry = component.entry();
+            if installed {
+                let name = utf16_to_string(&entry.name);
+                let existing = find_service(&state, &name);
+                if existing.is_some() && existing != state.optional_indices[slot] {
+                    return Err(0xc000_0035);
+                }
+                if existing.is_none() {
+                    let index = state.optional_indices[slot].unwrap_or_else(|| {
+                        let index = next;
+                        next += 1;
+                        index
+                    });
+                    if index >= state.services.len() {
+                        return Err(0xc000_009a);
+                    }
+                    added.push((slot, index, entry));
+                }
+            } else if let Some(index) = state.optional_indices[slot] {
+                let service = &state.services[index];
+                if service.status.current_state != ServiceState::Stopped {
+                    return Err(0xc000_0184);
+                }
+                reserved.push((index, service.start_type));
+            }
+        }
+        for &(index, _) in &reserved {
+            state.services[index].start_type = ServiceStartType::Disabled;
+        }
+    }
+    let result = persist();
+    let mut state = SCM_STATE.lock();
+    for (index, previous) in reserved {
+        if result.is_ok() {
+            state.services[index] = ServiceEntry::new();
+        } else {
+            state.services[index].start_type = previous;
+        }
+    }
+    if result.is_ok() {
+        for (slot, index, entry) in added {
+            state.services[index] = entry;
+            state.optional_indices[slot] = Some(index);
+            state.service_count = state.service_count.max(index + 1);
+        }
+    }
+    result
+}
+
 fn register_default_services() {
     let mut state = SCM_STATE.lock();
     for baseline in WIN7_SERVICES {
@@ -638,6 +739,9 @@ fn start_index(idx: usize, visiting: &mut Vec<usize>, dependency: bool) -> Resul
             return Err(1060);
         }
         let svc = &mut state.services[idx];
+        if svc.name[0] == 0 {
+            return Err(1060);
+        }
         if svc.start_type == ServiceStartType::Disabled {
             return Err(1058);
         }
@@ -774,15 +878,7 @@ pub fn stop_service(service_name: &str) -> bool {
 /// Query service status
 pub fn query_service_status(service_name: &str) -> Option<ServiceStatus> {
     let state = SCM_STATE.lock();
-
-    for i in 0..state.service_count {
-        let name_str = String::from_utf16_lossy(&state.services[i].name);
-        let name = name_str.trim_end_matches('\0');
-        if name.eq_ignore_ascii_case(service_name) {
-            return Some(state.services[i].status);
-        }
-    }
-    None
+    find_service(&state, service_name).map(|index| state.services[index].status)
 }
 
 /// List all registered services
@@ -791,6 +887,9 @@ pub fn list_services() -> Vec<(String, ServiceState)> {
     let mut result = Vec::new();
 
     for i in 0..state.service_count {
+        if state.services[i].name[0] == 0 {
+            continue;
+        }
         let name = String::from_utf16_lossy(&state.services[i].name)
             .trim_end_matches('\0')
             .into();
@@ -806,15 +905,7 @@ pub fn list_services() -> Vec<(String, ServiceState)> {
 /// Open a service handle (returns service entry index or -1)
 pub fn open_service(service_name: &str) -> Option<usize> {
     let state = SCM_STATE.lock();
-
-    for i in 0..state.service_count {
-        let name_str = String::from_utf16_lossy(&state.services[i].name);
-        let name = name_str.trim_end_matches('\0');
-        if name.eq_ignore_ascii_case(service_name) {
-            return Some(i);
-        }
-    }
-    None
+    find_service(&state, service_name)
 }
 
 /// control a service (start, stop, pause, continue)
@@ -842,6 +933,9 @@ fn control_index(idx: usize, control: ServiceControl) -> Result<(), u32> {
             return Err(1060);
         }
         let svc = &state.services[idx];
+        if svc.name[0] == 0 {
+            return Err(1060);
+        }
         let name = utf16_to_string(&svc.name);
         let old = svc.status;
         if control == ServiceControl::Interrogate {
@@ -970,7 +1064,7 @@ pub fn query_service_config(
 ) -> Option<(ServiceType, ServiceStartType, ServiceErrorControl)> {
     let state = SCM_STATE.lock();
 
-    if idx >= state.service_count {
+    if idx >= state.service_count || state.services[idx].name[0] == 0 {
         return None;
     }
 
@@ -988,7 +1082,7 @@ pub fn enumerate_services(svc_type: ServiceType) -> Vec<String> {
     let mut result = Vec::new();
 
     for i in 0..state.service_count {
-        if state.services[i].service_type == svc_type {
+        if state.services[i].name[0] != 0 && state.services[i].service_type == svc_type {
             let name = String::from_utf16_lossy(&state.services[i].name)
                 .trim_end_matches('\0')
                 .into();
@@ -1004,7 +1098,7 @@ pub fn enumerate_services_by_state(state_filter: ServiceState) -> Vec<String> {
     let mut result = Vec::new();
 
     for i in 0..state.service_count {
-        if state.services[i].status.current_state == state_filter {
+        if state.services[i].name[0] != 0 && state.services[i].status.current_state == state_filter {
             let name = String::from_utf16_lossy(&state.services[i].name)
                 .trim_end_matches('\0')
                 .into();
@@ -1238,6 +1332,7 @@ pub struct ServiceInfo {
     pub error_control: ServiceErrorControl,
     pub image_path: String,
     pub load_order_group: String,
+    pub tag_id: u32,
     pub state: ServiceState,
     pub process_id: u32,
     pub dependencies: Vec<String>,
@@ -1254,6 +1349,9 @@ fn utf16_to_string(value: &[u16]) -> String {
 }
 
 fn find_service(state: &ScmState, service_name: &str) -> Option<usize> {
+    if service_name.is_empty() {
+        return None;
+    }
     (0..state.service_count)
         .find(|&i| utf16_to_string(&state.services[i].name).eq_ignore_ascii_case(service_name))
 }
@@ -1280,6 +1378,7 @@ pub fn query_service_info(service_name: &str) -> Option<ServiceInfo> {
         error_control: svc.error_control,
         image_path: utf16_to_string(&svc.image_path),
         load_order_group: utf16_to_string(&svc.load_order_group),
+        tag_id: svc.tag_id,
         state: svc.status.current_state,
         process_id: svc.process_id,
         dependencies,
@@ -1335,6 +1434,9 @@ pub fn query_all_services() -> Vec<(String, ServiceState, u32)> {
     let state = SCM_STATE.lock();
     let mut result = Vec::new();
     for i in 0..state.service_count {
+        if state.services[i].name[0] == 0 {
+            continue;
+        }
         result.push((
             utf16_to_string(&state.services[i].name),
             state.services[i].status.current_state,

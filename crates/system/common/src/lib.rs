@@ -24,17 +24,19 @@ pub use ntoskrnl::{
     libs, loader, lpc, mm, netstack, ob, ps, registry, rtl, se, userspace,
 };
 
+pub mod boot_config;
 pub mod cmd;
 pub mod cmd_extensions;
-pub mod boot_config;
 pub mod command_tools;
-pub mod guest_program;
 #[path = "../../csrss/src/csrss.rs"]
 pub mod csrss;
+pub mod guest_program;
 pub mod libs_smoke;
 pub mod pid1;
 pub mod pid2;
 pub mod server;
+pub mod telnet_client;
+mod web_service;
 #[path = "../../services/src/services.rs"]
 pub mod services;
 #[path = "../../smss/src/smss.rs"]
@@ -46,6 +48,8 @@ pub mod wininit;
 #[path = "../../winlogon/src/winlogon.rs"]
 pub mod winlogon;
 
+pub use guest_program::start_optional_services;
+
 /// Initialise the NT 6.1 system-server set.
 pub fn init() {
     smss::init();
@@ -54,8 +58,15 @@ pub fn init() {
     winlogon::init();
     pid1::init();
     pid2::init();
+    services::register_backend(web_service::BACKEND);
     services::init();
     services::start();
+    if let Err(error) = guest_program::restore_firewall_policy() {
+        crate::kprintln!(subsystem: "WFP", "Unable to restore firewall policy: {}", error);
+    }
+    if let Err(status) = guest_program::restore_optional_services() {
+        crate::kprintln!(subsystem: "SCM", "Unable to restore optional services: {:#010x}", status);
+    }
 }
 pub mod smoke;
 pub mod test_csrss_services;

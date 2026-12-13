@@ -9,6 +9,11 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
+#[path = "cmd_extensions/firewall.rs"]
+mod firewall;
+#[path = "cmd_extensions/defender.rs"]
+mod defender;
+
 /// Commands from the Windows 7 A-Z reference recognized by this shell.
 const REFERENCE_COMMANDS: &[&str] = &[
     "adprep",
@@ -267,6 +272,10 @@ pub fn is_reference_command(command: &str) -> bool {
     REFERENCE_COMMANDS.contains(&canonical.as_str())
 }
 
+pub fn is_command(command: &str) -> bool {
+    command.eq_ignore_ascii_case("MpCmdRun") || is_reference_command(command)
+}
+
 /// Execute implemented operations with their actual status. Recognition alone is
 /// never sufficient to report successful execution.
 pub fn execute_status(command: &str, arguments: &str, cwd: &[u8]) -> u32 {
@@ -278,11 +287,16 @@ pub fn execute_status(command: &str, arguments: &str, cwd: &[u8]) -> u32 {
         {
             http_download_status(arguments, cwd)
         }
+        "tftp" => cmd_tftp(arguments, cwd),
+        "telnet" => super::cmd::telnet_console(arguments),
+        "cmdkey" => cmd_cmdkey(arguments),
+        "mpcmdrun" => defender::execute(arguments, cwd),
         "diskpart" => cmd_diskpart_status(arguments, cwd),
         "bcdedit" => cmd_bcdedit_status(arguments, cwd),
         "find" | "findstr" | "fc" | "sort" | "more" => text_command_status(command, arguments, cwd),
         "rem" => 0,
         "net" | "sc" => service_command_status(command, arguments),
+        "netsh" => cmd_netsh(arguments),
         "reg" => registry_query_status(arguments),
         "taskkill" => {
             let Ok(args) = super::command_tools::arguments(arguments) else {
@@ -466,6 +480,15 @@ fn service_command_status(command: &str, arguments: &str) -> u32 {
         output_line("Unsupported service command options.");
         return 1;
     }
+    if !permit_service_control(name, &op) {
+        return 5;
+    }
+    if command == "sc" && op == "qc" {
+        return service_config_status(name);
+    }
+    if command == "sc" && op == "start" && !name.is_empty() {
+        return service_start_status(name);
+    }
     if (command == "sc" && op == "query") || (command == "net" && op == "start" && name.is_empty())
     {
         if name.is_empty() {
@@ -510,7 +533,7 @@ fn service_command_status(command: &str, arguments: &str) -> u32 {
             )
         }
         _ => {
-            output_line("Supported operations: QUERY (SC), START, STOP, PAUSE/CONTINUE (NET).");
+            output_line("Supported operations: QUERY and QC (SC), START, STOP, PAUSE/CONTINUE (NET).");
             return 50;
         }
     };
@@ -521,6 +544,22 @@ fn service_command_status(command: &str, arguments: &str) -> u32 {
         output_line("The service operation failed.");
         1
     }
+}
+
+fn permit_service_control(name: &str, operation: &str) -> bool {
+    if !name.eq_ignore_ascii_case("W3SVC") || !matches!(operation, "start" | "stop") {
+        return true;
+    }
+    use crate::se::token::ImpersonationLevel::{SecurityAnonymous, SecurityIdentification};
+    let reference = crate::ps::effective_token::get_current_thread_token();
+    let allowed = reference.snapshot_for_worker().is_ok_and(|identity| {
+        !matches!(identity.level, SecurityAnonymous | SecurityIdentification)
+            && identity.token.token().is_admin()
+    });
+    if !allowed {
+        output_line("Access is denied.");
+    }
+    allowed
 }
 fn registry_query_status(arguments: &str) -> u32 {
     let args = match super::command_tools::arguments(arguments) {
@@ -626,7 +665,10 @@ pub fn execute(command: &str, arguments: &str, cwd: &[u8]) -> bool {
         "findstr" => cmd_findstr(arguments, cwd),
         "mode" => cmd_mode(arguments),
         "more" => cmd_more(arguments, cwd),
-        "netsh" => cmd_netsh(arguments),
+        "netsh" => {
+            cmd_netsh(arguments);
+            false
+        }
         "nslookup" => cmd_nslookup(arguments),
         "popd" => cmd_popd(),
         "pushd" => cmd_pushd(arguments, cwd),
@@ -642,7 +684,10 @@ pub fn execute(command: &str, arguments: &str, cwd: &[u8]) -> bool {
         "replace" => cmd_replace(arguments, cwd),
         "recover" => cmd_recover(arguments),
         "bootcfg" => cmd_bootcfg(arguments),
-        "cmdkey" => cmd_cmdkey(arguments),
+        "cmdkey" => {
+            cmd_cmdkey(arguments);
+            false
+        }
         "comp" => cmd_comp(arguments, cwd),
         "defrag" => cmd_defrag(arguments),
         "eventcreate" => cmd_eventcreate(arguments),
@@ -739,8 +784,8 @@ pub fn execute(command: &str, arguments: &str, cwd: &[u8]) -> bool {
         "tskill" => cmd_tskill(arguments),
         "tsprof" => cmd_tsprof(arguments),
         "ftp" => cmd_ftp(arguments),
-        "telnet" => cmd_telnet(arguments),
-        "tftp" => cmd_tftp(arguments),
+        "telnet" => super::cmd::telnet_console(arguments) == 0,
+        "tftp" => cmd_tftp(arguments, cwd) == 0,
         "rcp" | "rsh" => cmd_remote_shell(command, arguments),
         "autochk" => cmd_autochk(arguments),
         "autoconv" => cmd_autoconv(arguments),
@@ -1175,6 +1220,9 @@ fn cmd_net(arguments: &str) -> bool {
     let tokens = arguments.split_whitespace().collect::<Vec<&str>>();
     let action = tokens.first().copied().unwrap_or("").to_lowercase();
     let service = tokens.get(1).map(|token| token.to_string());
+    if !permit_service_control(service.as_deref().unwrap_or(""), &action) {
+        return false;
+    }
     match action.as_str() {
         "start" => match service {
             Some(service) => {
@@ -1610,10 +1658,84 @@ fn service_state_name(state: crate::servers::services::ServiceState) -> &'static
     }
 }
 
+fn service_config_status(name: &str) -> u32 {
+    use crate::servers::services::{self, ServiceErrorControl, ServiceStartType, ServiceType};
+    if name.is_empty() {
+        output_line("Syntax: SC QC service_name");
+        return 87;
+    }
+    let Some(service) = services::query_service_info(name) else {
+        output_line("[SC] OpenService FAILED 1060: The specified service does not exist.");
+        return 1060;
+    };
+    let type_name = match service.service_type {
+        ServiceType::KernelDriver => "KERNEL_DRIVER",
+        ServiceType::FileSystemDriver => "FILE_SYSTEM_DRIVER",
+        ServiceType::Adapter => "ADAPTER",
+        ServiceType::RecognizerDriver => "RECOGNIZER_DRIVER",
+        ServiceType::DriverOwnProcess => "WIN32_OWN_PROCESS",
+        ServiceType::ShareProcess => "WIN32_SHARE_PROCESS",
+        ServiceType::InteractiveProcess => "INTERACTIVE_PROCESS",
+        ServiceType::InteractiveOwnProcess => "WIN32_OWN_PROCESS (interactive)",
+        ServiceType::InteractiveShareProcess => "WIN32_SHARE_PROCESS (interactive)",
+    };
+    let start_name = match service.start_type {
+        ServiceStartType::BootStart => "BOOT_START",
+        ServiceStartType::SystemStart => "SYSTEM_START",
+        ServiceStartType::AutoStart => "AUTO_START",
+        ServiceStartType::DemandStart => "DEMAND_START",
+        ServiceStartType::Disabled => "DISABLED",
+    };
+    let error_name = match service.error_control {
+        ServiceErrorControl::Ignore => "IGNORE",
+        ServiceErrorControl::Normal => "NORMAL",
+        ServiceErrorControl::Severe => "SEVERE",
+        ServiceErrorControl::Critical => "CRITICAL",
+    };
+    output_line("[SC] QueryServiceConfig SUCCESS");
+    output_line(&format!("\r\nSERVICE_NAME: {}", service.name));
+    output_line(&format!("        TYPE               : {:x}  {type_name}", service.service_type as u32));
+    output_line(&format!("        START_TYPE         : {}   {start_name}", service.start_type as u32));
+    output_line(&format!("        ERROR_CONTROL      : {}   {error_name}", service.error_control as u32));
+    output_line(&format!("        BINARY_PATH_NAME   : {}", service.image_path));
+    output_line(&format!("        LOAD_ORDER_GROUP   : {}", service.load_order_group));
+    output_line(&format!("        TAG                : {}", service.tag_id));
+    output_line(&format!("        DISPLAY_NAME       : {}", service.display_name));
+    let mut dependencies = service.dependencies;
+    dependencies.extend(service.dependency_groups.iter().map(|group| format!("+{group}")));
+    output_line(&format!("        DEPENDENCIES       : {}", dependencies.join("\r\n                           : ")));
+    output_line(&format!("        SERVICE_START_NAME : {}", service.account));
+    0
+}
+
+fn service_start_status(name: &str) -> u32 {
+    match crate::servers::services::start_service_result(name) {
+        Ok(()) => {
+            output_line("The operation completed successfully.");
+            0
+        }
+        Err(1058) => {
+            output_line("[SC] StartService FAILED 1058: The service is disabled.");
+            1058
+        }
+        Err(1060) => {
+            output_line("[SC] OpenService FAILED 1060: The specified service does not exist.");
+            1060
+        }
+        Err(error) => {
+            output_line(&format!("[SC] StartService FAILED {error}"));
+            error
+        }
+    }
+}
+
 fn cmd_sc(arguments: &str) -> bool {
     let mut tokens = arguments.split_whitespace();
     let operation = tokens.next().unwrap_or("").to_lowercase();
     let name = tokens.next().unwrap_or("");
+    if !permit_service_control(name, &operation) {
+        return false;
+    }
     match operation.as_str() {
         "query" if name.is_empty() => {
             output_line("SERVICE_NAME                      STATE");
@@ -1638,13 +1760,12 @@ fn cmd_sc(arguments: &str) -> bool {
             }
             false
         }
+        "qc" => {
+            service_config_status(name);
+            false
+        }
         "start" => {
-            let message = if crate::servers::services::start_service(name) {
-                format!("{} service was started successfully.", name)
-            } else {
-                format!("The {} service could not be started.", name)
-            };
-            output_line(&message);
+            service_start_status(name);
             false
         }
         "stop" => {
@@ -1657,7 +1778,7 @@ fn cmd_sc(arguments: &str) -> bool {
             false
         }
         _ => {
-            output_line("Syntax: SC [query|start|stop] [service_name]");
+            output_line("Syntax: SC [query|qc|start|stop] [service_name]");
             false
         }
     }
@@ -2099,9 +2220,10 @@ fn cmd_doskey(arguments: &str) -> bool {
     false
 }
 
-fn cmd_netsh(arguments: &str) -> bool {
+fn cmd_netsh(arguments: &str) -> u32 {
     let tokens = arguments.split_whitespace().collect::<Vec<&str>>();
     match tokens.first().map(|token| token.to_lowercase()).as_deref() {
+        Some("advfirewall") => return firewall::execute(arguments),
         Some("show") => match tokens.get(1).map(|token| token.to_lowercase()).as_deref() {
             Some("interface") => {
                 let interfaces = crate::netstack::ipif::get_all_interfaces();
@@ -2119,11 +2241,16 @@ fn cmd_netsh(arguments: &str) -> bool {
             Some("route") => {
                 let _ = cmd_netstat();
             }
-            _ => output_line("Syntax: NETSH SHOW [interface | ipconfig | route]"),
+            _ => return netsh_usage(),
         },
-        _ => output_line("Syntax: NETSH SHOW [interface | ipconfig | route]"),
+        _ => return netsh_usage(),
     }
-    false
+    0
+}
+
+fn netsh_usage() -> u32 {
+    output_line("Syntax: NETSH SHOW [interface | ipconfig | route] or NETSH ADVFIREWALL /?");
+    87
 }
 
 fn cmd_nslookup(arguments: &str) -> bool {
@@ -2410,17 +2537,120 @@ fn cmd_bootcfg(arguments: &str) -> bool {
     false
 }
 
-fn cmd_cmdkey(arguments: &str) -> bool {
-    let tokens = arguments.split_whitespace().collect::<Vec<&str>>();
-    match tokens.first().map(|token| token.to_lowercase()).as_deref() {
-        Some("/list") => output_line("Currently stored credentials: (none)"),
-        Some("/add") => output_line("Credential stored successfully."),
-        Some("/delete") => output_line("Credential deleted successfully."),
-        _ => {
-            output_line("Syntax: CMDKEY [/list | /add | /delete] [/user:username] [/pass:password]")
+fn cmd_cmdkey(arguments: &str) -> u32 {
+    use crate::arch::common::btl::nt61::{CredentialRequest, SessionCredential};
+    use crate::se::logonsession;
+    use crate::se::token::ImpersonationLevel::{SecurityAnonymous, SecurityIdentification};
+
+    const USAGE: &str = "CMDKEY /list[:target] | /generic:target /user:username /pass:password | /delete:target";
+    let Ok(args) = super::command_tools::arguments(arguments) else {
+        output_line(USAGE);
+        return 87;
+    };
+    let Some((first, options)) = args.split_first() else {
+        output_line(USAGE);
+        return 87;
+    };
+    let (operation, target) = first.split_once(':').unwrap_or((first, ""));
+    let target: Vec<u16> = target.encode_utf16().collect();
+    let operation = operation.to_ascii_lowercase();
+    if operation == "/?" && options.is_empty() {
+        output_line(USAGE);
+        output_line("Generic credentials are stored for the current logon session.");
+        return 0;
+    }
+    if target.len() > 32767
+        || !match operation.as_str() {
+            "/list" => options.is_empty(),
+            "/delete" => !target.is_empty() && options.is_empty(),
+            "/generic" => !target.is_empty(),
+            _ => false,
+        }
+    {
+        output_line(USAGE);
+        return 87;
+    }
+
+    let reference = crate::ps::effective_token::get_current_thread_token();
+    let Ok(identity) = reference.snapshot_for_worker() else {
+        output_line("CMDKEY: A logon session is required.");
+        return 1312;
+    };
+    if matches!(identity.level, SecurityAnonymous | SecurityIdentification) {
+        output_line("CMDKEY: Access is denied.");
+        return 5;
+    }
+    let token = identity.token.token();
+    let result = match operation.as_str() {
+        "/list" => logonsession::enumerate_session_credentials(token, &target).map(|entries| {
+            output_line("Currently stored credentials:");
+            let mut found = false;
+            for entry in entries {
+                if !target.is_empty() && !logonsession::credential_name_eq(&entry.target, &target) {
+                    continue;
+                }
+                found = true;
+                let target = String::from_utf16_lossy(&entry.target);
+                let user = String::from_utf16_lossy(&entry.username);
+                output_line(&format!("    Target: {target}\r\n    Type: Generic\r\n    User: {user}\r\n"));
+            }
+            if !found {
+                output_line("    * NONE *");
+            }
+        }),
+        "/delete" => logonsession::session_credential(token, CredentialRequest::Delete(&target))
+            .map(|_| output_line("CMDKEY: Credential deleted successfully.")),
+        "/generic" => {
+            let mut username = None;
+            let mut password = None;
+            for option in options {
+                match option.split_once(':') {
+                    Some((name, value)) if name.eq_ignore_ascii_case("/user") && username.is_none() => {
+                        username = Some(value);
+                    }
+                    Some((name, value)) if name.eq_ignore_ascii_case("/pass") && password.is_none() => {
+                        password = Some(value);
+                    }
+                    _ => {
+                        output_line(USAGE);
+                        return 87;
+                    }
+                }
+            }
+            let (Some(username), Some(password)) = (username, password) else {
+                output_line(USAGE);
+                return 87;
+            };
+            let username: Vec<u16> = username.encode_utf16().collect();
+            let blob: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            if username.is_empty() || username.len() > 513 || blob.len() > 2560 {
+                output_line("CMDKEY: The user name or password has an invalid length.");
+                return 87;
+            }
+            let entry = SessionCredential {
+                target,
+                comment: Vec::new(),
+                alias: Vec::new(),
+                username,
+                blob,
+                last_written: 0,
+            };
+            logonsession::session_credential(token, CredentialRequest::Write(entry))
+                .map(|_| output_line("CMDKEY: Credential stored for the current logon session."))
+        }
+        _ => unreachable!(),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(1168) => {
+            output_line("CMDKEY: Element not found.");
+            1168
+        }
+        Err(error) => {
+            output_line(&format!("CMDKEY: The credential operation failed ({error})."));
+            error
         }
     }
-    false
 }
 
 fn cmd_comp(arguments: &str, cwd: &[u8]) -> bool {
@@ -3209,27 +3439,122 @@ fn cmd_ftp(arguments: &str) -> bool {
     false
 }
 
-fn cmd_telnet(arguments: &str) -> bool {
-    let host = arguments.split_whitespace().next().unwrap_or("");
-    if host.is_empty() {
-        output_line("Syntax: TELNET hostname [port]");
-    } else {
-        output_line(&format!(
-            "TELNET: connection to {} failed - service unavailable.",
-            host
-        ));
+fn cmd_tftp(arguments: &str, cwd: &[u8]) -> u32 {
+    use crate::netstack::tftp::Error;
+    const USAGE: &str = "TFTP [-i] host [GET | PUT] source [destination]";
+    let Ok(args) = super::command_tools::arguments(arguments) else {
+        output_line(USAGE);
+        return 1;
+    };
+    if args.len() == 1 && matches!(args[0].as_str(), "/?" | "-?") {
+        output_line(USAGE);
+        return 0;
     }
-    false
+    let binary = args.first().is_some_and(|arg| arg.eq_ignore_ascii_case("-i"));
+    let args = &args[usize::from(binary)..];
+    let [host, operation, source, tail @ ..] = args else {
+        output_line(USAGE);
+        return 1;
+    };
+    let get = operation.eq_ignore_ascii_case("GET");
+    let name = source.rsplit(['\\', '/']).next().unwrap_or("");
+    let destination = tail.first().map_or(name, String::as_str);
+    if host.is_empty() || source.is_empty() || destination.is_empty()
+        || tail.len() > 1 || !(get || operation.eq_ignore_ascii_case("PUT"))
+    {
+        output_line(USAGE);
+        return 1;
+    }
+    match super::guest_program::tftp_client_enabled() {
+        Ok(true) => {}
+        Ok(false) => {
+            output_line("The TFTP Client is turned off. Open Windows Features to turn it on.");
+            return 1;
+        }
+        Err(_) => {
+            output_line("Windows could not read the TFTP Client installation state.");
+            return 1;
+        }
+    }
+    use crate::se::token::ImpersonationLevel::{SecurityAnonymous, SecurityIdentification};
+    let reference = crate::ps::effective_token::get_current_thread_token();
+    let Ok(identity) = reference.snapshot_for_worker() else {
+        return 1;
+    };
+    if matches!(identity.level, SecurityAnonymous | SecurityIdentification) {
+        output_line("Access is denied.");
+        return 1;
+    }
+    let token = identity.token.token();
+    let path = super::command_tools::path(if get { destination } else { source }, cwd);
+    let result = if get {
+        match crate::netstack::tftp::get(host, source, binary) {
+            Ok(data) => match crate::fs::system_volume::replace_guest_file(&path, &data, token) {
+                Ok(()) => Ok(data.len()),
+                Err(status) => {
+                    output_line(&format!("Could not save the local file (0x{status:08X})."));
+                    return 1;
+                }
+            },
+            Err(error) => Err(error),
+        }
+    } else {
+        let data = match read_tftp_source(&path, token) {
+            Ok(data) => data,
+            Err(status) => {
+                output_line(&format!("Could not read the local file (0x{status:08X})."));
+                return 1;
+            }
+        };
+        crate::netstack::tftp::put(host, destination, binary, &data).map(|()| data.len())
+    };
+    match result {
+        Ok(size) => {
+            output_line(&format!("Transfer successful: {size} bytes"));
+            0
+        }
+        Err(error) => {
+            let message = match error {
+                Error::Host => "Could not resolve the destination host.",
+                Error::Socket => "Could not open a UDP socket.",
+                Error::Timeout => "Connect request failed or the transfer timed out.",
+                Error::Remote(code) => {
+                    output_line(&format!("The TFTP server returned error {code}."));
+                    return 1;
+                }
+                Error::FileName => "The remote file name is invalid.",
+                Error::TooLarge => "The transfer exceeds the 8 MiB file limit.",
+                Error::InvalidNetascii => "The server returned invalid netascii data.",
+            };
+            output_line(message);
+            1
+        }
+    }
 }
 
-fn cmd_tftp(arguments: &str) -> bool {
-    let target = arguments.split_whitespace().next().unwrap_or("");
-    if target.is_empty() {
-        output_line("Syntax: TFTP [-i] host [GET | PUT] source [destination]");
-    } else {
-        output_line("TFTP: the TFTP service is not available.");
+fn read_tftp_source(path: &str, token: &crate::se::token::Token) -> Result<Vec<u8>, u32> {
+    use crate::arch::common::btl::io::FileLockKey;
+    use crate::fs::system_volume;
+    let opened = system_volume::open_guest_file(path, 1, 0x60, token, 1, 1)?;
+    let key = opened.identity.map(|record| FileLockKey { record, owner: 0 });
+    let mut data = Vec::new();
+    let status = (|| {
+        loop {
+            let chunk = system_volume::read_open_file(path, key, data.len() as u64, 64 * 1024)?;
+            if data.len() + chunk.len() > crate::netstack::tftp::MAX_FILE {
+                return Err(0xc000_0904u32); // STATUS_FILE_TOO_LARGE
+            }
+            data.try_reserve(chunk.len()).map_err(|_| 0xc000_0017u32)?;
+            data.extend_from_slice(&chunk);
+            if chunk.len() < 64 * 1024 {
+                return Ok(data);
+            }
+        }
+    })();
+    if let Some(record) = opened.identity {
+        system_volume::close_guest_file(record);
     }
-    false
+    status
 }
 
 fn cmd_remote_shell(command: &str, arguments: &str) -> bool {
