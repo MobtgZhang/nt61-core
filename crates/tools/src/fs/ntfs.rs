@@ -273,6 +273,11 @@ struct DirectoryIndex {
     clusters: (u64, u64),
 }
 
+struct IndexNode {
+    vcn: u64,
+    first_key: Vec<u8>,
+}
+
 /// Emit a standard 24-byte resident NTFS attribute header.
 ///
 /// Layout (NTFS attribute-record spec, "Resident" form):
@@ -451,33 +456,51 @@ impl NtfsImage {
         let clusters_per_mft_raw = bs[64] as i8;
         let _clusters_per_index_raw = bs[0x44] as i8;
         let mft_record_size = if clusters_per_mft_raw < 0 {
-            1u32.checked_shl(u32::from(clusters_per_mft_raw.unsigned_abs())).unwrap_or(0)
+            1u32.checked_shl(u32::from(clusters_per_mft_raw.unsigned_abs()))
+                .unwrap_or(0)
         } else {
             (clusters_per_mft_raw as u32) * cluster_size
         };
         crate::debug!("[DEBUG NtfsImage] total_sectors={}, mft_cluster={}, clusters_per_mft_raw={}, mft_record_size={}, cluster_size={}",
             total_sectors, mft_cluster, clusters_per_mft_raw, mft_record_size, cluster_size);
         let invalid_mft = || BuildError::NtfsError("Invalid $MFT data stream".into());
-        if !sectors_per_cluster.is_power_of_two() || !(512..=65536).contains(&mft_record_size)
-            || !mft_record_size.is_power_of_two() || total_sectors > (data.len() / 512) as u64
+        if !sectors_per_cluster.is_power_of_two()
+            || !(512..=65536).contains(&mft_record_size)
+            || !mft_record_size.is_power_of_two()
+            || total_sectors > (data.len() / 512) as u64
         {
             return Err(invalid_mft());
         }
-        let mft_byte_offset = mft_cluster.checked_mul(u64::from(cluster_size))
-            .and_then(|offset| usize::try_from(offset).ok()).ok_or_else(invalid_mft)?;
+        let mft_byte_offset = mft_cluster
+            .checked_mul(u64::from(cluster_size))
+            .and_then(|offset| usize::try_from(offset).ok())
+            .ok_or_else(invalid_mft)?;
         crate::debug!(
             "[DEBUG NtfsImage] mft_byte_offset={}, data.len()={}",
             mft_byte_offset,
             data.len()
         );
-        let mut base_record = data.get(mft_byte_offset..
-            mft_byte_offset.checked_add(mft_record_size as usize).ok_or_else(invalid_mft)?)
-            .ok_or_else(invalid_mft)?.to_vec();
+        let mut base_record = data
+            .get(
+                mft_byte_offset
+                    ..mft_byte_offset
+                        .checked_add(mft_record_size as usize)
+                        .ok_or_else(invalid_mft)?,
+            )
+            .ok_or_else(invalid_mft)?
+            .to_vec();
         restore_file_record(&mut base_record).ok_or_else(invalid_mft)?;
-        let mft = MftStream::from_record(&base_record, u64::from(sectors_per_cluster), mft_cluster,
-            total_sectors / u64::from(sectors_per_cluster)).ok_or_else(invalid_mft)?;
+        let mft = MftStream::from_record(
+            &base_record,
+            u64::from(sectors_per_cluster),
+            mft_cluster,
+            total_sectors / u64::from(sectors_per_cluster),
+        )
+        .ok_or_else(invalid_mft)?;
         let max_records = usize::try_from(mft.initialized / u64::from(mft_record_size))
-            .ok().filter(|count| *count <= u32::MAX as usize).ok_or_else(invalid_mft)?;
+            .ok()
+            .filter(|count| *count <= u32::MAX as usize)
+            .ok_or_else(invalid_mft)?;
 
         // Record: per-MFT-index info.
         struct Rec {
@@ -512,8 +535,13 @@ impl NtfsImage {
                 continue;
             }
             let mut rec = Vec::with_capacity(mft_record_size as usize);
-            for sector in mft.record_sectors(rec_idx as u64, u64::from(mft_record_size),
-                u64::from(sectors_per_cluster)).ok_or_else(invalid_mft)?
+            for sector in mft
+                .record_sectors(
+                    rec_idx as u64,
+                    u64::from(mft_record_size),
+                    u64::from(sectors_per_cluster),
+                )
+                .ok_or_else(invalid_mft)?
             {
                 let offset = sector as usize * 512;
                 rec.extend_from_slice(data.get(offset..offset + 512).ok_or_else(invalid_mft)?);
@@ -541,7 +569,8 @@ impl NtfsImage {
                 continue;
             }
             if rec_idx == SECURE_RECORD {
-                original_sds_extent = Self::sds_extent(&rec, first_attr_offset, u64::from(cluster_size));
+                original_sds_extent =
+                    Self::sds_extent(&rec, first_attr_offset, u64::from(cluster_size));
                 unsupported_original_security |= original_sds_extent.is_none();
                 original_secure_record = secure_record;
                 continue;
@@ -576,13 +605,19 @@ impl NtfsImage {
                 match attr_type {
                     ATTR_TYPE_STANDARD_INFORMATION if rec_idx == 5 || rec_idx >= 16 => {
                         let attr = &rec[attr_off..attr_off + attr_len];
-                        let value_len = u32::from_le_bytes(attr[16..20].try_into().unwrap()) as usize;
-                        let start = usize::from(u16::from_le_bytes(attr[20..22].try_into().unwrap()));
+                        let value_len =
+                            u32::from_le_bytes(attr[16..20].try_into().unwrap()) as usize;
+                        let start =
+                            usize::from(u16::from_le_bytes(attr[20..22].try_into().unwrap()));
                         let value = attr.get(start..).and_then(|value| value.get(..value_len));
-                        match value.filter(|_| resident == 0 && start >= RESIDENT_ATTRIBUTE_HEADER_SIZE) {
+                        match value
+                            .filter(|_| resident == 0 && start >= RESIDENT_ATTRIBUTE_HEADER_SIZE)
+                        {
                             Some(value) if value.len() == STANDARD_INFORMATION_VALUE_LENGTH => {
                                 let id = u32::from_le_bytes(value[52..56].try_into().unwrap());
-                                if id < DEFAULT_SECURITY_ID || original_security_ids.insert(rec_idx as u64, id).is_some() {
+                                if id < DEFAULT_SECURITY_ID
+                                    || original_security_ids.insert(rec_idx as u64, id).is_some()
+                                {
                                     unsupported_original_security = true;
                                 }
                             }
@@ -672,9 +707,9 @@ impl NtfsImage {
                                 rec[attr_off + 18],
                                 rec[attr_off + 19],
                             ]) as usize;
-                            let val_off = u16::from_le_bytes([
-                                rec[attr_off + 20], rec[attr_off + 21],
-                            ]) as usize;
+                            let val_off =
+                                u16::from_le_bytes([rec[attr_off + 20], rec[attr_off + 21]])
+                                    as usize;
                             if attr_off + val_off + val_size <= rec.len() {
                                 file_data =
                                     rec[attr_off + val_off..attr_off + val_off + val_size].to_vec();
@@ -694,7 +729,8 @@ impl NtfsImage {
             }
 
             if let Some(name) = file_name {
-                if name == "." || name == ".."
+                if name == "."
+                    || name == ".."
                     || (rec_idx == MFT_MIRROR_RECORD && name == MFT_MIRROR_NAME)
                 {
                     continue;
@@ -790,12 +826,13 @@ impl NtfsImage {
             entries.len()
         );
 
-        let mirror_volume_record = mft_mirror_cluster.checked_mul(u64::from(cluster_size))
+        let mirror_volume_record = mft_mirror_cluster
+            .checked_mul(u64::from(cluster_size))
             .and_then(|offset| usize::try_from(offset).ok())
             .and_then(|offset| offset.checked_add(VOLUME_RECORD * mft_record_size as usize))
             .and_then(|start| data.get(start..)?.get(..mft_record_size as usize));
-        let original_volume_record = original_volume_record
-            .filter(|record| Some(record.as_slice()) == mirror_volume_record);
+        let original_volume_record =
+            original_volume_record.filter(|record| Some(record.as_slice()) == mirror_volume_record);
 
         let size_mb = (data.len() / (1024 * 1024)) as u32;
         let total_sectors = (data.len() as u64) / bytes_per_sector as u64;
@@ -1089,7 +1126,11 @@ impl NtfsImage {
     fn build_boot_sector(&self, mirror_cluster: u64) -> NtfsBootSector {
         use nt61_boot_types::ntfs::{has_system_mirror_profile, SYSTEM_MIRROR_PROFILE};
         let mut bootstrap_code = [0; 426];
-        if self.original_bytes.as_deref().is_none_or(has_system_mirror_profile) {
+        if self
+            .original_bytes
+            .as_deref()
+            .is_none_or(has_system_mirror_profile)
+        {
             bootstrap_code[..SYSTEM_MIRROR_PROFILE.len()].copy_from_slice(&SYSTEM_MIRROR_PROFILE);
         }
         NtfsBootSector {
@@ -1136,7 +1177,11 @@ impl NtfsImage {
         let mut value = [0u8; STANDARD_INFORMATION_VALUE_LENGTH];
         let attributes = if is_dir { 0x10u32 } else { 0x20u32 };
         value[32..36].copy_from_slice(&attributes.to_le_bytes());
-        let security_id = self.original_security_ids.get(&record_num).copied().unwrap_or(DEFAULT_SECURITY_ID);
+        let security_id = self
+            .original_security_ids
+            .get(&record_num)
+            .copied()
+            .unwrap_or(DEFAULT_SECURITY_ID);
         value[52..56].copy_from_slice(&security_id.to_le_bytes());
         let mut data = build_attr_header(ATTR_TYPE_STANDARD_INFORMATION, value.len() as u32);
         data.extend_from_slice(&value);
@@ -1165,8 +1210,12 @@ impl NtfsImage {
         let clusters_needed = (byte_count as u64).div_ceil(cluster_size);
         let start = self.data_cluster_cursor;
         let max_clusters = self.total_sectors / self.sectors_per_cluster as u64;
-        let end = start.checked_add(clusters_needed).filter(|end| *end < max_clusters)
-            .ok_or_else(|| BuildError::NtfsError("Not enough space for non-resident data".into()))?;
+        let end = start
+            .checked_add(clusters_needed)
+            .filter(|end| *end < max_clusters)
+            .ok_or_else(|| {
+                BuildError::NtfsError("Not enough space for non-resident data".into())
+            })?;
         self.data_cluster_cursor = end;
         Ok((start, clusters_needed))
     }
@@ -1306,7 +1355,9 @@ impl NtfsImage {
         attr[9] = 4;
         attr[10..12].copy_from_slice(&24u16.to_le_bytes());
         attr[20..22].copy_from_slice(&32u16.to_le_bytes());
-        for c in "$I30".encode_utf16() { attr.extend_from_slice(&c.to_le_bytes()); }
+        for c in "$I30".encode_utf16() {
+            attr.extend_from_slice(&c.to_le_bytes());
+        }
         attr.extend_from_slice(value);
         fill_attr_length(&mut attr);
         attr
@@ -1317,7 +1368,9 @@ impl NtfsImage {
         let len = entry.len() as u16;
         entry[8..10].copy_from_slice(&len.to_le_bytes());
         entry[12..14].copy_from_slice(&(2u16 | u16::from(child.is_some())).to_le_bytes());
-        if let Some(vcn) = child { entry[16..24].copy_from_slice(&vcn.to_le_bytes()); }
+        if let Some(vcn) = child {
+            entry[16..24].copy_from_slice(&vcn.to_le_bytes());
+        }
         entry
     }
 
@@ -1339,14 +1392,23 @@ impl NtfsImage {
     fn index_entries(&self, children: Option<&[(u64, &NtfsEntry)]>) -> Vec<Vec<u8>> {
         let mut children = children.unwrap_or_default().to_vec();
         children.sort_by_key(|(_, e)| e.path.rsplit('\\').next().unwrap_or(&e.path).to_uppercase());
-        children.iter().map(|(rn, e)| {
-            let name = self.build_file_name_attr_for_record(e, Some(0));
-            self.build_index_entry((1u64 << 48) | rn, &name[24..], 0)
-        }).collect()
+        children
+            .iter()
+            .map(|(rn, e)| {
+                let name = self.build_file_name_attr_for_record(e, Some(0));
+                self.build_index_entry((1u64 << 48) | rn, &name[24..], 0)
+            })
+            .collect()
     }
 
-    fn build_index_root_attr(&self, entry: &NtfsEntry, children: Option<&[(u64, &NtfsEntry)]>) -> Vec<u8> {
-        if let Some(index) = self.directory_indexes.get(&entry.path) { return index.root.clone(); }
+    fn build_index_root_attr(
+        &self,
+        entry: &NtfsEntry,
+        children: Option<&[(u64, &NtfsEntry)]>,
+    ) -> Vec<u8> {
+        if let Some(index) = self.directory_indexes.get(&entry.path) {
+            return index.root.clone();
+        }
         let mut entries = self.index_entries(children).concat();
         entries.extend(Self::index_end(None));
         Self::index_root(&entries, false)
@@ -1354,53 +1416,145 @@ impl NtfsImage {
 
     /// Promote separators into a resident root, storing sorted leaves in
     /// standard 4 KiB INDX records with per-sector update sequence protection.
-    fn prepare_directory_index(&mut self, path: &str, children: &[(u64, String)], records: &std::collections::HashMap<String, u64>) -> Result<()> {
-        let refs: Vec<_> = children.iter().filter_map(|(rn, p)| self.entries.iter()
-            .find(|e| e.path.trim_start_matches('\\') == p).map(|e| (*rn, e))).collect();
+    fn prepare_directory_index(
+        &mut self,
+        path: &str,
+        children: &[(u64, String)],
+        records: &std::collections::HashMap<String, u64>,
+    ) -> Result<()> {
+        let refs: Vec<_> = children
+            .iter()
+            .filter_map(|(rn, p)| {
+                self.entries
+                    .iter()
+                    .find(|e| e.path.trim_start_matches('\\') == p)
+                    .map(|e| (*rn, e))
+            })
+            .collect();
         let mut entries = self.index_entries(Some(&refs));
         let parent_ref = records.get(path).copied().unwrap_or(5) | (1u64 << 48);
-        for entry in &mut entries { entry[16..24].copy_from_slice(&parent_ref.to_le_bytes()); }
+        for entry in &mut entries {
+            entry[16..24].copy_from_slice(&parent_ref.to_le_bytes());
+        }
         // Reserve space for FILE/USA, STANDARD_INFORMATION, FILE_NAME, and END.
-        if entries.iter().map(Vec::len).sum::<usize>() + 16 <= 2800 { return Ok(()); }
+        if entries.iter().map(Vec::len).sum::<usize>() + 16 <= 2800 {
+            return Ok(());
+        }
         let cluster_size = self.sectors_per_cluster as usize * 512;
-        let vcn_stride = if cluster_size <= 4096 { 4096 / cluster_size } else { 8 };
+        let vcn_stride = if cluster_size <= 4096 {
+            4096 / cluster_size
+        } else {
+            8
+        };
         let mut allocation = Vec::new();
-        let mut root_entries = Vec::new();
-        let mut leaf = Vec::new();
+        let mut nodes = Vec::new();
         let mut vcn = 0u64;
+        let mut leaf = Vec::new();
+        let mut leaf_first = None;
         for entry in entries {
-            if leaf.len() + entry.len() + 16 > 4096 - 64 {
-                allocation.extend(Self::index_leaf(&leaf, vcn));
-                let mut separator = entry;
-                separator[12..14].copy_from_slice(&1u16.to_le_bytes());
-                separator.extend_from_slice(&vcn.to_le_bytes());
-                let len = separator.len() as u16;
-                separator[8..10].copy_from_slice(&len.to_le_bytes());
-                root_entries.extend(separator);
+            if leaf.len() + entry.len() + 16 > 4096 - 64 && !leaf.is_empty() {
+                allocation.extend(Self::index_node(&leaf, vcn, None));
+                nodes.push(IndexNode {
+                    vcn,
+                    first_key: leaf_first.take().unwrap(),
+                });
                 leaf.clear();
                 vcn += vcn_stride as u64;
-            } else { leaf.extend(entry); }
+            }
+            leaf_first.get_or_insert_with(|| entry.clone());
+            leaf.extend(entry);
         }
-        allocation.extend(Self::index_leaf(&leaf, vcn));
-        root_entries.extend(Self::index_end(Some(vcn)));
-        let root = Self::index_root(&root_entries, true);
-        assert!(root.len() <= 2800, "directory index requires another B-tree level: {path}");
+        allocation.extend(Self::index_node(&leaf, vcn, None));
+        nodes.push(IndexNode {
+            vcn,
+            first_key: leaf_first.expect("a spilled directory has index entries"),
+        });
+        vcn += vcn_stride as u64;
+
+        while Self::index_root(&Self::index_children(&nodes), true).len() > 2800 {
+            let mut next_nodes = Vec::new();
+            let mut start = 0;
+            while start < nodes.len() {
+                let mut end = start + 2;
+                while end < nodes.len()
+                    && 32 + Self::index_children(&nodes[start..=end]).len() <= 4096 - 64
+                {
+                    end += 1;
+                }
+                if nodes.len() - end == 1 && end > start + 2 {
+                    end -= 1;
+                }
+                let group = &nodes[start..end.min(nodes.len())];
+                assert!(
+                    group.len() >= 2,
+                    "directory index fanout is too large: {path}"
+                );
+                let node_entries = Self::index_separators(group);
+                allocation.extend(Self::index_node(
+                    &node_entries,
+                    vcn,
+                    group.last().map(|node| node.vcn),
+                ));
+                next_nodes.push(IndexNode {
+                    vcn,
+                    first_key: group[0].first_key.clone(),
+                });
+                vcn += vcn_stride as u64;
+                start = end.min(nodes.len());
+            }
+            nodes = next_nodes;
+        }
+        let root = Self::index_root(&Self::index_children(&nodes), true);
         let clusters = self.allocate_data_clusters(allocation.len())?;
-        self.directory_indexes.insert(path.to_owned(), DirectoryIndex { root, allocation, clusters });
+        self.directory_indexes.insert(
+            path.to_owned(),
+            DirectoryIndex {
+                root,
+                allocation,
+                clusters,
+            },
+        );
         Ok(())
     }
 
-    fn index_leaf(entries: &[u8], vcn: u64) -> Vec<u8> {
+    fn index_entry_with_child(mut entry: Vec<u8>, vcn: u64) -> Vec<u8> {
+        let length = (entry.len() + 8) as u16;
+        entry[8..10].copy_from_slice(&length.to_le_bytes());
+        entry[12..14].copy_from_slice(&2u16.to_le_bytes());
+        entry.extend_from_slice(&vcn.to_le_bytes());
+        entry
+    }
+
+    fn index_children(children: &[IndexNode]) -> Vec<u8> {
+        let mut entries = Self::index_separators(children);
+        entries.extend(Self::index_end(children.last().map(|node| node.vcn)));
+        entries
+    }
+
+    fn index_separators(children: &[IndexNode]) -> Vec<u8> {
+        let mut entries = Vec::new();
+        for pair in children.windows(2) {
+            entries.extend(Self::index_entry_with_child(
+                pair[1].first_key.clone(),
+                pair[0].vcn,
+            ));
+        }
+        entries
+    }
+
+    fn index_node(entries: &[u8], vcn: u64, child: Option<u64>) -> Vec<u8> {
         let mut node = vec![0; 4096];
         node[..4].copy_from_slice(b"INDX");
         node[4..6].copy_from_slice(&40u16.to_le_bytes());
         node[6..8].copy_from_slice(&9u16.to_le_bytes());
         node[16..24].copy_from_slice(&vcn.to_le_bytes());
         node[24..28].copy_from_slice(&40u32.to_le_bytes()); // relative to INDEX_HEADER
-        node[28..32].copy_from_slice(&((40 + entries.len() + 16) as u32).to_le_bytes());
+        let end = Self::index_end(child);
+        node[28..32].copy_from_slice(&((40 + entries.len() + end.len()) as u32).to_le_bytes());
         node[32..36].copy_from_slice(&4072u32.to_le_bytes());
+        node[36] = u8::from(child.is_some());
         node[64..64 + entries.len()].copy_from_slice(entries);
-        node[64 + entries.len()..80 + entries.len()].copy_from_slice(&Self::index_end(None));
+        node[64 + entries.len()..64 + entries.len() + end.len()].copy_from_slice(&end);
         node[40..42].copy_from_slice(&1u16.to_le_bytes());
         for sector in 0..8 {
             let end = (sector + 1) * 512 - 2;
@@ -1432,7 +1586,8 @@ impl NtfsImage {
                 return None;
             }
             let attribute = record.get(offset..offset + length)?;
-            if kind == ATTR_TYPE_DATA && header[8..12] == [1, 4, 64, 0]
+            if kind == ATTR_TYPE_DATA
+                && header[8..12] == [1, 4, 64, 0]
                 && attribute.get(64..72)? == b"$\0S\0D\0S\0"
             {
                 let clusters = (SDS_CAPACITY as u64).div_ceil(cluster_size);
@@ -1453,9 +1608,14 @@ impl NtfsImage {
                 let mut address = [0; 8];
                 address[..start_len].copy_from_slice(offset);
                 let start = u64::from_le_bytes(address);
-                if start == 0 || start > i64::MAX as u64
+                if start == 0
+                    || start > i64::MAX as u64
                     || start_len != signed_bytes_needed_u64(start)
-                    || ![bytes_needed_u64(clusters), signed_bytes_needed_u64(clusters)].contains(&count_len)
+                    || ![
+                        bytes_needed_u64(clusters),
+                        signed_bytes_needed_u64(clusters),
+                    ]
+                    .contains(&count_len)
                     || count != &clusters.to_le_bytes()[..count_len]
                     || pairs.get(1 + count_len + start_len) != Some(&0)
                 {
@@ -1505,7 +1665,8 @@ impl NtfsImage {
     }
 
     fn build_secure_record(&self, stream: (u64, u64), entry: &[u8]) -> Vec<u8> {
-        let mut attributes = self.build_non_resident_data_attr_sized((SDS_MIRROR_OFFSET + entry.len()) as u64, stream);
+        let mut attributes = self
+            .build_non_resident_data_attr_sized((SDS_MIRROR_OFFSET + entry.len()) as u64, stream);
         attributes.splice(64..64, *b"$\0S\0D\0S\0");
         attributes[9] = 4;
         attributes[10..12].copy_from_slice(&64u16.to_le_bytes());
@@ -1513,8 +1674,13 @@ impl NtfsImage {
         fill_attr_length(&mut attributes);
         attributes.extend(Self::security_index(b"$\0S\0D\0H\0", &entry[..20], true));
         attributes.extend(Self::security_index(b"$\0S\0I\0I\0", &entry[..20], false));
-        self.build_mft_record_with_data(&NtfsEntry::new_file("$Secure", Vec::new()), SECURE_RECORD as u64,
-            Some(5), None, Some(&attributes))
+        self.build_mft_record_with_data(
+            &NtfsEntry::new_file("$Secure", Vec::new()),
+            SECURE_RECORD as u64,
+            Some(5),
+            None,
+            Some(&attributes),
+        )
     }
 
     /// Finalize the NTFS image, recording `partition_offset_bytes` in
@@ -1526,7 +1692,9 @@ impl NtfsImage {
         self.hidden_sectors = u32::try_from(partition_offset_bytes / 512)
             .ok()
             .filter(|_| partition_offset_bytes.is_multiple_of(512))
-            .ok_or_else(|| BuildError::NtfsError("Partition offset does not fit the NTFS boot sector".into()))?;
+            .ok_or_else(|| {
+                BuildError::NtfsError("Partition offset does not fit the NTFS boot sector".into())
+            })?;
         self.finalize()
     }
 
@@ -1547,7 +1715,9 @@ impl NtfsImage {
         if self.unsupported_original_security
             || (self.original_sds_extent.is_none() && !self.original_security_ids.is_empty())
         {
-            return Err(BuildError::NtfsError("Cannot preserve the input volume's security layout".into()));
+            return Err(BuildError::NtfsError(
+                "Cannot preserve the input volume's security layout".into(),
+            ));
         }
         if self.original_bytes.is_some() && self.original_volume_record.is_none() {
             return Err(BuildError::NtfsError(
@@ -1555,9 +1725,14 @@ impl NtfsImage {
             ));
         }
         if let Some(entry) = self.entries.iter().find(|entry| {
-            [BITMAP_NAME, MFT_MIRROR_NAME, VOLUME_NAME].iter().any(|name| entry.path.eq_ignore_ascii_case(name))
+            [BITMAP_NAME, MFT_MIRROR_NAME, VOLUME_NAME]
+                .iter()
+                .any(|name| entry.path.eq_ignore_ascii_case(name))
         }) {
-            return Err(BuildError::NtfsError(format!("The root name {} is reserved for NTFS metadata", entry.path)));
+            return Err(BuildError::NtfsError(format!(
+                "The root name {} is reserved for NTFS metadata",
+                entry.path
+            )));
         }
         let cluster_size = (self.sectors_per_cluster as u32) * self.sector_size;
         let image_size = (self.size_mb as usize) * 1024 * 1024;
@@ -1607,8 +1782,14 @@ impl NtfsImage {
         // For parsed images (original_bytes is Some), we need to find where to
         // insert new records. The original image has existing records at indices
         // that we should NOT overwrite. We'll find the first available record slot.
-        let first_new_slot = self.original_record_numbers.values().copied().max()
-            .map_or(FIRST_USER_RECORD, |last| (last as usize + 1).max(FIRST_USER_RECORD));
+        let first_new_slot = self
+            .original_record_numbers
+            .values()
+            .copied()
+            .max()
+            .map_or(FIRST_USER_RECORD, |last| {
+                (last as usize + 1).max(FIRST_USER_RECORD)
+            });
 
         // --- Build synthetic $MFT entry for record 0 ---
         // This entry has the path "$MFT" so the kernel's verify_record sees
@@ -1680,7 +1861,12 @@ impl NtfsImage {
                 .push((*record_num, stripped.to_string()));
         }
 
-        let highest_record = record_assignment.values().copied().max().unwrap_or(5).max(5);
+        let highest_record = record_assignment
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(5)
+            .max(5);
         // Reserve space for new files as well as the installed resources. The
         // runtime reads this capacity from $MFT::$DATA, rather than guessing a
         // fixed record limit or scanning into ordinary file content.
@@ -1692,29 +1878,40 @@ impl NtfsImage {
         if let Some((start, _)) = self.original_sds_extent {
             let available = start.saturating_sub(self.mft_cluster);
             if clusters_for_records(highest_record + 1) > available {
-                return Err(BuildError::NtfsError("MFT records overlap the existing $SDS allocation".into()));
+                return Err(BuildError::NtfsError(
+                    "MFT records overlap the existing $SDS allocation".into(),
+                ));
             }
             mft_clusters = mft_clusters.min(available);
         }
         let mft_end = self.mft_cluster + mft_clusters;
         let total_clusters = self.total_sectors / self.sectors_per_cluster as u64;
         if mft_end >= total_clusters {
-            return Err(BuildError::NtfsError("MFT reserve exceeds volume capacity".into()));
+            return Err(BuildError::NtfsError(
+                "MFT reserve exceeds volume capacity".into(),
+            ));
         }
         image[mft_cluster_byte_offset..(mft_end * u64::from(cluster_size)) as usize].fill(0);
-        self.data_cluster_assignments.insert("$MFT".into(), (self.mft_cluster, mft_clusters));
+        self.data_cluster_assignments
+            .insert("$MFT".into(), (self.mft_cluster, mft_clusters));
         self.data_cluster_cursor = self.data_cluster_cursor.max(mft_end);
         let secure_offset = mft_cluster_byte_offset + SECURE_RECORD * mft_record_size;
         if let Some((start, count)) = self.original_sds_extent {
-            let original_clusters = self.original_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64 / u64::from(cluster_size));
+            let original_clusters = self
+                .original_bytes
+                .as_ref()
+                .map_or(0, |bytes| bytes.len() as u64 / u64::from(cluster_size));
             let Some(end) = start.checked_add(count).filter(|end| {
                 start >= mft_end && *end < total_clusters && *end <= original_clusters
             }) else {
-                return Err(BuildError::NtfsError("Cannot preserve the existing $SDS allocation".into()));
+                return Err(BuildError::NtfsError(
+                    "Cannot preserve the existing $SDS allocation".into(),
+                ));
             };
-            let record = self.original_secure_record.as_ref().ok_or_else(|| {
-                BuildError::NtfsError("Missing original $Secure record".into())
-            })?;
+            let record = self
+                .original_secure_record
+                .as_ref()
+                .ok_or_else(|| BuildError::NtfsError("Missing original $Secure record".into()))?;
             image[secure_offset..secure_offset + mft_record_size].copy_from_slice(record);
             self.data_cluster_cursor = self.data_cluster_cursor.max(end);
         } else {
@@ -1726,7 +1923,11 @@ impl NtfsImage {
             let mut descriptor = vec![0; 20];
             descriptor[0] = 1;
             descriptor[2..4].copy_from_slice(&0x8004u16.to_le_bytes());
-            for (field, component) in [(4, ADMINISTRATORS.as_slice()), (8, ADMINISTRATORS.as_slice()), (16, &default_dacl())] {
+            for (field, component) in [
+                (4, ADMINISTRATORS.as_slice()),
+                (8, ADMINISTRATORS.as_slice()),
+                (16, &default_dacl()),
+            ] {
                 let offset = descriptor.len() as u32;
                 descriptor[field..field + 4].copy_from_slice(&offset.to_le_bytes());
                 descriptor.extend_from_slice(component);
@@ -1745,7 +1946,11 @@ impl NtfsImage {
         }
         self.directory_indexes.clear();
         for (path, children) in &child_map {
-            let key = if path.is_empty() { "C:\\" } else { path.as_str() };
+            let key = if path.is_empty() {
+                "C:\\"
+            } else {
+                path.as_str()
+            };
             self.prepare_directory_index(key, children, &record_assignment)?;
         }
 
@@ -1756,7 +1961,9 @@ impl NtfsImage {
         // builder can take &self later.
         let non_resident: Vec<(String, usize)> = child_meta
             .iter()
-            .filter(|(path, is_dir, _, data_len)| !*is_dir && self.uses_nonresident_data(path, *data_len))
+            .filter(|(path, is_dir, _, data_len)| {
+                !*is_dir && self.uses_nonresident_data(path, *data_len)
+            })
             .map(|(path, _, _, data_len)| (path.clone(), *data_len))
             .collect();
         for (path, len) in non_resident {
@@ -1770,7 +1977,8 @@ impl NtfsImage {
         let mirror_extent = self.allocate_data_clusters(mirror_bytes)?;
         let (mirror_cluster, _) = mirror_extent;
         let bitmap_bytes = (total_clusters * u64::from(cluster_size) / mft_record_size as u64)
-            .div_ceil(8).next_multiple_of(8) as usize;
+            .div_ceil(8)
+            .next_multiple_of(8) as usize;
         let record_bitmap_clusters = self.allocate_data_clusters(bitmap_bytes)?;
         let boot_bytes = self.build_boot_sector(mirror_cluster).as_bytes();
         image[..boot_bytes.len()].copy_from_slice(&boot_bytes);
@@ -1778,7 +1986,8 @@ impl NtfsImage {
         image[backup..backup + boot_bytes.len()].copy_from_slice(&boot_bytes);
         let bitmap_len = (total_clusters.div_ceil(8) as usize).next_multiple_of(8);
         let bitmap_clusters = self.allocate_data_clusters(bitmap_len)?;
-        self.data_cluster_assignments.insert(BITMAP_NAME.into(), bitmap_clusters);
+        self.data_cluster_assignments
+            .insert(BITMAP_NAME.into(), bitmap_clusters);
         let mut bitmap = vec![0u8; bitmap_len];
         for cluster in 0..self.data_cluster_cursor {
             bitmap[cluster as usize / 8] |= 1 << (cluster % 8);
@@ -1789,11 +1998,14 @@ impl NtfsImage {
             bitmap[cluster as usize / 8] |= 1 << (cluster % 8);
         }
         let bitmap_entry = NtfsEntry::new_file(BITMAP_NAME, bitmap);
-        let bitmap_record = self.build_mft_record(&bitmap_entry, BITMAP_RECORD as u64, Some(5), None);
+        let bitmap_record =
+            self.build_mft_record(&bitmap_entry, BITMAP_RECORD as u64, Some(5), None);
         let bitmap_record_offset = mft_cluster_byte_offset + BITMAP_RECORD * mft_record_size;
-        image[bitmap_record_offset..bitmap_record_offset + mft_record_size].copy_from_slice(&bitmap_record);
+        image[bitmap_record_offset..bitmap_record_offset + mft_record_size]
+            .copy_from_slice(&bitmap_record);
         let bitmap_offset = bitmap_clusters.0 as usize * cluster_size as usize;
-        image[bitmap_offset..bitmap_offset + bitmap_entry.data.len()].copy_from_slice(&bitmap_entry.data);
+        image[bitmap_offset..bitmap_offset + bitmap_entry.data.len()]
+            .copy_from_slice(&bitmap_entry.data);
 
         // --- Build root directory entry (MFT record 5) ---
         // The root directory has no parent, so parent_ref = 0
@@ -1806,8 +2018,15 @@ impl NtfsImage {
         // Record 0: $MFT self-reference
         let mft_bytes = mft_clusters * u64::from(cluster_size);
         let mut record_bitmap = vec![0; bitmap_bytes];
-        for number in [0, MFT_MIRROR_RECORD as u64, 5, BITMAP_RECORD as u64, SECURE_RECORD as u64]
-            .into_iter().chain(record_assignment.values().copied())
+        for number in [
+            0,
+            MFT_MIRROR_RECORD as u64,
+            5,
+            BITMAP_RECORD as u64,
+            SECURE_RECORD as u64,
+        ]
+        .into_iter()
+        .chain(record_assignment.values().copied())
         {
             record_bitmap[number as usize / 8] |= 1 << (number % 8);
         }
@@ -1817,32 +2036,43 @@ impl NtfsImage {
             volume_slot.copy_from_slice(record);
         } else {
             let value = &nt61_boot_types::ntfs::CLEAN_VOLUME_INFORMATION;
-            let mut information = build_attr_header(ATTR_TYPE_VOLUME_INFORMATION, value.len() as u32);
+            let mut information =
+                build_attr_header(ATTR_TYPE_VOLUME_INFORMATION, value.len() as u32);
             information.extend_from_slice(value);
             fill_attr_length(&mut information);
             let record = self.build_mft_record_with_data(
-                &NtfsEntry::new_file(VOLUME_NAME, Vec::new()), VOLUME_RECORD as u64,
-                Some(5), None, Some(&information),
+                &NtfsEntry::new_file(VOLUME_NAME, Vec::new()),
+                VOLUME_RECORD as u64,
+                Some(5),
+                None,
+                Some(&information),
             );
             volume_slot.copy_from_slice(&record);
         }
         record_bitmap[VOLUME_RECORD / 8] |= 1 << (VOLUME_RECORD % 8);
-        let mut mft_attributes = self.build_non_resident_data_attr_sized(mft_bytes, (self.mft_cluster, mft_clusters));
-        let mut bitmap_attribute = self.build_non_resident_data_attr_sized(bitmap_bytes as u64, record_bitmap_clusters);
+        let mut mft_attributes =
+            self.build_non_resident_data_attr_sized(mft_bytes, (self.mft_cluster, mft_clusters));
+        let mut bitmap_attribute =
+            self.build_non_resident_data_attr_sized(bitmap_bytes as u64, record_bitmap_clusters);
         bitmap_attribute[..4].copy_from_slice(&0xb0u32.to_le_bytes());
         mft_attributes.extend(bitmap_attribute);
         let record_bitmap_offset = record_bitmap_clusters.0 as usize * cluster_size as usize;
-        image[record_bitmap_offset..record_bitmap_offset + bitmap_bytes].copy_from_slice(&record_bitmap);
-        let record_0 = self.build_mft_record_with_data(&mft_entry, 0, None, None, Some(&mft_attributes));
+        image[record_bitmap_offset..record_bitmap_offset + bitmap_bytes]
+            .copy_from_slice(&record_bitmap);
+        let record_0 =
+            self.build_mft_record_with_data(&mft_entry, 0, None, None, Some(&mft_attributes));
         image[mft_cluster_byte_offset..mft_cluster_byte_offset + mft_record_size]
             .copy_from_slice(&record_0);
         let mirror_record = self.build_mft_record_with_data(
             &NtfsEntry::new_file(MFT_MIRROR_NAME, Vec::new()),
-            MFT_MIRROR_RECORD as u64, Some(5), None,
+            MFT_MIRROR_RECORD as u64,
+            Some(5),
+            None,
             Some(&self.build_non_resident_data_attr_sized(mirror_bytes as u64, mirror_extent)),
         );
         let mirror_record_offset = mft_cluster_byte_offset + MFT_MIRROR_RECORD * mft_record_size;
-        image[mirror_record_offset..mirror_record_offset + mft_record_size].copy_from_slice(&mirror_record);
+        image[mirror_record_offset..mirror_record_offset + mft_record_size]
+            .copy_from_slice(&mirror_record);
 
         // Build a map: entry path -> record number for children lookup
         let mut entry_record_map: std::collections::HashMap<String, u64> =
@@ -2004,7 +2234,10 @@ impl NtfsImage {
         }
 
         let mirror_offset = mirror_cluster as usize * cluster_size as usize;
-        image.copy_within(mft_cluster_byte_offset..mft_cluster_byte_offset + mirror_bytes, mirror_offset);
+        image.copy_within(
+            mft_cluster_byte_offset..mft_cluster_byte_offset + mirror_bytes,
+            mirror_offset,
+        );
         Ok(image)
     }
 
@@ -2041,10 +2274,14 @@ impl NtfsImage {
 
     fn uses_nonresident_data(&self, path: &str, data_len: usize) -> bool {
         let leaf = path.rsplit('\\').next().unwrap_or(path);
-        let name_size = RESIDENT_ATTRIBUTE_HEADER_SIZE + FILE_NAME_MINIMUM_LENGTH
+        let name_size = RESIDENT_ATTRIBUTE_HEADER_SIZE
+            + FILE_NAME_MINIMUM_LENGTH
             + 2 * leaf.encode_utf16().count();
-        let metadata = self.mft_attributes_offset() + 2 * RESIDENT_ATTRIBUTE_HEADER_SIZE
-            + STANDARD_INFORMATION_VALUE_LENGTH + name_size.next_multiple_of(8) + 8;
+        let metadata = self.mft_attributes_offset()
+            + 2 * RESIDENT_ATTRIBUTE_HEADER_SIZE
+            + STANDARD_INFORMATION_VALUE_LENGTH
+            + name_size.next_multiple_of(8)
+            + 8;
         let capacity = (self.mft_record_size as usize).saturating_sub(metadata);
         data_len > capacity.min(Self::MAX_RESIDENT_DATA_SIZE)
     }
@@ -2118,7 +2355,9 @@ impl NtfsImage {
                 record.extend(self.index_allocation_attr(index));
                 let count = index.allocation.len() / 4096;
                 let mut bitmap = vec![0; count.div_ceil(8)];
-                for i in 0..count { bitmap[i / 8] |= 1 << (i % 8); }
+                for i in 0..count {
+                    bitmap[i / 8] |= 1 << (i % 8);
+                }
                 record.extend(Self::index_resident_attr(0xB0, &bitmap));
             }
         }
@@ -2145,7 +2384,8 @@ impl NtfsImage {
         let mut attr_offset = attributes_offset;
         let mut attr_id = 0u16;
         while attr_offset < record.len() {
-            let length = u32::from_le_bytes(record[attr_offset + 4..attr_offset + 8].try_into().unwrap());
+            let length =
+                u32::from_le_bytes(record[attr_offset + 4..attr_offset + 8].try_into().unwrap());
             record[attr_offset + 14..attr_offset + 16].copy_from_slice(&attr_id.to_le_bytes());
             attr_offset += length as usize;
             attr_id += 1;
@@ -2159,8 +2399,13 @@ impl NtfsImage {
         let used_size = record.len() as u32;
         record[used_size_offset..used_size_offset + 4].copy_from_slice(&used_size.to_le_bytes());
 
-        assert!(record.len() <= mft_record_size,
-            "NTFS MFT record overflow for {}: {} > {}", entry.path, record.len(), mft_record_size);
+        assert!(
+            record.len() <= mft_record_size,
+            "NTFS MFT record overflow for {}: {} > {}",
+            entry.path,
+            record.len(),
+            mft_record_size
+        );
         record.resize(mft_record_size, 0);
 
         // Apply NTFS Multi-Sector Transfer protection. Each 512-byte
@@ -2237,8 +2482,14 @@ impl NtfsImage {
         data.extend_from_slice(&filetime.to_le_bytes()); // 0x10: modification_time (8)
         data.extend_from_slice(&filetime.to_le_bytes()); // 0x18: mft_change_time (8)
         data.extend_from_slice(&filetime.to_le_bytes()); // 0x20: last_access_time (8)
-        let file_size = if entry.is_dir { 0 } else { entry.data.len() as u64 };
-        let allocated_size = self.data_cluster_assignments.get(&entry.path)
+        let file_size = if entry.is_dir {
+            0
+        } else {
+            entry.data.len() as u64
+        };
+        let allocated_size = self
+            .data_cluster_assignments
+            .get(&entry.path)
             .map(|(_, count)| count * self.sectors_per_cluster as u64 * self.sector_size as u64)
             .unwrap_or_else(|| file_size.next_multiple_of(8));
         data.extend_from_slice(&allocated_size.to_le_bytes()); // 0x28
@@ -2281,7 +2532,8 @@ fn read_non_resident_data(rec: &[u8], attr_off: usize, image: &[u8], cluster_siz
     }
     let mapping_pairs_offset =
         u16::from_le_bytes([rec[attr_off + 0x20], rec[attr_off + 0x21]]) as usize;
-    let data_size = u64::from_le_bytes(rec[attr_off + 0x30..attr_off + 0x38].try_into().unwrap()) as usize;
+    let data_size =
+        u64::from_le_bytes(rec[attr_off + 0x30..attr_off + 0x38].try_into().unwrap()) as usize;
     let mut result = Vec::new();
     let mut lcn: i64 = 0;
     let mut cursor = attr_off + mapping_pairs_offset;
@@ -2450,13 +2702,22 @@ mod tests {
             assert_eq!(&record[..4], b"FILE");
             let attribute_start = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
             let attribute = &record[attribute_start..];
-            assert_eq!(u32::from_le_bytes(attribute[..4].try_into().unwrap()), ATTR_TYPE_STANDARD_INFORMATION);
+            assert_eq!(
+                u32::from_le_bytes(attribute[..4].try_into().unwrap()),
+                ATTR_TYPE_STANDARD_INFORMATION
+            );
             let length = u32::from_le_bytes(attribute[16..20].try_into().unwrap()) as usize;
             let offset = u16::from_le_bytes(attribute[20..22].try_into().unwrap()) as usize;
             let value = &attribute[offset..offset + length];
             assert_eq!(value.len(), STANDARD_INFORMATION_VALUE_LENGTH);
-            assert_eq!(u32::from_le_bytes(value[32..36].try_into().unwrap()), attributes);
-            assert_eq!(u32::from_le_bytes(value[52..56].try_into().unwrap()), DEFAULT_SECURITY_ID);
+            assert_eq!(
+                u32::from_le_bytes(value[32..36].try_into().unwrap()),
+                attributes
+            );
+            assert_eq!(
+                u32::from_le_bytes(value[52..56].try_into().unwrap()),
+                DEFAULT_SECURITY_ID
+            );
         }
     }
 
@@ -2470,10 +2731,20 @@ mod tests {
         let (start, count) = parsed.original_sds_extent.unwrap();
         let stream_start = start as usize * 4096;
         let stream_end = stream_start + count as usize * 4096;
-        let entry_len = u32::from_le_bytes(image[stream_start + 16..stream_start + 20].try_into().unwrap()) as usize;
+        let entry_len = u32::from_le_bytes(
+            image[stream_start + 16..stream_start + 20]
+                .try_into()
+                .unwrap(),
+        ) as usize;
         let entry = &image[stream_start..stream_start + entry_len];
-        assert_eq!(entry, &image[stream_start + SDS_MIRROR_OFFSET..stream_start + SDS_MIRROR_OFFSET + entry_len]);
-        assert_eq!(u32::from_le_bytes(entry[..4].try_into().unwrap()), sds_hash(&entry[20..]));
+        assert_eq!(
+            entry,
+            &image[stream_start + SDS_MIRROR_OFFSET..stream_start + SDS_MIRROR_OFFSET + entry_len]
+        );
+        assert_eq!(
+            u32::from_le_bytes(entry[..4].try_into().unwrap()),
+            sds_hash(&entry[20..])
+        );
 
         let mft = parsed.mft_cluster as usize * 4096;
         let record_size = parsed.mft_record_size as usize;
@@ -2482,7 +2753,10 @@ mod tests {
         let mut offset = parsed.mft_attributes_offset();
         for instance in 0..5u16 {
             let header = &secure[offset..offset + 16];
-            assert_eq!(u16::from_le_bytes(header[14..16].try_into().unwrap()), instance);
+            assert_eq!(
+                u16::from_le_bytes(header[14..16].try_into().unwrap()),
+                instance
+            );
             let length = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
             assert!(length > 0 && length.is_multiple_of(8));
             offset += length;
@@ -2493,10 +2767,16 @@ mod tests {
         let original_ids = reopened.original_security_ids.clone();
         reopened.write_file("new.bin", b"new").unwrap();
         let rebuilt = reopened.finalize().unwrap();
-        assert_eq!(rebuilt[stream_start..stream_end], image[stream_start..stream_end]);
+        assert_eq!(
+            rebuilt[stream_start..stream_end],
+            image[stream_start..stream_end]
+        );
         let parsed = NtfsImage::from_bytes(&rebuilt).unwrap();
         for (record, security_id) in original_ids {
-            assert_eq!(parsed.original_security_ids.get(&record), Some(&security_id));
+            assert_eq!(
+                parsed.original_security_ids.get(&record),
+                Some(&security_id)
+            );
         }
         assert_eq!(parsed.read_file_path("target.bin").unwrap(), b"target");
         assert_eq!(parsed.read_file_path("sibling.bin").unwrap(), b"sibling");
@@ -2538,16 +2818,27 @@ mod tests {
         }
         let mut volume = NtfsImage::new(32, 4096).unwrap();
         volume.create_dir("Windows/System32").unwrap();
-        volume.write_file("Windows/System32/installed.dll", b"installed").unwrap();
+        volume
+            .write_file("Windows/System32/installed.dll", b"installed")
+            .unwrap();
         let mut bytes = volume.finalize().unwrap();
         for i in 0..30 {
             let mut edited = NtfsImage::from_bytes(&bytes).unwrap();
-            edited.write_file_path(&format!("picture{i:02}.bmp"), &[i; 5000]).unwrap();
+            edited
+                .write_file_path(&format!("picture{i:02}.bmp"), &[i; 5000])
+                .unwrap();
             bytes = edited.finalize().unwrap();
             let reader = Reader(bytes.clone());
-            assert_eq!(nt61_bootfs::ntfs::read_file(&reader, "/Windows/System32/installed.dll"), Some(b"installed".to_vec()));
+            assert_eq!(
+                nt61_bootfs::ntfs::read_file(&reader, "/Windows/System32/installed.dll"),
+                Some(b"installed".to_vec())
+            );
             for n in 0..=i {
-                assert!(nt61_bootfs::ntfs::read_file(&reader, &format!("/picture{n:02}.bmp")) == Some(vec![n; 5000]), "edit {i}, root file {n}");
+                assert!(
+                    nt61_bootfs::ntfs::read_file(&reader, &format!("/picture{n:02}.bmp"))
+                        == Some(vec![n; 5000]),
+                    "edit {i}, root file {n}"
+                );
             }
         }
     }
@@ -2564,30 +2855,46 @@ mod tests {
     #[test]
     fn volume_bitmap_reserves_metadata_data_and_padding() {
         let mut volume = NtfsImage::new(17, 4096).unwrap();
-        volume.write_file("document.bmp", &vec![0x5a; 12000]).unwrap();
+        volume
+            .write_file("document.bmp", &vec![0x5a; 12000])
+            .unwrap();
         let bytes = volume.finalize().unwrap();
         let record_start = volume.mft_cluster as usize * 4096 + 6 * volume.mft_record_size as usize;
         let record = &bytes[record_start..record_start + volume.mft_record_size as usize];
-        assert_eq!(&record[..4], b"FILE", "$Bitmap record 6 must exist for runtime allocation");
+        assert_eq!(
+            &record[..4],
+            b"FILE",
+            "$Bitmap record 6 must exist for runtime allocation"
+        );
         let mut at = u16::from_le_bytes(record[20..22].try_into().unwrap()) as usize;
         while u32::from_le_bytes(record[at..at + 4].try_into().unwrap()) != ATTR_TYPE_DATA {
             assert_ne!(&record[at..at + 4], &[255; 4], "$Bitmap must have DATA");
             at += u32::from_le_bytes(record[at + 4..at + 8].try_into().unwrap()) as usize;
         }
-        assert_eq!(record[at + 8], 1, "allocator reads non-resident bitmap data");
+        assert_eq!(
+            record[at + 8],
+            1,
+            "allocator reads non-resident bitmap data"
+        );
         let run = at + u16::from_le_bytes(record[at + 32..at + 34].try_into().unwrap()) as usize;
         let length_bytes = (record[run] & 15) as usize;
         let offset_bytes = (record[run] >> 4) as usize;
         let mut lcn = 0usize;
-        for (i, byte) in record[run + 1 + length_bytes..run + 1 + length_bytes + offset_bytes].iter().enumerate() {
+        for (i, byte) in record[run + 1 + length_bytes..run + 1 + length_bytes + offset_bytes]
+            .iter()
+            .enumerate()
+        {
             lcn |= (*byte as usize) << (8 * i);
         }
         let total = volume.total_sectors / volume.sectors_per_cluster as u64;
         let allocated = volume.data_cluster_cursor as usize;
         let bitmap = &bytes[lcn * 4096..lcn * 4096 + (total as usize).div_ceil(8)];
         for cluster in 0..total as usize {
-            assert_eq!(bitmap[cluster / 8] & (1 << (cluster % 8)) != 0,
-                cluster < allocated || cluster == total as usize - 1, "cluster {cluster}");
+            assert_eq!(
+                bitmap[cluster / 8] & (1 << (cluster % 8)) != 0,
+                cluster < allocated || cluster == total as usize - 1,
+                "cluster {cluster}"
+            );
         }
         let mft = volume.data_cluster_assignments["$MFT"];
         assert!(volume.data_cluster_assignments["document.bmp"].0 >= mft.0 + mft.1);
@@ -2599,14 +2906,19 @@ mod tests {
         let original = volume.finalize().unwrap();
         let original_bitmap = volume.data_cluster_assignments[BITMAP_NAME];
         let mut reopened = NtfsImage::from_bytes(&original).unwrap();
-        reopened.write_file_path("probe.exe", &[0x5a; 12000]).unwrap();
+        reopened
+            .write_file_path("probe.exe", &[0x5a; 12000])
+            .unwrap();
         let repacked = reopened.finalize().unwrap();
         let (start, length) = reopened.data_cluster_assignments[BITMAP_NAME];
         assert!(start > original_bitmap.0);
         let bitmap = &repacked[start as usize * 4096..][..length as usize * 4096];
         for cluster in 0..=reopened.data_cluster_cursor as usize {
-            assert_eq!(bitmap[cluster / 8] & (1 << (cluster % 8)) != 0,
-                cluster < reopened.data_cluster_cursor as usize, "cluster {cluster}");
+            assert_eq!(
+                bitmap[cluster / 8] & (1 << (cluster % 8)) != 0,
+                cluster < reopened.data_cluster_cursor as usize,
+                "cluster {cluster}"
+            );
         }
     }
 
@@ -2621,7 +2933,8 @@ mod tests {
                     return offset;
                 }
                 assert_ne!(kind, u32::MAX);
-                offset += u32::from_le_bytes(record[offset + 4..offset + 8].try_into().unwrap()) as usize;
+                offset +=
+                    u32::from_le_bytes(record[offset + 4..offset + 8].try_into().unwrap()) as usize;
             }
         };
         let mut original_volume = None;
@@ -2635,11 +2948,17 @@ mod tests {
             let record_size = volume.mft_record_size as usize;
             let mft = &image[primary..primary + record_size];
             let mirror_record = &image[primary + record_size..primary + 2 * record_size];
-            let mirrored = read_non_resident_data(mirror_record, attribute(mirror_record, ATTR_TYPE_DATA), &image, 4096);
+            let mirrored = read_non_resident_data(
+                mirror_record,
+                attribute(mirror_record, ATTR_TYPE_DATA),
+                &image,
+                4096,
+            );
             assert_eq!(mirrored.len(), 4 * record_size);
             assert_eq!(mirrored, image[mirror..mirror + mirrored.len()]);
             assert_eq!(mirrored, image[primary..primary + mirrored.len()]);
-            let records = read_non_resident_data(mft, attribute(mft, ATTR_TYPE_BITMAP), &image, 4096);
+            let records =
+                read_non_resident_data(mft, attribute(mft, ATTR_TYPE_BITMAP), &image, 4096);
             assert_ne!(records[0] & (1 << MFT_MIRROR_RECORD), 0);
             assert_ne!(records[0] & (1 << VOLUME_RECORD), 0);
             let volume_offset = primary + VOLUME_RECORD * record_size;
@@ -2649,18 +2968,32 @@ mod tests {
             }
             let mut restored = volume_record.to_vec();
             restore_file_record(&mut restored).expect("$Volume must have valid fixups");
-            assert_eq!(nt61_boot_types::ntfs::volume_allows_writes(&restored), repack < 2);
+            assert_eq!(
+                nt61_boot_types::ntfs::volume_allows_writes(&restored),
+                repack < 2
+            );
             let bitmap_record = &image[primary + 6 * record_size..primary + 7 * record_size];
-            let clusters = read_non_resident_data(bitmap_record, attribute(bitmap_record, ATTR_TYPE_DATA), &image, 4096);
+            let clusters = read_non_resident_data(
+                bitmap_record,
+                attribute(bitmap_record, ATTR_TYPE_DATA),
+                &image,
+                4096,
+            );
             let mirror_lcn = mirror / 4096;
             assert_ne!(clusters[mirror_lcn / 8] & (1 << (mirror_lcn % 8)), 0);
             if repack == 1 {
                 let information = attribute(&restored, ATTR_TYPE_VOLUME_INFORMATION);
-                let value = u16::from_le_bytes(restored[information + 20..information + 22].try_into().unwrap()) as usize;
+                let value = u16::from_le_bytes(
+                    restored[information + 20..information + 22]
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
                 image[volume_offset + information + value + 10] |= 1;
                 let mut mismatched = NtfsImage::from_bytes(&image).unwrap();
-                assert!(matches!(mismatched.finalize(), Err(BuildError::NtfsError(message))
-                    if message.contains("$Volume")));
+                assert!(
+                    matches!(mismatched.finalize(), Err(BuildError::NtfsError(message))
+                    if message.contains("$Volume"))
+                );
                 let dirty_record = image[volume_offset..volume_offset + record_size].to_vec();
                 let mirror_offset = mirror + VOLUME_RECORD * record_size;
                 image[mirror_offset..mirror_offset + record_size].copy_from_slice(&dirty_record);
@@ -2677,12 +3010,21 @@ mod tests {
     fn resource_heavy_volume_describes_and_reserves_writable_mft_capacity() {
         let mut volume = NtfsImage::new(32, 4096).unwrap();
         for directory in 0..12 {
-            volume.create_dir(&format!("assets-{directory:02}")).unwrap();
+            volume
+                .create_dir(&format!("assets-{directory:02}"))
+                .unwrap();
         }
         for i in 0..1200 {
-            volume.write_file(&format!("assets-{:02}/asset-{i:04}.cur", i / 100), b"cursor").unwrap();
+            volume
+                .write_file(
+                    &format!("assets-{:02}/asset-{i:04}.cur", i / 100),
+                    b"cursor",
+                )
+                .unwrap();
         }
-        volume.write_file("document.bmp", &vec![0x5a; 12000]).unwrap();
+        volume
+            .write_file("document.bmp", &vec![0x5a; 12000])
+            .unwrap();
         let installed_records = FIRST_USER_RECORD + volume.entries.len();
         let bytes = volume.finalize().unwrap();
         let (start, clusters) = volume.data_cluster_assignments["$MFT"];
@@ -2697,10 +3039,14 @@ mod tests {
         let size = u64::from_le_bytes(record[at + 48..at + 56].try_into().unwrap());
         assert_eq!(size, clusters * 4096);
         assert!(size / record_size as u64 >= installed_records as u64 + 1024);
-        assert_eq!(read_non_resident_data(record, at, &bytes, 4096),
-            bytes[start as usize * 4096..(start + clusters) as usize * 4096]);
+        assert_eq!(
+            read_non_resident_data(record, at, &bytes, 4096),
+            bytes[start as usize * 4096..(start + clusters) as usize * 4096]
+        );
         let free_start = start as usize * 4096 + installed_records * record_size;
-        assert!(bytes[free_start..(start + clusters) as usize * 4096].iter().all(|b| *b == 0));
+        assert!(bytes[free_start..(start + clusters) as usize * 4096]
+            .iter()
+            .all(|b| *b == 0));
         assert!(volume.data_cluster_assignments["document.bmp"].0 >= start + clusters);
     }
 
@@ -2716,20 +3062,31 @@ mod tests {
         }
         let mut image = NtfsImage::new(32, 4096).unwrap();
         image.create_dir("Windows/System32").unwrap();
-        for i in 0..160 {
-            image.write_file(&format!("Windows/System32/file{i:03}.exe"),
-                &vec![i as u8; 5000 + i]).unwrap();
+        for i in 0..1200 {
+            image
+                .write_file(
+                    &format!("Windows/System32/file{i:04}.exe"),
+                    &vec![i as u8; 5000 + i],
+                )
+                .unwrap();
         }
         let reader = Reader(image.finalize().unwrap());
         // The kernel sizes INDX reads from the signed BPB field at 0x44.
         let index_encoding = reader.0[0x44] as i8;
-        let index_bytes = if index_encoding < 0 { 1u32 << -(index_encoding as i32) }
-            else { index_encoding as u32 * reader.0[0x0d] as u32 * 512 };
+        let index_bytes = if index_encoding < 0 {
+            1u32 << -(index_encoding as i32)
+        } else {
+            index_encoding as u32 * reader.0[0x0d] as u32 * 512
+        };
         assert_eq!(index_bytes, 4096);
-        for i in 0..160 {
+        for i in 0..1200 {
             for separator in ['/', '\\'] {
-                let path = format!("/Windows/System32/file{i:03}.exe").replace('/', &separator.to_string());
-                assert!(nt61_bootfs::ntfs::read_file(&reader, &path) == Some(vec![i as u8; 5000 + i]), "firmware path {path}");
+                let path = format!("/Windows/System32/file{i:04}.exe")
+                    .replace('/', &separator.to_string());
+                assert!(
+                    nt61_bootfs::ntfs::read_file(&reader, &path) == Some(vec![i as u8; 5000 + i]),
+                    "firmware path {path}"
+                );
             }
         }
     }
@@ -2760,21 +3117,34 @@ mod tests {
         let mut image = NtfsImage::new(16, 4096).unwrap();
         image.create_dir("Windows/System32").unwrap();
         for i in 0..160 {
-            image.write_file(&format!("Windows/System32/file{i:03}.exe"), &vec![i as u8; 1025]).unwrap();
+            image
+                .write_file(
+                    &format!("Windows/System32/file{i:03}.exe"),
+                    &vec![i as u8; 1025],
+                )
+                .unwrap();
         }
         let bytes = image.finalize().unwrap();
-        let index = image.directory_indexes.get("Windows\\System32").expect("spilled directory");
+        let index = image
+            .directory_indexes
+            .get("Windows\\System32")
+            .expect("spilled directory");
         let mut keys = Vec::new();
         fn names(entries: &[u8], keys: &mut Vec<String>) {
             let mut off = 0;
             while off + 16 <= entries.len() {
-                let len = u16::from_le_bytes(entries[off + 8..off + 10].try_into().unwrap()) as usize;
+                let len =
+                    u16::from_le_bytes(entries[off + 8..off + 10].try_into().unwrap()) as usize;
                 assert!(len >= 16 && off + len <= entries.len());
                 let flags = entries[off + 12];
-                if flags & 2 != 0 { break; }
+                if flags & 2 != 0 {
+                    break;
+                }
                 let n = entries[off + 16 + 64] as usize;
-                let name: Vec<u16> = entries[off + 82..off + 82 + n * 2].chunks_exact(2)
-                    .map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+                let name: Vec<u16> = entries[off + 82..off + 82 + n * 2]
+                    .chunks_exact(2)
+                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .collect();
                 keys.push(String::from_utf16(&name).unwrap());
                 off += len;
             }
@@ -2795,10 +3165,17 @@ mod tests {
         }
         keys.sort();
         assert_eq!(keys.len(), 160);
-        for (i, key) in keys.iter().enumerate() { assert_eq!(key, &format!("file{i:03}.exe")); }
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(key, &format!("file{i:03}.exe"));
+        }
         let parsed = NtfsImage::from_bytes(&bytes).unwrap();
         for i in 0..160 {
-            assert_eq!(parsed.read_file_path(&format!("Windows/System32/file{i:03}.exe")).unwrap(), vec![i as u8; 1025]);
+            assert_eq!(
+                parsed
+                    .read_file_path(&format!("Windows/System32/file{i:03}.exe"))
+                    .unwrap(),
+                vec![i as u8; 1025]
+            );
         }
     }
 
@@ -2814,18 +3191,29 @@ mod tests {
             parsed.create_dir(&format!("added{directory:03}")).unwrap();
         }
         for index in 0..1024 {
-            parsed.write_file(&format!("added{:03}/file{index:04}", index / 64), b"new").unwrap();
+            parsed
+                .write_file(&format!("added{:03}/file{index:04}", index / 64), b"new")
+                .unwrap();
         }
         let output = parsed.finalize().unwrap();
         let repacked = NtfsImage::from_bytes(&output).unwrap();
         assert_eq!(repacked.original_sds_extent, Some(extent));
         assert_eq!(repacked.read_file_path("original").unwrap(), b"original");
-        assert_eq!(repacked.read_file_path("added015/file1023").unwrap(), b"new");
+        assert_eq!(
+            repacked.read_file_path("added015/file1023").unwrap(),
+            b"new"
+        );
 
         for index in 1024..capacity {
-            parsed.write_file(&format!("added{:03}/file{index:04}", index / 64), b"new").unwrap();
+            parsed
+                .write_file(&format!("added{:03}/file{index:04}", index / 64), b"new")
+                .unwrap();
         }
-        assert!(parsed.finalize().unwrap_err().to_string().contains("overlap the existing $SDS"));
+        assert!(parsed
+            .finalize()
+            .unwrap_err()
+            .to_string()
+            .contains("overlap the existing $SDS"));
     }
 
     #[test]
