@@ -28,6 +28,7 @@ pub enum VerificationError {
     UnresolvedDriverImage(String),
     IncompatibleDriverImage(String),
     ConflictingDriverImage(String),
+    ConflictingDriverService(String),
 }
 
 pub struct VerifiedPackage<'bytes> {
@@ -152,8 +153,9 @@ pub fn verify<'bytes>(
                     source: copy.source.clone(),
                 })?
                 .bytes;
-            let path = resolve_destination(copy.directory_id, &copy.subdirectory, &copy.destination)
-                .ok_or(VerificationError::UnsupportedDestination(copy.directory_id))?;
+            let path =
+                resolve_destination(copy.directory_id, &copy.subdirectory, &copy.destination)
+                    .ok_or(VerificationError::UnsupportedDestination(copy.directory_id))?;
             let destination = windows_name_key(&path);
             if let Some(&index) = destinations.get(&destination) {
                 let (previous, _, previous_bytes) = &copies[index];
@@ -170,7 +172,7 @@ pub fn verify<'bytes>(
             copies.push((copy.clone(), path, bytes));
         }
     }
-    let mut drivers = BTreeMap::new();
+    let mut driver_services: BTreeMap<Vec<u16>, (usize, &Service)> = BTreeMap::new();
     for service in plan
         .sections
         .iter()
@@ -188,13 +190,42 @@ pub fn verify<'bytes>(
             Architecture::Amd64 => 0x8664,
         };
         if nt61_boot_types::boot_image::validate_native_driver_layout(bytes, machine).is_err() {
-            return Err(VerificationError::IncompatibleDriverImage(service.name.clone()));
+            return Err(VerificationError::IncompatibleDriverImage(
+                service.name.clone(),
+            ));
         }
-        let previous = drivers.insert(windows_name_key(&service.name), copy);
-        if previous.is_some_and(|previous_copy| previous_copy != copy) {
-            return Err(VerificationError::ConflictingDriverImage(service.name.clone()));
+        let key = windows_name_key(&service.name);
+        if let Some(&(previous_copy, previous)) = driver_services.get(&key) {
+            if previous_copy != copy {
+                return Err(VerificationError::ConflictingDriverImage(
+                    service.name.clone(),
+                ));
+            }
+            if (
+                previous.flags,
+                previous.service_type,
+                previous.start_type,
+                previous.error_control,
+            ) != (
+                service.flags,
+                service.service_type,
+                service.start_type,
+                service.error_control,
+            ) || previous.load_order_group.as_deref().map(windows_name_key)
+                != service.load_order_group.as_deref().map(windows_name_key)
+            {
+                return Err(VerificationError::ConflictingDriverService(
+                    service.name.clone(),
+                ));
+            }
+        } else {
+            driver_services.insert(key, (copy, service));
         }
     }
+    let drivers = driver_services
+        .into_iter()
+        .map(|(name, (copy, _))| (name, copy))
+        .collect();
     Ok(VerifiedPackage {
         plan,
         copies,

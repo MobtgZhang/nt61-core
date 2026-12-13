@@ -350,6 +350,17 @@ ServiceBinary=%12%\driver.sys
         (directory / 'root.inf').write_bytes(duplicate_services)
         self.run_probe(self.catalog(raw_files=[duplicate_services, resource], kind='cab'),
                        resolved_package=directory, expect='ConflictingDriverImage')
+        same_image = duplicate_services.replace(b'%12%\\other.sys', b'%11%\\drivers\\DRIVER.SYS')
+        (directory / 'base.inf').write_bytes(base)
+        (directory / 'base.cat').write_bytes(base_cat)
+        (directory / 'root.inf').write_bytes(same_image)
+        self.run_probe(self.catalog(raw_files=[same_image, resource], kind='cab'),
+                       resolved_package=directory)
+        original, duplicate = same_image.split(b'[Other.Service]')
+        conflicting_service = original + b'[Other.Service]' + duplicate.replace(b'StartType=3', b'StartType=0')
+        (directory / 'root.inf').write_bytes(conflicting_service)
+        self.run_probe(self.catalog(raw_files=[conflicting_service, resource], kind='cab'),
+                       resolved_package=directory, expect='ConflictingDriverService')
         (directory / 'base.inf').write_bytes(base)
         (directory / 'base.cat').write_bytes(base_cat)
         unknown = root.replace(b'DefaultDestDir=12', b'DefaultDestDir=4242')
