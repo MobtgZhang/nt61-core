@@ -47,14 +47,19 @@ impl ShellModel {
         self.applications.iter().find(|a| a.window_id == id)
     }
     pub fn launch_application(&mut self, id: AppId) -> u32 {
+        if id == AppId::Run && super::administration::run_is_disabled() {
+            return 0;
+        }
         if matches!(
             id,
             AppId::TaskManager | AppId::MediaPlayer | AppId::DeviceManager | AppId::SoundRecorder
+                | AppId::MemoryDiagnostic | AppId::Services | AppId::Run | AppId::DiskCleanup
+                | AppId::SystemConfiguration | AppId::StepsRecorder | AppId::RepairDisc | AppId::SystemRestore
         ) {
             if let Some(window) = self
                 .applications
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.id == id && a.modal_owner.is_none() && !matches!(a.state, AppState::TaskDialog(_)))
                 .map(|a| a.window_id)
             {
                 if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == window) {
@@ -77,12 +82,29 @@ impl ShellModel {
         let (width, height) = match id {
             AppId::PhotoViewer => (720, 550),
             AppId::DeviceManager => (790, 580),
+            AppId::Services => (820, 600),
+            AppId::EventViewer => (800, 558),
+            AppId::DiskCleanup => (410, 466),
+            AppId::SystemConfiguration => super::system_configuration::SIZE,
+            AppId::DiskDefragmenter => super::administration::defragmenter::SIZE,
+            AppId::OdbcAdministrator => super::administration::odbc_view::SIZE,
+            AppId::RepairDisc => super::repair_disc::SIZE,
+            AppId::RemoteAssistance => super::remote_assistance::SIZE,
+            AppId::PowerShell => super::powershell::CONSOLE_SIZE,
+            AppId::PowerShellIse => super::powershell::ISE_SIZE,
+            id if id.is_administration_utility() => super::administration::SIZE,
+            AppId::StepsRecorder => super::steps_recorder::SIZE,
+            AppId::DiskManagement => (640, 452),
+            AppId::ComputerManagement => (800, 558),
+            AppId::PerformanceMonitor => (800, 558),
+            AppId::DirectXDiagnostic => super::directx_diagnostic::PROMPT_SIZE,
             AppId::MediaPlayer => (780, 540),
             AppId::WordPad => (800, 600),
             AppId::Calculator => (350, 490),
             AppId::MathInputPanel => (540, 370),
             AppId::MobilityCenter => (452, 258),
             AppId::SoundRecorder => (410, 170),
+            AppId::MemoryDiagnostic => (564, 285),
             AppId::StickyNotes => (430, 350),
             AppId::Run => (540, 240),
             AppId::TaskManager => (480, 440),
@@ -97,10 +119,24 @@ impl ShellModel {
             _ => (640, 460),
         };
         let offset = (self.taskbar.windows.len() % 5) as i32 * 22;
+        let (x, y) = if matches!(id, AppId::DirectXDiagnostic | AppId::SystemConfiguration | AppId::OdbcAdministrator | AppId::RepairDisc) {
+            (
+                ((self.viewport.0 as i32 - width) / 2).max(0),
+                ((self.viewport.1 as i32 - crate::shell::TASKBAR_HEIGHT as i32 - height) / 2)
+                    .max(0),
+            )
+        } else if id == AppId::MemoryDiagnostic {
+            (
+                ((self.viewport.0 as i32 - width) / 2 - 8).max(0),
+                ((self.viewport.1 as i32 - crate::shell::TASKBAR_HEIGHT as i32 - height) / 2 - 31).max(0),
+            )
+        } else {
+            (60 + offset, 60 + offset)
+        };
         let window = self.open_window_with_kind(
-            id.application().title,
-            60 + offset,
-            60 + offset,
+            if id == AppId::DiskCleanup { "Disk Cleanup for (C:)" } else { id.application().title },
+            x,
+            y,
             width,
             height,
             if id == AppId::CommandPrompt {
@@ -111,8 +147,42 @@ impl ShellModel {
         );
         let mut app = ApplicationSession::new(window, id, window as u64 * 7919);
         app.notepad.fonts = self.fonts.clone();
+        if id == AppId::StepsRecorder {
+            if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == window) {
+                w.resource_dialog_style = Some(0x0002_0000); // WS_MINIMIZEBOX
+            }
+        }
+        if matches!(id, AppId::MemoryDiagnostic | AppId::DirectXDiagnostic | AppId::DiskCleanup | AppId::SystemConfiguration | AppId::OdbcAdministrator | AppId::RepairDisc | AppId::RemoteAssistance) {
+            if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == window) {
+                w.resource_dialog_style = Some(0);
+            }
+        }
         if let AppState::DeviceManager(m) = &mut app.state {
             m.refresh();
+        }
+        if let AppState::Services(console) = &mut app.state {
+            console.refresh();
+        }
+        if let AppState::EventViewer(viewer) = &mut app.state {
+            viewer.refresh();
+        }
+        if let AppState::DiskCleanup(dialog) = &mut app.state {
+            dialog.scan(&mut self.files, &self.session.identity);
+        }
+        if let AppState::RepairDisc(dialog) = &mut app.state {
+            dialog.refresh(&mut self.files);
+        }
+        if let AppState::PowerShell(host) = &mut app.state {
+            host.set_home(&mut self.files, &self.session.identity);
+        }
+        if let AppState::SystemConfiguration(dialog) = &mut app.state {
+            dialog.scan_startup_folders(&mut self.files, &self.session.identity);
+        }
+        if let AppState::DiskManagement(manager) = &mut app.state {
+            manager.refresh(false);
+        }
+        if let AppState::Administration(console) = &mut app.state {
+            console.refresh(&mut self.files, &self.session.identity);
         }
         self.applications.push(app);
         if id == AppId::MobilityCenter {
@@ -247,6 +317,11 @@ impl ShellModel {
             self.finish_file_dialog(id, dialog, result);
             return;
         }
+        if let AppState::PowerShell(host) = &mut self.applications[index].state {
+            let action = host.key(&mut self.files, key);
+            self.apply_application_action(id, action);
+            return;
+        }
         if let Some(b) = self.application_body(id) {
             if self.applications[index].common_dialog.is_some() {
                 let action = super::common_dialogs::key_at(&mut self.applications[index], key, b);
@@ -265,10 +340,39 @@ impl ShellModel {
             if let AppState::DeviceManager(m) = &mut self.applications[index].state {
                 m.viewport = body;
             }
+            if let AppState::EventViewer(viewer) = &mut self.applications[index].state {
+                viewer.update_layout(body);
+            }
+            if let AppState::DiskManagement(manager) = &mut self.applications[index].state {
+                let action = manager.key(body, key);
+                self.apply_application_action(id, action);
+                return;
+            }
+            if let AppState::Administration(console) = &mut self.applications[index].state {
+                let action = console.key(key, body, &mut self.files, &self.session.identity);
+                self.apply_application_action(id, action);
+                return;
+            }
+            if let AppState::ComputerManagement(console) = &mut self.applications[index].state {
+                let action = console.key(body, key);
+                self.apply_application_action(id, action);
+                return;
+            }
         }
         let action = self.applications[index].key(key);
         self.apply_application_action(id, action);
     }
+    pub fn run_scheduled_tasks(&mut self, nt_time: u64, last_minute: &mut u64) {
+        if self.session.screen == crate::session::Screen::Desktop {
+            super::administration::run_due(
+                &mut self.files,
+                &self.session.identity,
+                nt_time,
+                last_minute,
+            );
+        }
+    }
+
     /// Complete a solitary Escape only after allowing ANSI navigation bytes to arrive.
     pub fn flush_application_input(&mut self, now: u64) -> bool {
         let mut expired = alloc::vec::Vec::new();
@@ -281,6 +385,9 @@ impl ShellModel {
         let mut changed = !expired.is_empty();
         let mut closed = alloc::vec::Vec::new();
         for app in &mut self.applications {
+            if let AppState::StepsRecorder(recorder) = &mut app.state {
+                changed |= recorder.tick(now);
+            }
             if let AppState::Minesweeper(game) = &mut app.state {
                 changed |= game.tick(now);
             }
@@ -305,6 +412,9 @@ impl ShellModel {
             }
             if let AppState::MediaPlayer(p) = &mut app.state {
                 changed |= p.poll(now);
+            }
+            if let AppState::Administration(console) = &mut app.state {
+                changed |= console.tick(now);
             }
             if let AppState::CommandPrompt(console) = &mut app.state {
                 let (updated, exit) = console.poll_command();
@@ -357,6 +467,14 @@ impl ShellModel {
         changed
     }
     pub fn request_application_close(&mut self, id: u32) {
+        if let Some(modal) = self.guest_modal_for(id) {
+            self.select_window(modal);
+            return;
+        }
+        if self.application(id).is_some_and(|app| app.modal_owner.is_some() || matches!(app.state, AppState::TaskDialog(_))) {
+            self.close_window(id);
+            return;
+        }
         if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
             if let AppState::SoundRecorder(recorder) = &mut app.state {
                 if app.dialog.is_none() && recorder.running {
@@ -399,6 +517,12 @@ impl ShellModel {
             }
             Some(super::Pending::New) => {
                 let app = &mut self.applications[index];
+                if let AppState::PowerShell(host) = &mut app.state {
+                    host.new_script();
+                    app.status.clear();
+                    self.update_application_title(id);
+                    return;
+                }
                 let wrap = if let AppState::Document(d) = &app.state {
                     d.word_wrap
                 } else {
@@ -417,10 +541,50 @@ impl ShellModel {
             None => {}
         }
     }
+    fn open_recorder_dialog(&mut self, owner: u32, title: &str, size: (i32, i32), resizable: bool) -> u32 {
+        let width = size.0.min(self.viewport.0 as i32);
+        let work_height = self.viewport.1.saturating_sub(crate::shell::TASKBAR_HEIGHT) as i32;
+        let height = size.1.min(work_height);
+        let position = self.taskbar.windows.iter().find(|w| w.id == owner).filter(|_| !resizable)
+            .map(|w| (w.x + 7, w.y + crate::shell::chrome::CAPTION_HEIGHT));
+        let (x, y) = position.unwrap_or(((self.viewport.0 as i32 - width) / 2, (work_height - height) / 2));
+        let id = self.open_window_with_kind(
+            title, x.clamp(0, self.viewport.0 as i32 - width), y.clamp(0, work_height - height),
+            width, height, WindowKind::Application(AppId::StepsRecorder),
+        );
+        if let Some(window) = self.taskbar.windows.iter_mut().find(|window| window.id == id) {
+            window.resource_dialog_style = Some(if resizable { 0x0004_0000 } else { 0 }); // WS_THICKFRAME
+        }
+        let mut app = ApplicationSession::new(id, AppId::StepsRecorder, 0);
+        app.notepad.fonts = self.fonts.clone();
+        app.modal_owner = Some(owner);
+        self.applications.push(app);
+        id
+    }
     fn begin_file_dialog(&mut self, id: u32, mode: super::file_dialog::Mode) {
+        let recorder_output = self.application(id).and_then(|app| match &app.state {
+            AppState::StepsRecorder(recorder) if app.dialog.is_none() => {
+                Some(String::from(recorder.settings.as_ref().map_or(recorder.output(), |s| s.output.as_str())))
+            }
+            _ => None,
+        });
+        let choosing_output = self.application(id).is_some_and(
+            |app| matches!(&app.state, AppState::StepsRecorder(recorder) if recorder.settings.is_some()),
+        );
+        let id = if recorder_output.is_some() {
+            self.open_recorder_dialog(id, "Save As", (640, 460), true)
+        } else {
+            id
+        };
         let Some(index) = self.applications.iter().position(|a| a.window_id == id) else {
             return;
         };
+        if self.applications[index].id == AppId::DirectXDiagnostic {
+            let environment = self.application_environment();
+            if let AppState::DirectXDiagnostic(diagnostic) = &mut self.applications[index].state {
+                diagnostic.prepare_report(&environment);
+            }
+        }
         let app = &self.applications[index];
         let current = if let AppState::MediaPlayer(p) = &app.state {
             if mode == super::file_dialog::Mode::SaveAs {
@@ -431,7 +595,9 @@ impl ShellModel {
         } else {
             app.current_file()
         };
-        let name = if let AppState::MediaPlayer(p) = &app.state {
+        let name = if let Some(output) = recorder_output.as_ref().filter(|p| !p.is_empty()) {
+            output.clone()
+        } else if let AppState::MediaPlayer(p) = &app.state {
             if mode == super::file_dialog::Mode::SaveAs {
                 p.playlist_name.clone()
             } else {
@@ -464,6 +630,10 @@ impl ShellModel {
             AppState::PhotoViewer(_) => super::file_dialog::Filter::Images,
             AppState::Paint(_) | AppState::Snipping { .. } => super::file_dialog::Filter::Bitmap,
             AppState::SoundRecorder(_) => super::file_dialog::Filter::Wave,
+            AppState::StepsRecorder(_) => super::file_dialog::Filter::Zip,
+            AppState::RepairDisc(_) => super::file_dialog::Filter::DiscImage,
+            AppState::PowerShell(_) => super::file_dialog::Filter::PowerShellScript,
+            AppState::RemoteAssistance(_) => super::file_dialog::Filter::RemoteAssistanceInvitation,
             AppState::MediaPlayer(_) => {
                 if mode == super::file_dialog::Mode::SaveAs {
                     super::file_dialog::Filter::Playlist
@@ -472,10 +642,19 @@ impl ShellModel {
                 }
             }
             _ if app.id == AppId::WordPad => super::file_dialog::Filter::Documents,
+            _ if app.id == AppId::RegistryEditor => super::file_dialog::Filter::Registry,
             _ => super::file_dialog::Filter::Text,
         };
-        let mut dialog =
-            super::file_dialog::FileDialog::new(&mut self.files, mode, current, &name, filter);
+        let directory = if app.id == AppId::DirectXDiagnostic {
+            self.files.resolve("C:\\Users\\Administrator\\Desktop")
+        } else if matches!(app.id, AppId::StepsRecorder | AppId::RepairDisc) && !self.session.identity.is_empty() {
+            self.files.resolve(&format!("C:\\Users\\{}\\Desktop", self.session.identity))
+        } else {
+            None
+        };
+        let mut dialog = super::file_dialog::FileDialog::new_at(
+            &mut self.files, mode, current, &name, filter, directory,
+        );
         if app.id == AppId::Notepad {
             dialog.text_encoding = true;
             if mode == super::file_dialog::Mode::SaveAs {
@@ -483,6 +662,15 @@ impl ShellModel {
                     dialog.encoding = Some(d.encoding);
                 }
             }
+        }
+        if recorder_output.is_some() {
+            dialog.guest_filters.push(("ZIP Files (*.zip)".into(), "*.zip".into()));
+            dialog.refresh(&mut self.files);
+        }
+        if !choosing_output && recorder_output.as_ref().is_some_and(|p| !p.trim().is_empty()) {
+            let result = dialog.key(&mut self.files, 13);
+            self.finish_file_dialog(id, dialog, result);
+            return;
         }
         let app = &mut self.applications[index];
         app.dialog = Some(dialog);
@@ -499,6 +687,8 @@ impl ShellModel {
         if self.finish_guest_file(id, &dialog, &result) {
             return;
         }
+        let owner = self.application(id).and_then(|app| app.modal_owner);
+        let target = owner.unwrap_or(id);
         let outcome: Result<(), String> = match result {
             R::None => {
                 if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
@@ -507,6 +697,10 @@ impl ShellModel {
                 return;
             }
             R::Cancel => {
+                if owner.is_some() {
+                    self.close_window(id);
+                    return;
+                }
                 if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
                     app.pending = None;
                 }
@@ -518,6 +712,19 @@ impl ShellModel {
                 name,
                 existing,
             } => {
+                if let Some(owner) = owner {
+                    if let Some(AppState::StepsRecorder(recorder)) = self.applications.iter_mut()
+                        .find(|a| a.window_id == owner).map(|app| &mut app.state)
+                    {
+                        if let Some(settings) = &mut recorder.settings {
+                            if let Some(path) = self.files.path(parent) {
+                                settings.output = format!("{}\\{name}", path.trim_end_matches('\\'));
+                            }
+                            self.close_window(id);
+                            return;
+                        }
+                    }
+                }
                 let playlist_bytes = self.application(id).and_then(|a| {
                     if let AppState::MediaPlayer(p) = &a.state {
                         Some(super::media_player::playlist::encode(
@@ -549,11 +756,22 @@ impl ShellModel {
                         .read_media(file)
                         .map_err(|s| format!("Cannot copy the picture (0x{s:08X})."))
                 });
+                let repair_image = self.application(id).is_some_and(|a| a.id == AppId::RepairDisc)
+                    .then(|| super::repair_disc::image(&mut self.files, &name));
                 let action = self
                     .applications
                     .iter_mut()
-                    .find(|a| a.window_id == id)
+                    .find(|a| a.window_id == target)
                     .map(|a| {
+                        if let Some(result) = repair_image {
+                            return match result {
+                                Ok(bytes) => AppAction::Save(name.clone(), bytes),
+                                Err(error) => {
+                                    a.status = error;
+                                    AppAction::None
+                                }
+                            };
+                        }
                         if let Some(bytes) = playlist_bytes {
                             return AppAction::Save(name.clone(), bytes);
                         }
@@ -622,10 +840,17 @@ impl ShellModel {
                             Ok(file)
                         }
                     };
+                    let result = if owner.is_some()
+                        || self.application(id).is_some_and(|app| matches!(app.id, AppId::RegistryEditor | AppId::RepairDisc))
+                    {
+                        result.and_then(|file| self.files.flush().map(|()| file))
+                    } else {
+                        result
+                    };
                     match result {
                         Ok(file) => {
                             if let Some(app) =
-                                self.applications.iter_mut().find(|a| a.window_id == id)
+                                self.applications.iter_mut().find(|a| a.window_id == target)
                             {
                                 if let (Some(encoding), AppState::Document(d)) =
                                     (dialog.encoding, &mut app.state)
@@ -651,7 +876,13 @@ impl ShellModel {
                         Err(status) => Err(format!("Save failed (0x{status:08X})")),
                     }
                 } else {
-                    Err(self.application(id).filter(|a|matches!(a.id,AppId::WordPad|AppId::PhotoViewer)).map_or_else(||String::from("Some characters cannot be saved as ANSI. Choose Unicode or UTF-8."),|a|a.status.clone()))
+                    Err(self
+                        .application(id)
+                        .filter(|app| matches!(app.id, AppId::WordPad | AppId::PhotoViewer | AppId::RegistryEditor | AppId::RepairDisc))
+                        .map_or_else(
+                            || String::from("Some characters cannot be saved as ANSI. Choose Unicode or UTF-8."),
+                            |app| app.status.clone(),
+                        ))
                 }
             }
         };
@@ -661,6 +892,8 @@ impl ShellModel {
             if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
                 app.dialog = Some(dialog);
             }
+        } else if owner.is_some() {
+            self.close_window(id);
         }
     }
     #[cfg(test)]
@@ -685,6 +918,18 @@ impl ShellModel {
         {
             return self.load_media(id, file);
         }
+        if self.application(id).is_some_and(|a| a.id == AppId::RemoteAssistance) {
+            let node = self.files.node(file).ok_or("File not found.")?;
+            super::remote_assistance::check_size(node.size.unwrap_or(node.contents.len() as u64))?;
+            let path = self.files.path(file).ok_or("File not found.")?;
+            let bytes = self.files.read_bytes(&path).map_err(|s| format!("Open failed (0x{s:08X})"))?;
+            let Some(AppState::RemoteAssistance(wizard)) = self.applications.iter_mut()
+                .find(|app| app.window_id == id).map(|app| &mut app.state)
+            else {
+                return Err("Window closed.".into());
+            };
+            return wizard.open(&bytes).map_err(String::from);
+        }
         self.files
             .load_file(file)
             .map_err(|s| format!("Open failed (0x{s:08X})"))?;
@@ -699,6 +944,12 @@ impl ShellModel {
             .find(|a| a.window_id == id)
             .ok_or_else(|| String::from("Window closed."))?;
         match &mut app.state {
+            AppState::PowerShell(host) => {
+                let mut script = super::document::Document::new(&name);
+                script.load(&node.contents, false).map_err(String::from)?;
+                host.new_script();
+                host.script = Some(script);
+            }
             AppState::Document(d) => {
                 if let Some(encoding) = encoding {
                     d.load_encoding(&node.contents, encoding)
@@ -736,6 +987,9 @@ impl ShellModel {
         let Some(app) = self.application(id) else {
             return;
         };
+        if matches!(app.id, AppId::DirectXDiagnostic | AppId::PowerShell | AppId::PowerShellIse) {
+            return;
+        }
         let name = if app.id == AppId::Notepad && app.current_file().is_none() {
             "Untitled"
         } else {
@@ -766,8 +1020,13 @@ impl ShellModel {
             return Some(app.window_id);
         }
         self.explorers.iter().find(|e| e.captures_pointer()).map(|e| e.window_id)
+            .or_else(|| self.applications.iter().find(|app| {
+                matches!(&app.state, AppState::DiskManagement(manager) if manager.captures_pointer())
+                    || matches!(&app.state, AppState::ComputerManagement(console) if console.captures_pointer())
+                    || matches!(&app.state, AppState::TaskDialog(dialog) if dialog.captures_pointer())
+            }).map(|app| app.window_id))
             .or_else(|| self.applications.iter().find(|app| matches!(&app.state, AppState::Game(g) if g.captures_pointer())).map(|app| app.window_id))
-            .or_else(|| self.applications.iter().find(|app| (matches!(&app.state,AppState::PhotoViewer(v) if v.captures_pointer()) || matches!(&app.state,AppState::DeviceManager(m) if m.captures_pointer())) || app.manager.scroll_grab.is_some() || app.dialog.as_ref().is_some_and(|d| d.captures_pointer()) || super::common_dialogs::captures_pointer(app) || app.guest_window.as_ref().is_some_and(|s|s.captures_pointer())).map(|app| app.window_id))
+            .or_else(|| self.applications.iter().find(|app| (matches!(&app.state,AppState::PhotoViewer(v) if v.captures_pointer()) || matches!(&app.state,AppState::DeviceManager(m) if m.captures_pointer())) || matches!(&app.state, AppState::Services(console) if console.scroll_grab.is_some()) || app.manager.scroll_grab.is_some() || app.dialog.as_ref().is_some_and(|d| d.captures_pointer()) || super::common_dialogs::captures_pointer(app) || app.guest_window.as_ref().is_some_and(|s|s.captures_pointer())).map(|app| app.window_id))
     }
 
     pub fn application_wheel(&mut self, id: u32, x: i32, y: i32, delta: i32) -> bool {
@@ -816,6 +1075,10 @@ impl ShellModel {
             if app.common_dialog.is_some() {
                 return super::common_dialogs::wheel(app, body, delta);
             }
+            if let AppState::PowerShell(host) = &mut app.state {
+                host.wheel(delta);
+                return true;
+            }
             if let AppState::PhotoViewer(v) = &mut app.state {
                 if !v.message.is_empty() || v.delete_confirm || v.print.is_some() {
                     return false;
@@ -826,6 +1089,24 @@ impl ShellModel {
             if let AppState::DeviceManager(m) = &mut app.state {
                 m.scroll(delta, body);
                 return true;
+            }
+            if let AppState::Services(console) = &mut app.state {
+                return console.wheel(body, delta);
+            }
+            if let AppState::EventViewer(viewer) = &mut app.state {
+                return viewer.wheel(body, x, y, delta);
+            }
+            if let AppState::DiskManagement(manager) = &mut app.state {
+                return manager.wheel(body, x, y, delta);
+            }
+            if let AppState::SystemConfiguration(dialog) = &mut app.state {
+                return dialog.wheel(body, x, y, delta);
+            }
+            if let AppState::Administration(console) = &mut app.state {
+                return console.wheel(body, x, y, delta);
+            }
+            if let AppState::ComputerManagement(console) = &mut app.state {
+                return console.wheel(body, x, y, delta);
             }
         }
         false
@@ -861,6 +1142,51 @@ impl ShellModel {
             return changed;
         }
         if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) {
+            if let AppState::RemoteAssistance(wizard) = &mut app.state {
+                if app.dialog.is_none() && down && !right && body.contains(x, y) {
+                    let action = wizard.click(body, x, y);
+                    self.apply_application_action(id, action);
+                    return true;
+                }
+            }
+            if let AppState::RepairDisc(dialog) = &app.state {
+                if app.dialog.is_none() && down && !right && body.contains(x, y) {
+                    let action = dialog.click(body, x, y);
+                    self.apply_application_action(id, action);
+                    return true;
+                }
+            }
+            if let AppState::Administration(console) = &mut app.state {
+                if down && !right && body.contains(x, y) {
+                    let action = console.click(body, x, y, &mut self.files, &self.session.identity);
+                    self.apply_application_action(id, action);
+                    return true;
+                }
+                return false;
+            }
+            if let AppState::TaskDialog(dialog) = &mut app.state {
+                if right {
+                    return false;
+                }
+                let (changed, action) = dialog.pointer(body, x, y, down, held);
+                self.apply_application_action(id, action);
+                return changed;
+            }
+            if let AppState::ComputerManagement(console) = &mut app.state {
+                let (changed, action) = console.pointer(body, x, y, down, held, right, app.input_time);
+                self.apply_application_action(id, action);
+                return changed;
+            }
+            if let AppState::DiskManagement(manager) = &mut app.state {
+                if !right && manager.pointer(body, x, y, down, held) {
+                    return true;
+                }
+            }
+            if let AppState::Services(console) = &mut app.state {
+                if !right && console.pointer_scroll(body, x, y, down, held) {
+                    return true;
+                }
+            }
             if let Some(scene) = app.guest_window.as_mut() {
                 if !right {
                     scene.pointer(body, x, y, down, held, app.input_time);
@@ -878,7 +1204,7 @@ impl ShellModel {
             .is_some_and(|app| {
                 (matches!(&app.state,AppState::PhotoViewer(v) if v.captures_pointer())
                     || matches!(&app.state,AppState::DeviceManager(m) if m.captures_pointer()))
-                    || app.manager.scroll_grab.is_some()
+                    || matches!(&app.state, AppState::Services(console) if console.scroll_grab.is_some()) || app.manager.scroll_grab.is_some()
                     || app.dialog.as_ref().is_some_and(|d| d.captures_pointer())
                     || super::common_dialogs::captures_pointer(app)
                     || app
@@ -890,7 +1216,9 @@ impl ShellModel {
             .applications
             .iter()
             .find(|a| a.window_id == id && a.id == AppId::TaskManager)
-            .is_some_and(|a| super::task_manager::popup_contains(a, body, x, y));
+            .is_some_and(|a| super::task_manager::popup_contains(a, body, x, y))
+            || matches!(self.application(id).map(|app| &app.state),
+                Some(AppState::StepsRecorder(recorder)) if recorder.popup_contains(body, x, y));
         if !right {
             if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
                 if let AppState::MathInput(panel) = &mut app.state {
@@ -931,6 +1259,9 @@ impl ShellModel {
         let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) else {
             return false;
         };
+        if let AppState::EventViewer(viewer) = &mut app.state {
+            viewer.update_layout(body);
+        }
         app.manager.menu_viewport = self.viewport;
         if app.id == AppId::TaskManager
             && super::task_manager::scroll_pointer(app, body, &env, x, y, down, held)
@@ -969,6 +1300,14 @@ impl ShellModel {
         if app.common_dialog.is_some() {
             return !right && super::common_dialogs::pointer_event(app, body, x, y, down, held);
         }
+        if let AppState::PowerShell(host) = &mut app.state {
+            if right {
+                return false;
+            }
+            let (changed, action) = host.pointer(&mut self.files, body, x, y, down, held);
+            self.apply_application_action(id, action);
+            return changed;
+        }
         if app.id == AppId::DeviceManager {
             let (changed, action) =
                 super::device_manager::pointer(app, body, x, y, down, held, right);
@@ -1001,6 +1340,13 @@ impl ShellModel {
             && !held
             && !right
             && super::task_manager::menu_hover(app, body, x, y);
+        if down && !right {
+            if let AppState::StepsRecorder(recorder) = &mut app.state {
+                if recorder.focus_at(body, x, y) {
+                    return true;
+                }
+            }
+        }
         let hot = super::view::buttons(app, body, &env)
             .into_iter()
             .rev()
@@ -1046,6 +1392,148 @@ impl ShellModel {
     }
     pub fn apply_application_action(&mut self, id: u32, action: AppAction) {
         match action {
+            AppAction::RecorderSettings => {
+                let Some(AppState::StepsRecorder(recorder)) = self.application(id).map(|app| &app.state) else {
+                    return;
+                };
+                let settings = recorder.preferences();
+                let modal = self.open_recorder_dialog(
+                    id, "Problem Steps Recorder Settings", super::steps_recorder::SETTINGS_SIZE, false,
+                );
+                if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == modal) {
+                    if let AppState::StepsRecorder(recorder) = &mut app.state {
+                        recorder.settings = Some(settings);
+                    }
+                }
+            }
+            AppAction::BrowseRecorderOutput => self.begin_file_dialog(id, super::file_dialog::Mode::SaveAs),
+            AppAction::ApplyRecorderSettings => {
+                let Some(app) = self.application(id) else { return };
+                let Some(owner) = app.modal_owner else { return };
+                let AppState::StepsRecorder(dialog) = &app.state else { return };
+                let Some(settings) = dialog.settings.clone() else { return };
+                if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == owner) {
+                    if let AppState::StepsRecorder(recorder) = &mut app.state {
+                        recorder.apply_settings(settings);
+                    }
+                }
+                self.close_window(id);
+            }
+            AppAction::RecorderComment => {
+                let modal = self.open_recorder_dialog(
+                    id, "Highlight Problem and Comment", super::steps_recorder::COMMENT_SIZE, false,
+                );
+                if let Some(window) = self.taskbar.windows.iter_mut().find(|window| window.id == modal) {
+                    window.x = (self.viewport.0 as i32 - window.width).max(0);
+                    window.y = (self.viewport.1 as i32
+                        - crate::shell::TASKBAR_HEIGHT as i32 - window.height).max(0);
+                }
+                if let Some(AppState::StepsRecorder(recorder)) = self.applications.iter_mut()
+                    .find(|app| app.window_id == modal).map(|app| &mut app.state)
+                {
+                    let mut entry = crate::widgets::textbox::TextBox::new(modal);
+                    entry.focused = true;
+                    recorder.comment = Some(entry);
+                }
+            }
+            AppAction::ApplyRecorderComment => {
+                let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) else {
+                    return;
+                };
+                let Some(owner) = app.modal_owner else { return };
+                let AppState::StepsRecorder(dialog) = &mut app.state else { return };
+                let Some(entry) = dialog.comment.take() else { return };
+                let image = core::mem::take(&mut dialog.comment_image);
+                let now = app.input_time;
+                if let Some(AppState::StepsRecorder(recorder)) = self.applications.iter_mut()
+                    .find(|app| app.window_id == owner).map(|app| &mut app.state)
+                {
+                    recorder.record_comment(entry.text, image, now);
+                }
+                self.close_window(id);
+            }
+            AppAction::ConfirmDiskCleanup => {
+                let packet = super::disk_cleanup::confirmation();
+                if self.open_task_dialog(&packet, Some(id)).is_none() {
+                    if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) {
+                        if let AppState::DiskCleanup(dialog) = &mut app.state {
+                            dialog.report_error(0xc00000bb);
+                        }
+                    }
+                }
+            }
+            AppAction::TaskDialogButton(button) => {
+                let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) else {
+                    return;
+                };
+                let AppState::TaskDialog(dialog) = &app.state else {
+                    return;
+                };
+                let owner = dialog.owner;
+                if let Some(request) = &mut app.guest_dialog {
+                    request.packet.values[1] = nt61_abi::dialog_bridge::ACCEPTED;
+                    request.packet.values[7] = button;
+                    self.close_window(id);
+                    return;
+                }
+                self.close_window(id);
+                if button != super::disk_cleanup::DELETE_FILES {
+                    return;
+                }
+                let Some(id) = owner else {
+                    return;
+                };
+                let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) else {
+                    return;
+                };
+                if let AppState::DiskCleanup(dialog) = &mut app.state {
+                    if dialog.clean(&mut self.files, &self.session.identity) {
+                        self.close_window(id);
+                    }
+                }
+            }
+            AppAction::DirectXShowMain => {
+                let (width, height) = super::directx_diagnostic::MAIN_SIZE;
+                if let Some(window) = self.taskbar.windows.iter_mut().find(|w| w.id == id) {
+                    window.x = (self.viewport.0 as i32 - width).clamp(0, 30);
+                    window.y = (self.viewport.1 as i32 - height).clamp(0, 30);
+                    window.width = width;
+                    window.height = height;
+                    window.resource_dialog_style = None;
+                }
+            }
+            AppAction::ServiceConsole(request) => {
+                if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) {
+                    if let AppState::Services(console) = &mut app.state {
+                        console.handle(request);
+                    }
+                }
+            }
+            AppAction::ScheduleMemoryDiagnostic { restart } => {
+                if restart {
+                    self.close_window(id);
+                    self.power_action = Some(crate::shell::PowerAction::RestartForMemoryDiagnostic);
+                } else {
+                    let result = crate::platform::services::session("memory-diagnostic", &[]);
+                    if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) {
+                        if let AppState::MemoryDiagnostic(dialog) = &mut app.state {
+                            match result {
+                                Ok(_) => dialog.show_scheduled(),
+                                Err(status) => dialog.show_error(status),
+                            }
+                        }
+                    }
+                }
+            }
+            AppAction::MemoryDiagnosticHelp => {
+                let help = self.launch_application(AppId::Help);
+                if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == help) {
+                    app.state = AppState::Information { page: 4 };
+                }
+            }
+            AppAction::RestoreAndRestart(point) => {
+                self.power_action = Some(crate::shell::PowerAction::RestartForSystemRestore(point));
+            }
             AppAction::Photo(request) => self.photo_action(id, request),
             AppAction::None | AppAction::Capture => {}
             AppAction::Recording(command) => {
@@ -1577,11 +2065,16 @@ impl ShellModel {
             self.media_action(id, super::media_player::Request::Load(file_id));
             return Some(id);
         }
-        if let Err(status) = self.files.load_file(file_id) {
-            self.report_file_open(file_id, &format!("Open failed (0x{status:08X})"));
-            return None;
-        }
         let node = self.files.node(file_id)?;
+        if super::associations::resolve(&node.name) == Some(AppId::RemoteAssistance) {
+            let window = self.launch_application(AppId::RemoteAssistance);
+            if let Err(error) = self.load_into_application_encoding(window, file_id, None) {
+                if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == window) {
+                    app.status = error;
+                }
+            }
+            return Some(window);
+        }
         // Open only a registered executable through its canonical path. Never
         // display a PE/DLL as replacement characters in an editor.
         if node.name.to_ascii_lowercase().ends_with(".exe") {
@@ -1605,6 +2098,11 @@ impl ShellModel {
             );
             return None;
         }
+        if let Err(status) = self.files.load_file(file_id) {
+            self.report_file_open(file_id, &format!("Open failed (0x{status:08X})"));
+            return None;
+        }
+        let node = self.files.node(file_id)?;
         let app_id = match super::associations::resolve(&node.name) {
             Some(app) => app,
             None if super::document::decode_text(&node.contents).is_ok() => AppId::Notepad,
@@ -1667,6 +2165,40 @@ impl ShellModel {
     }
     pub fn needs_capture(&self, id: u32, x: i32, y: i32) -> bool {
         self.capture_mode_at(id, x, y).is_some()
+    }
+
+    pub fn record_desktop_click(&mut self, frame: &Surface, point: (i32, i32), right: bool, now: u64) -> Option<u32> {
+        if self.recorder_comment_window().is_some() {
+            return None;
+        }
+        let hit = self.window_hit_test(point.0, point.1);
+        let index = self.applications.iter().position(|app| {
+            Some(app.window_id) != hit
+                && matches!(&app.state, AppState::StepsRecorder(recorder) if recorder.recording())
+        })?;
+        let title = hit.and_then(|id| self.taskbar.windows.iter().find(|window| window.id == id))
+            .map_or_else(|| String::from("Desktop"), |window| window.title.chars().take(160).collect());
+        let app = &mut self.applications[index];
+        if let AppState::StepsRecorder(recorder) = &mut app.state {
+            recorder.record(frame, point, right, title, now);
+        }
+        Some(app.window_id)
+    }
+
+    pub fn recorder_comment_window(&self) -> Option<u32> {
+        self.applications.iter().find_map(|app| match &app.state {
+            AppState::StepsRecorder(recorder) if recorder.comment.is_some() => Some(app.window_id),
+            _ => None,
+        })
+    }
+
+    pub fn set_recorder_comment_image(&mut self, id: u32, image: Option<Surface>) {
+        if let Some(AppState::StepsRecorder(recorder)) = self.applications.iter_mut()
+            .find(|app| app.window_id == id).map(|app| &mut app.state)
+        {
+            recorder.comment_image = image.as_ref()
+                .map_or_else(alloc::vec::Vec::new, |image| super::steps_recorder::screenshot(image, None));
+        }
     }
     /// `Some(true)` selects a desktop rectangle, `Some(false)` captures the whole desktop.
     pub fn capture_mode_at(&self, id: u32, x: i32, y: i32) -> Option<bool> {
@@ -2132,6 +2664,35 @@ mod document_workflow_tests {
     fn escape(s: &mut ShellModel, id: u32) {
         s.application_key(id, 27);
         s.flush_application_input(200);
+    }
+    #[test]
+    fn powershell_ise_runs_opened_scripts_and_saves_new_scripts() {
+        let mut shell = ShellModel::new(Theme::aero());
+        let source = shell.files.touch(1, "source.ps1", b"$Result = 6 + 4\r\n");
+        let id = shell.launch_application(AppId::PowerShellIse);
+        type_keys(&mut shell, id, b"\x0fsource.ps1\r");
+        assert_eq!(shell.application(id).unwrap().current_file(), Some(source));
+        shell.application_decoded_key(id, super::super::explorer::input::REFRESH);
+        type_keys(&mut shell, id, b"\x0eSet-Content result.txt $Result\x13");
+        assert!(shell.application(id).unwrap().dialog.is_some());
+        type_keys(&mut shell, id, b"answer.ps1\r");
+        assert!(shell.application(id).unwrap().dialog.is_none());
+        let script = shell.files.read_bytes(r"C:\answer.ps1").unwrap();
+        assert_eq!(script, b"Set-Content result.txt $Result");
+        shell.application_decoded_key(id, super::super::explorer::input::REFRESH);
+        assert_eq!(shell.files.read_bytes(r"C:\result.txt").unwrap(), b"10\r\n");
+    }
+
+    #[test]
+    fn shell_opens_remote_assistance_invitations_in_the_wizard() {
+        let mut shell = ShellModel::new(Theme::aero());
+        let invitation = shell.files.touch(1, "Help.MSRCIncident", br#"<UPLOADINFO TYPE="Escalated"><UPLOADDATA USERNAME="NT61" RCTICKET="test" RCTICKETENCRYPTED="0" DtStart="1" DtLength="60"/></UPLOADINFO>"#);
+        let window = shell.open_application_file(invitation).unwrap();
+        let app = shell.application(window).unwrap();
+        assert_eq!(app.id, AppId::RemoteAssistance);
+        assert!(app.status.is_empty());
+        shell.application_decoded_key(window, 13);
+        assert!(shell.application(window).unwrap().dialog.is_some());
     }
     #[test]
     fn save_as_cancel_and_overwrite_preserve_the_right_file() {

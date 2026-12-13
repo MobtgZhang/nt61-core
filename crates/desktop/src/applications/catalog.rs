@@ -37,64 +37,115 @@ pub enum AppId {
     MathInputPanel,
     MobilityCenter,
     SoundRecorder,
+    MemoryDiagnostic,
+    Services,
+    EventViewer,
+    DiskManagement,
+    ComputerManagement,
+    DirectXDiagnostic,
+    PerformanceMonitor,
+    DiskCleanup,
+    SystemConfiguration,
+    StepsRecorder,
+    DiskDefragmenter,
+    RegistryEditor,
+    PrintManagement,
+    TaskScheduler,
+    BackupAndRestore,
+    WindowsEasyTransfer,
+    LocalSecurityPolicy,
+    ComponentServices,
+    OdbcAdministrator,
+    LocalGroupPolicyEditor,
+    IscsiInitiator,
+    RepairDisc,
+    SystemRestore,
+    PowerShell,
+    PowerShellIse,
+    RemoteAssistance,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Application {
     pub id: AppId,
     pub title: &'static str,
-    pub chinese: &'static str,
     pub executable: &'static str,
     pub category: &'static str,
     pub icon: &'static str,
 }
 macro_rules! apps {
-    ($(($id:ident,$title:literal,$cn:literal,$exe:literal,$category:literal,$icon:literal)),* $(,)?) => {
+    ($(($id:ident,$title:literal,$exe:literal,$category:literal,$icon:literal)),* $(,)?) => {
         pub const APPLICATIONS: &[Application] = &[$(Application { id: AppId::$id, title:$title,
-            chinese:$cn, executable:$exe, category:$category, icon:$icon }),*];
+            executable:$exe, category:$category, icon:$icon }),*];
     };
 }
 apps! {
-    (MediaPlayer,"Windows Media Player","Windows 媒体播放器","wmplayer.exe","Programs","media_player"),
-    (BcdEdit,"Boot Configuration Data Editor","启动配置数据编辑器","bcdedit.exe","System Tools","bcdedit"),
-    (DiskPart,"DiskPart","磁盘分区","diskpart.exe","System Tools","diskpart"),
-    (Calculator,"Calculator","计算器","calc.exe","Accessories","calculator"),
-    (Paint,"Paint","画图","mspaint.exe","Accessories","paint"),
-    (StickyNotes,"Sticky Notes","便笺","StikyNot.exe","Accessories","sticky_notes"),
-    (WordPad,"WordPad","写字板","wordpad.exe","Accessories","wordpad"),
-    (CharacterMap,"Character Map","字符映射表","charmap.exe","System Tools","character_map"),
-    (SystemInformation,"System Information","系统信息","msinfo32.exe","System Tools","system_information"),
-    (TaskManager,"Windows Task Manager","任务管理器","taskmgr.exe","System Tools","task_manager"),
-    (Run,"Run","运行","explorer.exe","Accessories","run"),
-    (OnScreenKeyboard,"On-Screen Keyboard","屏幕键盘","osk.exe","Ease of Access","on_screen_keyboard"),
-    (Magnifier,"Magnifier","放大镜","Magnify.exe","Ease of Access","magnifier"),
-    (SnippingTool,"Snipping Tool","截图工具","SnippingTool.exe","Accessories","snipping_tool"),
-    (SoundRecorder,"Sound Recorder","录音机","SoundRecorder.exe","Accessories","media_player"),
-    (MathInputPanel,"Math Input Panel","数学输入面板","mip.exe","Accessories","on_screen_keyboard"),
-    (MobilityCenter,"Windows Mobility Center","Windows 移动中心","mblctr.exe","Accessories","system_information"),
-    (Minesweeper,"Minesweeper","扫雷","Minesweeper.exe","Games","minesweeper"),
-    (Solitaire,"Solitaire","纸牌","Solitaire.exe","Games","games/solitaire"),
-    (SpiderSolitaire,"Spider Solitaire","蜘蛛纸牌","SpiderSolitaire.exe","Games","games/spider_solitaire"),
-    (FreeCell,"FreeCell","空当接龙","FreeCell.exe","Games","games/freecell"),
-    (Hearts,"Hearts","红心大战","Hearts.exe","Games","games/hearts"),
-    (Chess,"Chess Titans","国际象棋","Chess.exe","Games","games/chess"),
-    (Mahjong,"Mahjong Titans","麻将","Mahjong.exe","Games","games/mahjong"),
-    (GettingStarted,"Getting Started","入门","control.exe","Accessories","getting_started"),
-    (Help,"Help and Support","帮助和支持","HelpPane.exe","Maintenance","help"),
-    (DefaultPrograms,"Default Programs","默认程序","control.exe","Programs","default_programs"),
-    (GamesExplorer,"Games Explorer","游戏资源管理器","explorer.exe","Games","games_explorer"),
-    (Notepad,"Notepad","记事本","notepad.exe","Accessories","notepad"),
-    (CommandPrompt,"Command Prompt","命令提示符","cmd.exe","Accessories","command_prompt"),
-    (Explorer,"Windows Explorer","资源管理器","explorer.exe","Accessories","explorer"),
-    (ResourceMonitor,"Resource Monitor","资源监视器","resmon.exe","System Tools","resource_monitor"),
-    (EaseOfAccessCenter,"Ease of Access Center","轻松访问中心","control.exe","Ease of Access","ease_of_access_center"),
-    (PhotoViewer,"Windows Photo Viewer","Windows 照片查看器","PhotoViewer.dll","Programs","photo_viewer"),
-    (DeviceManager,"Device Manager","设备管理器","devmgmt.msc","System Tools","device_manager"),
+    (MediaPlayer,"Windows Media Player","wmplayer.exe","Programs","media_player"),
+    (BcdEdit,"Boot Configuration Data Editor","bcdedit.exe","System Tools","bcdedit"),
+    (DiskPart,"DiskPart","diskpart.exe","System Tools","diskpart"),
+    (Calculator,"Calculator","calc.exe","Accessories","calculator"),
+    (Paint,"Paint","mspaint.exe","Accessories","paint"),
+    (StickyNotes,"Sticky Notes","StikyNot.exe","Accessories","sticky_notes"),
+    (WordPad,"WordPad","wordpad.exe","Accessories","wordpad"),
+    (CharacterMap,"Character Map","charmap.exe","System Tools","character_map"),
+    (SystemInformation,"System Information","msinfo32.exe","System Tools","system_information"),
+    (TaskManager,"Windows Task Manager","taskmgr.exe","System Tools","task_manager"),
+    (Run,"Run","explorer.exe","Accessories","run"),
+    (OnScreenKeyboard,"On-Screen Keyboard","osk.exe","Ease of Access","on_screen_keyboard"),
+    (Magnifier,"Magnifier","Magnify.exe","Ease of Access","magnifier"),
+    (SnippingTool,"Snipping Tool","SnippingTool.exe","Accessories","snipping_tool"),
+    (SoundRecorder,"Sound Recorder","SoundRecorder.exe","Accessories","media_player"),
+    (MathInputPanel,"Math Input Panel","mip.exe","Accessories","on_screen_keyboard"),
+    (MobilityCenter,"Windows Mobility Center","mblctr.exe","Accessories","system_information"),
+    (Minesweeper,"Minesweeper","Minesweeper.exe","Games","minesweeper"),
+    (Solitaire,"Solitaire","Solitaire.exe","Games","games/solitaire"),
+    (SpiderSolitaire,"Spider Solitaire","SpiderSolitaire.exe","Games","games/spider_solitaire"),
+    (FreeCell,"FreeCell","FreeCell.exe","Games","games/freecell"),
+    (Hearts,"Hearts","Hearts.exe","Games","games/hearts"),
+    (Chess,"Chess Titans","Chess.exe","Games","games/chess"),
+    (Mahjong,"Mahjong Titans","Mahjong.exe","Games","games/mahjong"),
+    (GettingStarted,"Getting Started","control.exe","Accessories","getting_started"),
+    (Help,"Help and Support","HelpPane.exe","Maintenance","help"),
+    (DefaultPrograms,"Default Programs","control.exe","Programs","default_programs"),
+    (GamesExplorer,"Games Explorer","explorer.exe","Games","games_explorer"),
+    (Notepad,"Notepad","notepad.exe","Accessories","notepad"),
+    (CommandPrompt,"Command Prompt","cmd.exe","Accessories","command_prompt"),
+    (Explorer,"Windows Explorer","explorer.exe","Accessories","explorer"),
+    (ResourceMonitor,"Resource Monitor","resmon.exe","System Tools","resource_monitor"),
+    (EaseOfAccessCenter,"Ease of Access Center","control.exe","Ease of Access","ease_of_access_center"),
+    (PhotoViewer,"Windows Photo Viewer","PhotoViewer.dll","Programs","photo_viewer"),
+    (DeviceManager,"Device Manager","devmgmt.msc","System Tools","device_manager"),
+    (MemoryDiagnostic,"Windows Memory Diagnostic","MdSched.exe","Administrative Tools","memory_diagnostic"),
+    (Services,"Services","services.msc","Administrative Tools","services"),
+    (EventViewer,"Event Viewer","eventvwr.msc","Administrative Tools","event_viewer"),
+    (DiskManagement,"Disk Management","diskmgmt.msc","Administrative Tools","diskpart"),
+    (ComputerManagement,"Computer Management","compmgmt.msc","Administrative Tools","computer_management"),
+    (DirectXDiagnostic,"DirectX Diagnostic Tool","dxdiag.exe","System Tools","directx_diagnostic"),
+    (DiskCleanup,"Disk Cleanup","cleanmgr.exe","System Tools","disk_cleanup"),
+    (SystemConfiguration,"System Configuration","msconfig.exe","Administrative Tools","system_configuration"),
+    (PerformanceMonitor,"Performance Monitor","perfmon.exe","Administrative Tools","performance_monitor"),
+    (StepsRecorder,"Problem Steps Recorder","psr.exe","Accessories","steps_recorder"),
+    (DiskDefragmenter,"Disk Defragmenter","dfrgui.exe","System Tools","diskpart"),
+    (RegistryEditor,"Registry Editor","regedit.exe","Administrative Tools","system_configuration"),
+    (PrintManagement,"Print Management","printmanagement.msc","Administrative Tools","services"),
+    (TaskScheduler,"Task Scheduler","taskschd.msc","Administrative Tools","services"),
+    (BackupAndRestore,"Backup and Restore","sdclt.exe","Maintenance","computer_management"),
+    (WindowsEasyTransfer,"Windows Easy Transfer","migwiz.exe","System Tools","explorer"),
+    (LocalSecurityPolicy,"Local Security Policy","secpol.msc","Administrative Tools","services"),
+    (ComponentServices,"Component Services","dcomcnfg.exe","Administrative Tools","computer_management"),
+    (LocalGroupPolicyEditor,"Local Group Policy Editor","gpedit.msc","Administrative Tools","computer_management"),
+    (OdbcAdministrator,"ODBC Data Source Administrator","odbcad32.exe","Administrative Tools","system_configuration"),
+    (IscsiInitiator,"iSCSI Initiator","iscsicpl.exe","Administrative Tools","computer_management"),
+    (RepairDisc,"Create a system repair disc","recdisc.exe","Maintenance","diskpart"),
+    (SystemRestore,"System Restore","rstrui.exe","System Tools","computer_management"),
+    (PowerShell,"Windows PowerShell","powershell.exe","Windows PowerShell","command_prompt"),
+    (PowerShellIse,"Windows PowerShell ISE","powershell_ise.exe","Windows PowerShell","notepad"),
+    (RemoteAssistance,"Windows Remote Assistance","msra.exe","Maintenance","computer_management"),
 }
 impl Application {
     /// PE subsystem identities follow the Windows console/GUI distinction.
     pub fn pe_subsystem(&self) -> u16 {
         match self.id {
-            AppId::CommandPrompt | AppId::DiskPart | AppId::BcdEdit => 3,
+            AppId::CommandPrompt | AppId::DiskPart | AppId::BcdEdit | AppId::PowerShell => 3,
             _ => 2,
         }
     }
@@ -107,7 +158,17 @@ impl Application {
             | AppId::GettingStarted
             | AppId::EaseOfAccessCenter => return None,
             // These are hosted components on SP1, not standalone EXEs.
-            AppId::PhotoViewer | AppId::DeviceManager => return None,
+            AppId::PhotoViewer
+            | AppId::DeviceManager
+            | AppId::MemoryDiagnostic
+            | AppId::Services
+            | AppId::EventViewer
+            | AppId::DiskManagement
+            | AppId::ComputerManagement
+            | AppId::PrintManagement
+            | AppId::TaskScheduler
+            | AppId::LocalSecurityPolicy
+            | AppId::LocalGroupPolicyEditor => return None,
             AppId::MediaPlayer => "Program Files/Windows Media Player/wmplayer.exe",
             AppId::WordPad => "Program Files/Windows NT/Accessories/wordpad.exe",
             AppId::Minesweeper => "Program Files/Microsoft Games/Minesweeper/Minesweeper.exe",
@@ -139,10 +200,45 @@ impl Application {
             AppId::ResourceMonitor => "Windows/System32/resmon.exe",
             AppId::BcdEdit => "Windows/System32/bcdedit.exe",
             AppId::DiskPart => "Windows/System32/diskpart.exe",
+            AppId::DirectXDiagnostic => "Windows/System32/dxdiag.exe",
+            AppId::DiskCleanup => "Windows/System32/cleanmgr.exe",
+            AppId::SystemConfiguration => "Windows/System32/msconfig.exe",
+            AppId::PerformanceMonitor => "Windows/System32/perfmon.exe",
+            AppId::StepsRecorder => "Windows/System32/psr.exe",
+            AppId::DiskDefragmenter => "Windows/System32/dfrgui.exe",
+            AppId::RegistryEditor => "Windows/regedit.exe",
+            AppId::BackupAndRestore => "Windows/System32/sdclt.exe",
+            AppId::WindowsEasyTransfer => "Windows/System32/migwiz/migwiz.exe",
+            AppId::ComponentServices => "Windows/System32/dcomcnfg.exe",
+            AppId::OdbcAdministrator => "Windows/System32/odbcad32.exe",
+            AppId::IscsiInitiator => "Windows/System32/iscsicpl.exe",
+            AppId::RepairDisc => "Windows/System32/recdisc.exe",
+            AppId::SystemRestore => "Windows/System32/rstrui.exe",
+            AppId::PowerShell => "Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            AppId::PowerShellIse => "Windows/System32/WindowsPowerShell/v1.0/powershell_ise.exe",
+            AppId::RemoteAssistance => "Windows/System32/msra.exe",
         })
     }
 }
 impl AppId {
+    pub fn is_administration_utility(self) -> bool {
+        matches!(
+            self,
+            Self::DiskDefragmenter
+                | Self::RegistryEditor
+                | Self::PrintManagement
+                | Self::TaskScheduler
+                | Self::BackupAndRestore
+                | Self::WindowsEasyTransfer
+                | Self::LocalSecurityPolicy
+                | Self::ComponentServices
+                | Self::OdbcAdministrator
+                | Self::IscsiInitiator
+                | Self::SystemRestore
+                | Self::LocalGroupPolicyEditor
+        )
+    }
+
     pub const GAMES: [Self; 7] = [
         Self::Chess,
         Self::FreeCell,
@@ -168,7 +264,59 @@ impl AppId {
     }
 }
 pub fn resolve(command: &str) -> Option<AppId> {
-    let command = command.trim().trim_matches('"');
+    let command = command.trim();
+    if is_disk_cleanup_command(command) {
+        return Some(AppId::DiskCleanup);
+    }
+    let command = command.trim_matches('"');
+    let (program, target) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or(("", command));
+    let program = program.trim_matches('"').rsplit(['\\', '/']).next()?;
+    let target = target.trim().trim_matches('"').rsplit(['\\', '/']).next()?;
+    if program.is_empty()
+        || ["mmc", "mmc.exe"]
+            .iter()
+            .any(|name| program.eq_ignore_ascii_case(name))
+    {
+        if let Some(app) = APPLICATIONS.iter().find(|app| {
+            app.id.is_administration_utility()
+                && app.executable.ends_with(".msc")
+                && target.eq_ignore_ascii_case(app.executable)
+        }) {
+            return Some(app.id);
+        }
+        if target.eq_ignore_ascii_case("services.msc") {
+            return Some(AppId::Services);
+        }
+        if target.eq_ignore_ascii_case("eventvwr.msc") {
+            return Some(AppId::EventViewer);
+        }
+        if target.eq_ignore_ascii_case("diskmgmt.msc") {
+            return Some(AppId::DiskManagement);
+        }
+        if target.eq_ignore_ascii_case("perfmon.msc") {
+            return Some(AppId::PerformanceMonitor);
+        }
+        if [
+            "compmgmt",
+            "compmgmt.msc",
+            "compmgmtlauncher.exe",
+            "compmgmtlauncher",
+        ]
+        .iter()
+        .any(|name| target.eq_ignore_ascii_case(name))
+        {
+            return Some(AppId::ComputerManagement);
+        }
+    }
+    if ["eventvwr", "eventvwr.exe"]
+        .iter()
+        .any(|name| target.eq_ignore_ascii_case(name))
+        && program.is_empty()
+    {
+        return Some(AppId::EventViewer);
+    }
     if command.eq_ignore_ascii_case("devmgmt.msc")
         || command.eq_ignore_ascii_case("mmc devmgmt.msc")
         || command.eq_ignore_ascii_case("mmc.exe devmgmt.msc")
@@ -198,19 +346,59 @@ pub fn resolve(command: &str) -> Option<AppId> {
     {
         return Some(AppId::EaseOfAccessCenter);
     }
+    if ["control /name Microsoft.BackupAndRestore", "control.exe /name Microsoft.BackupAndRestore"]
+        .iter().any(|alias| command.eq_ignore_ascii_case(alias))
+    {
+        return Some(AppId::BackupAndRestore);
+    }
     let leaf = command.rsplit(['\\', '/']).next()?;
+    if leaf.eq_ignore_ascii_case("mdsched.exe") || leaf.eq_ignore_ascii_case("mdsched") {
+        return Some(AppId::MemoryDiagnostic);
+    }
     APPLICATIONS
         .iter()
         .find(|a| {
             a.title.eq_ignore_ascii_case(command)
-                || a.chinese == command
-                || (a.install_path().is_some()
+                || (a.id != AppId::DiskCleanup && (a.install_path().is_some() || a.id.is_administration_utility())
                     && (a.executable.eq_ignore_ascii_case(leaf)
                         || a.executable
                             .trim_end_matches(".exe")
+                            .trim_end_matches(".msc")
                             .eq_ignore_ascii_case(leaf)))
         })
         .map(|a| a.id)
+}
+
+pub(crate) fn is_disk_cleanup_command(command: &str) -> bool {
+    let command = command.trim();
+    let (program, arguments) = if let Some(quoted) = command.strip_prefix('"') {
+        let Some((program, rest)) = quoted.split_once('"') else {
+            return false;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return false;
+        }
+        (program, rest)
+    } else {
+        command.split_once(char::is_whitespace).unwrap_or((command, ""))
+    };
+    let app = AppId::DiskCleanup.application();
+    let is_native = program.bytes()
+        .map(|byte| if byte == b'\\' { b'/' } else { byte })
+        .map(|byte| byte.to_ascii_lowercase())
+        .eq(b"c:/windows/system32/cleanmgr.exe".iter().copied());
+    if !is_native && !program.eq_ignore_ascii_case(app.executable)
+        && !program.eq_ignore_ascii_case("cleanmgr")
+    {
+        return false;
+    }
+    let mut arguments = arguments.split_whitespace();
+    match (arguments.next(), arguments.next(), arguments.next()) {
+        (None, None, None) => true,
+        (Some(flag), Some(drive), None) => flag.eq_ignore_ascii_case("/d")
+            && ["C", "C:"].iter().any(|target| drive.eq_ignore_ascii_case(target)),
+        _ => false,
+    }
 }
 /// Explicitly paused components from reports/catalog.md. Never install success stubs for these.
 pub const DEFERRED: &[(&str, &str)] = &[
@@ -249,7 +437,7 @@ pub const DEFERRED: &[(&str, &str)] = &[
     ),
     ("Sync Center", "offline files and synchronization services"),
     (
-        "Remote Desktop Connection / Windows Remote Assistance",
+        "Remote Desktop Connection / Remote Assistance sessions",
         "RDP transport, authentication and session services",
     ),
     (
@@ -257,24 +445,19 @@ pub const DEFERRED: &[(&str, &str)] = &[
         "speech synthesis and recognition",
     ),
     (
-        "Disk Cleanup / Disk Defragmenter",
-        "persistent filesystem allocation and maintenance APIs",
-    ),
-    ("Task Scheduler", "persistent scheduling service"),
-    (
-        "System Restore / Backup and Restore / Create System Repair Disc",
-        "volume snapshots, recovery and backup services",
+        "System Restore volume snapshots",
+        "system file and driver recovery",
     ),
     (
         "Private Character Editor",
         "font editing and font installation",
     ),
     (
-        "Windows Easy Transfer / Reports",
+        "Windows Easy Transfer settings / Reports",
         "profile migration and persistent registry",
     ),
     ("Windows Journal", "ink documents and tablet input"),
-    ("Windows PowerShell / ISE", "CLR and PowerShell runtime"),
+    ("PowerShell 2.0 CLR integration and ISE debugger", "CLR and full PowerShell language runtime"),
     ("Purble Place", "game rules, assets and 3D rendering"),
     (
         "Internet Backgammon / Checkers / Spades",
@@ -298,7 +481,7 @@ mod tests {
             resolve("C:\\Windows\\System32\\CALC.EXE"),
             Some(AppId::Calculator)
         );
-        assert_eq!(resolve("powershell"), None);
+        assert_eq!(resolve("powershell"), Some(AppId::PowerShell));
         assert_eq!(
             resolve("control.exe /name Microsoft.GettingStarted"),
             Some(AppId::GettingStarted)

@@ -680,11 +680,10 @@ impl StartMenu {
                                         .executable
                                         .to_ascii_lowercase()
                                         .contains(&query))
-                                || id.application().chinese.contains(&query)
                         }
-                        StartProgram::Notepad => "notepad.exe 记事本".contains(&query),
-                        StartProgram::Explorer => "explorer.exe 资源管理器".contains(&query),
-                        StartProgram::CommandPrompt => "cmd.exe 命令提示符".contains(&query),
+                        StartProgram::Notepad => "notepad.exe".contains(&query),
+                        StartProgram::Explorer => "explorer.exe".contains(&query),
+                        StartProgram::CommandPrompt => "cmd.exe".contains(&query),
                         _ => false,
                     }
             })
@@ -891,7 +890,10 @@ impl ShellModel {
     /// Keep original window indices for control IDs while hiding opted-in minimized Task Manager.
     pub fn taskbar_windows(&self) -> impl Iterator<Item = (usize, &WindowState)> {
         self.taskbar.windows.iter().enumerate().filter(|(_, w)| {
-            !(w.minimized
+            !self.application(w.id).is_some_and(|app| {
+                app.modal_owner.is_some() || matches!(&app.state, crate::applications::AppState::TaskDialog(dialog)
+                    if dialog.owner.is_some())
+            }) && !(w.minimized
                 && self.applications.iter().any(|app| {
                     app.window_id == w.id
                         && app.id == AppId::TaskManager
@@ -2100,14 +2102,7 @@ impl ShellModel {
                 true
             }
             ContextMenuCommand::Manage => {
-                self.open_window_with_kind(
-                    "Computer Management",
-                    170,
-                    100,
-                    580,
-                    400,
-                    WindowKind::ComputerManagement,
-                );
+                self.launch_application(AppId::ComputerManagement);
                 true
             }
             ContextMenuCommand::EmptyRecycleBin => {
@@ -2318,6 +2313,14 @@ impl ShellModel {
                 WindowKind::ShellSettings(Flyout::Network),
             ),
             ("Sound devices", WindowKind::SoundSettings),
+            ("Event Viewer", WindowKind::Application(AppId::EventViewer)),
+            ("Services", WindowKind::Application(AppId::Services)),
+            ("Computer Management", WindowKind::Application(AppId::ComputerManagement)),
+            ("Performance Monitor", WindowKind::Application(AppId::PerformanceMonitor)),
+            (
+                "Windows Memory Diagnostic",
+                WindowKind::Application(AppId::MemoryDiagnostic),
+            ),
         ];
         match kind {
             WindowKind::ControlCategory(0) => SYSTEM,
@@ -2517,7 +2520,25 @@ impl ShellModel {
             scene.close_request();
             return;
         }
+        let mut owner = None;
         if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+            owner = app.modal_owner;
+            if let crate::applications::AppState::TaskDialog(dialog) = &app.state {
+                if !dialog.can_cancel
+                    && app.guest_dialog.as_ref().is_none_or(|request| {
+                        request.packet.values[1] == nt61_abi::dialog_bridge::PENDING
+                    })
+                {
+                    return;
+                }
+                owner = dialog.owner;
+                if let Some(request) = &mut app.guest_dialog {
+                    if request.packet.values[1] == nt61_abi::dialog_bridge::PENDING {
+                        request.packet.values[1] = nt61_abi::dialog_bridge::ACCEPTED;
+                        request.packet.values[7] = 2;
+                    }
+                }
+            }
             if let crate::applications::AppState::SoundRecorder(recorder) = &mut app.state {
                 recorder.clear();
             }
@@ -2529,6 +2550,9 @@ impl ShellModel {
                     return;
                 }
                 app.guest_dialog = None;
+            }
+            if let crate::applications::AppState::Administration(console) = &mut app.state {
+                console.close();
             }
         }
         if self
@@ -2550,7 +2574,7 @@ impl ShellModel {
         self.taskbar.windows.retain(|window| window.id != id);
         self.textboxes.retain(|textbox| textbox.id != id);
         if self.selected_window == Some(id) {
-            self.selected_window = self.taskbar.windows.first().map(|window| window.id);
+            self.selected_window = owner.or_else(|| self.taskbar.windows.first().map(|window| window.id));
         }
         if let Some(selected) = self.selected_window {
             self.focus_window(selected);
@@ -2558,9 +2582,20 @@ impl ShellModel {
     }
 
     pub fn select_window(&mut self, id: u32) {
-        let id = self.guest_modal_for(id).unwrap_or(id);
+        let mut id = id;
+        while let Some(modal) = self.guest_modal_for(id) {
+            if modal <= id {
+                break;
+            }
+            id = modal;
+        }
         if self.taskbar.windows.iter().any(|window| window.id == id) {
             for app in &mut self.applications {
+                if app.window_id != id {
+                    if let crate::applications::AppState::StepsRecorder(recorder) = &mut app.state {
+                        recorder.dismiss_menu();
+                    }
+                }
                 if app.window_id != id && app.id == AppId::TaskManager {
                     app.manager.menu = None;
                     app.manager.submenu = None;
@@ -2654,6 +2689,9 @@ impl ShellModel {
     }
 
     pub fn begin_window_drag(&mut self, window_id: u32, cursor_x: i32, cursor_y: i32) -> bool {
+        if self.guest_modal_for(window_id).is_some() {
+            return false;
+        }
         if self.fullscreen_photo() == Some(window_id) {
             return false;
         }
@@ -2832,6 +2870,10 @@ impl ShellModel {
         screen_width: u32,
         work_area_height: u32,
     ) -> bool {
+        if let Some(modal) = self.guest_modal_for(window_id) {
+            self.select_window(modal);
+            return true;
+        }
         if self.fullscreen_photo() == Some(window_id) {
             return false;
         }
@@ -3379,6 +3421,11 @@ impl ShellModel {
                     {
                         return Some(id);
                     }
+                    if matches!(&app.state, crate::applications::AppState::StepsRecorder(recorder)
+                        if recorder.popup_contains(body, x, y))
+                    {
+                        return Some(id);
+                    }
                 }
             }
         }
@@ -3446,6 +3493,8 @@ pub enum PowerAction {
     LogOff,
     Restart,
     ShutDown,
+    RestartForMemoryDiagnostic,
+    RestartForSystemRestore(u64),
 }
 pub const CONTROL_POPUP_BACKGROUND: u32 = 2900;
 pub const CONTROL_OVERFLOW: u32 = 2901;

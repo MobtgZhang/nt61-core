@@ -83,7 +83,9 @@ impl CommandPrompt {
     }
     /// Console navigation arrives as ANSI sequences from all four input backends.
     pub fn key(&mut self, files: &mut FileSystem, byte: u8) -> AppAction {
-        if self.pending_command.is_some(){return AppAction::None;}
+        if self.pending_command.is_some() {
+            return AppAction::None;
+        }
         let Some(key) = self.decoder.feed(byte, 0) else {
             return AppAction::None;
         };
@@ -363,6 +365,10 @@ impl CommandPrompt {
             self.lines.clear();
             return AppAction::None;
         }
+        if let Some(id) = desktop_utility(line) {
+            self.trim_output();
+            return AppAction::Launch(id);
+        }
         if let Some((verb, args)) = line.split_once(' ') {
             if verb.eq_ignore_ascii_case("start") {
                 if let Some(id) = catalog::resolve(args.trim()) {
@@ -371,22 +377,38 @@ impl CommandPrompt {
             }
         }
         match crate::platform::services::command_start(line, &self.cwd) {
-            Ok(id)=>self.pending_command=Some(id),
-            Err(status)=>self.lines.push(format!("Command service failed (0x{status:08X})")),
+            Ok(id) => self.pending_command = Some(id),
+            Err(status) => self
+                .lines
+                .push(format!("Command service failed (0x{status:08X})")),
         }
         self.trim_output();
         AppAction::None
     }
-    pub fn poll_command(&mut self)->(bool,bool){
-        let Some(id)=self.pending_command else{return (false,false);};
-        match crate::platform::services::command_poll(id){
-            Ok(None)=>(false,false),
-            Ok(Some(result))=>{
-                self.pending_command=None;self.cwd=result.directory;
-                self.lines.extend(String::from_utf8_lossy(&result.bytes).replace('\r', "").lines().map(String::from));
-                self.trim_output();(true,result.exit)
-            },
-            Err(status)=>{self.pending_command=None;self.lines.push(format!("Command service failed (0x{status:08X})"));(true,false)}
+    pub fn poll_command(&mut self) -> (bool, bool) {
+        let Some(id) = self.pending_command else {
+            return (false, false);
+        };
+        match crate::platform::services::command_poll(id) {
+            Ok(None) => (false, false),
+            Ok(Some(result)) => {
+                self.pending_command = None;
+                self.cwd = result.directory;
+                self.lines.extend(
+                    String::from_utf8_lossy(&result.bytes)
+                        .replace('\r', "")
+                        .lines()
+                        .map(String::from),
+                );
+                self.trim_output();
+                (true, result.exit)
+            }
+            Err(status) => {
+                self.pending_command = None;
+                self.lines
+                    .push(format!("Command service failed (0x{status:08X})"));
+                (true, false)
+            }
         }
     }
     fn trim_output(&mut self) {
@@ -395,9 +417,91 @@ impl CommandPrompt {
         }
     }
 }
+
+fn desktop_utility(line: &str) -> Option<catalog::AppId> {
+    if catalog::is_disk_cleanup_command(line) {
+        return Some(catalog::AppId::DiskCleanup);
+    }
+    let (program, arguments) = if let Some(quoted) = line.strip_prefix('"') {
+        let (program, rest) = quoted.split_once('"')?;
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        (program, rest.trim())
+    } else {
+        line.split_once(char::is_whitespace)
+            .map_or((line, ""), |(program, rest)| (program, rest.trim()))
+    };
+    let leaf = program.rsplit(['\\', '/']).next()?;
+    if matches!(leaf.to_ascii_lowercase().as_str(), "mmc" | "mmc.exe") {
+        let id = catalog::resolve(line)?;
+        if id.is_administration_utility()
+            && id.application().executable.ends_with(".msc")
+            && administration_path_matches(id, arguments.trim_matches('"'))
+        {
+            return Some(id);
+        }
+    }
+    let id = catalog::resolve(program)?;
+    if !arguments.is_empty()
+        || !(id.is_administration_utility()
+            || matches!(id, catalog::AppId::SystemConfiguration | catalog::AppId::StepsRecorder))
+    {
+        return None;
+    }
+    if id.is_administration_utility() {
+        return administration_path_matches(id, program).then_some(id);
+    }
+    let app = id.application();
+    if program.eq_ignore_ascii_case(app.executable)
+        || program.eq_ignore_ascii_case(app.executable.trim_end_matches(".exe"))
+    {
+        return Some(id);
+    }
+    let path = program.get(..3).filter(|prefix| {
+        prefix.eq_ignore_ascii_case("C:\\") || prefix.eq_ignore_ascii_case("C:/")
+    }).and_then(|_| program.get(3..))?;
+    path.replace('\\', "/")
+        .eq_ignore_ascii_case(app.install_path()?)
+        .then_some(id)
+}
+
+fn administration_path_matches(id: catalog::AppId, program: &str) -> bool {
+    let executable = id.application().executable;
+    if program.eq_ignore_ascii_case(executable)
+        || program.eq_ignore_ascii_case(executable.trim_end_matches(".exe").trim_end_matches(".msc"))
+    {
+        return true;
+    }
+    let path = program.replace('\\', "/");
+    let expected = match id {
+        catalog::AppId::RegistryEditor => format!("C:/Windows/{executable}"),
+        catalog::AppId::WindowsEasyTransfer => format!("C:/Windows/System32/migwiz/{executable}"),
+        _ => format!("C:/Windows/System32/{executable}"),
+    };
+    path.eq_ignore_ascii_case(&expected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounted_console_recognizes_canonical_administration_utilities() {
+        use catalog::AppId::*;
+        assert_eq!(desktop_utility("cleanmgr"), Some(DiskCleanup));
+        assert_eq!(desktop_utility(r#""C:\Windows\System32\cleanmgr.exe" /d C:"#), Some(DiskCleanup));
+        assert_eq!(desktop_utility(r"c:\windows\system32\msconfig.exe"), Some(SystemConfiguration));
+        assert_eq!(desktop_utility("cleanmgr /sageset:1"), None);
+        assert_eq!(desktop_utility(r"C:\Users\Public\cleanmgr.exe"), None);
+        assert_eq!(desktop_utility("cleanmgr | more"), None);
+        assert_eq!(desktop_utility("dfrgui"), Some(DiskDefragmenter));
+        assert_eq!(desktop_utility(r"mmc.exe C:\Windows\System32\taskschd.msc"), Some(TaskScheduler));
+        assert_eq!(desktop_utility(r"mmc.exe C:\Other\taskschd.msc"), None);
+        assert_eq!(desktop_utility(r"C:\Windows\regedit.exe"), Some(RegistryEditor));
+        assert_eq!(catalog::resolve(r#""c:\Windows\System32\Cleanmgr.exe"  /D  C:"#), Some(DiskCleanup));
+        assert_eq!(catalog::resolve(r"C:\Users\Public\cleanmgr.exe /d C:"), None);
+    }
     #[test]
     fn commands_modify_shared_store_and_resolve_applications() {
         let mut files = FileSystem::new();

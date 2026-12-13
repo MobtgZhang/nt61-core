@@ -14,9 +14,14 @@ impl WindowEvents {
         loop {
             let length = previous & 15;
             // Bounded input: retain already queued events when saturated.
-            if length == 15 { return; }
+            if length == 15 {
+                return;
+            }
             let next = ((previous & !15) | (code << (4 + length * 4))) | (length + 1);
-            match self.0.compare_exchange_weak(previous, next, Ordering::AcqRel, Ordering::Relaxed) {
+            match self
+                .0
+                .compare_exchange_weak(previous, next, Ordering::AcqRel, Ordering::Relaxed)
+            {
                 Ok(_) => return,
                 Err(actual) => previous = actual,
             }
@@ -26,10 +31,15 @@ impl WindowEvents {
         let mut previous = self.0.load(Ordering::Acquire);
         loop {
             let length = previous & 15;
-            if length == 0 { return 0; }
+            if length == 0 {
+                return 0;
+            }
             let code = (previous >> 4) & 15;
             let next = ((previous >> 4) & !15) | (length - 1);
-            match self.0.compare_exchange_weak(previous, next, Ordering::AcqRel, Ordering::Acquire) {
+            match self
+                .0
+                .compare_exchange_weak(previous, next, Ordering::AcqRel, Ordering::Acquire)
+            {
                 Ok(_) => return 1 << (code + 3),
                 Err(actual) => previous = actual,
             }
@@ -52,6 +62,7 @@ pub fn intercept(usage: u8, modifiers: u8) -> bool {
         0x4f if gui && !ctrl && !alt && !shift => nt61_abi::session_bridge::WINDOW_RIGHT,
         0x52 if gui && !ctrl && !alt && !shift => nt61_abi::session_bridge::WINDOW_UP,
         0x51 if gui && !ctrl && !alt && !shift => nt61_abi::session_bridge::WINDOW_DOWN,
+        0x15 if gui && !ctrl && !alt && !shift => nt61_abi::session_bridge::OPEN_RUN,
         _ => return false,
     };
     if event >= nt61_abi::session_bridge::WINDOW_LEFT {
@@ -80,13 +91,26 @@ mod tests {
     #[test]
     fn preserves_repeats_order_and_bounded_overflow() {
         let queue = WindowEvents(AtomicU64::new(0));
-        let events = [key::WINDOW_RIGHT, key::WINDOW_LEFT, key::WINDOW_LEFT,
-            key::WINDOW_DOWN, key::WINDOW_UP];
-        for event in events { queue.push(event); }
-        for event in events { assert_eq!(queue.pop(), event); }
+        let events = [
+            key::WINDOW_RIGHT,
+            key::WINDOW_LEFT,
+            key::WINDOW_LEFT,
+            key::WINDOW_DOWN,
+            key::WINDOW_UP,
+        ];
+        for event in events {
+            queue.push(event);
+        }
+        for event in events {
+            assert_eq!(queue.pop(), event);
+        }
         assert_eq!(queue.pop(), 0);
-        for _ in 0..20 { queue.push(key::WINDOW_LEFT); }
-        for _ in 0..15 { assert_eq!(queue.pop(), key::WINDOW_LEFT); }
+        for _ in 0..20 {
+            queue.push(key::WINDOW_LEFT);
+        }
+        for _ in 0..15 {
+            assert_eq!(queue.pop(), key::WINDOW_LEFT);
+        }
         assert_eq!(queue.pop(), 0);
     }
 
@@ -96,8 +120,11 @@ mod tests {
         assert!(!intercept(0x50, 8 | 2));
         assert!(intercept(0x50, 8));
         assert!(intercept(0x4f, 128));
+        assert!(!intercept(0x15, 8 | 2));
+        assert!(intercept(0x15, 8));
         assert_eq!(take(), key::WINDOW_LEFT);
         assert_eq!(take(), key::WINDOW_RIGHT);
+        assert_eq!(take(), key::OPEN_RUN);
         assert_eq!(take(), 0);
         assert!(intercept(0x52, 8));
         assert!(intercept(0x4c, 1 | 4));

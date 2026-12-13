@@ -70,6 +70,13 @@ pub enum Command {
     CaptureRectangle,
     Recording(super::sound_recorder::Command),
     DiscardRecording,
+    MemoryDiagnostic(usize),
+    ServiceConsole(super::services::Command),
+    EventViewer(super::event_viewer::Command),
+    DirectX(super::directx_diagnostic::Command),
+    Performance(super::performance_monitor::Command),
+    Cleanup(super::disk_cleanup::Command),
+    Steps(super::steps_recorder::Command),
     Game(usize),
     Difficulty(Difficulty),
     Flag(usize),
@@ -143,7 +150,19 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
         return out;
     }
     match &app.state {
-        AppState::CommandPrompt(_)
+        AppState::DiskCleanup(_) => return super::disk_cleanup::Dialog::buttons(b),
+        AppState::StepsRecorder(recorder) => return recorder.buttons(b),
+        AppState::MemoryDiagnostic(dialog) => return dialog.buttons(b),
+        AppState::Services(console) => return console.buttons(b),
+        AppState::EventViewer(viewer) => return viewer.buttons(b),
+        AppState::DirectXDiagnostic(diagnostic) => return diagnostic.buttons(b),
+        AppState::PerformanceMonitor(console) => return console.buttons(b),
+        AppState::DiskManagement(_) | AppState::ComputerManagement(_) | AppState::TaskDialog(_)
+        | AppState::SystemConfiguration(_) | AppState::Administration(_) | AppState::RepairDisc(_)
+        | AppState::RemoteAssistance(_) => {
+            return out;
+        }
+        AppState::CommandPrompt(_) | AppState::PowerShell(_)
         | AppState::MediaPlayer(_)
         | AppState::PhotoViewer(_)
         | AppState::DeviceManager(_) => {}
@@ -827,6 +846,15 @@ pub fn click(
     if app.id == AppId::DeviceManager {
         return super::device_manager::click(app, body, x, y, right);
     }
+    if let AppState::Services(console) = &mut app.state {
+        return console.click(body, x, y, right, app.input_time);
+    }
+    if let AppState::DiskManagement(manager) = &mut app.state {
+        return manager.click(body, x, y, right);
+    }
+    if let AppState::SystemConfiguration(dialog) = &mut app.state {
+        return if right { AppAction::None } else { dialog.click(body, x, y) };
+    }
     if app.id == AppId::MediaPlayer {
         return super::media_player::click(app, body, x, y);
     }
@@ -863,7 +891,39 @@ pub fn click(
         app.menu = false;
     }
     match button.command {
+        Command::Steps(command) => {
+            if let AppState::StepsRecorder(recorder) = &mut app.state {
+                app.status.clear();
+                return recorder.execute(command, app.input_time);
+            }
+        }
+        Command::Cleanup(command) => {
+            if let AppState::DiskCleanup(dialog) = &mut app.state {
+                return dialog.execute(command);
+            }
+        }
+        Command::MemoryDiagnostic(index) => {
+            if let AppState::MemoryDiagnostic(dialog) = &mut app.state {
+                return dialog.activate(index);
+            }
+        }
         Command::TaskManager(_) | Command::Media(_) | Command::Photo(_) | Command::Device(_) => {}
+        Command::ServiceConsole(_) => {}
+        Command::EventViewer(command) => {
+            if let AppState::EventViewer(viewer) = &mut app.state {
+                return viewer.execute(command);
+            }
+        }
+        Command::DirectX(command) => {
+            if let AppState::DirectXDiagnostic(diagnostic) = &mut app.state {
+                return diagnostic.execute(command);
+            }
+        }
+        Command::Performance(command) => {
+            if let AppState::PerformanceMonitor(console) = &mut app.state {
+                return console.execute(command);
+            }
+        }
         Command::WordPad(command) => return super::wordpad::execute(app, command),
         Command::Notepad(command) => return super::notepad::execute(app, command),
         Command::File => {
@@ -1146,6 +1206,98 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     env: &Environment,
     text: F,
 ) {
+    if let AppState::StepsRecorder(recorder) = &app.state {
+        if let Some(dialog) = &app.dialog {
+            frame.fill_rect(b.x, b.y, b.width, b.height, 0xfff0f0f0);
+            super::file_dialog::draw(dialog, frame, b, &text);
+        } else if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            recorder.draw(frame, b, &font, app.hot);
+        }
+        return;
+    }
+    if let AppState::TaskDialog(dialog) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            dialog.draw(frame, b, &font);
+        }
+        return;
+    }
+    if let AppState::DiskCleanup(dialog) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            dialog.draw(frame, b, &font);
+        }
+        return;
+    }
+    if let AppState::RepairDisc(disc) = &app.state {
+        if let Some(dialog) = &app.dialog {
+            frame.fill_rect(b.x, b.y, b.width, b.height, 0xfff0f0f0);
+            super::file_dialog::draw(dialog, frame, b, &text);
+        } else if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            disc.draw(frame, b, &font, &app.status);
+        }
+        return;
+    }
+    if let AppState::RemoteAssistance(wizard) = &app.state {
+        if let Some(dialog) = &app.dialog {
+            frame.fill_rect(b.x, b.y, b.width, b.height, 0xfff0f0f0);
+            super::file_dialog::draw(dialog, frame, b, &text);
+        } else if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            wizard.draw(frame, b, &font, &app.status);
+        }
+        return;
+    }
+    if let AppState::Administration(console) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            console.draw(frame, b, &font);
+        }
+        return;
+    }
+    if let AppState::SystemConfiguration(dialog) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            dialog.draw(frame, b, &font);
+        }
+        return;
+    }
+    if let AppState::MemoryDiagnostic(dialog) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(super::memory_diagnostic::FONT) {
+            dialog.draw(app.hot, frame, b, &font);
+        }
+        return;
+    }
+    if let AppState::Services(console) = &app.state {
+        console.draw(app, frame, b, &text);
+        return;
+    }
+    if let AppState::EventViewer(viewer) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(super::event_viewer::FONT) {
+            viewer.draw(frame, b, &font, app.hot);
+        }
+        return;
+    }
+    if let AppState::DiskManagement(manager) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(super::disk_management::FONT) {
+            manager.draw(frame, b, &font);
+        }
+        return;
+    }
+    if let AppState::ComputerManagement(console) = &app.state {
+        console.draw(app, frame, b, &text);
+        return;
+    }
+    if let AppState::DirectXDiagnostic(diagnostic) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(super::directx_diagnostic::FONT) {
+            diagnostic.draw(frame, b, env, &font, app.hot);
+        }
+        if let Some(dialog) = &app.dialog {
+            super::file_dialog::draw(dialog, frame, b, &text);
+        }
+        return;
+    }
+    if let AppState::PerformanceMonitor(console) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(super::performance_monitor::FONT) {
+            console.draw(frame, b, &font);
+        }
+        return;
+    }
     if let AppState::Game(game) = &app.state {
         super::games::draw(game, frame, b, &text);
         return;
@@ -1200,6 +1352,16 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     };
     frame.fill_rect(b.x, b.y, b.width, b.height, paper);
     match &app.state {
+        AppState::MemoryDiagnostic(_) | AppState::Services(_) | AppState::EventViewer(_)
+        | AppState::DiskManagement(_) | AppState::ComputerManagement(_)
+        | AppState::DirectXDiagnostic(_) | AppState::PerformanceMonitor(_)
+        | AppState::DiskCleanup(_)
+        | AppState::SystemConfiguration(_) | AppState::Administration(_)
+        | AppState::StepsRecorder(_)
+        | AppState::TaskDialog(_) | AppState::RepairDisc(_) | AppState::RemoteAssistance(_) => unreachable!(),
+        AppState::PowerShell(host) => {
+            host.draw(frame, b, &app.notepad.fonts, &text);
+        }
         AppState::CommandPrompt(c) => {
             frame.fill_rect(b.x, b.y, b.width, b.height, 0xFF0C0C0C);
             let count = (b.height.saturating_sub(40) / 21).max(1) as usize;
@@ -1563,6 +1725,10 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             );
         }
         AppState::Information { page } => {
+            if app.id == AppId::Help && *page == 4 {
+                super::memory_diagnostic::draw_help(app, frame, b);
+                return;
+            }
             let lines: Vec<String> =
                 match app.id {
                     AppId::SystemInformation => alloc::vec![

@@ -2,6 +2,8 @@
 //! Native application identities and compatibility limits live in `catalog`.
 use crate::graphics::Surface;
 use alloc::{boxed::Box, string::String, vec::Vec};
+pub mod administration;
+mod repair_disc;
 pub mod associations;
 pub mod calculator;
 pub mod catalog;
@@ -11,9 +13,16 @@ pub mod document;
 pub mod guest_dialog;
 pub mod guest_window;
 pub mod printing;
+mod powershell;
+mod remote_assistance;
 pub use wordpad::formats as rich_text;
+pub mod computer_management;
 pub mod device_manager;
+pub mod directx_diagnostic;
+pub mod disk_cleanup;
+pub mod disk_management;
 pub mod editor_view;
+pub mod event_viewer;
 pub mod explorer;
 pub mod file_dialog;
 pub mod games;
@@ -21,17 +30,23 @@ pub mod host;
 pub mod icons;
 pub mod math_input;
 pub mod media_player;
+pub mod memory_diagnostic;
 pub mod minesweeper;
 pub mod notepad;
 pub mod paint;
+pub mod performance_monitor;
 pub mod photo_viewer;
 pub mod processes;
 pub mod resource_monitor;
+pub mod services;
 pub mod snipping_tool;
 pub mod sound_recorder;
+pub mod steps_recorder;
+pub mod system_configuration;
 pub mod system_icons;
 pub mod system_monitor;
 mod system_text;
+pub mod task_dialog;
 pub mod task_manager;
 pub mod view;
 pub mod wordpad;
@@ -66,14 +81,28 @@ pub enum AppAction {
     Photo(photo_viewer::Request),
     Mobility(i8),
     Recording(sound_recorder::Command),
+    ScheduleMemoryDiagnostic { restart: bool },
+    RestoreAndRestart(u64),
+    MemoryDiagnosticHelp,
+    ServiceConsole(services::Request),
+    DirectXShowMain,
+    ConfirmDiskCleanup,
+    RecorderSettings,
+    BrowseRecorderOutput,
+    ApplyRecorderSettings,
+    RecorderComment,
+    ApplyRecorderComment,
+    TaskDialogButton(u32),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppState {
     CommandPrompt(command_prompt::CommandPrompt),
+    PowerShell(Box<powershell::Host>),
     Calculator(Calculator),
     MathInput(math_input::Panel),
     Mobility,
     SoundRecorder(sound_recorder::Recorder),
+    StepsRecorder(Box<steps_recorder::Recorder>),
     MediaPlayer(Box<media_player::Player>),
     PhotoViewer(Box<photo_viewer::Viewer>),
     DeviceManager(Box<device_manager::Manager>),
@@ -104,6 +133,19 @@ pub enum AppState {
     Minesweeper(Box<Minesweeper>),
     Game(Box<games::Game>),
     ResourceMonitor(resource_monitor::Monitor),
+    PerformanceMonitor(Box<performance_monitor::Console>),
+    MemoryDiagnostic(memory_diagnostic::Dialog),
+    Services(Box<services::Console>),
+    EventViewer(Box<event_viewer::Viewer>),
+    DiskManagement(Box<disk_management::Manager>),
+    DiskCleanup(Box<disk_cleanup::Dialog>),
+    SystemConfiguration(Box<system_configuration::Dialog>),
+    Administration(Box<administration::Console>),
+    RepairDisc(repair_disc::Dialog),
+    RemoteAssistance(remote_assistance::Wizard),
+    TaskDialog(Box<task_dialog::TaskDialog>),
+    ComputerManagement(Box<computer_management::Console>),
+    DirectXDiagnostic(Box<directx_diagnostic::Diagnostic>),
     Information {
         page: usize,
     },
@@ -126,6 +168,7 @@ pub struct ApplicationSession {
     pub common_scroll: (u32, u32),
     pub guest_dialog: Option<guest_dialog::Request>,
     pub guest_window: Option<guest_window::Scene>,
+    pub(crate) modal_owner: Option<u32>,
     pub custom_colors: [u32; 16],
     pub pending: Option<Pending>,
     pub confirm: bool,
@@ -163,6 +206,9 @@ impl ApplicationSession {
     pub fn new(window_id: u32, id: AppId, seed: u64) -> Self {
         let state = match id {
             AppId::CommandPrompt => AppState::CommandPrompt(command_prompt::CommandPrompt::new()),
+            AppId::PowerShell | AppId::PowerShellIse => {
+                AppState::PowerShell(Box::new(powershell::Host::new(id == AppId::PowerShellIse)))
+            }
             AppId::BcdEdit => AppState::CommandPrompt(command_prompt::CommandPrompt::bcdedit()),
             AppId::DiskPart => AppState::CommandPrompt(command_prompt::CommandPrompt::diskpart()),
             AppId::MediaPlayer => AppState::MediaPlayer(Box::default()),
@@ -172,6 +218,18 @@ impl ApplicationSession {
             AppId::MathInputPanel => AppState::MathInput(math_input::Panel::default()),
             AppId::MobilityCenter => AppState::Mobility,
             AppId::SoundRecorder => AppState::SoundRecorder(sound_recorder::Recorder::default()),
+            AppId::StepsRecorder => AppState::StepsRecorder(Box::default()),
+            AppId::MemoryDiagnostic => AppState::MemoryDiagnostic(Default::default()),
+            AppId::Services => AppState::Services(Box::default()),
+            AppId::EventViewer => AppState::EventViewer(Box::default()),
+            AppId::DiskCleanup => AppState::DiskCleanup(Box::default()),
+            AppId::RepairDisc => AppState::RepairDisc(Default::default()),
+            AppId::RemoteAssistance => AppState::RemoteAssistance(Default::default()),
+            AppId::SystemConfiguration => AppState::SystemConfiguration(Box::default()),
+            id if id.is_administration_utility() => AppState::Administration(Box::new(administration::Console::new(id))),
+            AppId::DiskManagement => AppState::DiskManagement(Box::default()),
+            AppId::ComputerManagement => AppState::ComputerManagement(Box::default()),
+            AppId::DirectXDiagnostic => AppState::DirectXDiagnostic(Box::default()),
             AppId::Paint => AppState::Paint(Box::new(Paint::new(480, 240))),
             AppId::StickyNotes | AppId::WordPad | AppId::Notepad => {
                 AppState::Document(Document::new(if id == AppId::WordPad {
@@ -210,6 +268,7 @@ impl ApplicationSession {
             AppId::ResourceMonitor => {
                 AppState::ResourceMonitor(resource_monitor::Monitor::default())
             }
+            AppId::PerformanceMonitor => AppState::PerformanceMonitor(Box::default()),
             _ => AppState::Information { page: 0 },
         };
         let mut state = state;
@@ -234,6 +293,7 @@ impl ApplicationSession {
             common_scroll: (0, 0),
             guest_dialog: None,
             guest_window: None,
+            modal_owner: None,
             custom_colors: [0xffffffff; 16],
             pending: None,
             confirm: false,
@@ -248,6 +308,39 @@ impl ApplicationSession {
         }
     }
     pub fn key(&mut self, key: u8) -> AppAction {
+        if let AppState::StepsRecorder(recorder) = &mut self.state {
+            return recorder.key(key, self.input_time);
+        }
+        if let AppState::TaskDialog(dialog) = &mut self.state {
+            return dialog.key(key);
+        }
+        if let AppState::DiskCleanup(dialog) = &mut self.state {
+            return dialog.key(key);
+        }
+        if let AppState::RepairDisc(dialog) = &mut self.state {
+            return dialog.key(key);
+        }
+        if let AppState::RemoteAssistance(wizard) = &mut self.state {
+            return wizard.key(key);
+        }
+        if let AppState::SystemConfiguration(dialog) = &mut self.state {
+            return dialog.key(key);
+        }
+        if let AppState::MemoryDiagnostic(dialog) = &mut self.state {
+            return dialog.key(key);
+        }
+        if let AppState::Services(console) = &mut self.state {
+            return console.key(key);
+        }
+        if let AppState::EventViewer(viewer) = &mut self.state {
+            return viewer.key(key);
+        }
+        if let AppState::DirectXDiagnostic(diagnostic) = &mut self.state {
+            return diagnostic.key(key);
+        }
+        if let AppState::PerformanceMonitor(console) = &mut self.state {
+            return console.key(key);
+        }
         if self.id == AppId::PhotoViewer {
             return photo_viewer::key(self, key);
         }
@@ -346,6 +439,19 @@ impl ApplicationSession {
     }
     pub fn save(&mut self) -> AppAction {
         match &mut self.state {
+            AppState::PowerShell(host) => host.save(),
+            AppState::Administration(console) if self.id == AppId::RegistryEditor => {
+                match console.export_registry() {
+                    Ok(bytes) => AppAction::Save(String::new(), bytes),
+                    Err(message) => {
+                        self.status = message;
+                        AppAction::None
+                    }
+                }
+            }
+            AppState::DirectXDiagnostic(diagnostic) => {
+                AppAction::Save("DxDiag.txt".into(), diagnostic.report().to_vec())
+            }
             AppState::Document(d) => {
                 if self.id == AppId::WordPad {
                     if let Some(r) = &d.rich {
@@ -376,11 +482,15 @@ impl ApplicationSession {
             AppState::SoundRecorder(recorder) => recorder.wav().map_or(AppAction::None, |bytes| {
                 AppAction::Save("Recording.wav".into(), bytes)
             }),
+            AppState::StepsRecorder(recorder) => recorder.archive().map_or(AppAction::None, |bytes| {
+                AppAction::Save("Recorded Steps.zip".into(), bytes)
+            }),
             _ => AppAction::None,
         }
     }
     pub fn dirty(&self) -> bool {
         match &self.state {
+            AppState::PowerShell(host) => host.script.as_ref().is_some_and(|script| script.dirty),
             AppState::Document(d) => d.dirty,
             AppState::Paint(p) => p.dirty,
             AppState::SoundRecorder(recorder) => recorder.has_audio(),
@@ -389,6 +499,7 @@ impl ApplicationSession {
     }
     pub fn current_file(&self) -> Option<u32> {
         match &self.state {
+            AppState::PowerShell(host) => host.script.as_ref()?.file_id,
             AppState::Document(d) => d.file_id,
             AppState::Paint(p) => p.file_id,
             AppState::MediaPlayer(p) => p.current,
@@ -398,10 +509,15 @@ impl ApplicationSession {
     }
     pub fn file_name(&self) -> &str {
         match &self.state {
+            AppState::PowerShell(host) => host.script.as_ref().map_or("", |s| &s.filename),
             AppState::Document(d) => &d.filename,
             AppState::Paint(p) => &p.filename,
             AppState::Snipping { .. } => "Capture.bmp",
             AppState::SoundRecorder(_) => "Recording.wav",
+            AppState::StepsRecorder(_) => "Recorded Steps.zip",
+            AppState::DirectXDiagnostic(_) => "DxDiag.txt",
+            AppState::RepairDisc(_) => "System Repair Disc.iso",
+            AppState::Administration(_) if self.id == AppId::RegistryEditor => "",
             AppState::MediaPlayer(p) => p.name(),
             AppState::PhotoViewer(p) => &p.name,
             _ => "Capture.bmp",
@@ -409,6 +525,13 @@ impl ApplicationSession {
     }
     pub fn saved(&mut self, id: u32, name: String) {
         match &mut self.state {
+            AppState::PowerShell(host) => {
+                if let Some(script) = &mut host.script {
+                    script.file_id = Some(id);
+                    script.filename = name;
+                    script.mark_saved();
+                }
+            }
             AppState::PhotoViewer(p) => {
                 p.current = Some(id);
                 p.name = name;
@@ -453,6 +576,8 @@ impl ApplicationSession {
         self.notepad.reveal();
         if let AppState::Document(d) = &mut self.state {
             d.insert(text);
+        } else if let AppState::PowerShell(host) = &mut self.state {
+            host.paste(text);
         }
     }
 }

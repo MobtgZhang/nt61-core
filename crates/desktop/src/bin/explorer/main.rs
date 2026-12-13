@@ -9,6 +9,7 @@ mod chrome;
 mod font_view;
 mod ico;
 use nt61_desktop::png;
+use nt61_desktop::applications::AppId;
 mod resources_data;
 
 const CURSOR_CUR: &[u8] = include_bytes!("../../../assets/windows7/cursors/aero_arrow_l.cur");
@@ -163,6 +164,7 @@ fn desktop_main() -> ! {
     shell.model.network_settings.poll_adapters();
     shell.model.audio_available = devices & 1 != 0;
     let mut next_status = 0u64;
+    let mut last_task_minute = 0u64;
     let mut mouse = arch::DesktopMouseState::default();
     let mut previous_buttons = 0u32;
     let mut cursor_x = (framebuffer.width / 2) as i32;
@@ -191,11 +193,22 @@ fn desktop_main() -> ! {
         .refresh_controls(framebuffer.width, framebuffer.height);
     arch::debug_str("[EXPLORER] desktop frame ready\r\n");
     let mut snip: Option<nt61_desktop::applications::snipping_tool::Selection> = None;
+    let mut comment_selection: Option<nt61_desktop::applications::snipping_tool::Selection> = None;
+    let mut comment_drag = false;
     loop {
         let mut redraw = core::mem::take(&mut telemetry_dirty);
         if shell.model.session.screen != nt61_desktop::session::Screen::Desktop
             && snip.take().is_some()
         {
+            shell.scene_dirty.set(true);
+            redraw = true;
+        }
+        if comment_selection.as_ref().is_some_and(|selection| {
+            shell.model.recorder_comment_window() != Some(selection.window)
+                || shell.model.session.screen != nt61_desktop::session::Screen::Desktop
+        }) {
+            comment_selection = None;
+            comment_drag = false;
             shell.scene_dirty.set(true);
             redraw = true;
         }
@@ -241,14 +254,36 @@ fn desktop_main() -> ! {
             let operation = match action {
                 PowerAction::LogOff => "logoff",
                 PowerAction::Restart => "restart",
+                PowerAction::RestartForMemoryDiagnostic => "restart-memory-diagnostic",
+                PowerAction::RestartForSystemRestore(_) => "restart-system-restore",
                 _ => "shutdown",
             };
-            let result = services::session(operation, &[]);
+            let result = if let PowerAction::RestartForSystemRestore(point) = action {
+                services::session(operation, &point.to_le_bytes())
+            } else {
+                services::session(operation, &[])
+            };
             if action == PowerAction::LogOff && result.is_ok() {
                 shell.model.session.logged_off = true;
                 shell.model.session.locked = true;
                 shell.model.session.switching = true;
                 shell.model.session.select_users();
+            } else if action == PowerAction::RestartForMemoryDiagnostic {
+                use nt61_desktop::applications::AppState;
+                shell.model.session.show(Screen::Desktop);
+                let window = shell.model.launch_application(AppId::MemoryDiagnostic);
+                if let Some(app) = shell.model.applications.iter_mut().find(|a| a.window_id == window)
+                {
+                    if let AppState::MemoryDiagnostic(dialog) = &mut app.state {
+                        dialog.show_error(result.err().unwrap_or(0));
+                    }
+                }
+            } else if matches!(action, PowerAction::RestartForSystemRestore(_)) {
+                shell.model.session.show(Screen::ShutDown);
+                shell.model.session.message = alloc::format!(
+                    "System Restore could not be completed (0x{:08X}).",
+                    result.err().unwrap_or(0)
+                );
             } else {
                 shell.model.session.show(Screen::ShutDown);
                 shell.model.session.message = alloc::format!(
@@ -306,7 +341,11 @@ fn desktop_main() -> ! {
             explorer.input_time = Some(ticks);
         }
         if ticks >= next_status {
-            redraw |= shell.model.update_clock(arch::shell_time());
+            let wall_clock = arch::shell_time();
+            redraw |= shell.model.update_clock(wall_clock);
+            if !secure_desktop {
+                shell.model.run_scheduled_tasks(wall_clock, &mut last_task_minute);
+            }
             if shell.model.session.screen == nt61_desktop::session::Screen::Desktop
                 && shell.model.network_settings.poll_adapters()
             {
@@ -365,6 +404,40 @@ fn desktop_main() -> ! {
                 pointer_moved |= cursor_x != previous_cursor_x || cursor_y != previous_cursor_y;
                 previous_buttons = mouse.buttons;
                 continue;
+            }
+            let pressed = mouse.buttons & !previous_buttons;
+            if let Some(selection) = &mut comment_selection {
+                let over_dialog = shell.model.taskbar.windows.iter().any(|window| {
+                    window.id == selection.window && window.bounds().contains(cursor_x, cursor_y)
+                });
+                if comment_drag || (!over_dialog
+                    && shell.model.drag_window.is_none()
+                    && previous_buttons & 1 == 0)
+                {
+                    let point = (cursor_x, cursor_y);
+                    if pressed & 1 != 0 {
+                        selection.pointer(point, true);
+                        comment_drag = true;
+                    } else if comment_drag {
+                        selection.pointer(point, false);
+                        if mouse.buttons & 1 == 0 {
+                            shell.model.set_recorder_comment_image(selection.window, selection.capture());
+                            comment_drag = false;
+                        }
+                    }
+                    pointer_full |= comment_drag || previous_buttons & 1 != 0;
+                    pointer_moved |= cursor_x != previous_cursor_x || cursor_y != previous_cursor_y;
+                    previous_buttons = mouse.buttons;
+                    continue;
+                }
+            }
+            if pressed & 3 != 0 {
+                if let Some(recorder) = shell.model.record_desktop_click(
+                    &frame, (cursor_x, cursor_y), pressed & 1 == 0, ticks,
+                ) {
+                    shell.mark_window_dirty(recorder);
+                    pointer_full = true;
+                }
             }
             if shell.model.desktop_editor.is_some() || !shell.model.desktop_error.is_empty() {
                 if mouse.buttons & 1 != 0 && previous_buttons & 1 == 0 {
@@ -933,6 +1006,8 @@ fn desktop_main() -> ! {
             && (updated.width, updated.height) != (framebuffer.width, framebuffer.height)
         {
             snip = None;
+            comment_selection = None;
+            comment_drag = false;
             framebuffer = updated;
             frame = nt61_desktop::graphics::Surface::new(framebuffer.width, framebuffer.height);
             frame_rgba.resize(frame.pixels().len() * 4, 0);
@@ -954,9 +1029,39 @@ fn desktop_main() -> ! {
             previous_cursor_bounds = shell.cursor_bounds(cursor_x, cursor_y);
             redraw = true;
         }
+        let comment_window = (shell.model.session.screen == nt61_desktop::session::Screen::Desktop)
+            .then(|| shell.model.recorder_comment_window()).flatten();
+        if comment_selection.as_ref().map(|selection| selection.window) != comment_window {
+            comment_selection = None;
+            comment_drag = false;
+            if let Some(id) = comment_window {
+                if let Some(index) = shell.model.taskbar.windows.iter().position(|window| window.id == id) {
+                    shell.model.taskbar.windows[index].minimized = true;
+                    shell.scene_dirty.set(true);
+                    shell.compose_desktop(&framebuffer, &mut frame);
+                    comment_selection = Some(nt61_desktop::applications::snipping_tool::Selection::new(
+                        id, frame.clone(),
+                    ));
+                    shell.model.taskbar.windows[index].minimized = false;
+                }
+            }
+            shell.scene_dirty.set(true);
+            redraw = true;
+        }
         if redraw {
             if let Some(selection) = &snip {
                 selection.draw(&mut frame);
+                present_surface_with(&frame, &mut frame_rgba);
+            } else if let Some(selection) = &comment_selection {
+                shell.compose_desktop(&framebuffer, &mut frame);
+                if let Some(window) = shell.model.taskbar.windows.iter().find(|window| window.id == selection.window) {
+                    let bounds = window.bounds();
+                    let mut dialog = nt61_desktop::graphics::Surface::new(bounds.width, bounds.height);
+                    dialog.copy_region(&frame, bounds, 0, 0);
+                    selection.draw(&mut frame);
+                    frame.copy_region(&dialog, nt61_desktop::graphics::Rect::new(0, 0, bounds.width, bounds.height),
+                        bounds.x, bounds.y);
+                }
                 present_surface_with(&frame, &mut frame_rgba);
             } else {
                 shell.draw_desktop(&framebuffer, &mut frame, &mut frame_rgba);
@@ -985,6 +1090,8 @@ fn desktop_main() -> ! {
                         nt61_desktop::applications::AppId::TaskManager
                             | nt61_desktop::applications::AppId::SystemInformation
                             | nt61_desktop::applications::AppId::ResourceMonitor
+                            | nt61_desktop::applications::AppId::DirectXDiagnostic
+                            | nt61_desktop::applications::AppId::PerformanceMonitor
                     )
                 })
                 .filter(|app| {
