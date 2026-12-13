@@ -130,11 +130,14 @@ pub struct Service {
     pub start_type: u32,
     pub accepted: u32,
     pub exit_code: u32,
+    pub account: String,
+    pub delayed: bool,
 }
 pub fn decode_services(b: &[u8]) -> Result<Vec<Service>, u32> {
     let mut out = Vec::new();
     let mut n = 0;
-    if b.starts_with(b"SVC2") {
+    let extended = b.starts_with(b"SVC3");
+    if extended || b.starts_with(b"SVC2") {
         let count = word(b, 4)? as usize;
         if count > 4096 {
             return Err(INVALID);
@@ -145,6 +148,7 @@ pub fn decode_services(b: &[u8]) -> Result<Vec<Service>, u32> {
                 word(b, n)? as usize,
                 word(b, n + 4)? as usize,
                 word(b, n + 8)? as usize,
+                if extended { word(b, n + 32)? as usize } else { 0 },
             ];
             if lengths[0] == 0 || lengths.iter().any(|v| *v > MAX_PATH) {
                 return Err(INVALID);
@@ -154,10 +158,11 @@ pub fn decode_services(b: &[u8]) -> Result<Vec<Service>, u32> {
             let start_type = word(b, n + 20)?;
             let accepted = word(b, n + 24)?;
             let exit_code = word(b, n + 28)?;
-            if !(1..=7).contains(&state) || start_type > 4 {
+            let delayed = if extended { word(b, n + 36)? } else { 0 };
+            if !(1..=7).contains(&state) || start_type > 4 || delayed > 1 {
                 return Err(INVALID);
             }
-            n += 32;
+            n += if extended { 40 } else { 32 };
             let mut texts = Vec::new();
             for len in lengths {
                 let text =
@@ -177,6 +182,8 @@ pub fn decode_services(b: &[u8]) -> Result<Vec<Service>, u32> {
                 start_type,
                 accepted,
                 exit_code,
+                account: texts.remove(0),
+                delayed: delayed != 0,
             });
         }
         return if n == b.len() { Ok(out) } else { Err(INVALID) };
@@ -203,6 +210,8 @@ pub fn decode_services(b: &[u8]) -> Result<Vec<Service>, u32> {
             start_type: 3,
             accepted: 0,
             exit_code: 0,
+            account: String::new(),
+            delayed: false,
         });
         n += len;
     }

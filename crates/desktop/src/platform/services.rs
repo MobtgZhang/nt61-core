@@ -53,6 +53,15 @@ fn exchange_with(
     );
     let capacity = if operation == VOLUME_SPACE {
         16
+    } else if operation == nt61_abi::session_bridge::DISK_FRAGMENTATION {
+        7 * 8
+    } else if operation == nt61_abi::session_bridge::ISCSI_DISCOVER {
+        8
+    } else if operation == nt61_abi::session_bridge::SYSTEM_RESTORE && path == "list" {
+        nt61_abi::session_bridge::RESTORE_POINT_LIMIT
+            * (10 + nt61_abi::session_bridge::RESTORE_DESCRIPTION_LIMIT)
+    } else if operation == nt61_abi::session_bridge::LOCAL_SECURITY_POLICY {
+        1
     } else if operation == nt61_abi::session_bridge::DISPLAY_MODES {
         256
     } else if operation == nt61_abi::session_bridge::HOTKEYS {
@@ -73,6 +82,12 @@ fn exchange_with(
         4 * 1024 * 1024
     } else if operation == nt61_abi::session_bridge::SESSION && path == "font-name-get" {
         512
+    } else if operation == nt61_abi::session_bridge::EVENT_LOG && path == "counts" {
+        nt61_abi::session_bridge::EVENT_LOG_CHANNELS.len() * 4
+    } else if operation == nt61_abi::session_bridge::EVENT_LOG && path == "clock" {
+        8
+    } else if operation == nt61_abi::session_bridge::SERVICE_QUERY {
+        4096
     } else if matches!(
         operation,
         nt61_abi::session_bridge::DEVICES
@@ -80,6 +95,11 @@ fn exchange_with(
             | nt61_abi::session_bridge::SERVICES
             | nt61_abi::session_bridge::ACCOUNTS
             | nt61_abi::session_bridge::NETWORK
+            | nt61_abi::session_bridge::EVENT_LOG
+            | nt61_abi::session_bridge::DISK_MANAGEMENT
+            | nt61_abi::session_bridge::BOOT_MENU
+            | nt61_abi::session_bridge::STARTUP_REGISTRY
+                | nt61_abi::session_bridge::REGISTRY_BROWSE
     ) {
         65536
     } else if matches!(operation, COMMAND | nt61_abi::dialog_bridge::COMMAND_POLL) {
@@ -109,7 +129,15 @@ fn exchange_with(
     // A read can be retried with the required capacity. A command or write
     // must never be repeated: it may already have changed the system.
     if result == Err(STATUS_BUFFER_TOO_SMALL)
-        && matches!(operation, LIST | READ | PROCESSES)
+        && matches!(
+            operation,
+            LIST | READ | PROCESSES | nt61_abi::session_bridge::EVENT_LOG
+                | nt61_abi::session_bridge::SERVICE_QUERY
+                | nt61_abi::session_bridge::DISK_MANAGEMENT
+                | nt61_abi::session_bridge::BOOT_MENU
+                | nt61_abi::session_bridge::STARTUP_REGISTRY
+                | nt61_abi::session_bridge::REGISTRY_BROWSE
+        )
         && request.length > buffer.len() as u64
         && request.length <= MAX_TRANSFER as u64
     {
@@ -322,6 +350,14 @@ pub fn service_list() -> Result<Vec<crate::applications::system_monitor::Service
         &[],
     )?)
 }
+pub fn service_console_list() -> Result<Vec<crate::applications::system_monitor::Service>, u32> {
+    let bytes = transfer(nt61_abi::session_bridge::SERVICES, "console", &[])?;
+    crate::applications::system_monitor::decode_services(&bytes)
+}
+pub fn service_configuration(name: &str) -> Result<crate::applications::services::Configuration, u32> {
+    let bytes = transfer(nt61_abi::session_bridge::SERVICE_QUERY, name, &[])?;
+    crate::applications::services::Configuration::decode(&bytes)
+}
 pub fn task_control(pid: u64, command: &str) -> Result<(), u32> {
     transfer(
         nt61_abi::session_bridge::TASK_CONTROL,
@@ -331,10 +367,13 @@ pub fn task_control(pid: u64, command: &str) -> Result<(), u32> {
     .map(|_| ())
 }
 pub fn service_control(name: &str, start: bool) -> Result<(), u32> {
+    service_command(name, if start { "start" } else { "stop" })
+}
+pub fn service_command(name: &str, command: &str) -> Result<(), u32> {
     transfer(
         nt61_abi::session_bridge::SERVICE_CONTROL,
         name,
-        if start { b"start" } else { b"stop" },
+        command.as_bytes(),
     )
     .map(|_| ())
 }

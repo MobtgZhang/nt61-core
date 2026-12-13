@@ -15,6 +15,7 @@ pub const WINDOW_LEFT: u32 = 16;
 pub const WINDOW_RIGHT: u32 = 32;
 pub const WINDOW_UP: u32 = 64;
 pub const WINDOW_DOWN: u32 = 128;
+pub const OPEN_RUN: u32 = 256;
 /// Fixed monitor header, little endian u64 values: uptime ms, physical total,
 /// physical available, thread count, pool bytes, CPU total ticks, CPU idle ticks.
 pub const MONITOR_BYTES: usize = 56;
@@ -43,3 +44,83 @@ pub const DEVICES: u32 = 77;
 /// Desktop audio input control. Reads return interleaved 48 kHz PCM16 stereo.
 pub const RECORDING: u32 = 78;
 pub const RECORDING_READ_BYTES: usize = 32 * 1024;
+/// Read-only configuration of one service, addressed by SCM service name.
+pub const SERVICE_QUERY: u32 = 79;
+
+/// "clock" returns the current FILETIME (u64 LE).
+/// "counts" returns five u32 channel counts. A channel name returns EVL1,
+/// a u32 record count and records in reverse chronological insertion order.
+/// Each record has FILETIME and record ID (u64), event ID, level, task and
+/// four field sizes (u32). UTF-8 source, user, computer and event data follow.
+/// Integers are little endian. Channel order is Application, Security,
+/// Setup, System and ForwardedEvents.
+pub const EVENT_LOG: u32 = 80;
+/// Maximum records in a manifest channel plus the classic Application log.
+pub const EVENT_LOG_LIMIT: usize = 64 + 256;
+/// During a session the classic and manifest logs have separate record numbers.
+pub const EVENT_LOG_CLASSIC_RECORD: u64 = 1 << 63;
+pub const EVENT_LOG_CHANNELS: [&str; 5] =
+    ["Application", "Security", "Setup", "System", "ForwardedEvents"];
+
+/// DSK1 followed by a LE u32 disk count. Each disk has its index, flags and
+/// partition count (u32 each), total sectors, first usable sector and
+/// exclusive usable end (u64 each). Partition records carry
+/// number and flags (u32), start and length in sectors, free bytes (u64),
+/// type and drive
+/// (u8), then byte-sized UTF-8 lengths for the filesystem and volume name.
+/// An all-ones free byte count means the volume has no free-space reading.
+pub const DISK_MANAGEMENT: u32 = 81;
+pub const DISK_GPT: u32 = 1;
+pub const DISK_LAYOUT_UNKNOWN: u32 = 2;
+pub const DISK_LIMIT: usize = 32;
+pub const DISK_PARTITION_LIMIT: usize = 128;
+pub const PARTITION_ACTIVE: u32 = 1;
+pub const PARTITION_SYSTEM: u32 = 2;
+pub const PARTITION_BOOT: u32 = 4;
+pub const PARTITION_TYPE_EFI: u8 = 0xef;
+pub const PARTITION_TYPE_RESERVED: u8 = 0xfe;
+pub const PARTITION_TYPE_RECOVERY: u8 = 0x27;
+
+/// Boot menu snapshot from the active BCD. Header: timeout in seconds
+/// (u64::MAX if absent) and entry count (u32). Each entry has an is-default
+/// flag and two UTF-8 byte lengths (u32 each), then description and system root.
+/// All integers are little endian.
+pub const BOOT_MENU: u32 = 82;
+
+/// Run key entries for the current account and both machine registry views.
+/// Each record contains source, name length and command length (LE u32),
+/// followed by the name and unexpanded command in UTF-8.
+pub const STARTUP_REGISTRY: u32 = 83;
+pub const STARTUP_RUN_HEADER: usize = 12;
+pub const STARTUP_RUN_USER: u32 = 0;
+pub const STARTUP_RUN_MACHINE: u32 = 1;
+pub const STARTUP_RUN_MACHINE_32: u32 = 2;
+
+/// Mounted system-volume NTFS analysis. Reply is seven LE u64 counters:
+/// total bytes, free bytes, file records, nonresident streams, fragmented
+/// streams, skipped records, and inspected MFT slots.
+pub const DISK_FRAGMENTATION: u32 = 84;
+/// Enumerate a key in the caller's native registry view. Reply starts with
+/// subkey and value counts (u32), followed by length-prefixed UTF-8 key names,
+/// then value type, length-prefixed UTF-8 name and length-prefixed raw data.
+pub const REGISTRY_BROWSE: u32 = 85;
+/// Input is a LE u32 action followed by length-prefixed name and raw data.
+pub const REGISTRY_EDIT: u32 = 86;
+pub const REGISTRY_CREATE_KEY: u32 = 1;
+pub const REGISTRY_DELETE_VALUE: u32 = 2;
+pub const REGISTRY_SET_VALUE: u32 = 3;
+pub const REGISTRY_CREATE_VALUE: u32 = 4;
+pub const REGISTRY_DELETE_KEY: u32 = 5;
+/// Effective local security policy for interactive sign-in. Reply is [0] or [1].
+pub const LOCAL_SECURITY_POLICY: u32 = 87;
+/// Release a desktop command's result slot when the owning window closes.
+pub const COMMAND_DISCARD: u32 = 88;
+/// Start an iSCSI SendTargets discovery job at the named portal.
+/// The u64 job identifier uses the command poll and discard operations.
+pub const ISCSI_DISCOVER: u32 = 89;
+/// List machine SOFTWARE restore points or create one using "create:<description>".
+/// Each list record is a FILETIME ID (u64 LE), description length (u16 LE),
+/// and UTF-8 description. Apply takes place at the end of an authorized restart.
+pub const SYSTEM_RESTORE: u32 = 90;
+pub const RESTORE_POINT_LIMIT: usize = 32;
+pub const RESTORE_DESCRIPTION_LIMIT: usize = 96;

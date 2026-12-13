@@ -2,6 +2,8 @@
 use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 use nt61_abi::desktop_bridge::*;
+#[path = "disk_management.rs"]
+mod disk_management;
 static SECURE: AtomicBool = AtomicBool::new(false);
 static LOCKED: AtomicBool = AtomicBool::new(false);
 fn desktop() -> Result<(), u32> {
@@ -338,10 +340,35 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
             }
         }
         "sleep" => Err(STATUS_NOT_SUPPORTED), // Never call the unimplemented S3 save/restore path.
-        "shutdown" | "restart" => {
+        "memory-diagnostic" => {
+            if !admin() || LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
+                return Err(STATUS_ACCESS_DENIED);
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                crate::fs::schedule_memory_diagnostic()?;
+                Ok(Vec::new())
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Err(STATUS_NOT_SUPPORTED)
+        }
+        "shutdown" | "restart" | "restart-memory-diagnostic" | "restart-system-restore" => {
             if !logonui && !admin() {
                 return Err(STATUS_ACCESS_DENIED);
             }
+            // Explorer commits the restart after entering the secure progress
+            // screen. The caller must still be the signed-in administrator.
+            if action == "restart-memory-diagnostic" && LOCKED.load(Ordering::Acquire) {
+                return Err(STATUS_ACCESS_DENIED);
+            }
+            let restore = if action == "restart-system-restore" {
+                restore_admin()?;
+                let id = u64::from_le_bytes(input.try_into().map_err(|_| STATUS_INVALID_PARAMETER)?);
+                Some(id)
+            } else {
+                None
+            };
+            let restart = action != "shutdown";
             crate::hal::serial::write_string_always("[SESSION] writing pending changes\r\n");
             let _ = crate::registry::flush::flush_sam_hive();
             if let Err(status) = crate::fs::system_volume::flush_pending() {
@@ -350,7 +377,13 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
                 ));
                 return Err(status);
             }
-            crate::hal::serial::write_string_always(if action == "restart" {
+            if action == "restart-memory-diagnostic" {
+                #[cfg(target_arch = "x86_64")]
+                crate::fs::schedule_memory_diagnostic()?;
+                #[cfg(not(target_arch = "x86_64"))]
+                return Err(STATUS_NOT_SUPPORTED);
+            }
+            crate::hal::serial::write_string_always(if restart {
                 "[SESSION] restarting\r\n"
             } else {
                 "[SESSION] shutting down\r\n"
@@ -366,7 +399,10 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
                     core::hint::spin_loop();
                 }
             }
-            crate::hal::common::power::return_to_firmware(if action == "restart" {
+            if let Some(id) = restore {
+                return crate::servers::guest_program::apply_for_restart(id);
+            }
+            crate::hal::common::power::return_to_firmware(if restart {
                 crate::hal::common::power::FirmwareAction::Reboot
             } else {
                 crate::hal::common::power::FirmwareAction::Shutdown
@@ -418,11 +454,16 @@ pub fn monitor() -> Result<Vec<u8>, u32> {
     bytes.extend(crate::mm::get_installed_physical().to_le_bytes());
     Ok(bytes)
 }
-pub fn services() -> Result<Vec<u8>, u32> {
+pub fn services(format: &str) -> Result<Vec<u8>, u32> {
+    let extended = match format {
+        "" => false,
+        "console" => true,
+        _ => return Err(STATUS_INVALID_PARAMETER),
+    };
     let records = crate::servers::services::service_snapshot();
-    let mut bytes = b"SVC2".to_vec();
+    let mut bytes = if extended { b"SVC3" } else { b"SVC2" }.to_vec();
     bytes.extend_from_slice(&(records.len() as u32).to_le_bytes());
-    for (name, display, group, status, pid, start) in records {
+    for (name, display, group, status, pid, start, account, delayed) in records {
         // Indirect resource names remain in the SCM baseline. Until the resource
         // loader resolves them, show the stable service name in this UI.
         let display = if display.starts_with('@') {
@@ -430,10 +471,11 @@ pub fn services() -> Result<Vec<u8>, u32> {
         } else {
             display
         };
-        if [name.len(), display.len(), group.len()]
+        let extra = if extended { 8 + account.len() } else { 0 };
+        if [name.len(), display.len(), group.len(), account.len()]
             .iter()
             .any(|n| *n > MAX_PATH)
-            || bytes.len() + 32 + name.len() + display.len() + group.len() > MAX_TRANSFER
+            || bytes.len() + 32 + name.len() + display.len() + group.len() + extra > MAX_TRANSFER
         {
             return Err(STATUS_BUFFER_TOO_SMALL);
         }
@@ -449,20 +491,222 @@ pub fn services() -> Result<Vec<u8>, u32> {
         ] {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
+        if extended {
+            bytes.extend_from_slice(&(account.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&u32::from(delayed).to_le_bytes());
+        }
         for text in [&name, &display, &group] {
             bytes.extend_from_slice(text.as_bytes());
+        }
+        if extended {
+            bytes.extend_from_slice(account.as_bytes());
         }
     }
     Ok(bytes)
 }
+pub fn boot_menu() -> Result<Vec<u8>, u32> {
+    desktop()?;
+    if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    let hive = crate::registry::cm::export_hive_by_id(5).ok_or(STATUS_NOT_FOUND)?;
+    let store = crate::servers::boot_config::Store::parse(&hive)
+        .map_err(|_| STATUS_INVALID_PARAMETER)?;
+    let menu = store.boot_menu().map_err(|_| STATUS_INVALID_PARAMETER)?;
+    let mut bytes = menu.timeout_seconds.unwrap_or(u64::MAX).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&(menu.entries.len() as u32).to_le_bytes());
+    for entry in menu.entries {
+        if bytes.len() + 12 + entry.description.len() + entry.system_root.len() > MAX_TRANSFER {
+            return Err(STATUS_BUFFER_TOO_SMALL);
+        }
+        for value in [u32::from(entry.is_default), entry.description.len() as u32, entry.system_root.len() as u32] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(entry.description.as_bytes());
+        bytes.extend_from_slice(entry.system_root.as_bytes());
+    }
+    Ok(bytes)
+}
+
+pub fn startup_registry() -> Result<Vec<u8>, u32> {
+    desktop()?;
+    if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    let identity = crate::ps::effective_token::get_current_thread_token()
+        .snapshot_for_worker()
+        .map_err(|_| STATUS_ACCESS_DENIED)?;
+    use crate::se::token::ImpersonationLevel;
+    if matches!(
+        identity.level,
+        ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification
+    ) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    crate::servers::guest_program::startup_registry(identity.token.token())
+}
+
+pub fn service_query(name: &str) -> Result<Vec<u8>, u32> {
+    desktop()?;
+    if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    let info = crate::servers::services::query_service_info(name).ok_or(STATUS_NOT_FOUND)?;
+    let key = alloc::format!("\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\{}", info.name);
+    let description = crate::registry::cm::query_string(&key, "Description").unwrap_or_default();
+    let description = if description.starts_with('@') { "" } else { &description };
+    let dependencies = info.dependencies.join("\n");
+    let groups = info.dependency_groups.join("\n");
+    let mut bytes = Vec::new();
+    for field in [&info.image_path, description, &dependencies, &groups] {
+        if field.len() > MAX_PATH {
+            return Err(STATUS_BUFFER_TOO_SMALL);
+        }
+        bytes.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(field.as_bytes());
+    }
+    Ok(bytes)
+}
+pub fn disk_management(action: &str) -> Result<Vec<u8>, u32> {
+    desktop()?;
+    if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    let rescan = match action {
+        "" => false,
+        "rescan" => true,
+        _ => return Err(STATUS_INVALID_PARAMETER),
+    };
+    Ok(crate::fs::diskpart::with_partition_snapshot(rescan, disk_management::snapshot))
+}
+
+pub fn event_log(name: &str) -> Result<Vec<u8>, u32> {
+    use crate::rtl::eventlog::{self, EventChannel};
+    use nt61_abi::session_bridge::{EVENT_LOG_CHANNELS, EVENT_LOG_CLASSIC_RECORD, EVENT_LOG_LIMIT};
+
+    desktop()?;
+    if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    if name == "clock" {
+        return Ok(eventlog::current_filetime().to_le_bytes().to_vec());
+    }
+    if name == "counts" {
+        let counts = [
+            (eventlog::application_log_count() + eventlog::classic::count()) as u32,
+            if admin() { eventlog::security_log_count() as u32 } else { u32::MAX },
+            eventlog::setup_log_count() as u32,
+            eventlog::system_log_count() as u32,
+            0,
+        ];
+        return Ok(counts.into_iter().flat_map(u32::to_le_bytes).collect());
+    }
+    let channel = match EVENT_LOG_CHANNELS.iter().position(|&channel| channel == name) {
+        Some(0) => EventChannel::Application,
+        Some(1) if !admin() => return Err(STATUS_ACCESS_DENIED),
+        Some(1) => EventChannel::Security,
+        Some(2) => EventChannel::Setup,
+        Some(3) => EventChannel::System,
+        Some(4) => EventChannel::ForwardedEvents,
+        _ => return Err(STATUS_INVALID_PARAMETER),
+    };
+    let mut records: Vec<_> = eventlog::channel_snapshot(channel)
+        .into_iter()
+        .take(EVENT_LOG_LIMIT)
+        .map(|record| {
+            let source = String::from_utf8_lossy(&record.source[..record.source_len as usize]);
+            let user = String::from_utf8_lossy(&record.user[..record.user_len as usize]);
+            let computer =
+                String::from_utf8_lossy(&record.computer[..record.computer_len as usize]);
+            let data =
+                String::from_utf16_lossy(&record.event_data[..record.event_data_len as usize]);
+            (
+                record.timestamp,
+                record.record_id,
+                record.event_id as u32,
+                record.level as u32,
+                record.task as u32,
+                [source.into_owned(), user.into_owned(), computer.into_owned(), data],
+            )
+        })
+        .collect();
+    if channel == EventChannel::Application {
+        use crate::rtl::eventlog::EventLevel;
+        use alloc::fmt::Write as _;
+
+        for entry in eventlog::classic::latest(EVENT_LOG_LIMIT) {
+            let event = entry.event;
+            let level = match event.event_type {
+                1 => EventLevel::Error,
+                2 => EventLevel::Warning,
+                4 => EventLevel::Information,
+                _ => EventLevel::LogAlways,
+            };
+            let source = String::from_utf16_lossy(&event.source[..event.source.len().min(64)]);
+            let mut user = crate::registry::security::Sid::parse(&event.sid)
+                .map(|sid| alloc::format!("{sid}"))
+                .unwrap_or_default();
+            user.truncate(user.floor_char_boundary(384));
+            let mut data = String::new();
+            for value in event.strings {
+                if data.len() >= 768 {
+                    break;
+                }
+                if !data.is_empty() {
+                    data.push('\n');
+                }
+                data.push_str(&String::from_utf16_lossy(&value[..value.len().min(256)]));
+            }
+            if !event.data.is_empty() && data.len() < 768 {
+                if !data.is_empty() {
+                    data.push('\n');
+                }
+                for byte in event.data.iter().take((768 - data.len()) / 3) {
+                    let _ = write!(data, "{byte:02X} ");
+                }
+            }
+            data.truncate(data.floor_char_boundary(768));
+            records.push((
+                entry.timestamp,
+                entry.record_number | EVENT_LOG_CLASSIC_RECORD,
+                event.event_id & 0xffff,
+                level as u32,
+                event.category as u32,
+                [source, user, String::new(), data],
+            ));
+        }
+        records.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        records.truncate(EVENT_LOG_LIMIT);
+    }
+    let mut bytes = b"EVL1".to_vec();
+    bytes.extend_from_slice(&(records.len() as u32).to_le_bytes());
+    for (timestamp, record_id, event_id, level, task, fields) in records {
+        bytes.extend_from_slice(&timestamp.to_le_bytes());
+        bytes.extend_from_slice(&record_id.to_le_bytes());
+        for field in [event_id, level, task] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        for field in &fields {
+            bytes.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        }
+        for field in fields {
+            bytes.extend_from_slice(field.as_bytes());
+        }
+    }
+    Ok(bytes)
+}
+
 pub fn service_control(name: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
+    use crate::servers::services::{self, ServiceControl};
     desktop()?;
     if LOCKED.load(Ordering::Acquire) || !admin() {
         return Err(STATUS_ACCESS_DENIED);
     }
     let result = match input {
-        b"start" => crate::servers::services::start_service_result(name),
-        b"stop" => crate::servers::services::stop_service_result(name),
+        b"start" => services::start_service_result(name),
+        b"stop" => services::stop_service_result(name),
+        b"pause" => services::control_service_result(name, ServiceControl::Pause),
+        b"continue" => services::control_service_result(name, ServiceControl::Continue),
         _ => return Err(STATUS_INVALID_PARAMETER),
     };
     result
@@ -904,4 +1148,70 @@ pub fn devices() -> Result<Vec<u8>, u32> {
     }
     bytes[4..8].copy_from_slice(&count.to_le_bytes());
     Ok(bytes)
+}
+
+pub fn disk_fragmentation(path: &str) -> Result<Vec<u8>, u32> {
+    available_desktop()?;
+    let counts = crate::fs::system_volume::fragmentation(path)?;
+    Ok(counts.into_iter().flat_map(u64::to_le_bytes).collect())
+}
+
+pub fn local_security_policy() -> Result<Vec<u8>, u32> {
+    available_desktop()?;
+    Ok(alloc::vec![u8::from(crate::registry::cm::allow_blank_interactive_password())])
+}
+
+fn available_desktop() -> Result<(), u32> {
+    desktop()?;
+    if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    Ok(())
+}
+
+fn restore_admin() -> Result<(), u32> {
+    use crate::se::{seaccess::token_sid_is_enabled, sid::SID_ADMINISTRATORS, token::ImpersonationLevel};
+    desktop()?;
+    let identity = crate::ps::effective_token::get_current_thread_token()
+        .snapshot_for_worker().map_err(|_| STATUS_ACCESS_DENIED)?;
+    let token = identity.token.token();
+    if LOCKED.load(Ordering::Acquire)
+        || matches!(identity.level, ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification)
+        || !(token.is_local_system() || token_sid_is_enabled(token, &SID_ADMINISTRATORS))
+    {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    Ok(())
+}
+
+pub fn restore_points(action: &str) -> Result<Vec<u8>, u32> {
+    available_desktop()?;
+    restore_admin()?;
+    crate::servers::guest_program::restore_points(action)
+}
+
+pub fn desktop_registry(path: &str, input: Option<&[u8]>) -> Result<Vec<u8>, u32> {
+    available_desktop()?;
+    let identity = crate::ps::effective_token::get_current_thread_token()
+        .snapshot_for_worker().map_err(|_| STATUS_ACCESS_DENIED)?;
+    use crate::se::token::ImpersonationLevel;
+    if matches!(identity.level,
+        ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification)
+    {
+        return Err(STATUS_ACCESS_DENIED);
+    }
+    let edit = input.map(|input| {
+        let invalid = STATUS_INVALID_PARAMETER;
+        let (action, body) = input.split_at_checked(4).ok_or(invalid)?;
+        let (length, body) = body.split_at_checked(4).ok_or(invalid)?;
+        let (name, body) = body.split_at_checked(u32::from_le_bytes(length.try_into().unwrap()) as usize)
+            .ok_or(invalid)?;
+        let (length, body) = body.split_at_checked(4).ok_or(invalid)?;
+        if body.len() != u32::from_le_bytes(length.try_into().unwrap()) as usize {
+            return Err(invalid);
+        }
+        Ok((u32::from_le_bytes(action.try_into().unwrap()),
+            core::str::from_utf8(name).map_err(|_| invalid)?, body))
+    }).transpose()?;
+    crate::servers::guest_program::desktop_registry(identity.token.token(), path, edit)
 }

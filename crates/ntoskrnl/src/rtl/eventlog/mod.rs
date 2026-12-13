@@ -138,9 +138,7 @@ impl EventRecord {
 
 /// Current timestamp in Windows FILETIME format (100-nanosecond intervals since 1601-01-01)
 pub fn current_filetime() -> u64 {
-    const WINDOWS_TICK: u64 = 10_000_000;
-    const SECS_1601_TO_1970: u64 = 11_644_473_600;
-    SECS_1601_TO_1970 * WINDOWS_TICK
+    crate::ke::time::get_system_time()
 }
 
 /// Event channel (log name)
@@ -263,6 +261,14 @@ fn with_log_mut<R>(channel: EventChannel, f: impl FnOnce(&mut EventLog) -> R) ->
     Some(f(log))
 }
 
+pub fn channel_snapshot(channel: EventChannel) -> Vec<EventRecord> {
+    let mut records = Vec::with_capacity(MAX_RECORDS);
+    with_log_mut(channel, |log| {
+        records.extend(log.records[..log.count].iter().rev().flatten().cloned());
+    });
+    records
+}
+
 /// Clear every record in a channel (`ClearEventLog`). Record numbering is kept
 /// so ids stay unique, but the stored records and the count are dropped.
 pub fn clear_channel(channel: EventChannel) -> bool {
@@ -299,8 +305,15 @@ pub fn init() {
 /// Attach SCM to initialized channels without erasing records collected during boot.
 pub fn ensure_initialized() {
     let mut logs = LOGS.lock();
-    for (slot, channel) in logs.iter_mut().zip([EventChannel::System,EventChannel::Application,EventChannel::Security,EventChannel::Setup]) {
-        if slot.is_none() { *slot = Some(EventLog::new(channel)); }
+    for (slot, channel) in logs.iter_mut().zip([
+        EventChannel::System,
+        EventChannel::Application,
+        EventChannel::Security,
+        EventChannel::Setup,
+    ]) {
+        if slot.is_none() {
+            *slot = Some(EventLog::new(channel));
+        }
     }
 }
 

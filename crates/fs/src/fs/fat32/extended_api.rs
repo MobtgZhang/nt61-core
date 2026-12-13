@@ -138,6 +138,30 @@ pub fn count_free_clusters(fs: &Fat32FileSystem) -> u32 {
     }
 }
 
+/// Allocation totals in bytes, taken directly from the current FAT.
+pub fn query_space_bytes(fs: &Fat32FileSystem) -> Result<(u64, u64), NTSTATUS> {
+    const ENTRIES_PER_SECTOR: u64 = 512 / 4;
+    let total = fs.base.total_clusters;
+    if fs.base.sector_size != 512 || total == 0 {
+        return Err(STATUS_UNSUCCESSFUL);
+    }
+    let entries = total + 2;
+    let mut free = 0;
+    let mut sector = [0; 512];
+    for index in 0..entries.div_ceil(ENTRIES_PER_SECTOR) {
+        // The mount establishes the FAT's sector range and device lifetime.
+        unsafe { read_sector(fs.base.device, fs.fat_data.fat_start_sector + index, &mut sector)? };
+        let start = if index == 0 { 2 } else { 0 };
+        let end = (entries - index * ENTRIES_PER_SECTOR).min(ENTRIES_PER_SECTOR) as usize;
+        free += sector[start * 4..end * 4]
+            .chunks_exact(4)
+            .filter(|bytes| u32::from_le_bytes((*bytes).try_into().unwrap()) & 0x0fff_ffff == 0)
+            .count() as u64;
+    }
+    let bytes_per_cluster = u64::from(fs.base.cluster_size);
+    Ok((total * bytes_per_cluster, free * bytes_per_cluster))
+}
+
 /// Volume label from the boot sector (11 space-padded bytes).
 pub fn get_volume_label(fs: &Fat32FileSystem) -> Result<String, NTSTATUS> {
     let raw = &fs.fat_data.boot_sector.volume_label;

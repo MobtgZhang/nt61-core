@@ -51,7 +51,24 @@ fn execute(request: &mut Request) -> Result<Vec<u8>, u32> {
         nt61_abi::session_bridge::MONITOR => super::session_service::monitor(),
         nt61_abi::session_bridge::ACCOUNTS => super::session_service::accounts(),
         nt61_abi::session_bridge::DEVICES => super::session_service::devices(),
-        nt61_abi::session_bridge::SERVICES => super::session_service::services(),
+        nt61_abi::session_bridge::SERVICES => super::session_service::services(path),
+        nt61_abi::session_bridge::SERVICE_QUERY => super::session_service::service_query(path),
+        nt61_abi::session_bridge::EVENT_LOG => super::session_service::event_log(path),
+        nt61_abi::session_bridge::DISK_MANAGEMENT => super::session_service::disk_management(path),
+        nt61_abi::session_bridge::DISK_FRAGMENTATION => super::session_service::disk_fragmentation(path),
+        nt61_abi::session_bridge::LOCAL_SECURITY_POLICY if path.is_empty() => {
+            super::session_service::local_security_policy()
+        }
+        nt61_abi::session_bridge::REGISTRY_BROWSE => super::session_service::desktop_registry(path, None),
+        nt61_abi::session_bridge::SYSTEM_RESTORE => super::session_service::restore_points(path),
+        nt61_abi::session_bridge::REGISTRY_EDIT if request.capacity <= 65536 => {
+            let input = copy_input(request.data, request.capacity as usize)?;
+            super::session_service::desktop_registry(path, Some(&input))
+        }
+        nt61_abi::session_bridge::BOOT_MENU if path.is_empty() => super::session_service::boot_menu(),
+        nt61_abi::session_bridge::STARTUP_REGISTRY if path.is_empty() => {
+            super::session_service::startup_registry()
+        }
         op @ (nt61_abi::session_bridge::SESSION
         | nt61_abi::session_bridge::TASK_CONTROL
         | nt61_abi::session_bridge::SERVICE_CONTROL
@@ -93,6 +110,14 @@ fn execute(request: &mut Request) -> Result<Vec<u8>, u32> {
             Ok(super::dialog_broker::command_start(path, &data[..n])?
                 .to_le_bytes()
                 .to_vec())
+        }
+        nt61_abi::session_bridge::COMMAND_DISCARD => {
+            let id = path.parse::<u64>().map_err(|_| STATUS_INVALID_PARAMETER)?;
+            super::dialog_broker::command_discard(id)?;
+            Ok(Vec::new())
+        }
+        nt61_abi::session_bridge::ISCSI_DISCOVER => {
+            Ok(super::dialog_broker::iscsi_discover(path)?.to_le_bytes().to_vec())
         }
         nt61_abi::dialog_bridge::COMMAND_POLL => {
             let id = path.parse::<u64>().map_err(|_| STATUS_INVALID_PARAMETER)?;

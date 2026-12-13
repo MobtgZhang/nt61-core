@@ -331,16 +331,25 @@ fn load_services_from_registry() {
         let group = query_string(&service_path, "Group").unwrap_or_default();
         let account = query_string(&service_path, "ObjectName").unwrap_or_default();
         let read_multi = |name| {
-            query_value(&service_path, name).map(|v| {
-                let units: Vec<u16> = v.data.chunks_exact(2)
-                    .map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-                units.split(|c| *c == 0).filter(|v| !v.is_empty())
-                    .map(String::from_utf16_lossy).collect::<Vec<_>>()
-            }).unwrap_or_default()
+            query_value(&service_path, name)
+                .map(|v| {
+                    let units: Vec<u16> = v
+                        .data
+                        .chunks_exact(2)
+                        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                        .collect();
+                    units
+                        .split(|c| *c == 0)
+                        .filter(|v| !v.is_empty())
+                        .map(String::from_utf16_lossy)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
         };
         let dependencies = read_multi("DependOnService");
         let dependency_groups = read_multi("DependOnGroup");
-        let service_dll = query_string(&format!("{service_path}\\Parameters"), "ServiceDll").unwrap_or_default();
+        let service_dll =
+            query_string(&format!("{service_path}\\Parameters"), "ServiceDll").unwrap_or_default();
         let delayed = query_dword(&service_path, "DelayedAutoStart").unwrap_or(0) != 0;
         let mut state = SCM_STATE.lock();
         let existing = find_service(&state, service_name);
@@ -354,11 +363,22 @@ fn load_services_from_registry() {
         let svc = &mut state.services[idx];
         copy_str_utf16(&mut svc.name, service_name);
         let resolved = if display_name.starts_with('@') {
-            WIN7_SERVICES.iter().find(|b|b.name.eq_ignore_ascii_case(service_name) && b.display_name.eq_ignore_ascii_case(&display_name))
-                .map(|b|b.resolved_name).unwrap_or(&display_name)
-        } else { &display_name };
+            WIN7_SERVICES
+                .iter()
+                .find(|b| {
+                    b.name.eq_ignore_ascii_case(service_name)
+                        && b.display_name.eq_ignore_ascii_case(&display_name)
+                })
+                .map(|b| b.resolved_name)
+                .unwrap_or(&display_name)
+        } else {
+            &display_name
+        };
         copy_str_utf16(&mut svc.display_name, resolved);
-        copy_str_utf16(&mut svc.image_path, image_path.as_deref().unwrap_or_default());
+        copy_str_utf16(
+            &mut svc.image_path,
+            image_path.as_deref().unwrap_or_default(),
+        );
         svc.service_type = service_type;
         svc.start_type = start_type;
         svc.error_control = error_control;
@@ -378,8 +398,13 @@ fn load_services_from_registry() {
         copy_str_utf16(&mut svc.service_dll, &service_dll);
         svc.delayed_auto_start = delayed;
         // Never silently bypass a required dependency that cannot be represented.
-        if dependencies.len() > svc.dependencies.len() || dependency_groups.len() > svc.dependency_groups.len()
-            || dependencies.iter().chain(&dependency_groups).any(|d| d.encode_utf16().count() >= 64) {
+        if dependencies.len() > svc.dependencies.len()
+            || dependency_groups.len() > svc.dependency_groups.len()
+            || dependencies
+                .iter()
+                .chain(&dependency_groups)
+                .any(|d| d.encode_utf16().count() >= 64)
+        {
             svc.start_type = ServiceStartType::Disabled;
         }
         if existing.is_none() {
@@ -421,40 +446,66 @@ fn add_default_services() {
 }
 
 struct BaselineService {
-    name: &'static str, display_name: &'static str, resolved_name: &'static str, image_path: &'static str,
-    account: &'static str, group: &'static str, service_dll: &'static str,
-    service_type: u32, start: u32, error: u32, delayed: bool,
-    dependencies: &'static [&'static str], dependency_groups: &'static [&'static str],
+    name: &'static str,
+    display_name: &'static str,
+    resolved_name: &'static str,
+    image_path: &'static str,
+    account: &'static str,
+    group: &'static str,
+    service_dll: &'static str,
+    service_type: u32,
+    start: u32,
+    error: u32,
+    delayed: bool,
+    dependencies: &'static [&'static str],
+    dependency_groups: &'static [&'static str],
 }
 include!("win7_baseline.rs");
 
 fn register_default_services() {
     let mut state = SCM_STATE.lock();
     for baseline in WIN7_SERVICES {
-        if find_service(&state, baseline.name).is_some() { continue; }
+        if find_service(&state, baseline.name).is_some() {
+            continue;
+        }
         let idx = state.service_count;
-        if idx >= state.services.len() { break; }
+        if idx >= state.services.len() {
+            break;
+        }
         let svc = &mut state.services[idx];
         copy_str_utf16(&mut svc.name, baseline.name);
-        copy_str_utf16(&mut svc.display_name, if baseline.display_name.starts_with('@') { baseline.resolved_name } else { baseline.display_name });
+        copy_str_utf16(
+            &mut svc.display_name,
+            if baseline.display_name.starts_with('@') {
+                baseline.resolved_name
+            } else {
+                baseline.display_name
+            },
+        );
         copy_str_utf16(&mut svc.image_path, baseline.image_path);
         copy_str_utf16(&mut svc.service_start_name, baseline.account);
         copy_str_utf16(&mut svc.load_order_group, baseline.group);
         copy_str_utf16(&mut svc.service_dll, baseline.service_dll);
         svc.service_type = match baseline.service_type {
-            1 => ServiceType::KernelDriver, 2 => ServiceType::FileSystemDriver,
+            1 => ServiceType::KernelDriver,
+            2 => ServiceType::FileSystemDriver,
             0x110 => ServiceType::InteractiveOwnProcess,
             0x120 => ServiceType::InteractiveShareProcess,
-            16 => ServiceType::DriverOwnProcess, _ => ServiceType::ShareProcess,
+            16 => ServiceType::DriverOwnProcess,
+            _ => ServiceType::ShareProcess,
         };
         svc.start_type = match baseline.start {
-            0 => ServiceStartType::BootStart, 1 => ServiceStartType::SystemStart,
-            2 => ServiceStartType::AutoStart, 4 => ServiceStartType::Disabled,
+            0 => ServiceStartType::BootStart,
+            1 => ServiceStartType::SystemStart,
+            2 => ServiceStartType::AutoStart,
+            4 => ServiceStartType::Disabled,
             _ => ServiceStartType::DemandStart,
         };
         svc.error_control = match baseline.error {
-            0 => ServiceErrorControl::Ignore, 2 => ServiceErrorControl::Severe,
-            3 => ServiceErrorControl::Critical, _ => ServiceErrorControl::Normal,
+            0 => ServiceErrorControl::Ignore,
+            2 => ServiceErrorControl::Severe,
+            3 => ServiceErrorControl::Critical,
+            _ => ServiceErrorControl::Normal,
         };
         svc.delayed_auto_start = baseline.delayed;
         svc.dependency_count = baseline.dependencies.len();
@@ -464,7 +515,11 @@ fn register_default_services() {
         }
         svc.dependency_group_count = baseline.dependency_groups.len();
         assert!(svc.dependency_group_count <= svc.dependency_groups.len());
-        for (target, group) in svc.dependency_groups.iter_mut().zip(baseline.dependency_groups) {
+        for (target, group) in svc
+            .dependency_groups
+            .iter_mut()
+            .zip(baseline.dependency_groups)
+        {
             copy_str_utf16(target, group);
         }
         svc.status.service_type = svc.service_type;
@@ -622,19 +677,32 @@ fn start_index(idx: usize, visiting: &mut Vec<usize>, dependency: bool) -> Resul
         }
         // A load-order group dependency succeeds when at least one member
         // starts. Keep the current node in `visiting` through group traversal.
-        for group in svc.dependency_groups.iter().take(svc.dependency_group_count) {
+        for group in svc
+            .dependency_groups
+            .iter()
+            .take(svc.dependency_group_count)
+        {
             let group = utf16_to_string(group);
             let members: Vec<usize> = {
                 let state = SCM_STATE.lock();
-                state.services[..state.service_count].iter().enumerate()
-                    .filter(|(_, entry)| utf16_to_string(&entry.load_order_group).eq_ignore_ascii_case(&group))
-                    .map(|(index, _)| index).collect()
+                state.services[..state.service_count]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| {
+                        utf16_to_string(&entry.load_order_group).eq_ignore_ascii_case(&group)
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
             };
             let mut ready = false;
             for member in members {
-                if start_index(member, visiting, true).is_ok() { ready = true; }
+                if start_index(member, visiting, true).is_ok() {
+                    ready = true;
+                }
             }
-            if !ready { return Err(1068); }
+            if !ready {
+                return Err(1068);
+            }
         }
         Ok::<(), u32>(())
     })();
@@ -757,12 +825,15 @@ pub fn control_service(idx: usize, control: ServiceControl) -> bool {
     control_index(idx, control).is_ok()
 }
 pub fn stop_service_result(name: &str) -> Result<(), u32> {
+    control_service_result(name, ServiceControl::Stop)
+}
+pub fn control_service_result(name: &str, control: ServiceControl) -> Result<(), u32> {
     let idx = {
         let state = SCM_STATE.lock();
         find_service(&state, name)
     }
     .ok_or(1060u32)?;
-    control_index(idx, ServiceControl::Stop)
+    control_index(idx, control)
 }
 fn control_index(idx: usize, control: ServiceControl) -> Result<(), u32> {
     let (name, old, pending, target, generation) = {
@@ -811,20 +882,32 @@ fn control_index(idx: usize, control: ServiceControl) -> Result<(), u32> {
         if target == ServiceState::Stopped
             && state.services[..state.service_count].iter().any(|d| {
                 d.status.current_state != ServiceState::Stopped
-                    && (d.dependencies
+                    && (d
+                        .dependencies
                         .iter()
                         .take(d.dependency_count)
                         .any(|dep| utf16_to_string(dep).eq_ignore_ascii_case(&name))
-                        || d.dependency_groups.iter().take(d.dependency_group_count).any(|group| {
-                            let group = utf16_to_string(group);
-                            !group.is_empty()
-                                && group.eq_ignore_ascii_case(&utf16_to_string(&svc.load_order_group))
-                                && !state.services[..state.service_count].iter().enumerate().any(|(i, member)| {
-                                    i != idx
-                                        && member.status.current_state == ServiceState::Running
-                                        && group.eq_ignore_ascii_case(&utf16_to_string(&member.load_order_group))
-                                })
-                        }))
+                        || d.dependency_groups
+                            .iter()
+                            .take(d.dependency_group_count)
+                            .any(|group| {
+                                let group = utf16_to_string(group);
+                                !group.is_empty()
+                                    && group.eq_ignore_ascii_case(&utf16_to_string(
+                                        &svc.load_order_group,
+                                    ))
+                                    && !state.services[..state.service_count]
+                                        .iter()
+                                        .enumerate()
+                                        .any(|(i, member)| {
+                                            i != idx
+                                                && member.status.current_state
+                                                    == ServiceState::Running
+                                                && group.eq_ignore_ascii_case(&utf16_to_string(
+                                                    &member.load_order_group,
+                                                ))
+                                        })
+                            }))
             })
         {
             return Err(1051);
@@ -1200,7 +1283,12 @@ pub fn query_service_info(service_name: &str) -> Option<ServiceInfo> {
         state: svc.status.current_state,
         process_id: svc.process_id,
         dependencies,
-        dependency_groups: svc.dependency_groups.iter().take(svc.dependency_group_count).map(|g| utf16_to_string(g)).collect(),
+        dependency_groups: svc
+            .dependency_groups
+            .iter()
+            .take(svc.dependency_group_count)
+            .map(|g| utf16_to_string(g))
+            .collect(),
         service_dll: utf16_to_string(&svc.service_dll),
         account: utf16_to_string(&svc.service_start_name),
         delayed_auto_start: svc.delayed_auto_start,
@@ -1208,15 +1296,38 @@ pub fn query_service_info(service_name: &str) -> Option<ServiceInfo> {
 }
 
 /// One coherent, lightweight snapshot; no repeated name lookup or entry cloning.
-pub fn service_snapshot() -> Vec<(String, String, String, ServiceStatus, u32, ServiceStartType)> {
+pub fn service_snapshot() -> Vec<(String, String, String, ServiceStatus, u32, ServiceStartType, String, bool)> {
     let state = SCM_STATE.lock();
-    state.services[..state.service_count].iter().filter(|svc|
-        matches!(svc.service_type, ServiceType::DriverOwnProcess | ServiceType::ShareProcess
-            | ServiceType::InteractiveProcess | ServiceType::InteractiveOwnProcess | ServiceType::InteractiveShareProcess))
-        .map(|svc| (utf16_to_string(&svc.name), utf16_to_string(&svc.display_name),
-            // Task Manager's Group column is the svchost group, not the load-order group.
-            utf16_to_string(&svc.image_path).split(" -k ").nth(1).unwrap_or("").into(),
-            svc.status, svc.process_id, svc.start_type)).collect()
+    state.services[..state.service_count]
+        .iter()
+        .filter(|svc| {
+            matches!(
+                svc.service_type,
+                ServiceType::DriverOwnProcess
+                    | ServiceType::ShareProcess
+                    | ServiceType::InteractiveProcess
+                    | ServiceType::InteractiveOwnProcess
+                    | ServiceType::InteractiveShareProcess
+            )
+        })
+        .map(|svc| {
+            (
+                utf16_to_string(&svc.name),
+                utf16_to_string(&svc.display_name),
+                // Task Manager's Group column is the svchost group, not the load-order group.
+                utf16_to_string(&svc.image_path)
+                    .split(" -k ")
+                    .nth(1)
+                    .unwrap_or("")
+                    .into(),
+                svc.status,
+                svc.process_id,
+                svc.start_type,
+                utf16_to_string(&svc.service_start_name),
+                svc.delayed_auto_start,
+            )
+        })
+        .collect()
 }
 
 /// Query every service: `(name, state, hosting process id)`.
@@ -1259,7 +1370,11 @@ pub fn check_dependencies(service_name: &str) -> bool {
             return false;
         }
     }
-    for group in svc.dependency_groups.iter().take(svc.dependency_group_count) {
+    for group in svc
+        .dependency_groups
+        .iter()
+        .take(svc.dependency_group_count)
+    {
         let group = utf16_to_string(group);
         if !state.services[..state.service_count].iter().any(|member| {
             member.status.current_state == ServiceState::Running

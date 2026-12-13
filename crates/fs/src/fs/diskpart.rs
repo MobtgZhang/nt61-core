@@ -8,7 +8,28 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-#[derive(Clone,Debug,PartialEq,Eq)]
+// Serialize table changes with the desktop disk inventory.
+static COMMAND_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+
+pub fn with_partition_snapshot<T>(
+    rescan: bool,
+    capture: impl FnOnce() -> T,
+) -> T {
+    let _guard = COMMAND_LOCK.lock();
+    if rescan {
+        rescan_devices();
+    }
+    capture()
+}
+
+fn rescan_devices() {
+    partmgr::init();
+    for index in 0..disk::disk_count() {
+        volmgr::refresh_disk(index);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiskPartState {
     selected_disk: Option<usize>,
     selected_partition: Option<u32>,
@@ -32,24 +53,44 @@ impl Default for DiskPartState {
 }
 
 impl DiskPartState {
-    pub fn from_focus(focus:[u32;3])->Result<Self,&'static str>{
-        let selected_disk=(focus[0]!=u32::MAX).then_some(focus[0]as usize);
-        let selected_partition=(focus[1]!=u32::MAX).then_some(focus[1]);
-        let selected_volume=(focus[2]!=u32::MAX).then_some(focus[2]as usize);
-        if selected_disk.is_some_and(|d|disk::get_disk(d).is_none())
-            ||selected_volume.is_some_and(|v|!volmgr::list_all().get(v).is_some_and(|v|v.valid))
-            ||selected_partition.is_some_and(|p|selected_disk.is_none_or(|d|!partmgr::list_for_disk(d).iter().any(|v|v.valid&&v.partition_number==p))){return Err("The selected object no longer exists. Select it again.");}
-        Ok(Self{selected_disk,selected_partition,selected_volume})
+    pub fn from_focus(focus: [u32; 3]) -> Result<Self, &'static str> {
+        let selected_disk = (focus[0] != u32::MAX).then_some(focus[0] as usize);
+        let selected_partition = (focus[1] != u32::MAX).then_some(focus[1]);
+        let selected_volume = (focus[2] != u32::MAX).then_some(focus[2] as usize);
+        if selected_disk.is_some_and(|d| disk::get_disk(d).is_none())
+            || selected_volume.is_some_and(|v| !volmgr::list_all().get(v).is_some_and(|v| v.valid))
+            || selected_partition.is_some_and(|p| {
+                selected_disk.is_none_or(|d| {
+                    !partmgr::list_for_disk(d)
+                        .iter()
+                        .any(|v| v.valid && v.partition_number == p)
+                })
+            })
+        {
+            return Err("The selected object no longer exists. Select it again.");
+        }
+        Ok(Self {
+            selected_disk,
+            selected_partition,
+            selected_volume,
+        })
     }
-    pub fn focus(&self)->[u32;3]{[self.selected_disk.map_or(u32::MAX,|v|v as u32),self.selected_partition.unwrap_or(u32::MAX),self.selected_volume.map_or(u32::MAX,|v|v as u32)]}
+    pub fn focus(&self) -> [u32; 3] {
+        [
+            self.selected_disk.map_or(u32::MAX, |v| v as u32),
+            self.selected_partition.unwrap_or(u32::MAX),
+            self.selected_volume.map_or(u32::MAX, |v| v as u32),
+        ]
+    }
 }
 /// The interactive input loop belongs to the console host, which calls execute_command.
-pub fn run_interactive()->bool{print_str("DiskPart requires an interactive console host.\r\n");false}
+pub fn run_interactive() -> bool {
+    print_str("DiskPart requires an interactive console host.\r\n");
+    false
+}
 
 pub fn execute_command(cmd: &str, state: &mut DiskPartState) -> Result<String, String> {
-    // Serialize table changes across console sessions and script invocations.
-    static COMMAND_LOCK: spin::Mutex<()> = spin::Mutex::new(());
-    let _guard=COMMAND_LOCK.lock();
+    let _guard = COMMAND_LOCK.lock();
     let cmd_upper = cmd.trim().to_uppercase();
     let parts: Vec<&str> = cmd_upper.split_whitespace().collect();
 
@@ -57,14 +98,36 @@ pub fn execute_command(cmd: &str, state: &mut DiskPartState) -> Result<String, S
         return Ok(String::new());
     }
 
-    if matches!(parts[0],"ACTIVE"|"INACTIVE"|"CLEAN"|"EXIT"|"QUIT") && parts.len()!=1 {return Err("Unsupported command options.".into());}
-    if parts[0]=="ATTRIBUTES" {return Err("Disk and volume attribute queries/changes are not implemented.".into());}
-    if matches!(parts[0],"CREATE"|"DELETE"|"ACTIVE"|"INACTIVE"|"CLEAN"|"CONVERT"|"EXTEND"|"SHRINK") {
-        if let Some(disk_index)=state.selected_disk.or_else(||state.selected_volume.and_then(|i|volmgr::list_all().get(i).map(|v|v.disk_index))){
-            if disk_has_mounted_volume(disk_index){return Err("The disk contains a mounted volume. Offline it before changing its partition table.".into());}
-            let mut mbr=[0;512];if disk::disk_read(disk_index,0,512,&mut mbr)!=512{return Err("Cannot read the partition table.".into());}
-            if mbr[510..512]!=[0x55,0xaa] && parts[0]!="CLEAN" {return Err("The disk has no valid MBR. Initialize it before creating partitions.".into());}
-            if (0..4).any(|i|mbr[446+i*16+4]==0xee){return Err("GPT partition-table modifications are not implemented.".into());}
+    if matches!(parts[0], "ACTIVE" | "INACTIVE" | "CLEAN" | "EXIT" | "QUIT") && parts.len() != 1 {
+        return Err("Unsupported command options.".into());
+    }
+    if parts[0] == "ATTRIBUTES" {
+        return Err("Disk and volume attribute queries/changes are not implemented.".into());
+    }
+    if matches!(
+        parts[0],
+        "CREATE" | "DELETE" | "ACTIVE" | "INACTIVE" | "CLEAN" | "CONVERT" | "EXTEND" | "SHRINK"
+    ) {
+        if let Some(disk_index) = state.selected_disk.or_else(|| {
+            state
+                .selected_volume
+                .and_then(|i| volmgr::list_all().get(i).map(|v| v.disk_index))
+        }) {
+            if disk_has_mounted_volume(disk_index) {
+                return Err("The disk contains a mounted volume. Offline it before changing its partition table.".into());
+            }
+            let mut mbr = [0; 512];
+            if disk::disk_read(disk_index, 0, 512, &mut mbr) != 512 {
+                return Err("Cannot read the partition table.".into());
+            }
+            if mbr[510..512] != [0x55, 0xaa] && parts[0] != "CLEAN" {
+                return Err(
+                    "The disk has no valid MBR. Initialize it before creating partitions.".into(),
+                );
+            }
+            if (0..4).any(|i| mbr[446 + i * 16 + 4] == 0xee) {
+                return Err("GPT partition-table modifications are not implemented.".into());
+            }
         }
     }
     match parts[0] {
@@ -74,20 +137,24 @@ pub fn execute_command(cmd: &str, state: &mut DiskPartState) -> Result<String, S
         "CREATE" => execute_create(&parts[1..], state),
         "DELETE" => execute_delete(&parts[1..], state),
         "FORMAT" => execute_format(&parts[1..], state),
-        "ASSIGN" | "REMOVE" => Err(String::from("Changing drive letters is not supported by the live mount manager.")),
+        "ASSIGN" | "REMOVE" => Err(String::from(
+            "Changing drive letters is not supported by the live mount manager.",
+        )),
         "ACTIVE" => execute_active(state),
         "INACTIVE" => execute_inactive(state),
         "CLEAN" => execute_clean(state),
         "CONVERT" => execute_convert(&parts[1..], state),
         "EXTEND" => execute_extend(&parts[1..], state),
         "SHRINK" => execute_shrink(&parts[1..], state),
-        
-        "RESCAN" if parts.len()==1 => {
-            partmgr::init();
-            for index in 0..disk::disk_count(){volmgr::refresh_disk(index);}
-            if DiskPartState::from_focus(state.focus()).is_err(){state.selected_partition=None;state.selected_volume=None;}
+
+        "RESCAN" if parts.len() == 1 => {
+            rescan_devices();
+            if DiskPartState::from_focus(state.focus()).is_err() {
+                state.selected_partition = None;
+                state.selected_volume = None;
+            }
             Ok("DiskPart has finished scanning your configuration.".into())
-        },
+        }
         "HELP" | "?" => Ok(get_help()),
         "EXIT" | "QUIT" => Err(String::from("EXIT")),
         _ => Err(format!("Unknown command: {}", parts[0])),
@@ -97,22 +164,39 @@ pub fn execute_command(cmd: &str, state: &mut DiskPartState) -> Result<String, S
 /// The boot path mounts RAM mirrors without creating mount-manager records.
 /// Match their boot sectors too so an unregistered boot disk cannot be cleaned.
 fn disk_has_mounted_volume(index: usize) -> bool {
-    if mount::list_all_mount_points().iter().any(|m| m.mounted && m.disk_index == index)
-        || volmgr::list_all().iter().any(|v| v.valid && v.mounted && v.disk_index == index) { return true; }
-    let mut system=[0u8;512];let mut esp=[0u8;512];
-    let have_system=crate::fs::sys_ramdisk_read(0,&mut system)==512;
-    let have_esp=crate::fs::esp_ramdisk_read(0,&mut esp)==512;
-    if !have_system && !have_esp {return false;}
+    if mount::list_all_mount_points()
+        .iter()
+        .any(|m| m.mounted && m.disk_index == index)
+        || volmgr::list_all()
+            .iter()
+            .any(|v| v.valid && v.mounted && v.disk_index == index)
+    {
+        return true;
+    }
+    let mut system = [0u8; 512];
+    let mut esp = [0u8; 512];
+    let have_system = crate::fs::sys_ramdisk_read(0, &mut system) == 512;
+    let have_esp = crate::fs::esp_ramdisk_read(0, &mut esp) == 512;
+    if !have_system && !have_esp {
+        return false;
+    }
     partmgr::list_for_disk(index).iter().any(|p| {
-        let mut sector=[0u8;512];
-        disk::disk_read(index,p.starting_offset.saturating_mul(512),512,&mut sector)==512
-            && ((have_system && sector==system)||(have_esp && sector==esp))
+        let mut sector = [0u8; 512];
+        disk::disk_read(
+            index,
+            p.starting_offset.saturating_mul(512),
+            512,
+            &mut sector,
+        ) == 512
+            && ((have_system && sector == system) || (have_esp && sector == esp))
     })
 }
 
 fn execute_list(args: &[&str], state: &DiskPartState) -> Result<String, String> {
     if args.len() != 1 {
-        return Err(String::from("Specify exactly one target: DISK, PARTITION, or VOLUME"));
+        return Err(String::from(
+            "Specify exactly one target: DISK, PARTITION, or VOLUME",
+        ));
     }
 
     match args[0] {
@@ -156,10 +240,11 @@ fn list_disks() -> Result<String, String> {
 
             output.push_str("     ");
             output.push_str("   "); // Dyn (not dynamic)
-            let mut mbr=[0u8;512];
-            let gpt=disk::disk_read(i,0,512,&mut mbr)==512
-                && mbr[510..512]==[0x55,0xaa] && (0..4).any(|slot|mbr[446+slot*16+4]==0xee);
-            output.push_str(if gpt{" *  "}else{"    "});
+            let mut mbr = [0u8; 512];
+            let gpt = disk::disk_read(i, 0, 512, &mut mbr) == 512
+                && mbr[510..512] == [0x55, 0xaa]
+                && (0..4).any(|slot| mbr[446 + slot * 16 + 4] == 0xee);
+            output.push_str(if gpt { " *  " } else { "    " });
         } else {
             output.push_str("Offline        ");
         }
@@ -222,30 +307,75 @@ fn list_partitions(state: &DiskPartState) -> Result<String, String> {
 
 /// Mount-manager names identify partitions; volume-manager names identify slots.
 /// Join on the backing partition instead of comparing those different names.
-fn mounted_volume<'a>(vol:&volmgr::Volume,points:&'a [mount::MountPoint])->Option<&'a mount::MountPoint>{
-    let partitions=partmgr::list_for_disk(vol.disk_index);
-    points.iter().find(|m|m.mounted && m.disk_index==vol.disk_index
-        && partitions.iter().any(|p|p.valid && p.partition_number==m.partition_index && p.starting_offset==vol.starting_lba))
+fn mounted_volume<'a>(
+    vol: &volmgr::Volume,
+    points: &'a [mount::MountPoint],
+) -> Option<&'a mount::MountPoint> {
+    let partitions = partmgr::list_for_disk(vol.disk_index);
+    points.iter().find(|m| {
+        m.mounted
+            && m.disk_index == vol.disk_index
+            && partitions.iter().any(|p| {
+                p.valid
+                    && p.partition_number == m.partition_index
+                    && p.starting_offset == vol.starting_lba
+            })
+    })
 }
-fn volume_heading(output:&mut String){
-    output.push_str("  Volume ###  Ltr  Label        Fs     Type        Size     Status     Info\r\n");
-    output.push_str("  ----------  ---  -----------  -----  ----------  -------  ---------  --------\r\n");
+fn volume_heading(output: &mut String) {
+    output.push_str(
+        "  Volume ###  Ltr  Label        Fs     Type        Size     Status     Info\r\n",
+    );
+    output.push_str(
+        "  ----------  ---  -----------  -----  ----------  -------  ---------  --------\r\n",
+    );
 }
-fn volume_row(output:&mut String,index:usize,vol:&volmgr::Volume,points:&[mount::MountPoint]){
-    let mp=mounted_volume(vol,points);
-    let letter=mp.map_or(' ',|m|m.drive_letter);
-    let label=mp.map_or_else(String::new,|m|m.volume_label.chars().take(11).collect());
-    let fs=mp.map_or(vol.fs_name.as_str(),|m|m.filesystem_type.as_str());
-    let size_mb=vol.sector_count/2048;
-    let size=if size_mb<1024{format!("{} MB",size_mb)}else{format!("{} GB",size_mb/1024)};
-    output.push_str(&format!("  Volume {:<4}  {}    {:<11}  {:<5}  Partition   {:<7}  {:<9}  {}\r\n",
-        index,letter,label,fs,size,if mp.is_some()||vol.mounted{"Mounted"}else{"Unmounted"},
-        if mp.is_some_and(|m|m.bootable){"Active"}else{""}));
+fn volume_row(
+    output: &mut String,
+    index: usize,
+    vol: &volmgr::Volume,
+    points: &[mount::MountPoint],
+) {
+    let mp = mounted_volume(vol, points);
+    let letter = mp.map_or(' ', |m| m.drive_letter);
+    let label = mp.map_or_else(String::new, |m| m.volume_label.chars().take(11).collect());
+    let fs = mp.map_or(vol.fs_name.as_str(), |m| m.filesystem_type.as_str());
+    let size_mb = vol.sector_count / 2048;
+    let size = if size_mb < 1024 {
+        format!("{} MB", size_mb)
+    } else {
+        format!("{} GB", size_mb / 1024)
+    };
+    output.push_str(&format!(
+        "  Volume {:<4}  {}    {:<11}  {:<5}  Partition   {:<7}  {:<9}  {}\r\n",
+        index,
+        letter,
+        label,
+        fs,
+        size,
+        if mp.is_some() || vol.mounted {
+            "Mounted"
+        } else {
+            "Unmounted"
+        },
+        if mp.is_some_and(|m| m.bootable) {
+            "Active"
+        } else {
+            ""
+        }
+    ));
 }
-fn list_volumes()->Result<String,String>{
-    let mut output=String::from("\r\n");volume_heading(&mut output);
-    let points=mount::list_all_mount_points();
-    for(index,vol)in volmgr::list_all().iter().enumerate().filter(|(_,v)|v.valid){volume_row(&mut output,index,vol,&points);}
+fn list_volumes() -> Result<String, String> {
+    let mut output = String::from("\r\n");
+    volume_heading(&mut output);
+    let points = mount::list_all_mount_points();
+    for (index, vol) in volmgr::list_all()
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.valid)
+    {
+        volume_row(&mut output, index, vol, &points);
+    }
     Ok(output)
 }
 
@@ -264,7 +394,8 @@ fn execute_select(args: &[&str], state: &mut DiskPartState) -> Result<String, St
         "DISK" => {
             if disk::get_disk(index).is_some() {
                 state.selected_disk = Some(index);
-                state.selected_partition = None;state.selected_volume=None;
+                state.selected_partition = None;
+                state.selected_volume = None;
                 Ok(format!("Disk {} is now the selected disk.", index))
             } else {
                 Err(String::from("There is no disk with that number."))
@@ -284,7 +415,8 @@ fn execute_select(args: &[&str], state: &mut DiskPartState) -> Result<String, St
                 .iter()
                 .any(|p| p.valid && u32::try_from(index).ok() == Some(p.partition_number))
             {
-                state.selected_partition = Some(index as u32);state.selected_volume=None;
+                state.selected_partition = Some(index as u32);
+                state.selected_volume = None;
                 Ok(format!(
                     "Partition {} is now the selected partition.",
                     index
@@ -296,7 +428,9 @@ fn execute_select(args: &[&str], state: &mut DiskPartState) -> Result<String, St
         "VOLUME" => {
             let volumes = volmgr::list_all();
             if index < volumes.len() && volumes[index].valid {
-                state.selected_volume = Some(index);state.selected_disk=Some(volumes[index].disk_index);state.selected_partition=None;
+                state.selected_volume = Some(index);
+                state.selected_disk = Some(volumes[index].disk_index);
+                state.selected_partition = None;
                 Ok(format!("Volume {} is now the selected volume.", index))
             } else {
                 Err(String::from("There is no volume with that number."))
@@ -308,7 +442,9 @@ fn execute_select(args: &[&str], state: &mut DiskPartState) -> Result<String, St
 
 fn execute_detail(args: &[&str], state: &DiskPartState) -> Result<String, String> {
     if args.len() != 1 {
-        return Err(String::from("Specify exactly one target: DISK, PARTITION, or VOLUME"));
+        return Err(String::from(
+            "Specify exactly one target: DISK, PARTITION, or VOLUME",
+        ));
     }
 
     match args[0] {
@@ -328,15 +464,29 @@ fn detail_disk(state: &DiskPartState) -> Result<String, String> {
     let mut output = String::new();
 
     if let Some(info) = disk::get_disk(disk_index) {
-        let mut mbr=[0u8;512];
-        if disk::disk_read(disk_index,0,512,&mut mbr)!=512{return Err("Cannot read disk information.".into());}
-        let signature=u32::from_le_bytes(mbr[440..444].try_into().unwrap());
-        output.push_str(&format!("\r\nDisk {}\r\nDisk ID: {:08X}\r\nSize: {} bytes\r\nStatus : Online\r\n",disk_index,signature,info.sector_count.saturating_mul(512)));
-        output.push_str(&format!("Path   : \\Device\\Harddisk{}\r\n\r\n",disk_index));
+        let mut mbr = [0u8; 512];
+        if disk::disk_read(disk_index, 0, 512, &mut mbr) != 512 {
+            return Err("Cannot read disk information.".into());
+        }
+        let signature = u32::from_le_bytes(mbr[440..444].try_into().unwrap());
+        output.push_str(&format!(
+            "\r\nDisk {}\r\nDisk ID: {:08X}\r\nSize: {} bytes\r\nStatus : Online\r\n",
+            disk_index,
+            signature,
+            info.sector_count.saturating_mul(512)
+        ));
+        output.push_str(&format!(
+            "Path   : \\Device\\Harddisk{}\r\n\r\n",
+            disk_index
+        ));
         volume_heading(&mut output);
-        let points=mount::list_all_mount_points();
-        for(index,vol)in volmgr::list_all().iter().enumerate().filter(|(_,v)|v.valid&&v.disk_index==disk_index){
-            volume_row(&mut output,index,vol,&points);
+        let points = mount::list_all_mount_points();
+        for (index, vol) in volmgr::list_all()
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.valid && v.disk_index == disk_index)
+        {
+            volume_row(&mut output, index, vol, &points);
         }
 
         Ok(output)
@@ -375,9 +525,11 @@ fn detail_partition(state: &DiskPartState) -> Result<String, String> {
         ));
 
         volume_heading(&mut output);
-        let points=mount::list_all_mount_points();
-        for(index,vol)in volmgr::list_all().iter().enumerate().filter(|(_,v)|v.valid&&v.disk_index==disk_index&&v.starting_lba==part.starting_offset){
-            volume_row(&mut output,index,vol,&points);
+        let points = mount::list_all_mount_points();
+        for (index, vol) in volmgr::list_all().iter().enumerate().filter(|(_, v)| {
+            v.valid && v.disk_index == disk_index && v.starting_lba == part.starting_offset
+        }) {
+            volume_row(&mut output, index, vol, &points);
         }
 
         Ok(output)
@@ -402,7 +554,7 @@ fn detail_volume(state: &DiskPartState) -> Result<String, String> {
         output.push_str(&format!("Volume ###  {}\r\n", vol_index));
 
         let mount_points = mount::list_all_mount_points();
-        let mp = mounted_volume(vol,&mount_points);
+        let mp = mounted_volume(vol, &mount_points);
 
         if let Some(mp) = mp {
             output.push_str(&format!("Drive Letter: {}\r\n", mp.drive_letter));
@@ -410,18 +562,26 @@ fn detail_volume(state: &DiskPartState) -> Result<String, String> {
             output.push_str("Drive Letter: (none)\r\n");
         }
 
-        output.push_str(&format!("File System: {}\r\n", mp.map_or(vol.fs_name.as_str(),|m|m.filesystem_type.as_str())));
-        output.push_str(&format!("Label      : {}\r\n",mp.map_or("",|m|m.volume_label.as_str())));
+        output.push_str(&format!(
+            "File System: {}\r\n",
+            mp.map_or(vol.fs_name.as_str(), |m| m.filesystem_type.as_str())
+        ));
+        output.push_str(&format!(
+            "Label      : {}\r\n",
+            mp.map_or("", |m| m.volume_label.as_str())
+        ));
         output.push_str("Type       : Partition\r\n");
         output.push_str(&format!(
             "Status     : {}\r\n",
-            if mp.is_some()||vol.mounted { "Mounted" } else { "Unmounted" }
+            if mp.is_some() || vol.mounted {
+                "Mounted"
+            } else {
+                "Unmounted"
+            }
         ));
 
         let size_gb = vol.sector_count / (2 * 1024 * 1024);
         output.push_str(&format!("Capacity   : {} GB\r\n", size_gb));
-
-
 
         Ok(output)
     } else {
@@ -444,7 +604,10 @@ fn execute_create(args: &[&str], state: &mut DiskPartState) -> Result<String, St
 
     let part_kind = if args.len() > 1 { args[1] } else { "PRIMARY" };
     if part_kind != "PRIMARY" {
-        return Err(format!("Only MBR PRIMARY partitions are supported, requested: {}", part_kind));
+        return Err(format!(
+            "Only MBR PRIMARY partitions are supported, requested: {}",
+            part_kind
+        ));
     }
 
     let disk_index = state.selected_disk.unwrap();
@@ -468,7 +631,7 @@ fn execute_create(args: &[&str], state: &mut DiskPartState) -> Result<String, St
             next_lba = (p.starting_offset + p.sector_count).max(next_lba);
         }
     }
-    next_lba=next_lba.div_ceil(2048)*2048;
+    next_lba = next_lba.div_ceil(2048) * 2048;
     // Skip over used slots so we don't overwrite a valid entry.
     while free_slot < 4 {
         let used = existing
@@ -511,12 +674,28 @@ fn execute_create(args: &[&str], state: &mut DiskPartState) -> Result<String, St
     mbr[entry_offset + 6] = 0x00;
     mbr[entry_offset + 7] = 0x00;
     // Start LBA (little-endian, 4 bytes).
-    let mut requested_size=None;
-    for token in args.iter().skip(if args.len()>1&&args[1]=="PRIMARY"{2}else{1}){
-        if let Some(size)=token.strip_prefix("SIZE="){let mb=size.parse::<u64>().map_err(|_|String::from("Invalid SIZE in megabytes."))?;requested_size=Some(mb.checked_mul(2048).filter(|v|*v!=0).ok_or_else(||String::from("Invalid SIZE."))?);}
-        else {return Err(format!("Unsupported CREATE option: {}",token));}
+    let mut requested_size = None;
+    for token in args.iter().skip(if args.len() > 1 && args[1] == "PRIMARY" {
+        2
+    } else {
+        1
+    }) {
+        if let Some(size) = token.strip_prefix("SIZE=") {
+            let mb = size
+                .parse::<u64>()
+                .map_err(|_| String::from("Invalid SIZE in megabytes."))?;
+            requested_size = Some(
+                mb.checked_mul(2048)
+                    .filter(|v| *v != 0)
+                    .ok_or_else(|| String::from("Invalid SIZE."))?,
+            );
+        } else {
+            return Err(format!("Unsupported CREATE option: {}", token));
+        }
     }
-    if next_lba>u32::MAX as u64{return Err("Partition start exceeds MBR limits.".into());}
+    if next_lba > u32::MAX as u64 {
+        return Err("Partition start exceeds MBR limits.".into());
+    }
     let start = (next_lba as u32).to_le_bytes();
     mbr[entry_offset + 8..entry_offset + 12].copy_from_slice(&start);
     // Size in sectors (little-endian, 4 bytes): use the remaining free
@@ -524,8 +703,13 @@ fn execute_create(args: &[&str], state: &mut DiskPartState) -> Result<String, St
     let total_sectors = disk::get_disk(disk_index)
         .map(|d| d.sector_count)
         .unwrap_or(0);
-    let available=total_sectors.saturating_sub(next_lba).min(u32::MAX as u64-next_lba);
-    let size=requested_size.unwrap_or(available);if size==0||size>available{return Err("There is not enough usable free space.".into());}
+    let available = total_sectors
+        .saturating_sub(next_lba)
+        .min(u32::MAX as u64 - next_lba);
+    let size = requested_size.unwrap_or(available);
+    if size == 0 || size > available {
+        return Err("There is not enough usable free space.".into());
+    }
     let size_bytes = (size as u32).to_le_bytes();
     mbr[entry_offset + 12..entry_offset + 16].copy_from_slice(&size_bytes);
 
@@ -534,7 +718,10 @@ fn execute_create(args: &[&str], state: &mut DiskPartState) -> Result<String, St
     }
 
     // Re-read the partition table so the new partition is visible.
-    partmgr::init();volmgr::refresh_disk(disk_index);state.selected_partition=Some((free_slot+1)as u32);state.selected_volume=None;
+    partmgr::init();
+    volmgr::refresh_disk(disk_index);
+    state.selected_partition = Some((free_slot + 1) as u32);
+    state.selected_volume = None;
 
     Ok(format!(
         "DiskPart successfully created the specified partition (slot {}, start LBA {}, size {} sectors).",
@@ -544,7 +731,9 @@ fn execute_create(args: &[&str], state: &mut DiskPartState) -> Result<String, St
 
 fn execute_delete(args: &[&str], state: &mut DiskPartState) -> Result<String, String> {
     if args.len() != 1 {
-        return Err(String::from("Specify exactly one target: PARTITION or VOLUME"));
+        return Err(String::from(
+            "Specify exactly one target: PARTITION or VOLUME",
+        ));
     }
 
     match args[0] {
@@ -584,7 +773,10 @@ fn execute_delete(args: &[&str], state: &mut DiskPartState) -> Result<String, St
             if disk::disk_write(disk_index, 0, 512, &mbr) != 512 {
                 return Err(String::from("Failed to write MBR to disk."));
             }
-            partmgr::init();volmgr::refresh_disk(disk_index);state.selected_partition=None;state.selected_volume=None;
+            partmgr::init();
+            volmgr::refresh_disk(disk_index);
+            state.selected_partition = None;
+            state.selected_volume = None;
             Ok(format!(
                 "DiskPart successfully deleted the partition (slot {}).",
                 part_num
@@ -608,7 +800,10 @@ fn execute_delete(args: &[&str], state: &mut DiskPartState) -> Result<String, St
             // Look up the partition that backs this volume.
             let disk_index = vol.disk_index;
             let partitions = partmgr::list_for_disk(disk_index);
-            let Some(part) = partitions.iter().find(|p| p.valid && p.starting_offset == vol.starting_lba) else {
+            let Some(part) = partitions
+                .iter()
+                .find(|p| p.valid && p.starting_offset == vol.starting_lba)
+            else {
                 return Err(String::from(
                     "Cannot find the backing partition for this volume.",
                 ));
@@ -699,7 +894,8 @@ fn execute_active(state: &mut DiskPartState) -> Result<String, String> {
     if disk::disk_write(disk_index, 0, 512, &mbr) != 512 {
         return Err(String::from("Failed to write MBR to disk."));
     }
-    partmgr::init();volmgr::refresh_disk(disk_index);
+    partmgr::init();
+    volmgr::refresh_disk(disk_index);
     Ok(format!("DiskPart marked partition {} as active.", part_num))
 }
 
@@ -736,7 +932,8 @@ fn execute_inactive(state: &mut DiskPartState) -> Result<String, String> {
     if disk::disk_write(disk_index, 0, 512, &mbr) != 512 {
         return Err(String::from("Failed to write MBR to disk."));
     }
-    partmgr::init();volmgr::refresh_disk(disk_index);
+    partmgr::init();
+    volmgr::refresh_disk(disk_index);
     Ok(format!(
         "DiskPart marked partition {} as inactive.",
         part_num
@@ -766,7 +963,8 @@ fn execute_clean(state: &mut DiskPartState) -> Result<String, String> {
     if disk::disk_write(disk_index, 0, 512, &mbr) != 512 {
         return Err(String::from("Failed to write MBR to disk."));
     }
-    partmgr::init();volmgr::refresh_disk(disk_index);
+    partmgr::init();
+    volmgr::refresh_disk(disk_index);
     state.selected_partition = None;
     state.selected_volume = None;
     Ok(format!(
@@ -785,12 +983,8 @@ fn execute_convert(args: &[&str], state: &DiskPartState) -> Result<String, Strin
     }
 
     match args[0] {
-        "MBR" => Err(String::from(
-            "Conversion to MBR is not implemented.",
-        )),
-        "GPT" => Err(String::from(
-            "Conversion to GPT is not implemented.",
-        )),
+        "MBR" => Err(String::from("Conversion to MBR is not implemented.")),
+        "GPT" => Err(String::from("Conversion to GPT is not implemented.")),
         _ => Err(format!("Invalid CONVERT target: {}", args[0])),
     }
 }

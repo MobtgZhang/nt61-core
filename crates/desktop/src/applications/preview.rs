@@ -438,6 +438,8 @@ fn main() {
                 start_type: 2,
                 accepted: 1,
                 exit_code: 0,
+                account: "NT AUTHORITY\\NetworkService".into(),
+                delayed: false,
             },
             Service {
                 name: "EventLog".into(),
@@ -448,6 +450,8 @@ fn main() {
                 start_type: 2,
                 accepted: 0,
                 exit_code: 0,
+                account: "NT AUTHORITY\\LocalService".into(),
+                delayed: false,
             },
         ];
         app.manager.last = Some(Sample {
