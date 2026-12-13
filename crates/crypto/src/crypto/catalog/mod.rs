@@ -232,11 +232,17 @@ impl<'a> SignedContent<'a> {
         if signer.algorithm != algorithm {
             return Err(Error::Attributes);
         }
-        Ok(Self { content, certificates, signer })
+        Ok(Self {
+            content,
+            certificates,
+            signer,
+        })
     }
 
     fn signing_certificate(&self, signer: &Signer<'a>) -> Result<&Certificate<'a>> {
-        let mut matching = self.certificates.iter()
+        let mut matching = self
+            .certificates
+            .iter()
             .filter(|cert| cert.serial == signer.serial && cert.issuer == signer.issuer);
         let cert = matching.next().ok_or(Error::Certificate)?;
         if matching.next().is_some() {
@@ -245,7 +251,10 @@ impl<'a> SignedContent<'a> {
         Ok(cert)
     }
 
-    fn signature(&self, content_type: &[u8]) -> Result<(&Certificate<'a>, Option<(&Certificate<'a>, u64)>)> {
+    fn signature(
+        &self,
+        content_type: &[u8],
+    ) -> Result<(&Certificate<'a>, Option<(&Certificate<'a>, u64)>)> {
         // PKCS#7 ANY content hashes the value octets of the SEQUENCE.
         let cert = self.signing_certificate(&self.signer)?;
         self.signer.verify(cert, self.content.body, content_type)?;
@@ -263,7 +272,11 @@ impl<'a> SignedContent<'a> {
         Ok((cert, timestamp))
     }
 
-    fn authenticate(&self, content_type: &[u8], policy: &TrustPolicy<'_>) -> Result<([u8; 32], Option<u64>)> {
+    fn authenticate(
+        &self,
+        content_type: &[u8],
+        policy: &TrustPolicy<'_>,
+    ) -> Result<([u8; 32], Option<u64>)> {
         if policy.anchors.is_empty() {
             return Err(Error::Untrusted);
         }
@@ -328,7 +341,11 @@ impl<'a> PeSignature<'a> {
         if digest.len() != algorithm.len() {
             return Err(Error::ContentDigest);
         }
-        Ok(Self { signed, algorithm, digest })
+        Ok(Self {
+            signed,
+            algorithm,
+            digest,
+        })
     }
 
     pub fn algorithm(&self) -> DigestAlgorithm {
@@ -343,7 +360,9 @@ impl<'a> PeSignature<'a> {
 
     pub fn authenticate(&self, image_digest: &[u8], policy: &TrustPolicy<'_>) -> Result<[u8; 32]> {
         self.check_image_digest(image_digest)?;
-        self.signed.authenticate(INDIRECT, policy).map(|(signer, _)| signer)
+        self.signed
+            .authenticate(INDIRECT, policy)
+            .map(|(signer, _)| signer)
     }
 
     fn check_image_digest(&self, image_digest: &[u8]) -> Result<()> {
@@ -570,7 +589,8 @@ impl<'a> Signer<'a> {
         if signature_algorithm != RSA
             && !matches!(
                 (algorithm, signature_algorithm),
-                (DigestAlgorithm::Sha1, SHA1_RSA) | (DigestAlgorithm::Sha256, SHA256_RSA)
+                (DigestAlgorithm::Sha1, SHA1_RSA)
+                    | (DigestAlgorithm::Sha256, SHA256_RSA)
                     | (DigestAlgorithm::Sha384, SHA384_RSA)
             )
         {

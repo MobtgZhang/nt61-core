@@ -1,87 +1,89 @@
 //! Win32 ABI services for the isolated x86/x64 runtime DLLs.
 //! Addresses and handles belong to one GuestImage. No guest pointer is cast to
 //! a host pointer. Unsupported APIs stop explicitly rather than return success.
-#[path = "win32/eventlog.rs"]
-mod eventlog;
-#[path = "win32/directory.rs"]
-mod directory;
-#[path = "win32/profile.rs"]
-mod profile;
-#[path = "win32/process.rs"]
-mod process;
-#[path = "win32/toolhelp.rs"]
-mod toolhelp;
 #[path = "win32/advapi.rs"]
 mod advapi;
+#[path = "win32/directory.rs"]
+mod directory;
+#[path = "win32/eventlog.rs"]
+mod eventlog;
+#[path = "win32/process.rs"]
+mod process;
+#[path = "win32/profile.rs"]
+mod profile;
+#[path = "win32/toolhelp.rs"]
+mod toolhelp;
 pub use advapi::RegistryStore;
-#[path = "win32/gui.rs"]
-mod gui;
-#[path = "win32/dialogs.rs"]
-mod dialogs;
-#[path = "win32/printing.rs"]
-mod printing;
-#[path = "win32/font_enum.rs"]
-mod font_enum;
-#[path = "win32/format_message.rs"]
-mod format_message;
-#[path = "win32/text_layout.rs"]
-mod text_layout;
-#[path = "win32/user.rs"]
-mod user;
-#[path = "win32/local_memory.rs"]
-mod local_memory;
-#[path = "win32/rpc.rs"]
-mod rpc;
 #[path = "win32/bcrypt.rs"]
 mod bcrypt;
-#[path = "win32/multimedia.rs"]
-mod multimedia;
-#[path = "win32/sync.rs"]
-pub(super) mod sync;
-#[path = "win32/winsock.rs"]
-mod winsock;
-#[path = "win32/runonce.rs"]
-mod runonce;
-#[path = "win32/virtual_memory.rs"]
-mod virtual_memory;
-#[path = "win32/mapping.rs"]
-pub(super) mod mapping;
-#[path = "win32/context.rs"]
-mod context;
-#[path = "win32/exception.rs"]
-mod exception;
-#[path = "win32/function_table.rs"]
-mod function_table;
-#[path = "win32/rtl_integer.rs"]
-mod rtl_integer;
-#[path = "../../../../../libs/ntdll/src/ntdll/rtl_epoch.rs"]
-mod rtl_epoch;
-#[path = "../../../../../libs/kernel32/src/kernel32/system_time.rs"]
-mod system_time;
-#[path = "win32/unwind.rs"]
-mod unwind;
-#[path = "win32/nls.rs"]
-mod nls;
-#[path = "win32/environment.rs"]
-mod environment;
+#[path = "win32/catalog.rs"]
+pub mod catalog;
 #[path = "win32/com.rs"]
 mod com;
-#[path = "win32/shell.rs"]
-mod shell;
-#[path = "win32/resources.rs"]
-mod resources;
-#[path = "win32/version.rs"]
-mod version;
-#[path = "win32/wintrust.rs"]
-mod wintrust;
+#[path = "win32/context.rs"]
+mod context;
 #[path = "win32/crt.rs"]
 mod crt;
 #[path = "win32/crt_startup.rs"]
 pub(super) mod crt_startup;
+#[path = "win32/dialogs.rs"]
+mod dialogs;
+#[path = "win32/environment.rs"]
+mod environment;
+#[path = "win32/exception.rs"]
+mod exception;
+#[path = "win32/font_enum.rs"]
+mod font_enum;
+#[path = "win32/format_message.rs"]
+mod format_message;
+#[path = "win32/function_table.rs"]
+mod function_table;
+#[path = "win32/gui.rs"]
+mod gui;
+#[path = "win32/iocp.rs"]
+pub(super) mod iocp;
 #[path = "win32/library.rs"]
 pub(super) mod library;
-#[path = "win32/catalog.rs"]
-pub mod catalog;
+#[path = "win32/local_memory.rs"]
+mod local_memory;
+#[path = "win32/mapping.rs"]
+pub(super) mod mapping;
+#[path = "win32/multimedia.rs"]
+mod multimedia;
+#[path = "win32/nls.rs"]
+mod nls;
+#[path = "win32/printing.rs"]
+mod printing;
+#[path = "win32/resources.rs"]
+mod resources;
+#[path = "win32/rpc.rs"]
+mod rpc;
+#[path = "../../../../../libs/ntdll/src/ntdll/rtl_epoch.rs"]
+mod rtl_epoch;
+#[path = "win32/rtl_integer.rs"]
+mod rtl_integer;
+#[path = "win32/runonce.rs"]
+mod runonce;
+#[path = "win32/shell.rs"]
+mod shell;
+#[path = "win32/sync.rs"]
+pub(super) mod sync;
+#[path = "../../../../../libs/kernel32/src/kernel32/system_time.rs"]
+mod system_time;
+#[path = "win32/text_layout.rs"]
+mod text_layout;
+#[path = "win32/unwind.rs"]
+mod unwind;
+#[path = "win32/user.rs"]
+mod user;
+#[path = "win32/version.rs"]
+mod version;
+#[path = "win32/virtual_memory.rs"]
+mod virtual_memory;
+#[path = "win32/winsock.rs"]
+mod winsock;
+#[path = "win32/wintrust.rs"]
+mod wintrust;
 use crate::arch::common::btl::{
     abi::GuestAbi,
     io::{guest_file_path, named_pipe_name, PipeOptions},
@@ -155,6 +157,7 @@ pub struct Runtime {
     printing: printing::State,
     user: user::State,
     sync: sync::State,
+    completion_ports: iocp::State,
     winsock_startups: u32,
     winsock_address_lists: Vec<u64>,
     environment: environment::State,
@@ -176,8 +179,10 @@ impl Runtime {
     }
 
     pub fn set_ui_language(&mut self, tag: &str) -> bool {
-        let Some(&(language, _, _)) = nls::UI_LANGUAGES.iter()
-            .find(|(_, candidate, _)| candidate.eq_ignore_ascii_case(tag)) else {
+        let Some(&(language, _, _)) = nls::UI_LANGUAGES
+            .iter()
+            .find(|(_, candidate, _)| candidate.eq_ignore_ascii_case(tag))
+        else {
             return false;
         };
         self.ui_language = language;
@@ -223,6 +228,7 @@ impl Runtime {
             printing: printing::State::new(),
             user: user::State::new(),
             sync: sync::State::default(),
+            completion_ports: iocp::State::default(),
             winsock_startups: 0,
             winsock_address_lists: Vec::new(),
             environment: environment::State::default(),
@@ -241,7 +247,9 @@ impl Runtime {
         if handle == HEAP {
             return Some(&self.heap_allocations);
         }
-        self.private_heaps.iter().find(|heap| heap.handle == handle)
+        self.private_heaps
+            .iter()
+            .find(|heap| heap.handle == handle)
             .map(|heap| heap.blocks.as_slice())
     }
 
@@ -249,8 +257,11 @@ impl Runtime {
         if handle == HEAP {
             return Ok(&mut self.heap_allocations);
         }
-        self.private_heaps.iter_mut().find(|heap| heap.handle == handle)
-            .map(|heap| &mut heap.blocks).ok_or(INVALID_PARAMETER)
+        self.private_heaps
+            .iter_mut()
+            .find(|heap| heap.handle == handle)
+            .map(|heap| &mut heap.blocks)
+            .ok_or(INVALID_PARAMETER)
     }
 }
 #[derive(Default)]
@@ -259,6 +270,7 @@ pub(super) struct ThreadLocal {
     pub(super) fs_redirection_disabled: bool,
     pub(super) last_api: Option<u32>,
     ui_languages: Vec<u16>,
+    error_mode: u32,
     user: user::ThreadState,
     com: com::ThreadState,
     exceptions: Vec<exception::Frame>,
@@ -266,8 +278,15 @@ pub(super) struct ThreadLocal {
 
 pub(super) use exception::complete as complete_exception;
 
-pub(super) fn poll_registry_notifications(image: &mut GuestImage, services: &mut dyn GuestServices) {
+pub(super) fn poll_registry_notifications(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+) {
     advapi::poll_notifications(image, services);
+}
+
+pub(super) fn close_completion_file(image: &mut GuestImage, handle: u64) {
+    image.win32.completion_ports.close_file(handle);
 }
 
 pub(super) fn cleanup_thread(image: &mut GuestImage) {
@@ -277,7 +296,10 @@ pub(super) fn cleanup_thread(image: &mut GuestImage) {
     user::cleanup_thread(image);
 }
 
-pub(super) fn install_process_environment(image: &mut GuestImage, bytes: &[u8]) -> Result<(), ApiError> {
+pub(super) fn install_process_environment(
+    image: &mut GuestImage,
+    bytes: &[u8],
+) -> Result<(), ApiError> {
     environment::install(image, bytes)
 }
 
@@ -390,7 +412,10 @@ fn scan_legacy_string(
                 return Err(NOACCESS.into());
             }
         }
-        if let Some(index) = chunk[..length].chunks_exact(width).position(|unit| unit == &([0; 2])[..width]) {
+        if let Some(index) = chunk[..length]
+            .chunks_exact(width)
+            .position(|unit| unit == &([0; 2])[..width])
+        {
             let bytes = index * width;
             consume(&chunk[..bytes]);
             return Ok(offset + bytes);
@@ -495,7 +520,12 @@ fn aligned_size(n: u64) -> Result<usize, u32> {
     }
     n.checked_add(PAGE - 1).map(|v| v & !(PAGE - 1)).ok_or(8)
 }
-pub(super) fn allocate(image: &mut GuestImage, requested: u64, n: u64, permissions: u8) -> Result<u64, u32> {
+pub(super) fn allocate(
+    image: &mut GuestImage,
+    requested: u64,
+    n: u64,
+    permissions: u8,
+) -> Result<u64, u32> {
     let requested_base = requested & !0xffff;
     let len = aligned_size(n.checked_add(requested - requested_base).ok_or(8u32)?)?;
     let mut base = if requested == 0 {
@@ -625,8 +655,9 @@ fn protect(image: &mut GuestImage, p: u64, n: u64, flags: u32) -> Result<u32, u3
         .iter_mut()
         .find(|r| p >= r.base && end <= r.base + r.bytes.len() as u64)
         .ok_or(487u32)?;
-    if image.win32.mappings.contains_view(r.base) && (bits & EXECUTE != 0
-        || (bits & WRITE != 0 && r.allocation_protection == 2)) {
+    if image.win32.mappings.contains_view(r.base)
+        && (bits & EXECUTE != 0 || (bits & WRITE != 0 && r.allocation_protection == 2))
+    {
         return Err(5);
     }
     let first = ((p - r.base) as usize) / PAGE;
@@ -640,7 +671,11 @@ fn heap_allocate(image: &mut GuestImage, n: u64) -> Result<u64, u32> {
     heap_allocate_in(image, HEAP, n)
 }
 fn heap_allocate_in(image: &mut GuestImage, handle: u64, n: u64) -> Result<u64, u32> {
-    image.win32.heap_blocks_mut(handle)?.try_reserve(1).map_err(|_| 8u32)?;
+    image
+        .win32
+        .heap_blocks_mut(handle)?
+        .try_reserve(1)
+        .map_err(|_| 8u32)?;
     let p = allocate(image, 0, n.max(1), READ | WRITE)?;
     image.win32.heap_blocks_mut(handle)?.push((p, n as usize));
     Ok(p)
@@ -653,7 +688,10 @@ fn heap_free_in(image: &mut GuestImage, handle: u64, p: u64) -> Result<(), u32> 
     if p == 0 {
         return Ok(());
     }
-    let index = blocks.iter().position(|block| block.0 == p).ok_or(INVALID_PARAMETER)?;
+    let index = blocks
+        .iter()
+        .position(|block| block.0 == p)
+        .ok_or(INVALID_PARAMETER)?;
     free(image, p)?;
     image.win32.heap_blocks_mut(handle)?.remove(index);
     Ok(())
@@ -661,7 +699,13 @@ fn heap_free_in(image: &mut GuestImage, handle: u64, p: u64) -> Result<(), u32> 
 fn heap_move(image: &mut GuestImage, old: u64, length: usize, size: u64) -> Result<u64, u32> {
     heap_move_in(image, HEAP, old, length, size)
 }
-fn heap_move_in(image: &mut GuestImage, handle: u64, old: u64, length: usize, size: u64) -> Result<u64, u32> {
+fn heap_move_in(
+    image: &mut GuestImage,
+    handle: u64,
+    old: u64,
+    length: usize,
+    size: u64,
+) -> Result<u64, u32> {
     let destination = heap_allocate_in(image, handle, size)?;
     let result = (|| {
         let count = length.min(size as usize);
@@ -683,7 +727,12 @@ fn heap_move_in(image: &mut GuestImage, handle: u64, old: u64, length: usize, si
     Ok(destination)
 }
 
-fn local_reallocate(image: &mut GuestImage, address: u64, size: u64, flags: u32) -> Result<u64, u32> {
+fn local_reallocate(
+    image: &mut GuestImage,
+    address: u64,
+    size: u64,
+    flags: u32,
+) -> Result<u64, u32> {
     const MOVEABLE: u32 = 0x02;
     const ZERO_INIT: u32 = 0x40;
     const MODIFY: u32 = 0x80;
@@ -691,12 +740,23 @@ fn local_reallocate(image: &mut GuestImage, address: u64, size: u64, flags: u32)
     if flags & !0x0ff2 != 0 || flags & DISCARDABLE != 0 && flags & MODIFY == 0 {
         return Err(INVALID_PARAMETER);
     }
-    let index = image.win32.heap_allocations.iter().position(|entry| entry.0 == address).ok_or(8u32)?;
+    let index = image
+        .win32
+        .heap_allocations
+        .iter()
+        .position(|entry| entry.0 == address)
+        .ok_or(8u32)?;
     if flags & MODIFY != 0 {
         return Ok(address);
     }
     let previous_size = image.win32.heap_allocations[index].1;
-    let capacity = image.win32.allocations.iter().find(|entry| entry.0 == address).ok_or(8u32)?.1;
+    let capacity = image
+        .win32
+        .allocations
+        .iter()
+        .find(|entry| entry.0 == address)
+        .ok_or(8u32)?
+        .1;
     if size > capacity as u64 {
         if flags & MOVEABLE == 0 {
             return Err(8);
@@ -705,10 +765,18 @@ fn local_reallocate(image: &mut GuestImage, address: u64, size: u64, flags: u32)
     }
     let size = size as usize;
     if flags & ZERO_INIT != 0 && size > previous_size {
-        if !image.memory.probe_write(address + previous_size as u64, size - previous_size) {
+        if !image
+            .memory
+            .probe_write(address + previous_size as u64, size - previous_size)
+        {
             return Err(NOACCESS);
         }
-        let region = image.memory.regions.iter_mut().find(|region| region.base == address).ok_or(8u32)?;
+        let region = image
+            .memory
+            .regions
+            .iter_mut()
+            .find(|region| region.base == address)
+            .ok_or(8u32)?;
         region.bytes[previous_size..size].fill(0);
     }
     image.win32.heap_allocations[index].1 = size;
@@ -756,16 +824,28 @@ fn load_library(
     }
     impl super::ImportResolver for Resolver<'_> {
         fn read_library(&mut self, name: &str, mode: DecodeMode) -> Result<Vec<u8>, u32> {
-            self.resolve_library(name, mode).map(|library| library.bytes)
+            self.resolve_library(name, mode)
+                .map(|library| library.bytes)
         }
 
-        fn resolve_library(&mut self, name: &str, mode: DecodeMode) -> Result<super::ResolvedLibrary, u32> {
+        fn resolve_library(
+            &mut self,
+            name: &str,
+            mode: DecodeMode,
+        ) -> Result<super::ResolvedLibrary, u32> {
             if self.first {
                 self.first = false;
                 if self.requested.contains(['\\', '/']) {
-                    let path = if self.requested.rsplit(['\\', '/']).next().is_some_and(|s| !s.contains('.')) {
+                    let path = if self
+                        .requested
+                        .rsplit(['\\', '/'])
+                        .next()
+                        .is_some_and(|s| !s.contains('.'))
+                    {
                         alloc::format!("{}.dll", self.requested)
-                    } else { self.requested.into() };
+                    } else {
+                        self.requested.into()
+                    };
                     return self.services.resolve_library(&path, mode, false);
                 }
             }
@@ -784,18 +864,29 @@ fn load_library(
             }
         }
     }
-    let mut resolver = Resolver { services, requested: name, first: true, search };
-    super::link::load_library(image, identity, &mut resolver, matches!(search, LibrarySearch::System32), run_entry_points)
-        .map_err(|e| {
-            image.win32.last_library_error = Some(alloc::format!("{}: {}", name, e));
-            match e.ntstatus() {
-                0xc0000135 => 126,
-                0xc0000139 => 127,
-                0xc000007b => 193,
-                0xc0000017 => 8,
-                _ => 120,
-            }
-        })
+    let mut resolver = Resolver {
+        services,
+        requested: name,
+        first: true,
+        search,
+    };
+    super::link::load_library(
+        image,
+        identity,
+        &mut resolver,
+        matches!(search, LibrarySearch::System32),
+        run_entry_points,
+    )
+    .map_err(|e| {
+        image.win32.last_library_error = Some(alloc::format!("{}: {}", name, e));
+        match e.ntstatus() {
+            0xc0000135 => 126,
+            0xc0000139 => 127,
+            0xc000007b => 193,
+            0xc0000017 => 8,
+            _ => 120,
+        }
+    })
 }
 // A failed lazy forward lookup must roll back newly mapped targets and
 // dependency edges. Keep pre-existing explicit references and memory intact.
@@ -808,13 +899,16 @@ fn proc_address(
     services: &mut dyn GuestServices,
 ) -> Result<u64, u32> {
     let mut previous = Vec::new();
-    previous.try_reserve_exact(image.module_metadata.len()).map_err(|_| 8u32)?;
+    previous
+        .try_reserve_exact(image.module_metadata.len())
+        .map_err(|_| 8u32)?;
     previous.extend(image.module_metadata.iter().map(|m| m.base));
     let edge_count = image.win32.module_dependencies.len();
     let result = proc_address_inner(image, base, name, ordinal, depth, services);
     if result.is_err() {
-        image.memory.regions.retain(|r|
-            previous.contains(&r.base) || !image.module_metadata.iter().any(|m| m.base == r.base));
+        image.memory.regions.retain(|r| {
+            previous.contains(&r.base) || !image.module_metadata.iter().any(|m| m.base == r.base)
+        });
         image.module_metadata.retain(|m| previous.contains(&m.base));
         image.win32.modules.retain(|m| previous.contains(&m.1));
         image.win32.module_dependencies.truncate(edge_count);
@@ -876,23 +970,40 @@ fn proc_address_inner(
     if target >= rva && target < rva + size {
         let f = string(m, base + target, false)?;
         let (dll, symbol) = f.rsplit_once('.').ok_or(127u32)?;
-        let system_only = image.module_metadata.iter()
+        let system_only = image
+            .module_metadata
+            .iter()
             .any(|metadata| metadata.base == base && metadata.system_library_search);
         let b = if let Some(base) = module(image, dll) {
             base
         } else {
-            let search = if system_only { LibrarySearch::System32 } else { LibrarySearch::Default };
+            let search = if system_only {
+                LibrarySearch::System32
+            } else {
+                LibrarySearch::Default
+            };
             load_library(image, dll, services, search, false)?
         };
         let result = if let Some(n) = symbol.strip_prefix('#') {
-            proc_address_inner(image, b, None, n.parse().map_err(|_| 127u32)?, depth + 1, services)
+            proc_address_inner(
+                image,
+                b,
+                None,
+                n.parse().map_err(|_| 127u32)?,
+                depth + 1,
+                services,
+            )
         } else {
             proc_address_inner(image, b, Some(symbol), 0, depth + 1, services)
         };
         if result.is_ok() && b != base {
             let edge = (base, b);
             if !image.win32.module_dependencies.contains(&edge) {
-                image.win32.module_dependencies.try_reserve(1).map_err(|_| 8u32)?;
+                image
+                    .win32
+                    .module_dependencies
+                    .try_reserve(1)
+                    .map_err(|_| 8u32)?;
                 image.win32.module_dependencies.push(edge);
             }
         }
@@ -929,9 +1040,11 @@ fn nt_service(name: &str) -> Option<Service> {
 }
 
 pub(super) fn close_token(image: &mut GuestImage, handle: u64) -> Option<u32> {
-    image.win32.tokens.close(handle).map(|closed| {
-        if closed { 0 } else { 0xc000_0008 }
-    })
+    image
+        .win32
+        .tokens
+        .close(handle)
+        .map(|closed| if closed { 0 } else { 0xc000_0008 })
 }
 
 pub fn dispatch(
@@ -940,7 +1053,9 @@ pub fn dispatch(
     services: &mut dyn GuestServices,
 ) -> Result<Outcome, StopReason> {
     let id = number & 0xffff;
-    if id==user::CALLBACK_RETURN{return user::callback_return(image,services);}
+    if id == user::CALLBACK_RETURN {
+        return user::callback_return(image, services);
+    }
     if id == user::DIALOG_GATEWAY || id == user::browse::GATEWAY {
         if user::dispatch_sent_message(image)? {
             return Ok(Outcome::Continue);
@@ -958,7 +1073,15 @@ pub fn dispatch(
     image.win32.last_api = Some(id);
     image.win32.local.last_api = Some(id);
     if api.dll == "user32.dll"
-        && matches!(api.name, "GetMessageA" | "GetMessageW" | "PeekMessageA" | "PeekMessageW" | "SendMessageA" | "SendMessageW")
+        && matches!(
+            api.name,
+            "GetMessageA"
+                | "GetMessageW"
+                | "PeekMessageA"
+                | "PeekMessageW"
+                | "SendMessageA"
+                | "SendMessageW"
+        )
         && user::dispatch_sent_message(image)?
     {
         return Ok(Outcome::Continue);
@@ -979,17 +1102,26 @@ pub fn dispatch(
         })?;
     image.win32.last_arguments.clear();
     image.win32.last_arguments.extend_from_slice(&a[..count]);
-    if api.dll == "kernel32.dll" && api.name == "RaiseException" && !image.win32.vectored_handlers.is_empty() {
+    if api.dll == "kernel32.dll"
+        && api.name == "RaiseException"
+        && !image.win32.vectored_handlers.is_empty()
+    {
         return exception::raise(image, &a, id);
     }
     if api.dll == "shell32.dll" && api.name == "SHBrowseForFolderW" {
         return Ok(user::browse::start(image, services, a[0]));
     }
-    if matches!(api.name, "ExitProcess" | "NtTerminateProcess" | "TerminateProcess")
-        || (api.dll == "msvcrt.dll" && matches!(api.name, "exit" | "_exit" | "_amsg_exit" | "abort"))
+    if matches!(
+        api.name,
+        "ExitProcess" | "NtTerminateProcess" | "TerminateProcess"
+    ) || (api.dll == "msvcrt.dll"
+        && matches!(api.name, "exit" | "_exit" | "_amsg_exit" | "abort"))
     {
         let width = if abi == GuestAbi::X86_32 { 4 } else { 8 };
-        let stack = image.thread.context.reg(crate::arch::common::btl::ir::X86Reg::Rsp);
+        let stack = image
+            .thread
+            .context
+            .reg(crate::arch::common::btl::ir::X86Reg::Rsp);
         let caller = word(&mut image.memory, stack, width).unwrap_or(0);
         image.win32.exit_context = Some((api.dll, api.name, caller));
     }
@@ -1016,8 +1148,12 @@ pub fn dispatch(
             );
         }
     }
-    if api.name == "ExitProcess" { return Ok(Outcome::ExitWithDetach(a[0] as u32)); }
-    if api.name == "ExitThread" { return Ok(Outcome::ExitThread(a[0] as u32)); }
+    if api.name == "ExitProcess" {
+        return Ok(Outcome::ExitWithDetach(a[0] as u32));
+    }
+    if api.name == "ExitThread" {
+        return Ok(Outcome::ExitThread(a[0] as u32));
+    }
     if api.dll == "kernel32.dll" && api.name == "FreeLibraryAndExitThread" {
         let code = a[1] as u32;
         return match library::free(image, a[0], Some(code)) {
@@ -1034,22 +1170,32 @@ pub fn dispatch(
             _ => {}
         }
     }
-    let folder_message = if api.dll == "user32.dll" && matches!(api.name, "SendMessageA" | "SendMessageW") {
-        user::browse::send_message(image, services, &a)
-    } else {
-        None
-    };
+    let folder_message =
+        if api.dll == "user32.dll" && matches!(api.name, "SendMessageA" | "SendMessageW") {
+            user::browse::send_message(image, services, &a)
+        } else {
+            None
+        };
     match folder_message.unwrap_or_else(|| invoke(image, api, &a, services)) {
         Ok(v) => {
             if api.dll == "user32.dll" && catalog::is_message_box(api.name) {
-                return user::resume_dialog(image).map_err(|_| StopReason::DataFault { pc: image.thread.context.rip });
+                return user::resume_dialog(image).map_err(|_| StopReason::DataFault {
+                    pc: image.thread.context.rip,
+                });
             }
-            if let Some((procedure,args))=image.win32.local.user.callback.take(){
-                user::enter_callback(image,procedure,args).map_err(|_|StopReason::DataFault{pc:image.thread.context.rip})?;
+            if let Some((procedure, args)) = image.win32.local.user.callback.take() {
+                user::enter_callback(image, procedure, args).map_err(|_| {
+                    StopReason::DataFault {
+                        pc: image.thread.context.rip,
+                    }
+                })?;
                 return Ok(Outcome::Continue);
             }
             if abi == GuestAbi::X86_32
-                && matches!(api.name, "GetTickCount64" | "VerSetConditionMask" | "GetTraceLoggerHandle")
+                && matches!(
+                    api.name,
+                    "GetTickCount64" | "VerSetConditionMask" | "GetTraceLoggerHandle"
+                )
             {
                 image
                     .thread
@@ -1071,10 +1217,14 @@ pub fn dispatch(
             } else if matches!(api.name, "CreateFileA" | "CreateFileW") {
                 let width = if abi == GuestAbi::X86_32 { 4 } else { 8 };
                 let mut attributes = [0; 24];
-                let security = if a[3] != 0 && image.memory.read_virt(a[3], &mut attributes[..width * 3]) == width * 3 {
+                let security = if a[3] != 0
+                    && image.memory.read_virt(a[3], &mut attributes[..width * 3]) == width * 3
+                {
                     let length = u32::from_le_bytes(attributes[..4].try_into().unwrap());
                     let descriptor = attributes[width..width * 2].iter().any(|byte| *byte != 0);
-                    let inherit = attributes[width * 2..width * 2 + 4].iter().any(|byte| *byte != 0);
+                    let inherit = attributes[width * 2..width * 2 + 4]
+                        .iter()
+                        .any(|byte| *byte != 0);
                     alloc::format!("length={length} descriptor={descriptor} inherit={inherit}")
                 } else {
                     alloc::format!("{:#x}", a[3])
@@ -1082,12 +1232,27 @@ pub fn dispatch(
                 alloc::format!("{} access={:#x} share={:#x} security=[{}] disposition={} flags={:#x} template={:#x}",
                     string(&mut image.memory, a[0], api.name.ends_with('W')).unwrap_or_default(),
                     a[1] as u32, a[2] as u32, security, a[4] as u32, a[5] as u32, a[6])
-            } else if matches!(api.name, "CreateDirectoryW" | "RemoveDirectoryW" | "FindFirstFileW" | "FindFirstFileExW" | "GetFileAttributesW" | "SetFileAttributesW" | "SetCurrentDirectoryW") {
+            } else if matches!(
+                api.name,
+                "CreateDirectoryW"
+                    | "RemoveDirectoryW"
+                    | "FindFirstFileW"
+                    | "FindFirstFileExW"
+                    | "GetFileAttributesW"
+                    | "SetFileAttributesW"
+                    | "SetCurrentDirectoryW"
+            ) {
                 string(&mut image.memory, a[0], true).unwrap_or_default()
             } else if matches!(api.name, "ReadFile" | "WriteFile") {
                 alloc::format!("length={} overlapped={}", a[2] as u32, a[4] != 0)
             } else if api.name == "DeviceIoControl" {
-                alloc::format!("code={:#x} input={} output={} overlapped={}", a[1] as u32, a[3] as u32, a[5] as u32, a[7] != 0)
+                alloc::format!(
+                    "code={:#x} input={} output={} overlapped={}",
+                    a[1] as u32,
+                    a[3] as u32,
+                    a[5] as u32,
+                    a[7] != 0
+                )
             } else if api.name == "GetTokenInformation" {
                 alloc::format!("information_class={} length={}", a[1] as u32, a[3] as u32)
             } else if api.name == "CreateToolhelp32Snapshot" {
@@ -1107,20 +1272,46 @@ pub fn dispatch(
             image.win32.failures.push((id, e, detail));
             error(image, e);
             if api.dll == "ws2_32.dll" {
-                return Ok(Outcome::Return(winsock::failure_value(api.name, e, abi == GuestAbi::X86_32)));
+                return Ok(Outcome::Return(winsock::failure_value(
+                    api.name,
+                    e,
+                    abi == GuestAbi::X86_32,
+                )));
             }
             Ok(Outcome::Return(match api.name {
-                "DialogBoxParamW" => if abi == GuestAbi::X86_32 { u32::MAX as u64 } else { u64::MAX },
+                "DialogBoxParamW" => {
+                    if abi == GuestAbi::X86_32 {
+                        u32::MAX as u64
+                    } else {
+                        u64::MAX
+                    }
+                }
                 "GetThreadPriority" => i32::MAX as u64,
                 "SetAbortProc" => u32::MAX as u64,
-                "GetFileSize" | "SetFilePointer" | "GetFileAttributesA" | "GetFileAttributesW" => u32::MAX as u64,
+                "GetFileSize" | "SetFilePointer" | "GetFileAttributesA" | "GetFileAttributesW" => {
+                    u32::MAX as u64
+                }
                 "GetMenuState" | "EnableMenuItem" | "CheckMenuItem" => u32::MAX as u64,
                 "GetTimeZoneInformation" | "GetDynamicTimeZoneInformation" => u32::MAX as u64,
-                "TlsAlloc" | "ResumeThread" | "SuspendThread" | "WaitForSingleObject" | "WaitForSingleObjectEx"
-                | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" | "FindNLSString" => u32::MAX as u64,
+                "TlsAlloc"
+                | "ResumeThread"
+                | "SuspendThread"
+                | "WaitForSingleObject"
+                | "WaitForSingleObjectEx"
+                | "WaitForMultipleObjects"
+                | "WaitForMultipleObjectsEx"
+                | "FindNLSString" => u32::MAX as u64,
                 "GlobalFree" | "LocalFree" | "FreeSid" => a[0],
-                "CreateFileA" | "CreateFileW" | "CreateNamedPipeW" | "CreateTransaction" | "CreateToolhelp32Snapshot" | "GetStdHandle"
-                | "HeapSize" | "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" => {
+                "CreateFileA"
+                | "CreateFileW"
+                | "CreateNamedPipeW"
+                | "CreateTransaction"
+                | "CreateToolhelp32Snapshot"
+                | "GetStdHandle"
+                | "HeapSize"
+                | "FindFirstFileA"
+                | "FindFirstFileW"
+                | "FindFirstFileExW" => {
                     if abi == GuestAbi::X86_32 {
                         u32::MAX as u64
                     } else {
@@ -1134,7 +1325,9 @@ pub fn dispatch(
         Err(ApiError::Hresult(code, detail)) => {
             // HRESULT failures are returned to the caller without touching
             // Win32 LastError. They are not successful backend operations.
-            if image.win32.failures.len() == 16 { image.win32.failures.remove(0); }
+            if image.win32.failures.len() == 16 {
+                image.win32.failures.remove(0);
+            }
             image.win32.failures.push((id, code, String::from(detail)));
             Ok(Outcome::Return(u64::from(code)))
         }
@@ -1202,28 +1395,57 @@ fn invoke(
 ) -> Result<u64, ApiError> {
     match (api.dll, api.name) {
         ("rpcrt4.dll", _) => return rpc::invoke(image, services, api.name, a),
-        ("ktmw32.dll", "CreateTransaction") => return Err(nt61_abi::error::ERROR_NOT_SUPPORTED.into()),
-        ("ktmw32.dll", "CommitTransaction") => return Err(nt61_abi::error::ERROR_INVALID_HANDLE.into()),
+        ("ktmw32.dll", "CreateTransaction") => {
+            return Err(nt61_abi::error::ERROR_NOT_SUPPORTED.into())
+        }
+        ("ktmw32.dll", "CommitTransaction") => {
+            return Err(nt61_abi::error::ERROR_INVALID_HANDLE.into())
+        }
         ("winmm.dll", _) => return multimedia::invoke(image, services, api.name, a),
-        ("kernel32.dll", "GetPrivateProfileStringW" | "GetPrivateProfileIntW" | "WritePrivateProfileStringW") => {
+        (
+            "kernel32.dll",
+            "CreateIoCompletionPort"
+            | "PostQueuedCompletionStatus"
+            | "GetQueuedCompletionStatus"
+            | "GetQueuedCompletionStatusEx",
+        ) => {
+            return iocp::invoke(image, services, api.name, a);
+        }
+        (
+            "kernel32.dll",
+            "GetPrivateProfileStringW" | "GetPrivateProfileIntW" | "WritePrivateProfileStringW",
+        ) => {
             return profile::invoke(image, services, api.name, a);
         }
-        ("kernel32.dll", "GetDiskFreeSpaceA" | "GetDiskFreeSpaceW"
-            | "GetDiskFreeSpaceExA" | "GetDiskFreeSpaceExW") => {
+        (
+            "kernel32.dll",
+            "GetDiskFreeSpaceA"
+            | "GetDiskFreeSpaceW"
+            | "GetDiskFreeSpaceExA"
+            | "GetDiskFreeSpaceExW",
+        ) => {
             return volume_space(image, services, api.name, a);
         }
         ("kernel32.dll", "GetVolumeInformationByHandleW") => {
-            let info = services.file_volume_information(a[0]).map_err(status_error)?;
+            let info = services
+                .file_volume_information(a[0])
+                .map_err(status_error)?;
             return write_volume_information(image, info, a);
         }
         ("kernel32.dll", "GetVolumeInformationW" | "GetVolumePathNameW") => {
             return volume_path_information(image, services, api.name, a);
         }
-        ("kernel32.dll", "GetLogicalDrives" | "GetLogicalDriveStringsA" | "GetLogicalDriveStringsW") => {
+        (
+            "kernel32.dll",
+            "GetLogicalDrives" | "GetLogicalDriveStringsA" | "GetLogicalDriveStringsW",
+        ) => {
             return logical_drives(image, services, api.name, a);
         }
-        ("kernel32.dll", "CreateFileMappingA" | "CreateFileMappingW" | "MapViewOfFile"
-            | "MapViewOfFileEx" | "FlushViewOfFile" | "UnmapViewOfFile") => {
+        (
+            "kernel32.dll",
+            "CreateFileMappingA" | "CreateFileMappingW" | "MapViewOfFile" | "MapViewOfFileEx"
+            | "FlushViewOfFile" | "UnmapViewOfFile",
+        ) => {
             return mapping::invoke(image, services, api.name, a);
         }
         ("kernel32.dll", "FlushFileBuffers") => {
@@ -1237,7 +1459,9 @@ fn invoke(
         ("kernel32.dll", "LockFile" | "UnlockFile") => {
             let offset = u64::from(a[1] as u32) | (u64::from(a[2] as u32) << 32);
             let length = u64::from(a[3] as u32) | (u64::from(a[4] as u32) << 32);
-            services.set_file_range_lock(a[0], offset, length, api.name == "LockFile").map_err(status_error)?;
+            services
+                .set_file_range_lock(a[0], offset, length, api.name == "LockFile")
+                .map_err(status_error)?;
             return Ok(1);
         }
         ("ws2_32.dll", _) => return winsock::invoke(image, services, api.name, a),
@@ -1252,18 +1476,32 @@ fn invoke(
         }
         ("winspool.drv", "OpenPrinterW") => return Err(1801u32.into()),
         ("winspool.drv", "ClosePrinter" | "GetPrinterDriverW") => return Err(6u32.into()),
-        ("shell32.dll", "DragAcceptFiles") => return user::accept_file_drops(image, a[0], a[1] != 0),
+        ("shell32.dll", "DragAcceptFiles") => {
+            return user::accept_file_drops(image, a[0], a[1] != 0)
+        }
         ("shell32.dll", "SHAddToRecentDocs") => return Err(120u32.into()),
         ("shell32.dll", "DragFinish" | "DragQueryFileW") => return Err(6u32.into()),
         ("shell32.dll", "ShellExecuteW") => return process::shell_execute(image, a, services),
         ("shell32.dll", "ShellAboutW" | "ShellExecuteExW") => return Err(120u32.into()),
-        ("shell32.dll", "SHCreateItemFromParsingName") => return com::shell_item_from_path(image, a, services),
+        ("shell32.dll", "SHCreateItemFromParsingName") => {
+            return com::shell_item_from_path(image, a, services)
+        }
         ("ole32.dll", "CoCreateInstance") => return com::create_instance(image, a),
         _ => {}
     }
-    if api.dll == "kernel32.dll" && matches!(api.name, "FindResourceA" | "FindResourceW"
-        | "FindResourceExA" | "FindResourceExW" | "LoadResource" | "LockResource" | "SizeofResource"
-        | "EnumResourceNamesW") {
+    if api.dll == "kernel32.dll"
+        && matches!(
+            api.name,
+            "FindResourceA"
+                | "FindResourceW"
+                | "FindResourceExA"
+                | "FindResourceExW"
+                | "LoadResource"
+                | "LockResource"
+                | "SizeofResource"
+                | "EnumResourceNamesW"
+        )
+    {
         return resources::invoke(image, api.name, a, services);
     }
     if api.dll == "ntdll.dll" && api.name == "RtlCaptureContext" {
@@ -1281,24 +1519,41 @@ fn invoke(
     if api.dll == "ntdll.dll" && api.name == "RtlVirtualUnwind" {
         return unwind::unwind(image, a);
     }
-    if api.dll == "ntdll.dll" && matches!(api.name, "RtlCharToInteger" | "RtlUnicodeStringToInteger"
-        | "RtlIntegerToChar" | "RtlIntegerToUnicodeString") {
+    if api.dll == "ntdll.dll"
+        && matches!(
+            api.name,
+            "RtlCharToInteger"
+                | "RtlUnicodeStringToInteger"
+                | "RtlIntegerToChar"
+                | "RtlIntegerToUnicodeString"
+        )
+    {
         return rtl_integer::invoke(image, api.name, a);
     }
     if api.dll == "ntdll.dll" {
         match api.name {
             "RtlGetVersion" => return version::rtl_get_version(image, a[0]),
             "RtlTimeToSecondsSince1970" | "RtlTimeToSecondsSince1980" => {
-                let epoch = if api.name == "RtlTimeToSecondsSince1970" { rtl_epoch::EPOCH_1970 } else { rtl_epoch::EPOCH_1980 };
-                let time = word(&mut image.memory, a[0], 8).map_err(|_| ApiError::MemoryFault)? as i64;
+                let epoch = if api.name == "RtlTimeToSecondsSince1970" {
+                    rtl_epoch::EPOCH_1970
+                } else {
+                    rtl_epoch::EPOCH_1980
+                };
+                let time =
+                    word(&mut image.memory, a[0], 8).map_err(|_| ApiError::MemoryFault)? as i64;
                 let Some(seconds) = rtl_epoch::to_seconds(time, epoch) else {
                     return Ok(0);
                 };
-                put(&mut image.memory, a[1], u64::from(seconds), 4).map_err(|_| ApiError::MemoryFault)?;
+                put(&mut image.memory, a[1], u64::from(seconds), 4)
+                    .map_err(|_| ApiError::MemoryFault)?;
                 return Ok(1);
             }
             "RtlSecondsSince1970ToTime" | "RtlSecondsSince1980ToTime" => {
-                let epoch = if api.name == "RtlSecondsSince1970ToTime" { rtl_epoch::EPOCH_1970 } else { rtl_epoch::EPOCH_1980 };
+                let epoch = if api.name == "RtlSecondsSince1970ToTime" {
+                    rtl_epoch::EPOCH_1970
+                } else {
+                    rtl_epoch::EPOCH_1980
+                };
                 let time = rtl_epoch::from_seconds(a[0] as u32, epoch);
                 put(&mut image.memory, a[1], time as u64, 8).map_err(|_| ApiError::MemoryFault)?;
                 return Ok(0);
@@ -1307,28 +1562,57 @@ fn invoke(
         }
     }
     if (api.dll == "ntdll.dll" && api.name == "NtQueryVirtualMemory")
-        || (api.dll == "kernel32.dll" && matches!(api.name, "VirtualQuery" | "VirtualQueryEx")) {
+        || (api.dll == "kernel32.dll" && matches!(api.name, "VirtualQuery" | "VirtualQueryEx"))
+    {
         return virtual_memory::invoke(image, api.name, a);
     }
-    if api.dll == "kernel32.dll" && matches!(api.name,
-        "WerRegisterRuntimeExceptionModule" | "WerUnregisterRuntimeExceptionModule") {
+    if api.dll == "kernel32.dll"
+        && matches!(
+            api.name,
+            "WerRegisterRuntimeExceptionModule" | "WerUnregisterRuntimeExceptionModule"
+        )
+    {
         // The Win7 contract returns HRESULT. No out-of-process WER service,
         // registry allow-list or crash callback host is implemented yet.
-        return Err(ApiError::Hresult(0x80004001, "WER out-of-process backend unavailable"));
+        return Err(ApiError::Hresult(
+            0x80004001,
+            "WER out-of-process backend unavailable",
+        ));
     }
-    if api.dll == "oleaut32.dll" || (api.dll == "ole32.dll" && matches!(api.name,
-        "CoInitialize" | "CoInitializeEx" | "CoUninitialize" | "CoGetContextToken"
-            | "OleInitialize" | "OleUninitialize" | "IIDFromString" | "CLSIDFromString" | "StringFromGUID2")) {
+    if api.dll == "oleaut32.dll"
+        || (api.dll == "ole32.dll"
+            && matches!(
+                api.name,
+                "CoInitialize"
+                    | "CoInitializeEx"
+                    | "CoUninitialize"
+                    | "CoGetContextToken"
+                    | "OleInitialize"
+                    | "OleUninitialize"
+                    | "IIDFromString"
+                    | "CLSIDFromString"
+                    | "StringFromGUID2"
+            ))
+    {
         return com::invoke(image, api.name, a, services);
     }
     if matches!(api.dll, "shell32.dll" | "ole32.dll" | "shlwapi.dll") {
         return shell::invoke(image, api.name, a, services);
     }
-    if api.dll == "ntdll.dll" && matches!(api.name, "RtlAllocateHeap" | "RtlReAllocateHeap" | "RtlFreeHeap") {
+    if api.dll == "ntdll.dll"
+        && matches!(
+            api.name,
+            "RtlAllocateHeap" | "RtlReAllocateHeap" | "RtlFreeHeap"
+        )
+    {
         let allowed = if api.name == "RtlFreeHeap" { 1 } else { 9 };
-        if a[1] & !allowed != 0 { return Err(ApiError::Unsupported); }
+        if a[1] & !allowed != 0 {
+            return Err(ApiError::Unsupported);
+        }
         let name = match api.name {
-            "RtlAllocateHeap" => "HeapAlloc", "RtlReAllocateHeap" => "HeapReAlloc", _ => "HeapFree",
+            "RtlAllocateHeap" => "HeapAlloc",
+            "RtlReAllocateHeap" => "HeapReAlloc",
+            _ => "HeapFree",
         };
         let target = catalog::find("kernel32.dll", name).ok_or(ApiError::Unsupported)?;
         let mut args = a.to_vec();
@@ -1342,9 +1626,17 @@ fn invoke(
         // Native heap queries preserve Win32 LastError, including failures.
         // Only process-owned heaps and the documented HEAP_NO_SERIALIZE flag
         // are accepted; there is no host-pointer dereference.
-        let failure = if image.thread.context.mode == DecodeMode::X86 { u32::MAX as u64 } else { u64::MAX };
-        if a[1] & !1 != 0 { return Err(ApiError::Unsupported); }
-        return Ok(image.win32.heap_blocks(a[0])
+        let failure = if image.thread.context.mode == DecodeMode::X86 {
+            u32::MAX as u64
+        } else {
+            u64::MAX
+        };
+        if a[1] & !1 != 0 {
+            return Err(ApiError::Unsupported);
+        }
+        return Ok(image
+            .win32
+            .heap_blocks(a[0])
             .and_then(|blocks| blocks.iter().find(|block| block.0 == a[2]))
             .map_or(failure, |block| block.1 as u64));
     }
@@ -1353,21 +1645,41 @@ fn invoke(
     }
     if api.dll == "bcrypt.dll" && api.name == "BCryptGenRandom" {
         // CNG reports NTSTATUS directly and never sets Win32 LastError.
-        if a[0] != 0 || a[3] as u32 & !2 != 0 { return Ok(0xc000000d); }
-        if a[3] as u32 != 2 { return Ok(0xc00000bb); }
+        if a[0] != 0 || a[3] as u32 & !2 != 0 {
+            return Ok(0xc000000d);
+        }
+        if a[3] as u32 != 2 {
+            return Ok(0xc00000bb);
+        }
         let len = a[2] as u32 as usize;
-        if len > MAX_BUFFER { return Ok(0xc000000d); }
-        if len != 0 && !image.memory.probe_write(a[1], len) { return Ok(0xc0000005); }
+        if len > MAX_BUFFER {
+            return Ok(0xc000000d);
+        }
+        if len != 0 && !image.memory.probe_write(a[1], len) {
+            return Ok(0xc0000005);
+        }
         let mut bytes = vec![0; len];
         if len != 0 {
-            if let Err(status) = services.random_bytes(&mut bytes) { return Ok(u64::from(status)); }
-            if !image.memory.write_virt(a[1], &bytes) { return Ok(0xc0000005); }
+            if let Err(status) = services.random_bytes(&mut bytes) {
+                return Ok(u64::from(status));
+            }
+            if !image.memory.write_virt(a[1], &bytes) {
+                return Ok(0xc0000005);
+            }
         }
         return Ok(0);
     }
-    if api.dll == "bcrypt.dll" && matches!(api.name,
-        "BCryptOpenAlgorithmProvider" | "BCryptCloseAlgorithmProvider" | "BCryptCreateHash"
-        | "BCryptHashData" | "BCryptFinishHash" | "BCryptDestroyHash") {
+    if api.dll == "bcrypt.dll"
+        && matches!(
+            api.name,
+            "BCryptOpenAlgorithmProvider"
+                | "BCryptCloseAlgorithmProvider"
+                | "BCryptCreateHash"
+                | "BCryptHashData"
+                | "BCryptFinishHash"
+                | "BCryptDestroyHash"
+        )
+    {
         return Ok(u64::from(bcrypt::invoke(image, api.name, a)));
     }
     if api.dll == "comdlg32.dll" || api.dll == "comctl32.dll" {
@@ -1380,52 +1692,92 @@ fn invoke(
         return user::invoke(image, api.name, a, services);
     }
     if api.dll == "msvcrt.dll" {
-        if api.name == "_vsnwprintf" { return crt::vsnwprintf(image, a); }
-        return crt_startup::invoke(image, api.name, a);
+        if api.name == "_vsnwprintf" {
+            return crt::vsnwprintf(image, a);
+        }
+        return crt_startup::invoke(image, api.name, a, services);
     }
     if api.dll == "gdi32.dll" {
         match api.name {
             "CreateCompatibleDC" => return Ok(services.create_memory_dc(a[0]).unwrap_or(0)),
             "GetDeviceCaps" if !printing::owns_dc(image, a[0]) => {
-                return Ok(u64::from(services.device_caps(a[0], a[1] as i32).unwrap_or(0)));
+                return Ok(u64::from(
+                    services.device_caps(a[0], a[1] as i32).unwrap_or(0),
+                ));
             }
             "CreateFontIndirectW" => {
                 let mut logical = [0; 92];
-                if image.memory.read_virt(a[0], &mut logical) != logical.len() { return Ok(0); }
+                if image.memory.read_virt(a[0], &mut logical) != logical.len() {
+                    return Ok(0);
+                }
                 return Ok(services.create_font_w(&logical).unwrap_or(0));
             }
             "CreateBrushIndirect" => {
-                let size = if image.thread.context.mode == DecodeMode::X86 { 12 } else { 16 };
-                let Ok(logical) = read(&mut image.memory, a[0], size) else { return Ok(0); };
+                let size = if image.thread.context.mode == DecodeMode::X86 {
+                    12
+                } else {
+                    16
+                };
+                let Ok(logical) = read(&mut image.memory, a[0], size) else {
+                    return Ok(0);
+                };
                 let style = u32::from_le_bytes(logical[..4].try_into().unwrap());
                 let color = u32::from_le_bytes(logical[4..8].try_into().unwrap());
-                if style != 0 { return Ok(0); }
+                if style != 0 {
+                    return Ok(0);
+                }
                 return Ok(services.create_solid_brush(color).unwrap_or(0));
             }
             "SelectObject" => return Ok(services.select_font(a[0], a[1]).unwrap_or(0)),
-            "DeleteObject" => return Ok(u64::from(image.win32.gui.delete_bitmap(a[0]) || services.delete_font(a[0]) || services.delete_brush(a[0])
-                || (!image.win32.user.owns_client_dc(a[0]) && services.delete_memory_dc(a[0])))),
+            "DeleteObject" => {
+                return Ok(u64::from(
+                    image.win32.gui.delete_bitmap(a[0])
+                        || services.delete_font(a[0])
+                        || services.delete_brush(a[0])
+                        || (!image.win32.user.owns_client_dc(a[0])
+                            && services.delete_memory_dc(a[0])),
+                ))
+            }
             "EnumFontsW" => return font_enum::start(image, a, services),
             "GetTextFaceW" => {
                 let count = a[1] as i32;
-                if count < 0 { return Ok(0); }
-                let Some(face) = services.text_face_w(a[0]) else { return Ok(0); };
-                if a[2] == 0 { return Ok(face.len() as u64 + 1); }
-                if count == 0 { return Ok(0); }
+                if count < 0 {
+                    return Ok(0);
+                }
+                let Some(face) = services.text_face_w(a[0]) else {
+                    return Ok(0);
+                };
+                if a[2] == 0 {
+                    return Ok(face.len() as u64 + 1);
+                }
+                if count == 0 {
+                    return Ok(0);
+                }
                 let copied = (count as usize).min(face.len() + 1);
                 let mut bytes = Vec::with_capacity(copied * 2);
                 for unit in &face[..copied - 1] {
                     bytes.extend_from_slice(&unit.to_le_bytes());
                 }
                 bytes.extend_from_slice(&0u16.to_le_bytes());
-                return Ok(if image.memory.probe_write(a[2], bytes.len())
-                    && image.memory.write_virt(a[2], &bytes) { (copied - 1) as u64 } else { 0 });
+                return Ok(
+                    if image.memory.probe_write(a[2], bytes.len())
+                        && image.memory.write_virt(a[2], &bytes)
+                    {
+                        (copied - 1) as u64
+                    } else {
+                        0
+                    },
+                );
             }
             "GetTextMetricsW" => {
-                let Some(bytes) = services.text_metrics_w(a[0]) else { return Ok(0); };
+                let Some(bytes) = services.text_metrics_w(a[0]) else {
+                    return Ok(0);
+                };
                 let output = a[1];
-                return Ok(u64::from(image.memory.probe_write(output, bytes.len())
-                    && image.memory.write_virt(output, &bytes)));
+                return Ok(u64::from(
+                    image.memory.probe_write(output, bytes.len())
+                        && image.memory.write_virt(output, &bytes),
+                ));
             }
             "GetTextExtentPoint32W" => {
                 let count = a[2] as i32;
@@ -1441,8 +1793,10 @@ fn invoke(
                 let Ok(bytes) = read(&mut image.memory, a[1], count as usize * 2) else {
                     return Ok(0);
                 };
-                let text: Vec<_> = bytes.chunks_exact(2)
-                    .map(|unit| u16::from_le_bytes([unit[0], unit[1]])).collect();
+                let text: Vec<_> = bytes
+                    .chunks_exact(2)
+                    .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                    .collect();
                 let Some([width, height]) = services.text_extent_w(a[0], &text) else {
                     return Err(ApiError::Windows(INVALID_PARAMETER));
                 };
@@ -1451,11 +1805,20 @@ fn invoke(
                 size[4..].copy_from_slice(&height.to_le_bytes());
                 return Ok(u64::from(image.memory.write_virt(a[3], &size)));
             }
-            "SetBkMode" => return services.set_bk_mode(a[0], a[1] as i32)
-                .map(|old| u64::from(old as u32)).ok_or(ApiError::Windows(INVALID_PARAMETER)),
-            "SetBkColor" => return Ok(u64::from(services.set_bk_color(a[0], a[1] as u32).unwrap_or(u32::MAX))),
+            "SetBkMode" => {
+                return services
+                    .set_bk_mode(a[0], a[1] as i32)
+                    .map(|old| u64::from(old as u32))
+                    .ok_or(ApiError::Windows(INVALID_PARAMETER))
+            }
+            "SetBkColor" => {
+                return Ok(u64::from(
+                    services.set_bk_color(a[0], a[1] as u32).unwrap_or(u32::MAX),
+                ))
+            }
             "SetMapMode" => {
-                return services.set_map_mode(a[0], a[1] as i32)
+                return services
+                    .set_map_mode(a[0], a[1] as i32)
                     .map(|old| u64::from(old as u32))
                     .ok_or(ApiError::Windows(INVALID_PARAMETER));
             }
@@ -1486,16 +1849,24 @@ fn invoke(
             }
             "LPtoDP" => {
                 let count = a[2] as i32;
-                if count <= 0 { return Ok(1); }
+                if count <= 0 {
+                    return Ok(1);
+                }
                 let len = count as usize * 8;
                 let address = a[1];
-                if count > 65_536 || !image.memory.probe_write(address, len) { return Ok(0); }
+                if count > 65_536 || !image.memory.probe_write(address, len) {
+                    return Ok(0);
+                }
                 let mut points = Vec::new();
-                if points.try_reserve_exact(len).is_err() { return Ok(0); }
+                if points.try_reserve_exact(len).is_err() {
+                    return Ok(0);
+                }
                 points.resize(len, 0);
-                return Ok(u64::from(image.memory.read_virt(address, &mut points) == len
-                    && services.logical_to_device(a[0], &mut points)
-                    && image.memory.write_virt(address, &points)));
+                return Ok(u64::from(
+                    image.memory.read_virt(address, &mut points) == len
+                        && services.logical_to_device(a[0], &mut points)
+                        && image.memory.write_virt(address, &points),
+                ));
             }
             "DeleteDC" if image.win32.user.owns_client_dc(a[0]) => return Ok(0),
             "DeleteDC" if services.delete_memory_dc(a[0]) => return Ok(1),
@@ -1504,10 +1875,16 @@ fn invoke(
     }
     if api.dll == "advapi32.dll" && api.name == "SystemFunction036" {
         let len = a[1] as u32 as usize;
-        if len > MAX_BUFFER || (len != 0 && !image.memory.probe_write(a[0], len)) { return Ok(0); }
-        if len == 0 { return Ok(1); }
+        if len > MAX_BUFFER || (len != 0 && !image.memory.probe_write(a[0], len)) {
+            return Ok(0);
+        }
+        if len == 0 {
+            return Ok(1);
+        }
         let mut bytes = vec![0; len];
-        if services.random_bytes(&mut bytes).is_err() { return Ok(0); }
+        if services.random_bytes(&mut bytes).is_err() {
+            return Ok(0);
+        }
         return Ok(u64::from(image.memory.write_virt(a[0], &bytes)));
     }
     if api.dll == "advapi32.dll" && eventlog::handles(api.name) {
@@ -1537,12 +1914,16 @@ fn invoke(
         }
         if matches!(api.name, "GetNamedSecurityInfoW" | "GetSecurityInfo") {
             let named = api.name == "GetNamedSecurityInfoW";
-            let status = advapi::query_file_security_info(image, a, services, named).err().unwrap_or(0);
+            let status = advapi::query_file_security_info(image, a, services, named)
+                .err()
+                .unwrap_or(0);
             return Ok(u64::from(status));
         }
         if matches!(api.name, "SetNamedSecurityInfoW" | "SetSecurityInfo") {
             let named = api.name == "SetNamedSecurityInfoW";
-            let status = advapi::set_file_security_info(image, a, services, named).err().unwrap_or(0);
+            let status = advapi::set_file_security_info(image, a, services, named)
+                .err()
+                .unwrap_or(0);
             return Ok(u64::from(status));
         }
         if let Some(result) = advapi::credential::invoke(image, api.name, a, services) {
@@ -1578,14 +1959,42 @@ fn invoke(
     if api.dll == "kernel32.dll" && matches!(name, "GetShortPathNameW" | "GetLongPathNameW") {
         return directory::path_name(image, services, abi, a, name == "GetShortPathNameW");
     }
-    if api.dll == "kernel32.dll" && matches!(name, "CreateDirectoryA" | "CreateDirectoryW" | "RemoveDirectoryA" | "RemoveDirectoryW" |
-        "FindFirstFileA" | "FindFirstFileW" | "FindFirstFileExW" | "FindNextFileA" | "FindNextFileW" |
-        "FindClose" | "GetFileAttributesA" | "GetFileAttributesW" | "GetFileAttributesExA" | "GetFileAttributesExW"
-        | "SetFileAttributesA" | "SetFileAttributesW" | "DeleteFileA" | "DeleteFileW"
-        | "CopyFileW" | "CopyFileExW" | "MoveFileA" | "MoveFileW" | "MoveFileExW") {
+    if api.dll == "kernel32.dll"
+        && matches!(
+            name,
+            "CreateDirectoryA"
+                | "CreateDirectoryW"
+                | "RemoveDirectoryA"
+                | "RemoveDirectoryW"
+                | "FindFirstFileA"
+                | "FindFirstFileW"
+                | "FindFirstFileExW"
+                | "FindNextFileA"
+                | "FindNextFileW"
+                | "FindClose"
+                | "GetFileAttributesA"
+                | "GetFileAttributesW"
+                | "GetFileAttributesExA"
+                | "GetFileAttributesExW"
+                | "SetFileAttributesA"
+                | "SetFileAttributesW"
+                | "DeleteFileA"
+                | "DeleteFileW"
+                | "CopyFileW"
+                | "CopyFileExW"
+                | "MoveFileA"
+                | "MoveFileW"
+                | "MoveFileExW"
+        )
+    {
         return directory::invoke(image, name, a, services);
     }
-    if api.dll == "kernel32.dll" && matches!(name, "GetTimeZoneInformation" | "GetDynamicTimeZoneInformation") {
+    if api.dll == "kernel32.dll"
+        && matches!(
+            name,
+            "GetTimeZoneInformation" | "GetDynamicTimeZoneInformation"
+        )
+    {
         return nls::utc_zone(image, a[0], name == "GetDynamicTimeZoneInformation");
     }
     if api.dll == "kernel32.dll" && nls::handles(name) {
@@ -1595,24 +2004,40 @@ fn invoke(
         return sync::invoke(image, name, a, services);
     }
     Ok(match name {
-        "InterlockedExchange" if x86 => image.memory.exchange_u32(a[0], a[1] as u32)
+        "InterlockedExchange" if x86 => image
+            .memory
+            .exchange_u32(a[0], a[1] as u32)
             .map_err(|_| ApiError::MemoryFault)?,
-        "InterlockedCompareExchange" if x86 => image.memory.locked_compare_exchange(a[0], 4, a[2], a[1])
+        "InterlockedCompareExchange" if x86 => image
+            .memory
+            .locked_compare_exchange(a[0], 4, a[2], a[1])
             .map_err(|_| ApiError::MemoryFault)?,
-        "InterlockedExchangeAdd" if x86 => image.memory.locked_fetch_add(a[0], 4, a[1])
+        "InterlockedExchangeAdd" if x86 => image
+            .memory
+            .locked_fetch_add(a[0], 4, a[1])
             .map_err(|_| ApiError::MemoryFault)?,
         "InterlockedIncrement" | "InterlockedDecrement" if x86 => {
             let decrement = name == "InterlockedDecrement";
-            let old = image.memory.locked_inc_dec(a[0], 4, decrement)
+            let old = image
+                .memory
+                .locked_inc_dec(a[0], 4, decrement)
                 .map_err(|_| ApiError::MemoryFault)? as u32;
             u64::from(old.wrapping_add(if decrement { u32::MAX } else { 1 }))
         }
-        "Wow64DisableWow64FsRedirection" | "Wow64RevertWow64FsRedirection"
-        | "Wow64EnableWow64FsRedirection" | "RtlWow64EnableFsRedirection"
+        "Wow64DisableWow64FsRedirection"
+        | "Wow64RevertWow64FsRedirection"
+        | "Wow64EnableWow64FsRedirection"
+        | "RtlWow64EnableFsRedirection"
         | "RtlWow64EnableFsRedirectionEx" => wow64_fs_redirection(image, name, a)?,
         "VerifyVersionInfoA" | "VerifyVersionInfoW" => {
             let mask = if x86 { a[2] | a[3] << 32 } else { a[2] };
-            version::verify(image, a[0], a[1] as u32, mask, api.name == "VerifyVersionInfoW")?
+            version::verify(
+                image,
+                a[0],
+                a[1] as u32,
+                mask,
+                api.name == "VerifyVersionInfoW",
+            )?
         }
         "VerSetConditionMask" => {
             let (mask, types, condition) = if x86 {
@@ -1623,7 +2048,9 @@ fn invoke(
             let selected = types & 0xff;
             // NT gives the highest supported type bit priority and ORs its
             // three-bit condition into the existing 64-bit mask.
-            if selected == 0 { mask } else {
+            if selected == 0 {
+                mask
+            } else {
                 mask | (u64::from(condition & 7) << ((31 - selected.leading_zeros()) * 3))
             }
         }
@@ -1634,10 +2061,15 @@ fn invoke(
         "RemoveVectoredExceptionHandler" => image.win32.vectored_handlers.remove(a[0]),
         "GetVersionExA" | "GetVersionExW" => {
             let wide = name.ends_with('W');
-            let basic = 20 + 128 * if wide {2} else {1};
-            let size = word(&mut image.memory, a[0], 4).map_err(|_| ApiError::MemoryFault)? as usize;
-            if size != basic && size != basic + 8 { return Err(INVALID_PARAMETER.into()); }
-            if !image.memory.probe_write(a[0], size) { return Err(ApiError::MemoryFault); }
+            let basic = 20 + 128 * if wide { 2 } else { 1 };
+            let size =
+                word(&mut image.memory, a[0], 4).map_err(|_| ApiError::MemoryFault)? as usize;
+            if size != basic && size != basic + 8 {
+                return Err(INVALID_PARAMETER.into());
+            }
+            if !image.memory.probe_write(a[0], size) {
+                return Err(ApiError::MemoryFault);
+            }
             // Same Win7 SP1 compatibility identity as GetVersion and the PEB.
             // GetVersionEx on NT 6.1 is not affected by the Win8.1 manifest rule.
             let mut bytes = vec![0; size];
@@ -1648,9 +2080,15 @@ fn invoke(
                 for (index, unit) in "Service Pack 1".encode_utf16().enumerate() {
                     bytes[20 + 2 * index..22 + 2 * index].copy_from_slice(&unit.to_le_bytes());
                 }
-            } else { bytes[20..34].copy_from_slice(b"Service Pack 1"); }
-            if size > basic { bytes[basic..].copy_from_slice(&[1, 0, 0, 0, 0, 1, 1, 0]); }
-            if !image.memory.write_virt(a[0], &bytes) { return Err(ApiError::MemoryFault); }
+            } else {
+                bytes[20..34].copy_from_slice(b"Service Pack 1");
+            }
+            if size > basic {
+                bytes[basic..].copy_from_slice(&[1, 0, 0, 0, 0, 1, 1, 0]);
+            }
+            if !image.memory.write_virt(a[0], &bytes) {
+                return Err(ApiError::MemoryFault);
+            }
             1
         }
         "SetDllDirectoryW" => {
@@ -1666,32 +2104,81 @@ fn invoke(
         "GetSystemDirectoryW" | "GetWindowsDirectoryW" => {
             // This mounted-volume runtime installs Windows at C:\Windows.
             // WOW64 redirects filesystem access to System32 separately.
-            let path = if name == "GetSystemDirectoryW" { "C:\\Windows\\System32" } else { "C:\\Windows" };
+            let path = if name == "GetSystemDirectoryW" {
+                "C:\\Windows\\System32"
+            } else {
+                "C:\\Windows"
+            };
             let units: Vec<u16> = path.encode_utf16().chain(core::iter::once(0)).collect();
-            if (a[1] as u32 as usize) < units.len() { units.len() as u64 }
-            else {
+            if (a[1] as u32 as usize) < units.len() {
+                units.len() as u64
+            } else {
                 let bytes: Vec<u8> = units.iter().flat_map(|v| v.to_le_bytes()).collect();
-                if !image.memory.write_virt(a[0], &bytes) { return Err(ApiError::MemoryFault); }
+                if !image.memory.write_virt(a[0], &bytes) {
+                    return Err(ApiError::MemoryFault);
+                }
                 (units.len() - 1) as u64
             }
         }
-        "CreateThread" => return super::threads::create(image, a).map_err(ApiError::Windows),
-        "OpenThread" => return super::threads::open(image, a[0] as u32, a[1] as u32 != 0, a[2] as u32).map_err(ApiError::Windows),
-        "GetThreadId" | "GetExitCodeThread" | "GetProcessIdOfThread" if services.is_child_handle(a[0]) =>
-            return process::child_info(image, a, services, name),
-        "ResumeThread" | "SuspendThread" | "GetThreadId" | "GetProcessIdOfThread" | "GetExitCodeThread" | "SetThreadPriority" | "GetThreadPriority" | "CancelSynchronousIo" =>
-            return super::threads::invoke(image, name, a).map_err(ApiError::Windows),
+        "CreateThread" => {
+            return super::threads::create(image, a, services).map_err(ApiError::Windows)
+        }
+        "GetThreadTimes" => return super::threads::times(image, a).map_err(ApiError::Windows),
+        "OpenThread" => {
+            return super::threads::open(image, a[0] as u32, a[1] as u32 != 0, a[2] as u32)
+                .map_err(ApiError::Windows)
+        }
+        "GetThreadId" | "GetExitCodeThread" | "GetProcessIdOfThread"
+            if services.is_child_handle(a[0]) =>
+        {
+            return process::child_info(image, a, services, name)
+        }
+        "ResumeThread"
+        | "SuspendThread"
+        | "GetThreadId"
+        | "GetProcessIdOfThread"
+        | "GetExitCodeThread"
+        | "SetThreadPriority"
+        | "GetThreadPriority"
+        | "CancelSynchronousIo" => {
+            return super::threads::invoke(image, name, a).map_err(ApiError::Windows)
+        }
         "GetThreadPriorityBoost" => {
             let disabled = super::threads::priority_boost_disabled(image, a[0])?;
-            if !image.memory.write_virt(a[1], &u32::from(disabled).to_le_bytes()) {
+            if !image
+                .memory
+                .write_virt(a[1], &u32::from(disabled).to_le_bytes())
+            {
                 return Err(ApiError::MemoryFault);
             }
             1
         }
-        "SetThreadPriorityBoost" => return super::threads::set_priority_boost_disabled(image, a[0], a[1] as u32 != 0).map_err(ApiError::Windows),
-        "QueueUserAPC" => return super::threads::queue_apc(image, a[0], a[1], a[2]).map_err(ApiError::Windows),
-        "Sleep" | "SleepEx" if image.has_other_threads() ||
-            (name == "SleepEx" && a[1] as u32 != 0 && image.has_pending_apc()) => {
+        "GetThreadGroupAffinity" => {
+            super::threads::check_query_access(image, a[0])?;
+            let raw = services.processor_mask().map_err(status_error)?;
+            let mask = if x86 { raw & u64::from(u32::MAX) } else { raw };
+            if mask == 0 {
+                return Err(50u32.into());
+            }
+            // GROUP_AFFINITY consists of KAFFINITY, Group and three reserved WORDs.
+            let mut bytes = [0; 16];
+            bytes[..width].copy_from_slice(&mask.to_le_bytes()[..width]);
+            if !image.memory.write_virt(a[1], &bytes[..width + 8]) {
+                return Err(NOACCESS.into());
+            }
+            1
+        }
+        "SetThreadPriorityBoost" => {
+            return super::threads::set_priority_boost_disabled(image, a[0], a[1] as u32 != 0)
+                .map_err(ApiError::Windows)
+        }
+        "QueueUserAPC" => {
+            return super::threads::queue_apc(image, a[0], a[1], a[2]).map_err(ApiError::Windows)
+        }
+        "Sleep" | "SleepEx"
+            if image.has_other_threads()
+                || (name == "SleepEx" && a[1] as u32 != 0 && image.has_pending_apc()) =>
+        {
             let alertable = name == "SleepEx" && a[1] as u32 != 0;
             let wait = super::threads::sleep(image, a[0] as u32, alertable, services)?;
             return Err(ApiError::Pending(wait));
@@ -1714,21 +2201,22 @@ fn invoke(
                 loop {
                     put(&mut image.memory, scratch, interval as u64, 8)?;
                     match services.call(
-                        abi, Service::DelayExecution,
-                        &[u64::from(alertable), scratch], &mut image.memory,
+                        abi,
+                        Service::DelayExecution,
+                        &[u64::from(alertable), scratch],
+                        &mut image.memory,
                     ) {
                         ServiceResult::Return(0) => return Ok(0),
                         ServiceResult::Return(0xc0) if alertable => return Ok(0xc0),
                         ServiceResult::Return(0x101) => {
                             if let Some((start, frequency)) = start {
-                                let (now, current_frequency) = sleep_counter(
-                                    abi, services, &mut image.memory, scratch,
-                                )?;
+                                let (now, current_frequency) =
+                                    sleep_counter(abi, services, &mut image.memory, scratch)?;
                                 if frequency != current_frequency || now < start {
                                     return Err(ApiError::Unsupported);
                                 }
-                                let elapsed = u128::from(now - start) * 10_000_000
-                                    / u128::from(frequency);
+                                let elapsed =
+                                    u128::from(now - start) * 10_000_000 / u128::from(frequency);
                                 let duration = u128::from(milliseconds) * 10_000;
                                 if elapsed >= duration {
                                     return Ok(0);
@@ -1747,8 +2235,26 @@ fn invoke(
             result?
         }
         "GlobalAlloc" => {
-            if a[0]&!0x42!=0 || a[1]==0 {return Err(INVALID_PARAMETER.into());}
-            heap_allocate(image,a[1])?
+            if a[0] & !0x42 != 0 || a[1] == 0 {
+                return Err(INVALID_PARAMETER.into());
+            }
+            heap_allocate(image, a[1])?
+        }
+        "GlobalReAlloc" => {
+            let (address, size, flags) = (a[0], a[1], a[2] as u32);
+            if flags & !0x42 != 0 || size == 0 {
+                return Err(INVALID_PARAMETER.into());
+            }
+            if image.win32.clipboard_handles.contains(&Some(address))
+                || !image
+                    .win32
+                    .heap_allocations
+                    .iter()
+                    .any(|block| block.0 == address)
+            {
+                return Err(6u32.into());
+            }
+            local_reallocate(image, address, size, flags)?
         }
         "GlobalFree" => {
             let result = if image.win32.clipboard_handles.contains(&Some(a[0])) {
@@ -1764,12 +2270,28 @@ fn invoke(
                 }
             }
         }
-        "GlobalSize" => image.win32.heap_allocations.iter()
-            .find(|block| block.0 == a[0]).ok_or(6u32)?.1 as u64,
-        "GlobalLock" => {
-            if !image.win32.heap_allocations.iter().any(|v|v.0==a[0]){return Err(6u32.into());}a[0]
+        "GlobalSize" => {
+            image
+                .win32
+                .heap_allocations
+                .iter()
+                .find(|block| block.0 == a[0])
+                .ok_or(6u32)?
+                .1 as u64
         }
-        "GlobalUnlock" => {if !image.win32.heap_allocations.iter().any(|v|v.0==a[0]){return Err(6u32.into());}error(image,0);0}
+        "GlobalLock" => {
+            if !image.win32.heap_allocations.iter().any(|v| v.0 == a[0]) {
+                return Err(6u32.into());
+            }
+            a[0]
+        }
+        "GlobalUnlock" => {
+            if !image.win32.heap_allocations.iter().any(|v| v.0 == a[0]) {
+                return Err(6u32.into());
+            }
+            error(image, 0);
+            0
+        }
         "LocalAlloc" | "LocalReAlloc" | "LocalLock" | "LocalUnlock" | "LocalFree" | "LocalSize" => {
             local_memory::invoke(image, services, abi, name, a)?
         }
@@ -1784,7 +2306,8 @@ fn invoke(
                 minute: (time >> 5) & 63,
                 second: (time & 31) * 2,
                 ..Default::default()
-            }).ok_or(INVALID_PARAMETER)?;
+            })
+            .ok_or(INVALID_PARAMETER)?;
             put(&mut image.memory, a[2], value, 8)?;
             1
         }
@@ -1800,13 +2323,14 @@ fn invoke(
                 return Err(ApiError::MemoryFault);
             }
             let scratch = allocate(image, 0, 8, READ | WRITE)?;
-            let result = match services.call(
-                abi, Service::QuerySystemTime, &[scratch], &mut image.memory,
-            ) {
-                ServiceResult::Return(0) => word(&mut image.memory, scratch, 8).map_err(ApiError::from),
-                ServiceResult::Return(status) => Err(status_error(status).into()),
-                _ => Err(ApiError::Unsupported),
-            };
+            let result =
+                match services.call(abi, Service::QuerySystemTime, &[scratch], &mut image.memory) {
+                    ServiceResult::Return(0) => {
+                        word(&mut image.memory, scratch, 8).map_err(ApiError::from)
+                    }
+                    ServiceResult::Return(status) => Err(status_error(status).into()),
+                    _ => Err(ApiError::Unsupported),
+                };
             free(image, scratch)?;
             let value = result?;
             if file_time {
@@ -1815,8 +2339,14 @@ fn invoke(
                 // The guest's configured local time zone is UTC.
                 let time = system_time::system_time_from_filetime(value);
                 let fields = [
-                    time.year, time.month, time.day_of_week, time.day,
-                    time.hour, time.minute, time.second, time.milliseconds,
+                    time.year,
+                    time.month,
+                    time.day_of_week,
+                    time.day,
+                    time.hour,
+                    time.minute,
+                    time.second,
+                    time.milliseconds,
                 ];
                 let mut bytes = [0; 16];
                 for (field, output) in fields.into_iter().zip(bytes.chunks_exact_mut(2)) {
@@ -1828,14 +2358,18 @@ fn invoke(
             }
             0
         }
-        "QueryPerformanceCounter" | "RtlQueryPerformanceCounter"
+        "QueryPerformanceCounter"
+        | "RtlQueryPerformanceCounter"
         | "QueryPerformanceFrequency"
         | "GetTickCount"
         | "GetTickCount64" => {
             let scratch = allocate(image, 0, 16, READ | WRITE)?;
             let result = (|| -> Result<u64, ApiError> {
                 let status = services.call(
-                    abi, Service::QueryPerformanceCounter, &[scratch, scratch + 8], &mut image.memory,
+                    abi,
+                    Service::QueryPerformanceCounter,
+                    &[scratch, scratch + 8],
+                    &mut image.memory,
                 );
                 match status {
                     ServiceResult::Return(0) => {}
@@ -1871,8 +2405,12 @@ fn invoke(
             result?
         }
         "QueryUnbiasedInterruptTime" => {
-            if a[0] == 0 { return Err(INVALID_PARAMETER.into()); }
-            if !image.memory.probe_write(a[0], 8) { return Err(ApiError::MemoryFault); }
+            if a[0] == 0 {
+                return Err(INVALID_PARAMETER.into());
+            }
+            if !image.memory.probe_write(a[0], 8) {
+                return Err(ApiError::MemoryFault);
+            }
             let value = services.unbiased_interrupt_time().map_err(status_error)?;
             put(&mut image.memory, a[0], value, 8)?;
             1
@@ -1885,7 +2423,9 @@ fn invoke(
                 }
             }
             for (&address, value) in a[..3].iter().zip([
-                snapshot.adjustment, snapshot.increment, u32::from(snapshot.disabled),
+                snapshot.adjustment,
+                snapshot.increment,
+                u32::from(snapshot.disabled),
             ]) {
                 put(&mut image.memory, address, u64::from(value), 4)?;
             }
@@ -1897,18 +2437,27 @@ fn invoke(
             // unavailable provider must fail instead of inventing zero times.
             let scratch = allocate(image, 0, 32, READ | WRITE)?;
             let result = (|| -> Result<u64, ApiError> {
-                match services.call(abi, Service::QueryInformationProcess,
-                    &[a[0], 4, scratch, 32, 0], &mut image.memory) {
+                match services.call(
+                    abi,
+                    Service::QueryInformationProcess,
+                    &[a[0], 4, scratch, 32, 0],
+                    &mut image.memory,
+                ) {
                     ServiceResult::Return(0) => {}
                     ServiceResult::Return(status) => return Err(status_error(status).into()),
                     _ => return Err(ApiError::Unsupported),
                 }
                 let snapshot = read(&mut image.memory, scratch, 32)?;
                 for &address in &a[1..5] {
-                    if !image.memory.probe_write(address, 8) { return Err(ApiError::MemoryFault); }
+                    if !image.memory.probe_write(address, 8) {
+                        return Err(ApiError::MemoryFault);
+                    }
                 }
                 for (index, &address) in a[1..5].iter().enumerate() {
-                    if !image.memory.write_virt(address, &snapshot[index * 8..index * 8 + 8]) {
+                    if !image
+                        .memory
+                        .write_virt(address, &snapshot[index * 8..index * 8 + 8])
+                    {
                         return Err(ApiError::MemoryFault);
                     }
                 }
@@ -1928,6 +2477,24 @@ fn invoke(
         }
         "GetErrorMode" => u64::from(image.win32.error_mode),
         "SetErrorMode" => u64::from(image.win32.set_process_error_mode(a[0] as u32)),
+        "GetThreadErrorMode" => u64::from(image.win32.local.error_mode),
+        "SetThreadErrorMode" => {
+            const THREAD_ERROR_MODES: u32 = 0x0001 | 0x0002 | 0x8000;
+            let mode = a[0] as u32;
+            if mode & !THREAD_ERROR_MODES != 0 {
+                return Err(INVALID_PARAMETER.into());
+            }
+            if a[1] != 0 {
+                put(
+                    &mut image.memory,
+                    a[1],
+                    u64::from(image.win32.local.error_mode),
+                    4,
+                )?;
+            }
+            image.win32.local.error_mode = mode;
+            1
+        }
         "MulDiv" => u64::from(mul_div(a[0] as i32, a[1] as i32, a[2] as i32, x86) as u32),
         "FormatMessageW" => return format_message::wide(image, a, width),
         "GetCurrentProcess" => {
@@ -1945,20 +2512,50 @@ fn invoke(
             }
         }
         "GetCurrentProcessId" => u64::from(image.process_id()),
-        "GetComputerNameA" | "GetComputerNameW" | "GetComputerNameExA" | "GetComputerNameExW" =>
-            return process::computer_name(image, name.starts_with("GetComputerNameEx"), name.ends_with('W'), a),
+        "IsProcessInJob" => {
+            let current = if x86 { u64::from(u32::MAX) } else { u64::MAX };
+            if a[0] != current {
+                return Err(6u32.into());
+            }
+            if a[1] != 0 {
+                return Err(6u32.into());
+            }
+            if a[2] == 0 || !image.memory.probe_write(a[2], 4) {
+                return Err(NOACCESS.into());
+            }
+            put(&mut image.memory, a[2], 0, 4)?;
+            1
+        }
+        "GetComputerNameA" | "GetComputerNameW" | "GetComputerNameExA" | "GetComputerNameExW" => {
+            return process::computer_name(
+                image,
+                name.starts_with("GetComputerNameEx"),
+                name.ends_with('W'),
+                a,
+            )
+        }
         "RegisterApplicationRestart" => return process::register_restart(image, a[0], a[1] as u32),
-        "GetApplicationRestartSettings" => return process::get_restart_settings(image, a, services),
+        "GetApplicationRestartSettings" => {
+            return process::get_restart_settings(image, a, services)
+        }
         "UnregisterApplicationRestart" => {
             image.win32.application_restart = None;
             0
         }
-        "CreateProcessA" | "CreateProcessW" => return process::create(image, a, services, name.ends_with('W')),
-        "GetProcessId" | "GetExitCodeProcess" => return process::child_info(image, a, services, name),
+        "CreateProcessA" | "CreateProcessW" => {
+            return process::create(image, a, services, name.ends_with('W'))
+        }
+        "GetProcessId" | "GetExitCodeProcess" => {
+            return process::child_info(image, a, services, name)
+        }
         "IsWow64Process" => {
             let current = if x86 { u64::from(u32::MAX) } else { u64::MAX };
-            if a[0] != current { return Err(6u32.into()); }
-            if a[1] == 0 || !image.memory.probe_write(a[1], 4) { return Err(NOACCESS.into()); }
+            if a[0] != current {
+                return Err(6u32.into());
+            }
+            if a[1] == 0 || !image.memory.probe_write(a[1], 4) {
+                return Err(NOACCESS.into());
+            }
             let wow64 = is_wow64(x86, services)?;
             put(&mut image.memory, a[1], u64::from(wow64), 4)?;
             1
@@ -1991,6 +2588,12 @@ fn invoke(
         "IsDebuggerPresent" => 0,
         "GetVersion" => 0x1db10106,
         "GetProcessHeap" => HEAP,
+        "HeapLock" | "HeapUnlock" => {
+            if image.win32.heap_blocks(a[0]).is_none() {
+                return Err(6u32.into());
+            }
+            1
+        }
         "GetProcessHeaps" => {
             let count = image.win32.private_heaps.len() + 1;
             if a[0] as u32 as usize >= count {
@@ -1999,14 +2602,23 @@ fn invoke(
                     return Err(NOACCESS.into());
                 }
                 for (index, handle) in core::iter::once(HEAP)
-                    .chain(image.win32.private_heaps.iter().map(|heap| heap.handle)).enumerate()
+                    .chain(image.win32.private_heaps.iter().map(|heap| heap.handle))
+                    .enumerate()
                 {
-                    put(&mut image.memory, a[1] + (index * width) as u64, handle, width)?;
+                    put(
+                        &mut image.memory,
+                        a[1] + (index * width) as u64,
+                        handle,
+                        width,
+                    )?;
                 }
             }
             count as u64
         }
-        "GetFileType" => services.file_type(a[0]).map_err(|status| ApiError::Windows(status_error(status)))? as u64,
+        "GetFileType" => services
+            .file_type(a[0])
+            .map_err(|status| ApiError::Windows(status_error(status)))?
+            as u64,
         "DeviceIoControl" => {
             const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00a8;
             services.file_type(a[0]).map_err(status_error)?;
@@ -2027,7 +2639,8 @@ fn invoke(
             if (a[5] as u32 as usize) < data.len() {
                 return Err(122u32.into()); // ERROR_INSUFFICIENT_BUFFER
             }
-            if !image.memory.probe_write(a[4], data.len()) || !image.memory.write_virt(a[4], &data) {
+            if !image.memory.probe_write(a[4], data.len()) || !image.memory.write_virt(a[4], &data)
+            {
                 return Err(NOACCESS.into());
             }
             put(&mut image.memory, a[6], data.len() as u64, 4)?;
@@ -2035,33 +2648,51 @@ fn invoke(
         }
         "GetFileInformationByHandle" => {
             let mut output = [0; 52];
-            if !image.memory.probe_write(a[1], output.len()) { return Err(NOACCESS.into()); }
-            let info = services.file_handle_information(a[0]).map_err(status_error)?;
+            if !image.memory.probe_write(a[1], output.len()) {
+                return Err(NOACCESS.into());
+            }
+            let info = services
+                .file_handle_information(a[0])
+                .map_err(status_error)?;
             output[..4].copy_from_slice(&info.basic.attributes.to_le_bytes());
             for (field, time) in output[4..28].chunks_exact_mut(8).zip(info.basic.times) {
                 field.copy_from_slice(&time.to_le_bytes());
             }
-            let fields = [info.volume_serial, (info.basic.size >> 32) as u32, info.basic.size as u32,
-                          info.links, (info.index >> 32) as u32, info.index as u32];
+            let fields = [
+                info.volume_serial,
+                (info.basic.size >> 32) as u32,
+                info.basic.size as u32,
+                info.links,
+                (info.index >> 32) as u32,
+                info.index as u32,
+            ];
             for (field, value) in output[28..].chunks_exact_mut(4).zip(fields) {
                 field.copy_from_slice(&value.to_le_bytes());
             }
-            if !image.memory.write_virt(a[1], &output) { return Err(NOACCESS.into()); }
+            if !image.memory.write_virt(a[1], &output) {
+                return Err(NOACCESS.into());
+            }
             1
         }
         "GetFileSize" => {
             let high = a[1];
-            if high != 0 && !image.memory.probe_write(high, 4) { return Err(NOACCESS.into()); }
+            if high != 0 && !image.memory.probe_write(high, 4) {
+                return Err(NOACCESS.into());
+            }
             let size = services.file_size(a[0]).map_err(status_error)?;
             if high != 0 {
                 put(&mut image.memory, high, size >> 32, 4)?;
             }
             let low = size as u32;
-            if low == u32::MAX { error(image, 0); }
+            if low == u32::MAX {
+                error(image, 0);
+            }
             u64::from(low)
         }
         "GetFileSizeEx" => {
-            if !image.memory.probe_write(a[1], 8) { return Err(NOACCESS.into()); }
+            if !image.memory.probe_write(a[1], 8) {
+                return Err(NOACCESS.into());
+            }
             let size = services.file_size(a[0]).map_err(status_error)?;
             put(&mut image.memory, a[1], size, 8)?;
             1
@@ -2073,20 +2704,28 @@ fn invoke(
             let (distance, limit) = if high == 0 {
                 (i64::from(low as i32), u64::from(u32::MAX))
             } else {
-                if !image.memory.probe_write(high, 4) { return Err(NOACCESS.into()); }
+                if !image.memory.probe_write(high, 4) {
+                    return Err(NOACCESS.into());
+                }
                 let upper = word(&mut image.memory, high, 4)?;
                 (((upper << 32) | u64::from(low)) as i64, i64::MAX as u64)
             };
             let position = match services.seek_file(a[0], distance, origin, limit) {
                 Ok(position) => position,
                 Err(nt61::FileSeekError::SetStatus(status)) => {
-                    if high != 0 { put(&mut image.memory, high, u64::from(u32::MAX), 4)?; }
+                    if high != 0 {
+                        put(&mut image.memory, high, u64::from(u32::MAX), 4)?;
+                    }
                     return Err(status_error(status).into());
                 }
                 Err(failure) => return Err(file_seek_error(failure).into()),
             };
-            if high != 0 { put(&mut image.memory, high, position >> 32, 4)?; }
-            if position as u32 == u32::MAX { error(image, 0); }
+            if high != 0 {
+                put(&mut image.memory, high, position >> 32, 4)?;
+            }
+            if position as u32 == u32::MAX {
+                error(image, 0);
+            }
             u64::from(position as u32)
         }
         "SetFilePointerEx" => {
@@ -2095,18 +2734,29 @@ fn invoke(
             } else {
                 (a[1], a[2], a[3] as u32)
             };
-            if origin > 2 { return Err(INVALID_PARAMETER.into()); }
-            if output != 0 && !image.memory.probe_write(output, 8) { return Err(NOACCESS.into()); }
-            let position = services.seek_file(a[0], distance as i64, origin, i64::MAX as u64)
+            if origin > 2 {
+                return Err(INVALID_PARAMETER.into());
+            }
+            if output != 0 && !image.memory.probe_write(output, 8) {
+                return Err(NOACCESS.into());
+            }
+            let position = services
+                .seek_file(a[0], distance as i64, origin, i64::MAX as u64)
                 .map_err(file_seek_error)?;
-            if output != 0 { put(&mut image.memory, output, position, 8)?; }
+            if output != 0 {
+                put(&mut image.memory, output, position, 8)?;
+            }
             1
         }
         "GetConsoleScreenBufferInfo" => return Err(nt61_abi::error::ERROR_INVALID_HANDLE.into()),
         "GetStdHandle" | "SetStdHandle" | "AllocConsole" => {
             use crate::arch::common::btl::io::{STD_ERROR, STD_INPUT, STD_OUTPUT};
             const STREAMS: [u64; 3] = [STD_INPUT, STD_OUTPUT, STD_ERROR];
-            let params = word(&mut image.memory, image.peb + if x86 { 0x10 } else { 0x20 }, width)?;
+            let params = word(
+                &mut image.memory,
+                image.peb + if x86 { 0x10 } else { 0x20 },
+                width,
+            )?;
             let streams = params + if x86 { 0x18 } else { 0x20 };
             if name == "AllocConsole" {
                 if params == 0 {
@@ -2122,9 +2772,15 @@ fn invoke(
                 {
                     return Err(NOACCESS.into());
                 }
-                if flags & 0x100 == 0 { // STARTF_USESTDHANDLES
+                if flags & 0x100 == 0 {
+                    // STARTF_USESTDHANDLES
                     for (index, handle) in STREAMS.into_iter().enumerate() {
-                        put(&mut image.memory, streams + (index * width) as u64, handle, width)?;
+                        put(
+                            &mut image.memory,
+                            streams + (index * width) as u64,
+                            handle,
+                            width,
+                        )?;
                     }
                 }
                 // The translated process uses the host-backed console streams.
@@ -2139,7 +2795,11 @@ fn invoke(
                 };
                 let slot = streams + (index * width) as u64;
                 if name == "GetStdHandle" {
-                    if params == 0 { STREAMS[index] } else { word(&mut image.memory, slot, width)? }
+                    if params == 0 {
+                        STREAMS[index]
+                    } else {
+                        word(&mut image.memory, slot, width)?
+                    }
                 } else {
                     if params == 0 {
                         return Err(6.into());
@@ -2151,36 +2811,57 @@ fn invoke(
         }
         "GetStartupInfoA" | "GetStartupInfoW" => {
             let size = if x86 { 68 } else { 104 };
-            if !image.memory.probe_write(a[0], size) { return Err(ApiError::MemoryFault); }
-            let params = word(&mut image.memory, image.peb + if x86 {0x10} else {0x20}, width)?;
-            if params == 0 { return Err(ApiError::MemoryFault); }
+            if !image.memory.probe_write(a[0], size) {
+                return Err(ApiError::MemoryFault);
+            }
+            let params = word(
+                &mut image.memory,
+                image.peb + if x86 { 0x10 } else { 0x20 },
+                width,
+            )?;
+            if params == 0 {
+                return Err(ApiError::MemoryFault);
+            }
             let mut bytes = vec![0; size];
             bytes[..4].copy_from_slice(&(size as u32).to_le_bytes());
             // STARTUPINFO describes this process's actual RTL parameters.
             // Optional strings are NULL unless supplied by its creator.
-            for (source, destination) in [(if x86 {0x78} else {0xc0}, 2 * width),
-                                          (if x86 {0x70} else {0xb0}, 3 * width)] {
+            for (source, destination) in [
+                (if x86 { 0x78 } else { 0xc0 }, 2 * width),
+                (if x86 { 0x70 } else { 0xb0 }, 3 * width),
+            ] {
                 let mut ptr = word(&mut image.memory, params + source + width as u64, width)?;
                 if ptr != 0 && name.ends_with('A') {
                     let text = string(&mut image.memory, ptr, true)?;
                     ptr = allocate(image, 0, (text.len() + 1) as u64, READ | WRITE)?;
                     write_string(&mut image.memory, ptr, &text, false)?;
                 }
-                bytes[destination..destination + width].copy_from_slice(&ptr.to_le_bytes()[..width]);
+                bytes[destination..destination + width]
+                    .copy_from_slice(&ptr.to_le_bytes()[..width]);
             }
             let geometry = 4 * width;
-            let source = read(&mut image.memory, params + if x86 {0x4c} else {0x88}, 36)?;
+            let source = read(
+                &mut image.memory,
+                params + if x86 { 0x4c } else { 0x88 },
+                36,
+            )?;
             bytes[geometry..geometry + 32].copy_from_slice(&source[..32]);
             bytes[geometry + 32..geometry + 34].copy_from_slice(&source[32..34]);
-            let runtime = params + if x86 {0x88} else {0xe0};
+            let runtime = params + if x86 { 0x88 } else { 0xe0 };
             let count = read(&mut image.memory, runtime, 2)?;
             let pointer = word(&mut image.memory, runtime + width as u64, width)?;
             bytes[geometry + 34..geometry + 36].copy_from_slice(&count);
-            let reserved2 = if x86 {52} else {72};
+            let reserved2 = if x86 { 52 } else { 72 };
             bytes[reserved2..reserved2 + width].copy_from_slice(&pointer.to_le_bytes()[..width]);
-            let handles = read(&mut image.memory, params + if x86 {0x18} else {0x20}, 3 * width)?;
+            let handles = read(
+                &mut image.memory,
+                params + if x86 { 0x18 } else { 0x20 },
+                3 * width,
+            )?;
             bytes[reserved2 + width..reserved2 + 4 * width].copy_from_slice(&handles);
-            if !image.memory.write_virt(a[0], &bytes) { return Err(ApiError::MemoryFault); }
+            if !image.memory.write_virt(a[0], &bytes) {
+                return Err(ApiError::MemoryFault);
+            }
             0
         }
         "InitializeSRWLock" => {
@@ -2193,7 +2874,9 @@ fn invoke(
         }
         "InitializeSListHead" => {
             let size = if x86 { 8 } else { 16 };
-            if a[0] == 0 || a[0] % size as u64 != 0 { return Err(ApiError::MemoryFault); }
+            if a[0] == 0 || a[0] % size as u64 != 0 {
+                return Err(ApiError::MemoryFault);
+            }
             let mut header = [0; 16];
             if !x86 {
                 // Win7's 8-byte compare/exchange header encodes the address
@@ -2201,20 +2884,37 @@ fn invoke(
                 // in region zero. Depth, sequence, next and type start clear.
                 header[8..16].copy_from_slice(&(a[0] & 0xe000_0000_0000_0000).to_le_bytes());
             }
-            if !image.memory.write_virt(a[0], &header[..size]) { return Err(ApiError::MemoryFault); }
+            if !image.memory.write_virt(a[0], &header[..size]) {
+                return Err(ApiError::MemoryFault);
+            }
             0
         }
         "InterlockedFlushSList" => flush_slist(&mut image.memory, a[0], x86)?,
-        "GetEnvironmentStrings" | "GetEnvironmentStringsW" => environment::get(image, name.ends_with('W'))?,
-        "FreeEnvironmentStringsA" | "FreeEnvironmentStringsW" => environment::release(image, a[0], name.ends_with('W'))?,
-        "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => environment::variable(image, a, name.ends_with('W'))?,
+        "InterlockedPushEntrySList" => push_slist(&mut image.memory, a[0], a[1], x86)?,
+        "InterlockedPopEntrySList" => pop_slist(&mut image.memory, a[0], x86)?,
+        "GetEnvironmentStrings" | "GetEnvironmentStringsW" => {
+            environment::get(image, name.ends_with('W'))?
+        }
+        "FreeEnvironmentStringsA" | "FreeEnvironmentStringsW" => {
+            environment::release(image, a[0], name.ends_with('W'))?
+        }
+        "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => {
+            environment::variable(image, a, name.ends_with('W'))?
+        }
         "ExpandEnvironmentStringsW" => environment::expand(image, a)?,
-        "SetEnvironmentVariableA" | "SetEnvironmentVariableW" => environment::set_variable(image, a, name.ends_with('W'))?,
+        "SetEnvironmentVariableA" | "SetEnvironmentVariableW" => {
+            environment::set_variable(image, a, name.ends_with('W'))?
+        }
         "GetTempPathA" | "GetTempPathW" => environment::temp_path(image, a, name.ends_with('W'))?,
-        "GetTempFileNameA" | "GetTempFileNameW" => directory::temp_file_name(image, services, abi, a, name.ends_with('W'))?,
-        "GetCurrentDirectoryA" | "GetCurrentDirectoryW" => directory::get_current_directory(image, a, name.ends_with('W'))?,
-        "SetCurrentDirectoryA" | "SetCurrentDirectoryW" =>
-            directory::set_current_directory(image, services, abi, a[0], name.ends_with('W'))?,
+        "GetTempFileNameA" | "GetTempFileNameW" => {
+            directory::temp_file_name(image, services, abi, a, name.ends_with('W'))?
+        }
+        "GetCurrentDirectoryA" | "GetCurrentDirectoryW" => {
+            directory::get_current_directory(image, a, name.ends_with('W'))?
+        }
+        "SetCurrentDirectoryA" | "SetCurrentDirectoryW" => {
+            directory::set_current_directory(image, services, abi, a[0], name.ends_with('W'))?
+        }
         "GetCommandLineA" | "GetCommandLineW" => {
             let p = word(
                 &mut image.memory,
@@ -2232,7 +2932,9 @@ fn invoke(
             }
         }
         "RtlPcToFileHeader" => {
-            let base = image.module_metadata.iter()
+            let base = image
+                .module_metadata
+                .iter()
                 .find(|m| a[0] >= m.base && a[0] - m.base < m.size as u64)
                 .map_or(0, |m| m.base);
             if a[1] == 0 || !image.memory.write_virt(a[1], &base.to_le_bytes()[..width]) {
@@ -2244,56 +2946,91 @@ fn invoke(
             let psapi = name == "K32GetModuleFileNameExW";
             let a = if psapi {
                 let current = if x86 { u64::from(u32::MAX) } else { u64::MAX };
-                if a[0] != current { return Err(6u32.into()); }
+                if a[0] != current {
+                    return Err(6u32.into());
+                }
                 &a[1..]
             } else {
                 a
             };
             let capacity = a[2] as u32 as usize;
-            if capacity == 0 { return Err(if psapi { INVALID_PARAMETER } else { 122 }.into()); }
+            if capacity == 0 {
+                return Err(if psapi { INVALID_PARAMETER } else { 122 }.into());
+            }
             let source = if a[0] != 0 && a[0] != image.image_base {
-                let Some((_, path)) = image.win32.module_paths.iter().find(|(base, _)| *base == a[0]) else {
+                let Some((_, path)) = image
+                    .win32
+                    .module_paths
+                    .iter()
+                    .find(|(base, _)| *base == a[0])
+                else {
                     return if psapi {
                         Err(6u32.into())
-                    } else if image.module_metadata.iter().any(|module| module.base == a[0]) {
+                    } else if image
+                        .module_metadata
+                        .iter()
+                        .any(|module| module.base == a[0])
+                    {
                         Err(ApiError::Unsupported)
-                    } else { Err(126.into()) };
+                    } else {
+                        Err(126.into())
+                    };
                 };
                 path.encode_utf16().flat_map(u16::to_le_bytes).collect()
             } else {
-                let params = word(&mut image.memory, image.peb + if x86 {0x10} else {0x20}, width)?;
-                if params == 0 { return Err(ApiError::MemoryFault); }
-                let descriptor = params + if x86 {0x38} else {0x60};
+                let params = word(
+                    &mut image.memory,
+                    image.peb + if x86 { 0x10 } else { 0x20 },
+                    width,
+                )?;
+                if params == 0 {
+                    return Err(ApiError::MemoryFault);
+                }
+                let descriptor = params + if x86 { 0x38 } else { 0x60 };
                 let length = word(&mut image.memory, descriptor, 2)? as usize;
-                if length % 2 != 0 { return Err(ApiError::MemoryFault); }
+                if length % 2 != 0 {
+                    return Err(ApiError::MemoryFault);
+                }
                 let pointer = word(&mut image.memory, descriptor + width as u64, width)?;
                 read(&mut image.memory, pointer, length)?
             };
             let wide = name.ends_with('W');
-            let source = if wide { source } else {
+            let source = if wide {
+                source
+            } else {
                 let mut ansi = Vec::with_capacity(source.len() / 2);
                 for unit in source.chunks_exact(2) {
                     let unit = u16::from_le_bytes([unit[0], unit[1]]);
-                    if unit > 127 { return Err(1113.into()); }
+                    if unit > 127 {
+                        return Err(1113.into());
+                    }
                     ansi.push(unit as u8);
                 }
                 ansi
             };
-            let unit = if wide {2} else {1};
+            let unit = if wide { 2 } else { 1 };
             let count = source.len() / unit;
             let copied = count.min(capacity - 1);
             let mut output = source[..copied * unit].to_vec();
             output.resize(output.len() + unit, 0);
-            if !image.memory.write_virt(a[1], &output) { return Err(NOACCESS.into()); }
+            if !image.memory.write_virt(a[1], &output) {
+                return Err(NOACCESS.into());
+            }
             if count >= capacity {
-                if !psapi { error(image, 122); }
+                if !psapi {
+                    error(image, 122);
+                }
                 capacity as u64
             } else {
                 count as u64
             }
         }
         "GetModuleHandleExW" => {
-            let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+            let width = if image.thread.context.mode == DecodeMode::X86 {
+                4
+            } else {
+                8
+            };
             if !image.memory.probe_write(a[2], width) {
                 return Err(NOACCESS.into());
             }
@@ -2308,9 +3045,12 @@ fn invoke(
             let base = if flags & 4 != 0 {
                 // Use immutable loader extents, never guest-writable PE
                 // SizeOfImage fields or arbitrary private/stack mappings.
-                image.module_metadata.iter().find(|m| {
-                    a[1] >= m.base && a[1] - m.base < m.size as u64
-                }).map(|m| m.base).ok_or(126u32)?
+                image
+                    .module_metadata
+                    .iter()
+                    .find(|m| a[1] >= m.base && a[1] - m.base < m.size as u64)
+                    .map(|m| m.base)
+                    .ok_or(126u32)?
             } else if a[1] == 0 {
                 image.image_base
             } else {
@@ -2319,11 +3059,16 @@ fn invoke(
             };
             if flags & 1 != 0 {
                 if !image.win32.pinned_modules.contains(&base) {
-                    image.win32.pinned_modules.try_reserve(1).map_err(|_| 8u32)?;
+                    image
+                        .win32
+                        .pinned_modules
+                        .try_reserve(1)
+                        .map_err(|_| 8u32)?;
                     image.win32.pinned_modules.push(base);
                 }
             } else if flags & 2 == 0 {
-                if let Some((_, count)) = image.win32.library_loads.iter_mut().find(|m| m.0 == base) {
+                if let Some((_, count)) = image.win32.library_loads.iter_mut().find(|m| m.0 == base)
+                {
                     *count = count.checked_add(1).ok_or(8u32)?;
                 } else {
                     image.win32.library_loads.try_reserve(1).map_err(|_| 8u32)?;
@@ -2341,7 +3086,13 @@ fn invoke(
             image.win32.last_library_error = None;
             let extended = name.starts_with("LoadLibraryEx");
             let flags = if extended { a[2] as u32 } else { 0 };
-            if extended && (a[1] != 0 || !matches!(flags, 0 | LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_WITH_ALTERED_SEARCH_PATH)) {
+            if extended
+                && (a[1] != 0
+                    || !matches!(
+                        flags,
+                        0 | LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_WITH_ALTERED_SEARCH_PATH
+                    ))
+            {
                 return Err(120.into());
             }
             if a[0] == 0 {
@@ -2353,7 +3104,9 @@ fn invoke(
                 let mut n = string(&mut image.memory, a[0], name.ends_with('W'))?;
                 let search = match flags {
                     LOAD_LIBRARY_SEARCH_SYSTEM32 => {
-                        if n.contains(['\\', '/', ':']) { return Err(120.into()); }
+                        if n.contains(['\\', '/', ':']) {
+                            return Err(120.into());
+                        }
                         LibrarySearch::System32
                     }
                     LOAD_WITH_ALTERED_SEARCH_PATH => {
@@ -2363,13 +3116,17 @@ fn invoke(
                         n = guest_file_path(GuestAbi::X86_64, &n.replace('/', "\\"), false)
                             .map_err(|_| INVALID_PARAMETER)?;
                         let (directory, leaf) = n.rsplit_once('\\').ok_or(INVALID_PARAMETER)?;
-                        if leaf.is_empty() || n[2..].contains(':') { return Err(INVALID_PARAMETER.into()); }
+                        if leaf.is_empty() || n[2..].contains(':') {
+                            return Err(INVALID_PARAMETER.into());
+                        }
                         LibrarySearch::AlteredDirectory(directory)
                     }
                     _ => LibrarySearch::Default,
                 };
                 if loading {
-                    if image.pending_library.is_some() { return Err(120u32.into()); }
+                    if image.pending_library.is_some() {
+                        return Err(120u32.into());
+                    }
                     image.win32.library_loads.try_reserve(1).map_err(|_| 8u32)?;
                 }
                 let base = if let Some(base) = module(image, &n) {
@@ -2380,7 +3137,9 @@ fn invoke(
                     return Err(126.into());
                 };
                 if loading {
-                    if let Some((_, count)) = image.win32.library_loads.iter_mut().find(|m| m.0 == base) {
+                    if let Some((_, count)) =
+                        image.win32.library_loads.iter_mut().find(|m| m.0 == base)
+                    {
                         *count = count.checked_add(1).ok_or(8u32)?;
                     } else {
                         image.win32.library_loads.push((base, 1));
@@ -2449,40 +3208,124 @@ fn invoke(
             }
         }
         "GetSystemInfo" | "GetNativeSystemInfo" => {
-            let width = if x86 {4usize} else {8};
+            let width = if x86 { 4usize } else { 8 };
             let size = 8 + width * 3 + 16;
-            if !image.memory.probe_write(a[0], size) { return Err(ApiError::MemoryFault); }
+            if !image.memory.probe_write(a[0], size) {
+                return Err(ApiError::MemoryFault);
+            }
             let processor = if name == "GetNativeSystemInfo" {
-                services.native_processor_info().map_err(|_| ApiError::Unsupported)?
+                services
+                    .native_processor_info()
+                    .map_err(|_| ApiError::Unsupported)?
             } else {
                 nt61::NativeProcessorInfo {
-                    architecture: if x86 {0} else {9},
-                    processor_type: if x86 {586} else {8664},
+                    architecture: if x86 { 0 } else { 9 },
+                    processor_type: if x86 { 586 } else { 8664 },
                     level: 6,
                     revision: 0,
                 }
             };
-            let raw = services.processor_mask().map_err(|_| ApiError::Unsupported)?;
-            let mask = if x86 {raw & u64::from(u32::MAX)} else {raw};
-            if mask == 0 { return Err(ApiError::Unsupported); }
+            let raw = services
+                .processor_mask()
+                .map_err(|_| ApiError::Unsupported)?;
+            let mask = if x86 { raw & u64::from(u32::MAX) } else { raw };
+            if mask == 0 {
+                return Err(ApiError::Unsupported);
+            }
             let mut bytes = alloc::vec![0u8; size];
             bytes[..2].copy_from_slice(&processor.architecture.to_le_bytes());
             bytes[4..8].copy_from_slice(&4096u32.to_le_bytes());
             // Use the executable's SP1 application address model, including
             // WOW64 LARGEADDRESSAWARE. Backing capacity is reported separately.
-            let maximum = if x86 && name == "GetNativeSystemInfo" { 0xfffe_ffff }
-                else { image.user_address_end - 1 };
+            let maximum = if x86 && name == "GetNativeSystemInfo" {
+                0xfffe_ffff
+            } else {
+                image.user_address_end - 1
+            };
             for (index, value) in [0x10000u64, maximum, mask].into_iter().enumerate() {
-                bytes[8+index*width..8+(index+1)*width].copy_from_slice(&value.to_le_bytes()[..width]);
+                bytes[8 + index * width..8 + (index + 1) * width]
+                    .copy_from_slice(&value.to_le_bytes()[..width]);
             }
             let tail = 8 + width * 3;
-            for (index, value) in [mask.count_ones(), processor.processor_type, 65536].into_iter().enumerate() {
-                bytes[tail+index*4..tail+(index+1)*4].copy_from_slice(&value.to_le_bytes());
+            for (index, value) in [mask.count_ones(), processor.processor_type, 65536]
+                .into_iter()
+                .enumerate()
+            {
+                bytes[tail + index * 4..tail + (index + 1) * 4]
+                    .copy_from_slice(&value.to_le_bytes());
             }
-            bytes[tail+12..tail+14].copy_from_slice(&processor.level.to_le_bytes());
-            bytes[tail+14..tail+16].copy_from_slice(&processor.revision.to_le_bytes());
-            if !image.memory.write_virt(a[0], &bytes) { return Err(ApiError::MemoryFault); }
+            bytes[tail + 12..tail + 14].copy_from_slice(&processor.level.to_le_bytes());
+            bytes[tail + 14..tail + 16].copy_from_slice(&processor.revision.to_le_bytes());
+            if !image.memory.write_virt(a[0], &bytes) {
+                return Err(ApiError::MemoryFault);
+            }
             0
+        }
+        "GetLogicalProcessorInformation" => {
+            const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+            let width = if x86 { 4usize } else { 8 };
+            // The Reserved ULONGLONG[2] gives the union 8-byte alignment on both ABIs.
+            let record_size = if x86 { 24usize } else { 32 };
+            if !image.memory.probe_write(a[1], 4) {
+                return Err(ApiError::MemoryFault);
+            }
+            let raw = services.processor_mask().map_err(status_error)?;
+            let mask = if x86 { raw & u64::from(u32::MAX) } else { raw };
+            if mask == 0 {
+                return Err(ApiError::Unsupported);
+            }
+            let processors = mask.count_ones() as usize;
+            let required = processors * record_size;
+            let mut supplied_bytes = [0u8; 4];
+            if image.memory.read_virt(a[1], &mut supplied_bytes) != 4 {
+                return Err(ApiError::MemoryFault);
+            }
+            let supplied = u32::from_le_bytes(supplied_bytes) as usize;
+            if supplied < required {
+                if !image
+                    .memory
+                    .write_virt(a[1], &(required as u32).to_le_bytes())
+                {
+                    return Err(ApiError::MemoryFault);
+                }
+                error(image, ERROR_INSUFFICIENT_BUFFER);
+                return Ok(0);
+            }
+            if !image.memory.probe_write(a[0], required) {
+                return Err(ApiError::MemoryFault);
+            }
+            let mut records = alloc::vec![0u8; required];
+            let mut index = 0;
+            for processor in 0..64 {
+                if mask & (1u64 << processor) == 0 {
+                    continue;
+                }
+                let start = index * record_size;
+                records[start..start + width]
+                    .copy_from_slice(&(1u64 << processor).to_le_bytes()[..width]);
+                records[start + width..start + width + 4].copy_from_slice(&0u32.to_le_bytes());
+                index += 1;
+            }
+            if !image.memory.write_virt(a[0], &records) {
+                return Err(ApiError::MemoryFault);
+            }
+            if !image
+                .memory
+                .write_virt(a[1], &(required as u32).to_le_bytes())
+            {
+                return Err(ApiError::MemoryFault);
+            }
+            1
+        }
+        "GetSystemPowerStatus" => {
+            // SYSTEM_POWER_STATUS uses 255 for unknown AC/battery state and
+            // DWORD(-1) for unknown capacity in seconds. No battery telemetry
+            // reaches the translated guest through the current platform ABI.
+            let status = [255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255];
+            if !image.memory.write_virt(a[0], &status) {
+                return Err(NOACCESS.into());
+            }
+            1
         }
         "GetProcessAffinityMask" => {
             let width = if image.thread.context.mode == DecodeMode::X86 {
@@ -2519,7 +3362,11 @@ fn invoke(
             // an arbitrary address within a module. Static TLS needs thread
             // notifications; LdrDisableThreadCalloutsForDll rejects it with
             // STATUS_DLL_NOT_FOUND (Win32 ERROR_MOD_NOT_FOUND).
-            let module = image.module_metadata.iter_mut().find(|m| m.base == a[0]).ok_or(126u32)?;
+            let module = image
+                .module_metadata
+                .iter_mut()
+                .find(|m| m.base == a[0])
+                .ok_or(126u32)?;
             if module.directories[9] != (0, 0) {
                 return Err(126u32.into());
             }
@@ -2530,7 +3377,8 @@ fn invoke(
         "DelayLoadFailureHook" => {
             // Win7 consults a fixed fallback table without attempting to load
             // a DLL or doing an ordinary export lookup.
-            if a[0] == 0 || a[1] <= 0xffff
+            if a[0] == 0
+                || a[1] <= 0xffff
                 || !string(&mut image.memory, a[0], false)?.eq_ignore_ascii_case("wmvcore.dll")
                 || string(&mut image.memory, a[1], false)? != "WMCreateSyncReader"
             {
@@ -2545,7 +3393,9 @@ fn invoke(
             let code: &[u8] = if image.thread.context.mode == DecodeMode::X64 {
                 &[0x49, 0x83, 0x20, 0, 0xb8, 5, 0x40, 0, 0x80, 0xc3]
             } else {
-                &[0x8b, 0x44, 0x24, 0x0c, 0x83, 0x20, 0, 0xb8, 5, 0x40, 0, 0x80, 0xc2, 12, 0]
+                &[
+                    0x8b, 0x44, 0x24, 0x0c, 0x83, 0x20, 0, 0xb8, 5, 0x40, 0, 0x80, 0xc2, 12, 0,
+                ]
             };
             let address = allocate(image, 0, PAGE as u64, READ | EXECUTE)?;
             let region = image.memory.regions.last_mut().ok_or(8u32)?;
@@ -2568,18 +3418,30 @@ fn invoke(
             // including unavailable forwarded modules/symbols and ordinal
             // holes. Preserve other backend/resource failures as such.
             result.map_err(|code| match code {
-                126 | 127 | 182 => if ordinal_failure { 182 } else { 127 },
+                126 | 127 | 182 => {
+                    if ordinal_failure {
+                        182
+                    } else {
+                        127
+                    }
+                }
                 code => code,
             })?
         }
         "FlushInstructionCache" => {
             // SP1 skips handle validation for an empty, non-null range. A
             // null base requests the whole cache even when length is zero.
-            if a[1] != 0 && a[2] == 0 { return Ok(1); }
+            if a[1] != 0 && a[2] == 0 {
+                return Ok(1);
+            }
             let pseudo = if image.thread.context.mode == DecodeMode::X86 {
                 u32::MAX as u64
-            } else { u64::MAX };
-            if a[0] != pseudo { return Err(6u32.into()); }
+            } else {
+                u64::MAX
+            };
+            if a[0] != pseudo {
+                return Err(6u32.into());
+            }
             // Guest code is interpreted, not executed from a host I-cache.
             // Invalidate every thread's decoded instructions; no host pointer
             // is derived from the caller's optional address/length range.
@@ -2612,10 +3474,16 @@ fn invoke(
                     length,
                     committed: vec![kind & 0x1000 != 0; length / PAGE],
                 });
-                let region = image.memory.regions.iter_mut().find(|r| r.base == p)
+                let region = image
+                    .memory
+                    .regions
+                    .iter_mut()
+                    .find(|r| r.base == p)
                     .ok_or(INVALID_PARAMETER)?;
                 region.allocation_protection = a[3] as u32;
-                if kind & 0x1000 == 0 { region.protections.fill(0); }
+                if kind & 0x1000 == 0 {
+                    region.protections.fill(0);
+                }
                 p
             }
         }
@@ -2663,7 +3531,9 @@ fn invoke(
                 .collect();
             let old = protect(image, a[0], a[1], a[2] as u32)?;
             if let Err(e) = put(&mut image.memory, a[3], old as u64, 4) {
-                for (region, (permissions, protections)) in image.memory.regions.iter_mut().zip(snapshot) {
+                for (region, (permissions, protections)) in
+                    image.memory.regions.iter_mut().zip(snapshot)
+                {
                     region.permissions = permissions;
                     region.protections = protections;
                 }
@@ -2685,11 +3555,18 @@ fn invoke(
             }
             image.win32.private_heaps.try_reserve(1).map_err(|_| 8u32)?;
             let handle = allocate(image, 0, a[1].max(PAGE as u64), READ | WRITE)?;
-            image.win32.private_heaps.push(PrivateHeap { handle, blocks: Vec::new() });
+            image.win32.private_heaps.push(PrivateHeap {
+                handle,
+                blocks: Vec::new(),
+            });
             handle
         }
         "HeapDestroy" => {
-            let index = image.win32.private_heaps.iter().position(|heap| heap.handle == a[0])
+            let index = image
+                .win32
+                .private_heaps
+                .iter()
+                .position(|heap| heap.handle == a[0])
                 .ok_or(INVALID_PARAMETER)?;
             while let Some(&(address, _)) = image.win32.private_heaps[index].blocks.last() {
                 heap_free_in(image, a[0], address)?;
@@ -2703,9 +3580,12 @@ fn invoke(
                 return Err(INVALID_PARAMETER.into());
             }
             if name == "HeapReAlloc" {
-                let (old, length) = image.win32.heap_blocks(a[0])
+                let (old, length) = image
+                    .win32
+                    .heap_blocks(a[0])
                     .and_then(|blocks| blocks.iter().find(|block| block.0 == a[2]))
-                    .copied().ok_or(INVALID_PARAMETER)?;
+                    .copied()
+                    .ok_or(INVALID_PARAMETER)?;
                 heap_move_in(image, a[0], old, length, a[3])?
             } else {
                 heap_allocate_in(image, a[0], a[2])?
@@ -2716,9 +3596,16 @@ fn invoke(
                 return Err(INVALID_PARAMETER.into());
             }
             let tracked = image.win32.terminate_on_heap_corruption
-                && image.win32.heap_blocks(a[0]).is_some_and(|blocks| blocks.iter().any(|block| block.0 == a[2]));
+                && image
+                    .win32
+                    .heap_blocks(a[0])
+                    .is_some_and(|blocks| blocks.iter().any(|block| block.0 == a[2]));
             heap_free_in(image, a[0], a[2]).map_err(|error| {
-                if tracked { ApiError::CorruptHeap } else { error.into() }
+                if tracked {
+                    ApiError::CorruptHeap
+                } else {
+                    error.into()
+                }
             })?;
             1
         }
@@ -2726,34 +3613,52 @@ fn invoke(
             if a[1] & !1 != 0 {
                 return Err(INVALID_PARAMETER.into());
             }
-            image.win32.heap_blocks(a[0])
+            image
+                .win32
+                .heap_blocks(a[0])
                 .and_then(|blocks| blocks.iter().find(|block| block.0 == a[2]))
                 .ok_or(INVALID_PARAMETER)?
                 .1 as u64
         }
         "TlsAlloc" => {
-            let slot = if let Some(i) = image.win32.tls.iter().position(|used| !used) { i }
-                else {
-                    if image.win32.tls.len() >= 1088 { return Err(259.into()); }
-                    image.win32.tls.push(false);
-                    image.win32.tls.len() - 1
-                };
+            let slot = if let Some(i) = image.win32.tls.iter().position(|used| !used) {
+                i
+            } else {
+                if image.win32.tls.len() >= 1088 {
+                    return Err(259.into());
+                }
+                image.win32.tls.push(false);
+                image.win32.tls.len() - 1
+            };
             image.clear_tls_slot(slot);
             image.win32.tls[slot] = true;
             slot as u64
         }
         "TlsFree" => {
-            let slot = image.win32.tls.get_mut(a[0] as usize).filter(|s| **s).ok_or(INVALID_PARAMETER)?;
+            let slot = image
+                .win32
+                .tls
+                .get_mut(a[0] as usize)
+                .filter(|s| **s)
+                .ok_or(INVALID_PARAMETER)?;
             *slot = false;
             image.clear_tls_slot(a[0] as usize);
             1
         }
         "TlsSetValue" | "TlsGetValue" => {
             let slot = a[0] as u32 as usize;
-            if !image.win32.tls.get(slot).copied().unwrap_or(false) { return Err(INVALID_PARAMETER.into()); }
+            if !image.win32.tls.get(slot).copied().unwrap_or(false) {
+                return Err(INVALID_PARAMETER.into());
+            }
             image.win32.local.tls.resize(image.win32.tls.len(), 0);
-            if name == "TlsSetValue" { image.win32.local.tls[slot] = a[1]; 1 }
-            else { let value = image.win32.local.tls[slot]; error(image, 0); value }
+            if name == "TlsSetValue" {
+                image.win32.local.tls[slot] = a[1];
+                1
+            } else {
+                let value = image.win32.local.tls[slot];
+                error(image, 0);
+                value
+            }
         }
         "EncodePointer" | "DecodePointer" => a[0],
         "lstrcpyA" | "lstrcpyW" | "lstrcpynA" | "lstrcpynW" | "lstrcatA" | "lstrcatW" => {
@@ -2768,7 +3673,9 @@ fn invoke(
                 None
             };
             let mut bytes = Vec::new();
-            scan_legacy_string(&mut image.memory, a[1], width, limit, |chunk| bytes.extend_from_slice(chunk))?;
+            scan_legacy_string(&mut image.memory, a[1], width, limit, |chunk| {
+                bytes.extend_from_slice(chunk)
+            })?;
             let target = if name.starts_with("lstrcat") {
                 let prefix = scan_legacy_string(&mut image.memory, a[0], width, None, |_| {})?;
                 a[0].checked_add(prefix as u64).ok_or(NOACCESS)?
@@ -2840,21 +3747,31 @@ fn invoke(
             if open_mode & !(3 | 0x0008_0000) != 0 || mode & !9 != 0 || a[7] != 0 {
                 return Err(120u32.into());
             }
-            services.create_named_pipe(name, PipeOptions {
-                access: open_mode & 3,
-                max_instances: a[3] as u8,
-                nonblocking: mode & 1 != 0,
-                overlapped: false,
-                first_instance: open_mode & 0x0008_0000 != 0,
-                inheritable: false,
-                capacity: [a[4] as u32 as usize, a[5] as u32 as usize],
-            }).map_err(status_error)?
+            services
+                .create_named_pipe(
+                    name,
+                    PipeOptions {
+                        access: open_mode & 3,
+                        max_instances: a[3] as u8,
+                        nonblocking: mode & 1 != 0,
+                        overlapped: false,
+                        first_instance: open_mode & 0x0008_0000 != 0,
+                        inheritable: false,
+                        capacity: [a[4] as u32 as usize, a[5] as u32 as usize],
+                    },
+                )
+                .map_err(status_error)?
         }
         "ConnectNamedPipe" => {
-            if a[1] != 0 { return Err(120u32.into()); }
+            if a[1] != 0 {
+                return Err(120u32.into());
+            }
             match services.connect_named_pipe(a[0], false) {
-                Err(0x103) => return Err(ApiError::Pending(super::threads::Wait::lock(
-                    super::threads::Target::PipeConnect(a[0])))),
+                Err(0x103) => {
+                    return Err(ApiError::Pending(super::threads::Wait::lock(
+                        super::threads::Target::PipeConnect(a[0]),
+                    )))
+                }
                 result => result.map_err(status_error)?,
             }
             1
@@ -2886,18 +3803,36 @@ fn invoke(
             if share & !7 != 0 {
                 return Err(5.into());
             }
-            if flags & !(0x0000_00a0 | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_BACKUP_SEMANTICS
-                | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED) != 0
-                || flags & (FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS) == (FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS) {
+            if flags
+                & !(0x0000_00a0
+                    | FILE_FLAG_SEQUENTIAL_SCAN
+                    | FILE_FLAG_BACKUP_SEMANTICS
+                    | FILE_FLAG_OPEN_REPARSE_POINT
+                    | FILE_FLAG_OVERLAPPED)
+                != 0
+                || flags & (FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS)
+                    == (FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS)
+            {
                 return Err(120.into());
             }
             if flags & FILE_FLAG_OPEN_REPARSE_POINT != 0 && disposition == 2 {
                 return Err(INVALID_PARAMETER.into());
             }
-            let options = if flags & FILE_FLAG_BACKUP_SEMANTICS != 0 { 0x4020 }
-                else if flags & FILE_FLAG_OVERLAPPED != 0 { 0x40 } else { 0x60 }
-                | if flags & FILE_FLAG_OPEN_REPARSE_POINT != 0 { u64::from(super::super::io::FILE_OPEN_REPARSE_POINT) } else { 0 }
-                | if flags & FILE_FLAG_SEQUENTIAL_SCAN != 0 { 4 } else { 0 };
+            let options = if flags & FILE_FLAG_BACKUP_SEMANTICS != 0 {
+                0x4020
+            } else if flags & FILE_FLAG_OVERLAPPED != 0 {
+                0x40
+            } else {
+                0x60
+            } | if flags & FILE_FLAG_OPEN_REPARSE_POINT != 0 {
+                u64::from(super::super::io::FILE_OPEN_REPARSE_POINT)
+            } else {
+                0
+            } | if flags & FILE_FLAG_SEQUENTIAL_SCAN != 0 {
+                4
+            } else {
+                0
+            };
             let mut object_attributes = 0x40;
             if a[3] != 0 {
                 let size = width * 3;
@@ -2911,22 +3846,39 @@ fn invoke(
                 if attributes[width..width * 2].iter().any(|byte| *byte != 0) {
                     return Err(120.into());
                 }
-                if attributes[width * 2..width * 2 + 4].iter().any(|byte| *byte != 0) {
+                if attributes[width * 2..width * 2 + 4]
+                    .iter()
+                    .any(|byte| *byte != 0)
+                {
                     object_attributes |= 2;
                 }
             }
             let input = string(&mut image.memory, a[0], name.ends_with('W'))?;
-            if input.is_empty() { return Err(123.into()); }
+            if input.is_empty() {
+                return Err(123.into());
+            }
             let path = if named_pipe_name(&input).is_some() {
-                if flags & FILE_FLAG_OVERLAPPED != 0 { return Err(120u32.into()); }
+                if flags & FILE_FLAG_OVERLAPPED != 0 {
+                    return Err(120u32.into());
+                }
                 input
             } else {
                 directory::path(image, &input)?
             };
-            let (handle, information) = directory::open_file(image, services, abi, &path, directory::FileOpen {
-                access, share, disposition: native_disposition, options,
-                attributes: flags & 0xffff, object_attributes,
-            })?;
+            let (handle, information) = directory::open_file(
+                image,
+                services,
+                abi,
+                &path,
+                directory::FileOpen {
+                    access,
+                    share,
+                    disposition: native_disposition,
+                    options,
+                    attributes: flags & 0xffff,
+                    object_attributes,
+                },
+            )?;
             if matches!(disposition, 2 | 4) {
                 error(image, if information == 2 { 0 } else { 183 });
             }
@@ -2949,7 +3901,9 @@ fn invoke(
             }
             let bytes = read(&mut image.memory, a[2], size)?;
             if class == 4 {
-                services.set_file_disposition(a[0], bytes[0] != 0).map_err(status_error)?;
+                services
+                    .set_file_disposition(a[0], bytes[0] != 0)
+                    .map_err(status_error)?;
             } else {
                 let mut times = [None; 4];
                 for (time, value) in times.iter_mut().zip(bytes[..32].chunks_exact(8)) {
@@ -2960,7 +3914,12 @@ fn invoke(
                     }
                 }
                 let attributes = u32::from_le_bytes(bytes[32..36].try_into().unwrap());
-                services.set_file_basic_information(a[0], times, (attributes != 0).then_some(attributes))
+                services
+                    .set_file_basic_information(
+                        a[0],
+                        times,
+                        (attributes != 0).then_some(attributes),
+                    )
                     .map_err(status_error)?;
             }
             1
@@ -2973,8 +3932,8 @@ fn invoke(
                 }
                 let value = word(&mut image.memory, *address, 8)?;
                 match value {
-                    0 => {},
-                    u64::MAX if index != 0 => {},
+                    0 => {}
+                    u64::MAX if index != 0 => {}
                     value if value <= i64::MAX as u64 => *time = Some(value),
                     _ => return Err(INVALID_PARAMETER.into()),
                 }
@@ -3001,12 +3960,18 @@ fn invoke(
             let mut transferred = [0; 8];
             transferred[..width].copy_from_slice(&completion[width..]);
             put(&mut image.memory, a[2], u64::from_le_bytes(transferred), 4)?;
-            if (status as i32) < 0 { return Err(status_error(status).into()); }
+            if (status as i32) < 0 {
+                return Err(status_error(status).into());
+            }
             1
         }
         "ReadFile" | "WriteFile" => {
             let length = a[2] as u32;
-            let service = if name == "ReadFile" { Service::ReadFile } else { Service::WriteFile };
+            let service = if name == "ReadFile" {
+                Service::ReadFile
+            } else {
+                Service::WriteFile
+            };
             if a[4] != 0 {
                 overlapped_file_io(image, services, abi, width, service, a, length)?;
                 return Ok(1);
@@ -3015,18 +3980,14 @@ fn invoke(
                 return Err(NOACCESS.into());
             }
             put(&mut image.memory, a[3], 0, 4)?;
-            if name == "ReadFile" && length != 0 && !image.memory.probe_write(a[1], length as usize) {
+            if name == "ReadFile" && length != 0 && !image.memory.probe_write(a[1], length as usize)
+            {
                 return Err(NOACCESS.into());
             }
             let scratch = allocate(image, 0, 16, READ | WRITE)?;
             let args = [a[0], 0, 0, 0, scratch, a[1], u64::from(length), 0, 0];
             let result = (|| -> Result<u64, u32> {
-                match services.call(
-                    abi,
-                    service,
-                    &args,
-                    &mut image.memory,
-                ) {
+                match services.call(abi, service, &args, &mut image.memory) {
                     ServiceResult::Return(s) if s == 0 || s == 0xc0000011 => {
                         let n = word(&mut image.memory, scratch + width as u64, width)?;
                         put(&mut image.memory, a[3], n, 4)?;
@@ -3081,7 +4042,9 @@ fn invoke(
                 .find(|(x, y)| x != y)
                 // Both SP1 NTDLL and MSVCRT return a sign for memcmp,
                 // independently of the magnitude of the byte difference.
-                .map_or(0, |(x, y)| (i32::from(*x) - i32::from(*y)).signum() as u32 as u64)
+                .map_or(0, |(x, y)| {
+                    (i32::from(*x) - i32::from(*y)).signum() as u32 as u64
+                })
         }
         "DuplicateHandle" => super::threads::duplicate(image, a)?,
         "GetHandleInformation" => {
@@ -3093,9 +4056,13 @@ fn invoke(
             put(&mut image.memory, a[1], u64::from(flags), 4)?;
             1
         }
-        "SetHandleInformation" if super::threads::is_handle(a[0]) => super::threads::set_handle_information(image, a)?,
+        "SetHandleInformation" if super::threads::is_handle(a[0]) => {
+            super::threads::set_handle_information(image, a)?
+        }
         "CreateToolhelp32Snapshot" => toolhelp::snapshot(image, a[0] as u32, a[1] as u32)?,
-        "Module32FirstW" | "Module32NextW" => toolhelp::module_entry(image, a[0], a[1], name == "Module32FirstW")?,
+        "Module32FirstW" | "Module32NextW" => {
+            toolhelp::module_entry(image, a[0], a[1], name == "Module32FirstW")?
+        }
         "CloseHandle" if toolhelp::is_handle(a[0]) => {
             toolhelp::close(image, a[0])?;
             1
@@ -3104,12 +4071,18 @@ fn invoke(
             sync::close_wait_object(image, a[0])?;
             1
         }
+        "CloseHandle" if iocp::is_handle(a[0]) => {
+            iocp::close(image, a[0])?;
+            1
+        }
         "CloseHandle" if super::threads::is_handle(a[0]) => {
             super::threads::close(image, a[0])?;
             1
         }
         "CloseHandle" => {
-            if mapping::close(image, services, a[0]) { return Ok(1); }
+            if mapping::close(image, services, a[0]) {
+                return Ok(1);
+            }
             let status = match close_token(image, a[0]) {
                 Some(status) => status,
                 None => match services.call(abi, Service::Close, &a[..1], &mut image.memory) {
@@ -3120,6 +4093,7 @@ fn invoke(
             if status != 0 {
                 return Err(status_error(status).into());
             }
+            close_completion_file(image, a[0]);
             1
         }
         "CryptBinaryToStringA" | "CryptBinaryToStringW" => {
@@ -3138,7 +4112,12 @@ pub(super) fn sleep_counter(
     memory: &mut dyn GuestMemory,
     scratch: u64,
 ) -> Result<(u64, u64), ApiError> {
-    match services.call(abi, Service::QueryPerformanceCounter, &[scratch, scratch + 8], memory) {
+    match services.call(
+        abi,
+        Service::QueryPerformanceCounter,
+        &[scratch, scratch + 8],
+        memory,
+    ) {
         ServiceResult::Return(0) => {}
         _ => return Err(ApiError::Unsupported),
     }
@@ -3155,6 +4134,150 @@ pub(super) fn reserve_clock_scratch(image: &mut GuestImage) -> Result<u64, u32> 
     image.win32.allocations.pop();
     Ok(scratch)
 }
+
+fn push_slist(
+    memory: &mut super::ImageMemory,
+    address: u64,
+    entry: u64,
+    x86: bool,
+) -> Result<u64, ApiError> {
+    let header_size = if x86 { 8 } else { 16 };
+    let entry_alignment = if x86 { 8 } else { 16 };
+    if address == 0
+        || address % header_size as u64 != 0
+        || entry == 0
+        || entry % entry_alignment != 0
+    {
+        return Err(ApiError::MemoryFault);
+    }
+    let mut header = [0; 16];
+    if memory.read_virt(address, &mut header[..header_size]) != header_size {
+        return Err(ApiError::MemoryFault);
+    }
+    let entry_size = if x86 { 4 } else { 8 };
+    if !memory.probe_write(address, header_size) || !memory.probe_write(entry, entry_size) {
+        return Err(ApiError::MemoryFault);
+    }
+
+    if x86 {
+        let previous = u32::from_le_bytes(header[..4].try_into().unwrap());
+        let metadata = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let depth = (metadata as u16).wrapping_add(1);
+        let sequence = ((metadata >> 16) as u16).wrapping_add(1);
+        if !memory.write_virt(entry, &previous.to_le_bytes())
+            || !memory.write_virt(address, &(entry as u32).to_le_bytes())
+            || !memory.write_virt(
+                address + 4,
+                &((u32::from(sequence) << 16) | u32::from(depth)).to_le_bytes(),
+            )
+        {
+            return Err(ApiError::MemoryFault);
+        }
+        return Ok(u64::from(previous));
+    }
+
+    let low = u64::from_le_bytes(header[..8].try_into().unwrap());
+    let high = u64::from_le_bytes(header[8..16].try_into().unwrap());
+    let previous = if high & 1 != 0 {
+        high & !0xf
+    } else {
+        (low & !0x01ff_ffff) >> 21
+    };
+    let depth = (low as u16).wrapping_add(1);
+    let sequence = ((low >> 16).wrapping_add(1)) & 0x0000_ffff_ffff_ffff;
+    let updated_low = (sequence << 16) | u64::from(depth);
+    let updated_high = entry | 1;
+    if !memory.write_virt(entry, &previous.to_le_bytes())
+        || !memory.write_virt(address, &updated_low.to_le_bytes())
+        || !memory.write_virt(address + 8, &updated_high.to_le_bytes())
+    {
+        return Err(ApiError::MemoryFault);
+    }
+    Ok(previous)
+}
+
+fn pop_slist(memory: &mut super::ImageMemory, address: u64, x86: bool) -> Result<u64, ApiError> {
+    let header_size = if x86 { 8 } else { 16 };
+    if address == 0 || address % header_size as u64 != 0 {
+        return Err(ApiError::MemoryFault);
+    }
+    let mut header = [0; 16];
+    if memory.read_virt(address, &mut header[..header_size]) != header_size {
+        return Err(ApiError::MemoryFault);
+    }
+
+    if x86 {
+        let entry = u64::from(u32::from_le_bytes(header[..4].try_into().unwrap()));
+        if entry == 0 {
+            return Ok(0);
+        }
+        let metadata = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let depth = (metadata as u16).wrapping_sub(1);
+        let sequence = ((metadata >> 16) as u16).wrapping_add(1);
+        let mut next = [0; 4];
+        if memory.read_virt(entry, &mut next) != next.len()
+            || !memory.probe_write(address, header_size)
+        {
+            return Err(ApiError::MemoryFault);
+        }
+        let mut updated = [0; 8];
+        updated[..4].copy_from_slice(&next);
+        updated[4..]
+            .copy_from_slice(&((u32::from(sequence) << 16) | u32::from(depth)).to_le_bytes());
+        if !memory.write_virt(address, &updated) {
+            return Err(ApiError::MemoryFault);
+        }
+        return Ok(entry);
+    }
+
+    let low = u64::from_le_bytes(header[..8].try_into().unwrap());
+    let high = u64::from_le_bytes(header[8..16].try_into().unwrap());
+    let wide = high & 1 != 0;
+    let entry = if wide {
+        high & !0xf
+    } else {
+        (low & !0x01ff_ffff) >> 21
+    };
+    if entry == 0 {
+        return Ok(0);
+    }
+    let mut next = [0; 8];
+    if memory.read_virt(entry, &mut next) != next.len() || !memory.probe_write(address, header_size)
+    {
+        return Err(ApiError::MemoryFault);
+    }
+    let next = u64::from_le_bytes(next);
+    let depth = (low as u16).wrapping_sub(1);
+    let sequence = ((low >> 16).wrapping_add(1)) & 0x0000_ffff_ffff_ffff;
+    let updated_low = (sequence << 16) | u64::from(depth);
+    let updated_high = if wide {
+        if next == 0 {
+            1
+        } else {
+            next | 1
+        }
+    } else if next == 0 {
+        high
+    } else if next <= (u64::MAX >> 21) {
+        (next << 21) | (high & !1)
+    } else {
+        next | 1
+    };
+    let updated_low = if !wide && next != 0 && next > (u64::MAX >> 21) {
+        (sequence << 16) | u64::from(depth)
+    } else if !wide && next != 0 {
+        (next << 21) | (sequence << 16) | u64::from(depth)
+    } else {
+        updated_low
+    };
+    if !memory.write_virt(address, &updated_low.to_le_bytes())
+        || !memory.write_virt(address + 8, &updated_high.to_le_bytes())
+    {
+        return Err(ApiError::MemoryFault);
+    }
+    Ok(entry)
+}
+
 fn flush_slist(memory: &mut super::ImageMemory, address: u64, x86: bool) -> Result<u64, ApiError> {
     let size = if x86 { 8 } else { 16 };
     if address == 0 || address % size as u64 != 0 {
@@ -3183,7 +4306,11 @@ fn flush_slist(memory: &mut super::ImageMemory, address: u64, x86: bool) -> Resu
     if !memory.write_virt(address, &header[..changed]) {
         return Err(ApiError::MemoryFault);
     }
-    Ok(if !x86 && changed == 8 { entry >> 21 } else { entry })
+    Ok(if !x86 && changed == 8 {
+        entry >> 21
+    } else {
+        entry
+    })
 }
 
 fn wow64_fs_redirection(image: &mut GuestImage, name: &str, args: &[u64]) -> Result<u64, ApiError> {
@@ -3203,7 +4330,12 @@ fn wow64_fs_redirection(image: &mut GuestImage, name: &str, args: &[u64]) -> Res
             nt61::STATUS_ACCESS_VIOLATION
         } else {
             if let Some(address) = previous {
-                put(&mut image.memory, address, u64::from(image.win32.local.fs_redirection_disabled), 4)?;
+                put(
+                    &mut image.memory,
+                    address,
+                    u64::from(image.win32.local.fs_redirection_disabled),
+                    4,
+                )?;
             }
             image.win32.local.fs_redirection_disabled = next != 0;
             0
@@ -3215,47 +4347,126 @@ fn wow64_fs_redirection(image: &mut GuestImage, name: &str, args: &[u64]) -> Res
     if status == 0 {
         return Ok(1);
     }
-    let last_status = if image.thread.context.mode == DecodeMode::X86 { 0xbf4 } else { 0x1250 };
-    put(&mut image.memory, image.teb + last_status, u64::from(status), 4)?;
-    Err(ApiError::Windows(if status == nt61::STATUS_NOT_IMPLEMENTED { 1 } else { status_error(status) }))
+    let last_status = if image.thread.context.mode == DecodeMode::X86 {
+        0xbf4
+    } else {
+        0x1250
+    };
+    put(
+        &mut image.memory,
+        image.teb + last_status,
+        u64::from(status),
+        4,
+    )?;
+    Err(ApiError::Windows(
+        if status == nt61::STATUS_NOT_IMPLEMENTED {
+            1
+        } else {
+            status_error(status)
+        },
+    ))
 }
 
 fn file_seek_error(error: nt61::FileSeekError) -> u32 {
     match error {
-        nt61::FileSeekError::Status(status) | nt61::FileSeekError::SetStatus(status) => status_error(status),
+        nt61::FileSeekError::Status(status) | nt61::FileSeekError::SetStatus(status) => {
+            status_error(status)
+        }
         nt61::FileSeekError::NegativePosition => 131,
         nt61::FileSeekError::PositionTooLarge => INVALID_PARAMETER,
     }
 }
 
-fn overlapped_file_io(image: &mut GuestImage, services: &mut dyn GuestServices, abi: GuestAbi,
-    width: usize, service: Service, args: &[u64], length: u32) -> Result<(), ApiError> {
+fn overlapped_file_io(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    abi: GuestAbi,
+    width: usize,
+    service: Service,
+    args: &[u64],
+    length: u32,
+) -> Result<(), ApiError> {
     let file = args[0];
     let buffer = args[1];
     let count = args[3];
     let overlapped = args[4];
     services.validate_disk_file(file).map_err(status_error)?;
     let offset = overlapped.checked_add(2 * width as u64).ok_or(NOACCESS)?;
-    let event = word(&mut image.memory, offset.checked_add(8).ok_or(NOACCESS)?, width)? & !1;
+    let event_field = word(
+        &mut image.memory,
+        offset.checked_add(8).ok_or(NOACCESS)?,
+        width,
+    )?;
+    let event = event_field & !1;
     word(&mut image.memory, offset, 8)?;
     if !image.memory.probe_write(overlapped, width * 2)
-        || (count != 0 && !image.memory.probe_write(count, 4)) {
+        || (count != 0 && !image.memory.probe_write(count, 4))
+    {
         return Err(NOACCESS.into());
     }
-    if count != 0 { put(&mut image.memory, count, 0, 4)?; }
-    if event != 0 { services.change_event(event, false).map_err(status_error)?; }
+    let completion = image
+        .win32
+        .completion_ports
+        .reserve_file_packet(file, event_field)?;
+    if count != 0 {
+        put(&mut image.memory, count, 0, 4)?;
+    }
+    if event != 0 {
+        change_overlapped_event(image, services, event, false)?;
+    }
     let transferred_address = overlapped + width as u64;
     put(&mut image.memory, transferred_address, 0, width)?;
-    let request = [file, 0, 0, 0, overlapped, buffer, u64::from(length), offset, 0];
-    let ServiceResult::Return(status) = services.call(abi, service, &request, &mut image.memory) else {
+    let request = [
+        file,
+        0,
+        0,
+        0,
+        overlapped,
+        buffer,
+        u64::from(length),
+        offset,
+        0,
+    ];
+    let ServiceResult::Return(status) = services.call(abi, service, &request, &mut image.memory)
+    else {
         return Err(ApiError::Unsupported);
     };
     put(&mut image.memory, overlapped, u64::from(status), width)?;
-    if status == 0x103 { return Err(997u32.into()); }
+    if status == 0x103 {
+        return Err(997u32.into());
+    }
     let transferred = word(&mut image.memory, transferred_address, width)?;
-    if count != 0 { put(&mut image.memory, count, transferred, 4)?; }
-    if event != 0 { services.change_event(event, true).map_err(status_error)?; }
-    if status == 0 { Ok(()) } else { Err(status_error(status).into()) }
+    if count != 0 {
+        put(&mut image.memory, count, transferred, 4)?;
+    }
+    if event != 0 {
+        change_overlapped_event(image, services, event, true)?;
+    }
+    if status != 0 {
+        return Err(status_error(status).into());
+    }
+    if let Some(destination) = completion {
+        image.win32.completion_ports.complete_file_packet(
+            destination,
+            transferred as u32,
+            overlapped,
+        );
+    }
+    Ok(())
+}
+
+fn change_overlapped_event(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    event: u64,
+    signaled: bool,
+) -> Result<(), u32> {
+    if sync::is_wait_handle(event) {
+        *sync::local_event(&mut image.win32.sync, event)? = signaled;
+        Ok(())
+    } else {
+        services.change_event(event, signaled).map_err(status_error)
+    }
 }
 
 pub(super) fn status_error(s: u32) -> u32 {
@@ -3302,9 +4513,20 @@ pub(super) fn status_error(s: u32) -> u32 {
     }
 }
 
-fn logical_drives(image: &mut GuestImage, services: &mut dyn GuestServices, name: &str, args: &[u64]) -> Result<u64, ApiError> {
-    let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
-    let attributes = services.file_attributes(abi, "C:\\").map_err(status_error)?;
+fn logical_drives(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    name: &str,
+    args: &[u64],
+) -> Result<u64, ApiError> {
+    let abi = if image.thread.context.mode == DecodeMode::X86 {
+        GuestAbi::X86_32
+    } else {
+        GuestAbi::X86_64
+    };
+    let attributes = services
+        .file_attributes(abi, "C:\\")
+        .map_err(status_error)?;
     if attributes & 0x10 == 0 {
         return Err(3u32.into());
     }
@@ -3337,22 +4559,37 @@ fn volume_path_information(
     let requested = process::process_string(&mut image.memory, args[0], true)?;
     let path = match requested.as_deref() {
         Some("") => return Err(INVALID_PARAMETER.into()),
-        Some(path) if !get_path && !matches!(path.as_bytes(), [drive, b':', b'\\' | b'/'] if drive.is_ascii_alphabetic()) =>
-            return Err(144u32.into()),
+        Some(path)
+            if !get_path
+                && !matches!(path.as_bytes(), [drive, b':', b'\\' | b'/'] if drive.is_ascii_alphabetic()) =>
+        {
+            return Err(144u32.into())
+        }
         None if get_path => return Err(INVALID_PARAMETER.into()),
         path => directory::path(image, path.unwrap_or(""))?,
     };
-    let root = path.get(..3).filter(|root| root.as_bytes().get(1..) == Some(b":\\")).ok_or(15u32)?;
-    let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
+    let root = path
+        .get(..3)
+        .filter(|root| root.as_bytes().get(1..) == Some(b":\\"))
+        .ok_or(15u32)?;
+    let abi = if image.thread.context.mode == DecodeMode::X86 {
+        GuestAbi::X86_32
+    } else {
+        GuestAbi::X86_64
+    };
     if get_path {
-        services.volume_allocation(abi, root).map_err(status_error)?;
+        services
+            .volume_allocation(abi, root)
+            .map_err(status_error)?;
         if args[2] < 4 {
             return Err(122u32.into());
         }
         write_string(&mut image.memory, args[1], root, true)?;
         return Ok(1);
     }
-    let info = services.volume_information(abi, root).map_err(status_error)?;
+    let info = services
+        .volume_information(abi, root)
+        .map_err(status_error)?;
     write_volume_information(image, info, args)
 }
 
@@ -3362,8 +4599,24 @@ fn write_volume_information(
     args: &[u64],
 ) -> Result<u64, ApiError> {
     let strings = [
-        (args[1], args[2] as u32, info.label.into_iter().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
-        (args[6], args[7] as u32, info.filesystem_name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()),
+        (
+            args[1],
+            args[2] as u32,
+            info.label
+                .into_iter()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        ),
+        (
+            args[6],
+            args[7] as u32,
+            info.filesystem_name
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        ),
     ];
     let numbers = [
         (args[3], info.serial),
@@ -3375,8 +4628,11 @@ fn write_volume_information(
             return Err(nt61_abi::error::ERROR_MORE_DATA.into());
         }
     }
-    if strings.iter().any(|(address, _, bytes)| *address != 0 && !image.memory.probe_write(*address, bytes.len()))
-        || numbers.iter().any(|(address, _)| *address != 0 && !image.memory.probe_write(*address, 4))
+    if strings.iter().any(|(address, _, bytes)| {
+        *address != 0 && !image.memory.probe_write(*address, bytes.len())
+    }) || numbers
+        .iter()
+        .any(|(address, _)| *address != 0 && !image.memory.probe_write(*address, 4))
     {
         return Err(NOACCESS.into());
     }
@@ -3393,7 +4649,12 @@ fn write_volume_information(
     Ok(1)
 }
 
-fn volume_space(image: &mut GuestImage, services: &mut dyn GuestServices, name: &str, args: &[u64]) -> Result<u64, ApiError> {
+fn volume_space(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    name: &str,
+    args: &[u64],
+) -> Result<u64, ApiError> {
     let extended = matches!(name, "GetDiskFreeSpaceExA" | "GetDiskFreeSpaceExW");
     let requested = process::process_string(&mut image.memory, args[0], name.ends_with('W'))?;
     let directory = if extended {
@@ -3405,30 +4666,61 @@ fn volume_space(image: &mut GuestImage, services: &mut dyn GuestServices, name: 
         }
     } else {
         let cwd = directory::path(image, "")?;
-        cwd.get(..3).filter(|root| root.as_bytes().get(1..) == Some(b":\\"))
-            .ok_or(15u32)?.into()
+        cwd.get(..3)
+            .filter(|root| root.as_bytes().get(1..) == Some(b":\\"))
+            .ok_or(15u32)?
+            .into()
     };
     let width = if extended { 8 } else { 4 };
     let outputs = &args[1..if extended { 4 } else { 5 }];
-    if outputs.iter().any(|&out| !(extended && out == 0) && !image.memory.probe_write(out, width)) {
+    if outputs
+        .iter()
+        .any(|&out| !(extended && out == 0) && !image.memory.probe_write(out, width))
+    {
         return Err(NOACCESS.into());
     }
-    let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
-    let allocation = services.volume_allocation(abi, &directory).map_err(|status| match status {
-        0xc000_0034 => 15,
-        other => status_error(other),
-    })?;
+    let abi = if image.thread.context.mode == DecodeMode::X86 {
+        GuestAbi::X86_32
+    } else {
+        GuestAbi::X86_64
+    };
+    let allocation =
+        services
+            .volume_allocation(abi, &directory)
+            .map_err(|status| match status {
+                0xc000_0034 => 15,
+                other => status_error(other),
+            })?;
     let values = if extended {
-        let cluster = u64::from(allocation.bytes_per_sector) * u64::from(allocation.sectors_per_cluster);
-        let free = allocation.free_clusters.checked_mul(cluster).ok_or(534u32)?;
-        [free, allocation.total_clusters.checked_mul(cluster).ok_or(534u32)?, free, 0]
+        let cluster =
+            u64::from(allocation.bytes_per_sector) * u64::from(allocation.sectors_per_cluster);
+        let free = allocation
+            .free_clusters
+            .checked_mul(cluster)
+            .ok_or(534u32)?;
+        [
+            free,
+            allocation
+                .total_clusters
+                .checked_mul(cluster)
+                .ok_or(534u32)?,
+            free,
+            0,
+        ]
     } else {
         let total = u32::try_from(allocation.total_clusters).map_err(|_| 534u32)?;
         let free = u32::try_from(allocation.free_clusters).map_err(|_| 534u32)?;
-        [allocation.sectors_per_cluster.into(), allocation.bytes_per_sector.into(), free.into(), total.into()]
+        [
+            allocation.sectors_per_cluster.into(),
+            allocation.bytes_per_sector.into(),
+            free.into(),
+            total.into(),
+        ]
     };
     for (&out, value) in outputs.iter().zip(values) {
-        if out != 0 { put(&mut image.memory, out, value, width)?; }
+        if out != 0 {
+            put(&mut image.memory, out, value, width)?;
+        }
     }
     Ok(1)
 }

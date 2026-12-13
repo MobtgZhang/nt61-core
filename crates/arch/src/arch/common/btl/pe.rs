@@ -4,7 +4,11 @@
 //! function pointers. Static TLS and process-attach callbacks execute on the
 //! initial guest thread in dependency order. Images use their preferred bases.
 
-use super::{ir::DecodeMode, memory::{AtomicMemoryError, GuestMemory}, runtime::GuestThread};
+use super::{
+    ir::DecodeMode,
+    memory::{AtomicMemoryError, GuestMemory},
+    runtime::GuestThread,
+};
 use alloc::{vec, vec::Vec};
 
 #[path = "pe/link.rs"]
@@ -15,10 +19,10 @@ mod reloc;
 #[path = "pe/source.rs"]
 mod source;
 pub use source::{read_image_file, ImageReadError};
-#[path = "pe/tls.rs"]
-mod tls;
 #[path = "pe/threads.rs"]
 pub mod threads;
+#[path = "pe/tls.rs"]
+mod tls;
 #[path = "win32.rs"]
 pub mod win32;
 
@@ -102,7 +106,9 @@ impl Region {
         permissions.fill(permission);
         let allocation_protection = win32::win_protection(permission);
         let mut protections = Vec::new();
-        protections.try_reserve_exact(permissions.len()).map_err(|_| LoadError::OutOfMemory)?;
+        protections
+            .try_reserve_exact(permissions.len())
+            .map_err(|_| LoadError::OutOfMemory)?;
         protections.resize(permissions.len(), allocation_protection);
         Ok(Self {
             base,
@@ -145,20 +151,33 @@ pub struct ImageMemory {
     region_hints: [usize; REGION_HINTS],
 }
 impl ImageMemory {
-    fn access_range(&mut self, va: u64, len: usize, permission: u8)
-        -> Option<(usize, core::ops::Range<usize>)>
-    {
+    fn access_range(
+        &mut self,
+        va: u64,
+        len: usize,
+        permission: u8,
+    ) -> Option<(usize, core::ops::Range<usize>)> {
         // Entries are index hints only. Recheck the current region's bounds
         // and permissions on every access, including after remaps or removal.
         let page = va / PAGE as u64;
         let slot = ((page ^ (page >> 6) ^ (page >> 12)) as usize) & (REGION_HINTS - 1);
         let hint = self.region_hints[slot];
-        if let Some(range) = self.regions.get(hint).and_then(|region| region.range(va, len, permission)) {
+        if let Some(range) = self
+            .regions
+            .get(hint)
+            .and_then(|region| region.range(va, len, permission))
+        {
             return Some((hint, range));
         }
-        let (index, range) = self.regions.iter().enumerate().find_map(|(index, region)| {
-            region.range(va, len, permission).map(|range| (index, range))
-        })?;
+        let (index, range) = self
+            .regions
+            .iter()
+            .enumerate()
+            .find_map(|(index, region)| {
+                region
+                    .range(va, len, permission)
+                    .map(|range| (index, range))
+            })?;
         self.region_hints[slot] = index;
         Some((index, range))
     }
@@ -167,39 +186,72 @@ impl ImageMemory {
         self.regions.iter().map(|region| region.bytes.len()).sum()
     }
 
-    pub(super) fn exchange_u32(&mut self, va: u64, replacement: u32) -> Result<u64, AtomicMemoryError> {
+    pub(super) fn exchange_u32(
+        &mut self,
+        va: u64,
+        replacement: u32,
+    ) -> Result<u64, AtomicMemoryError> {
         self.locked_update(va, 4, |_| u64::from(replacement))
     }
 
-    fn locked_update(&mut self, va: u64, width: u8, update: impl FnOnce(u64) -> u64)
-        -> Result<u64, AtomicMemoryError> {
+    fn locked_update(
+        &mut self,
+        va: u64,
+        width: u8,
+        update: impl FnOnce(u64) -> u64,
+    ) -> Result<u64, AtomicMemoryError> {
         use AtomicMemoryError::Fault;
-        if !matches!(width, 1 | 2 | 4 | 8) { return Err(Fault); }
+        if !matches!(width, 1 | 2 | 4 | 8) {
+            return Err(Fault);
+        }
         // These mappings own Vec storage with no shared aliases. The exclusive
         // borrow covers read, arithmetic and write; no guest can interleave or
         // observe a partial update, including unaligned/cross-page operands.
         let mut bytes = [0; 8];
         let len = width as usize;
-        if !self.probe_write(va, len) || self.read_virt(va, &mut bytes[..len]) != len { return Err(Fault); }
+        if !self.probe_write(va, len) || self.read_virt(va, &mut bytes[..len]) != len {
+            return Err(Fault);
+        }
         let old = u64::from_le_bytes(bytes);
         let new = update(old);
-        if !self.write_virt(va, &new.to_le_bytes()[..len]) { return Err(Fault); }
+        if !self.write_virt(va, &new.to_le_bytes()[..len]) {
+            return Err(Fault);
+        }
         Ok(old)
     }
 }
 impl GuestMemory for ImageMemory {
-    fn locked_compare_exchange(&mut self, va: u64, width: u8, expected: u64, replacement: u64)
-        -> Result<u64, AtomicMemoryError> {
+    fn locked_compare_exchange(
+        &mut self,
+        va: u64,
+        width: u8,
+        expected: u64,
+        replacement: u64,
+    ) -> Result<u64, AtomicMemoryError> {
         self.locked_update(va, width, |old| {
             let mask = u64::MAX >> ((8 - width) * 8);
-            if old == expected & mask { replacement } else { old }
+            if old == expected & mask {
+                replacement
+            } else {
+                old
+            }
         })
     }
-    fn locked_fetch_add(&mut self, va: u64, width: u8, addend: u64) -> Result<u64, AtomicMemoryError> {
+    fn locked_fetch_add(
+        &mut self,
+        va: u64,
+        width: u8,
+        addend: u64,
+    ) -> Result<u64, AtomicMemoryError> {
         self.locked_update(va, width, |old| old.wrapping_add(addend))
     }
-    fn locked_logic(&mut self, va: u64, width: u8, op: super::ir::AluOp, bits: u64)
-        -> Result<u64, AtomicMemoryError> {
+    fn locked_logic(
+        &mut self,
+        va: u64,
+        width: u8,
+        op: super::ir::AluOp,
+        bits: u64,
+    ) -> Result<u64, AtomicMemoryError> {
         use super::ir::AluOp;
         match op {
             AluOp::Or => self.locked_update(va, width, |old| old | bits),
@@ -208,24 +260,35 @@ impl GuestMemory for ImageMemory {
             _ => Err(AtomicMemoryError::Unsupported),
         }
     }
-    fn locked_inc_dec(&mut self, va: u64, width: u8, decrement: bool) -> Result<u64, AtomicMemoryError> {
+    fn locked_inc_dec(
+        &mut self,
+        va: u64,
+        width: u8,
+        decrement: bool,
+    ) -> Result<u64, AtomicMemoryError> {
         self.locked_fetch_add(va, width, if decrement { u64::MAX } else { 1 })
     }
     fn probe_write(&mut self, va: u64, len: usize) -> bool {
         self.access_range(va, len, WRITE).is_some()
     }
     fn read_virt(&mut self, va: u64, buf: &mut [u8]) -> usize {
-        let Some((index, range)) = self.access_range(va, buf.len(), READ) else { return 0; };
+        let Some((index, range)) = self.access_range(va, buf.len(), READ) else {
+            return 0;
+        };
         buf.copy_from_slice(&self.regions[index].bytes[range]);
         buf.len()
     }
     fn write_virt(&mut self, va: u64, data: &[u8]) -> bool {
-        let Some((index, range)) = self.access_range(va, data.len(), WRITE) else { return false; };
+        let Some((index, range)) = self.access_range(va, data.len(), WRITE) else {
+            return false;
+        };
         self.regions[index].bytes[range].copy_from_slice(data);
         true
     }
     fn fetch_virt(&mut self, va: u64, buf: &mut [u8]) -> usize {
-        let Some((index, range)) = self.access_range(va, buf.len(), EXECUTE) else { return 0; };
+        let Some((index, range)) = self.access_range(va, buf.len(), EXECUTE) else {
+            return 0;
+        };
         buf.copy_from_slice(&self.regions[index].bytes[range]);
         buf.len()
     }
@@ -260,7 +323,9 @@ mod memory_tests {
 
         memory.regions.swap_remove(0);
         assert_eq!(memory.read_virt(address, &mut bytes), 0);
-        memory.regions.push(Region::new(base, 2 * PAGE, READ | WRITE).unwrap());
+        memory
+            .regions
+            .push(Region::new(base, 2 * PAGE, READ | WRITE).unwrap());
         assert!(memory.write_virt(address, &[1, 2]));
         assert_eq!(memory.fetch_virt(address, &mut bytes), 0);
         assert_eq!(memory.read_virt(address, &mut bytes), 2);
@@ -269,7 +334,11 @@ mod memory_tests {
 }
 
 fn teb_size(mode: DecodeMode) -> usize {
-    if mode == DecodeMode::X86 { PAGE } else { 2 * PAGE }
+    if mode == DecodeMode::X86 {
+        PAGE
+    } else {
+        2 * PAGE
+    }
 }
 
 pub struct GuestImage {
@@ -303,7 +372,9 @@ pub enum ImageRunResult {
 }
 
 impl GuestImage {
-    pub fn process_id(&self) -> u32 { self.process_id }
+    pub fn process_id(&self) -> u32 {
+        self.process_id
+    }
 
     pub fn mapped_instruction_location(&self) -> Option<(&str, u64)> {
         let pc = self.thread.context.rip;
@@ -314,20 +385,28 @@ impl GuestImage {
         let name = if module.base == self.image_base {
             "<main>"
         } else {
-            self.win32.modules.iter()
+            self.win32
+                .modules
+                .iter()
                 .find(|(_, base)| *base == module.base)?
-                .0.as_str()
+                .0
+                .as_str()
         };
         Some((name, rva))
     }
 
     pub fn instruction_mapping(&self) -> Option<(u64, bool, &[u8])> {
         let pc = self.thread.context.rip;
-        let (region, range) = self.memory.regions.iter().find_map(|region| {
-            region.range(pc, 1, 0).map(|range| (region, range))
-        })?;
-        let count = 8.min(PAGE - range.start % PAGE).min(region.bytes.len() - range.start);
-        let code = region.range(pc, count, EXECUTE)
+        let (region, range) = self
+            .memory
+            .regions
+            .iter()
+            .find_map(|region| region.range(pc, 1, 0).map(|range| (region, range)))?;
+        let count = 8
+            .min(PAGE - range.start % PAGE)
+            .min(region.bytes.len() - range.start);
+        let code = region
+            .range(pc, count, EXECUTE)
             .map_or(&[][..], |range| &region.bytes[range]);
         Some((region.base, region.image, code))
     }
@@ -335,11 +414,20 @@ impl GuestImage {
     pub fn assign_process_identity(&mut self) -> Result<(), LoadError> {
         use core::sync::atomic::{AtomicU32, Ordering};
         static NEXT_PROCESS_ID: AtomicU32 = AtomicU32::new(2);
-        let id = NEXT_PROCESS_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-            (id < 0x4000).then_some(id + 1)
-        }).map_err(|_| LoadError::ImageTooLarge)?;
-        let (offset, width) = if self.thread.context.mode == DecodeMode::X86 { (0x20, 4) } else { (0x40, 8) };
-        if !self.memory.write_virt(self.teb + offset, &u64::from(id).to_le_bytes()[..width]) {
+        let id = NEXT_PROCESS_ID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                (id < 0x4000).then_some(id + 1)
+            })
+            .map_err(|_| LoadError::ImageTooLarge)?;
+        let (offset, width) = if self.thread.context.mode == DecodeMode::X86 {
+            (0x20, 4)
+        } else {
+            (0x40, 8)
+        };
+        if !self
+            .memory
+            .write_virt(self.teb + offset, &u64::from(id).to_le_bytes()[..width])
+        {
             return Err(LoadError::InvalidImage);
         }
         self.assign_thread_identity(id << 12)?;
@@ -380,7 +468,7 @@ impl GuestImage {
                 return ImageRunResult::Yielded;
             }
             if self.shutdown_code.is_none() {
-                self.finish_detach();
+                self.finish_detach(services);
                 if let Some(code) = self.all_threads_exited() {
                     return self.complete_exit(code, services);
                 }
@@ -392,9 +480,13 @@ impl GuestImage {
                 self.schedule(services)
             };
             match scheduled {
-                Ok(true) => {},
+                Ok(true) => {}
                 Ok(false) => return ImageRunResult::Yielded,
-                Err(reason) => { let result = ImageRunResult::Fault(reason); self.terminal = Some(result); return result; }
+                Err(reason) => {
+                    let result = ImageRunResult::Fault(reason);
+                    self.terminal = Some(result);
+                    return result;
+                }
             }
             if self.pending_library.is_some() {
                 match win32::library::start_next(self) {
@@ -426,7 +518,9 @@ impl GuestImage {
                     return self.complete_exit(code, services);
                 }
             } else {
-                if self.startup.is_none() && self.detaching() { continue; }
+                if self.startup.is_none() && self.detaching() {
+                    continue;
+                }
                 if let Err(reason) = self.begin_apc() {
                     let result = ImageRunResult::Fault(reason);
                     self.terminal = Some(result);
@@ -436,12 +530,14 @@ impl GuestImage {
             // A bounded interpreter slice provides preemption even when a
             // worker spins without calling an API.
             let slice = remaining.min(self.thread_slice());
+            let start = self.start_thread_slice(services);
             let outcome = match jit.as_deref_mut() {
                 Some(jit) => self.thread.run_with_jit(&mut self.memory, slice, jit),
                 None => self.thread.run(&mut self.memory, slice),
             };
             remaining -= outcome.retired;
-            self.account_thread_slice(outcome.retired);
+            let elapsed = start.and_then(|start| services.thread_counter()?.checked_sub(start));
+            self.account_thread_slice(outcome.retired, elapsed);
             match win32::complete_exception(self, outcome.reason) {
                 Ok(true) => continue,
                 Ok(false) => {}
@@ -451,7 +547,9 @@ impl GuestImage {
                     return result;
                 }
             }
-            if self.shutdown_code.is_none() && self.complete_apc(outcome.reason) { continue; }
+            if self.shutdown_code.is_none() && self.complete_apc(outcome.reason) {
+                continue;
+            }
             let completed = if self.pending_library.is_some() {
                 win32::library::complete(self, outcome.reason)
             } else if let Some(startup) = &mut self.startup {
@@ -460,13 +558,13 @@ impl GuestImage {
                 Ok(false)
             };
             match completed {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(reason) => {
-                        let result = ImageRunResult::Fault(reason);
-                        self.terminal = Some(result);
-                        return result;
-                    }
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(reason) => {
+                    let result = ImageRunResult::Fault(reason);
+                    self.terminal = Some(result);
+                    return result;
+                }
             }
             match outcome.reason {
                 StopReason::SystemCall { number } => {
@@ -478,13 +576,20 @@ impl GuestImage {
                     services.select_file_view(!self.win32.local.fs_redirection_disabled);
                     if number & 0xffff_0000 == win32::catalog::GATEWAY_BASE {
                         match win32::dispatch(self, number, services) {
-                            Ok(win32::Outcome::Return(value)) => self.thread.context.set_reg(X86Reg::Rax, if abi == GuestAbi::X86_32 { value as u32 as u64 } else { value }),
-                            Ok(win32::Outcome::Continue) => {},
+                            Ok(win32::Outcome::Return(value)) => self.thread.context.set_reg(
+                                X86Reg::Rax,
+                                if abi == GuestAbi::X86_32 {
+                                    value as u32 as u64
+                                } else {
+                                    value
+                                },
+                            ),
+                            Ok(win32::Outcome::Continue) => {}
                             Ok(win32::Outcome::Park(wait)) => self.park(wait),
                             Ok(win32::Outcome::ParkRetry(wait)) => {
                                 self.thread.context.rip -= 2;
                                 self.park(wait);
-                            },
+                            }
                             Ok(win32::Outcome::Retry) => {
                                 // Retry the two-byte syscall/int 2e instruction
                                 // with its original arguments after another thread
@@ -492,13 +597,19 @@ impl GuestImage {
                                 self.thread.context.rip -= 2;
                                 self.yield_thread();
                                 return ImageRunResult::Yielded;
-                            },
+                            }
                             Ok(win32::Outcome::ExitThread(_)) if self.shutdown_code.is_some() => {
                                 return self.complete_exit(self.shutdown_code.unwrap(), services);
                             }
-                            Ok(win32::Outcome::ExitThread(code)) if self.pending_library.is_none() => self.exit_thread(code),
+                            Ok(win32::Outcome::ExitThread(code))
+                                if self.pending_library.is_none() =>
+                            {
+                                self.exit_thread(code)
+                            }
                             Ok(win32::Outcome::ExitThread(_)) => {
-                                let result = ImageRunResult::Fault(StopReason::UnsupportedApi { id: number });
+                                let result = ImageRunResult::Fault(StopReason::UnsupportedApi {
+                                    id: number,
+                                });
                                 self.terminal = Some(result);
                                 return result;
                             }
@@ -512,10 +623,11 @@ impl GuestImage {
                                 if self.pending_library.is_some() || self.startup.is_some() {
                                     return self.complete_exit(code, services);
                                 }
-                                let routines = match self.initialization.shutdown_routines(self.image_base) {
-                                    Ok(routines) => routines,
-                                    Err(_) => return self.complete_exit(code, services),
-                                };
+                                let routines =
+                                    match self.initialization.shutdown_routines(self.image_base) {
+                                        Ok(routines) => routines,
+                                        Err(_) => return self.complete_exit(code, services),
+                                    };
                                 self.shutdown_code = Some(code);
                                 self.startup = Some(tls::Startup::shutdown(routines, &self.thread));
                             }
@@ -527,9 +639,13 @@ impl GuestImage {
                         }
                         continue;
                     }
+                    let mut close_handle = None;
                     if super::nt61::resolve(abi, number) == Some(super::nt61::Service::Close) {
                         if let Ok(args) = super::nt61::capture_arguments(
-                            abi, &self.thread.context.regs, 1, &mut self.memory,
+                            abi,
+                            &self.thread.context.regs,
+                            1,
+                            &mut self.memory,
                         ) {
                             if win32::mapping::close(self, services, args[0]) {
                                 self.thread.context.set_reg(X86Reg::Rax, 0);
@@ -539,6 +655,7 @@ impl GuestImage {
                                 self.thread.context.set_reg(X86Reg::Rax, u64::from(status));
                                 continue;
                             }
+                            close_handle = Some(args[0]);
                         }
                     }
                     match super::nt61::dispatch(
@@ -549,9 +666,14 @@ impl GuestImage {
                         services,
                     ) {
                         ServiceResult::Return(status) => {
+                            if let (0, Some(handle)) = (status, close_handle) {
+                                win32::close_completion_file(self, handle);
+                            }
                             self.thread.context.set_reg(X86Reg::Rax, status as u64)
                         }
-                        ServiceResult::ExitThread(status) if self.pending_library.is_none() => self.terminate_thread(status),
+                        ServiceResult::ExitThread(status) if self.pending_library.is_none() => {
+                            self.terminate_thread(status, services)
+                        }
                         ServiceResult::ExitThread(_) => {
                             let result = ImageRunResult::Fault(StopReason::SystemCall { number });
                             self.terminal = Some(result);
@@ -562,8 +684,14 @@ impl GuestImage {
                         }
                     }
                 }
-                StopReason::QuantumExpired => { if remaining == 0 { return ImageRunResult::Yielded; } },
-                reason if self.returned_thread(reason) => self.exit_thread(self.thread.context.reg(X86Reg::Rax) as u32),
+                StopReason::QuantumExpired => {
+                    if remaining == 0 {
+                        return ImageRunResult::Yielded;
+                    }
+                }
+                reason if self.returned_thread(reason) => {
+                    self.exit_thread(self.thread.context.reg(X86Reg::Rax) as u32)
+                }
                 fault => {
                     let result = ImageRunResult::Fault(fault);
                     self.terminal = Some(result);
@@ -573,10 +701,16 @@ impl GuestImage {
         }
     }
 
-    fn complete_exit(&mut self, code: u32, services: &mut dyn super::nt61::GuestServices) -> ImageRunResult {
+    fn complete_exit(
+        &mut self,
+        code: u32,
+        services: &mut dyn super::nt61::GuestServices,
+    ) -> ImageRunResult {
         let result = match win32::mapping::finish(self, services) {
             Ok(()) => ImageRunResult::Exited(code),
-            Err(error) => ImageRunResult::Fault(super::runtime::StopReason::MappedWritebackFailed { error }),
+            Err(error) => {
+                ImageRunResult::Fault(super::runtime::StopReason::MappedWritebackFailed { error })
+            }
         };
         self.terminal = Some(result);
         result
@@ -633,8 +767,7 @@ impl GuestImage {
                 return Err(LoadError::InvalidImage);
             }
             params.bytes[offset..offset + 2].copy_from_slice(&(bytes as u16).to_le_bytes());
-            params.bytes[offset + 2..offset + 4]
-                .copy_from_slice(&(capacity as u16).to_le_bytes());
+            params.bytes[offset + 2..offset + 4].copy_from_slice(&(capacity as u16).to_le_bytes());
             let ptr = offset + width;
             params.bytes[ptr..ptr + width]
                 .copy_from_slice(&(base + cursor as u64).to_le_bytes()[..width]);
@@ -660,21 +793,25 @@ impl GuestImage {
         let environment = match environment {
             Some(bytes) => bytes,
             None => {
-                default_environment = env.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+                default_environment = env
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>();
                 &default_environment
             }
         };
         if environment.len() % 2 != 0 || !environment.ends_with(&[0; 4]) {
             return Err(LoadError::InvalidImage);
         }
-        let inline_environment = if let Some(destination) = params.bytes.get_mut(cursor..cursor + environment.len()) {
-            destination.copy_from_slice(environment);
-            params.bytes[env_offset..env_offset + width]
-                .copy_from_slice(&(base + cursor as u64).to_le_bytes()[..width]);
-            true
-        } else {
-            false
-        };
+        let inline_environment =
+            if let Some(destination) = params.bytes.get_mut(cursor..cursor + environment.len()) {
+                destination.copy_from_slice(environment);
+                params.bytes[env_offset..env_offset + width]
+                    .copy_from_slice(&(base + cursor as u64).to_le_bytes()[..width]);
+                true
+            } else {
+                false
+            };
         let structure_size = if x86 { 0x290u32 } else { 0x400u32 };
         params.bytes[..4].copy_from_slice(&(length as u32).to_le_bytes());
         params.bytes[4..8].copy_from_slice(&structure_size.to_le_bytes());
@@ -695,16 +832,22 @@ impl GuestImage {
         }
         self.memory.regions.push(params);
         if !inline_environment {
-            win32::install_process_environment(self, environment).map_err(|_| LoadError::InvalidImage)?;
+            win32::install_process_environment(self, environment)
+                .map_err(|_| LoadError::InvalidImage)?;
         }
         self.process_image_path = image_path.into();
-        win32::crt_startup::initialize_data(self, command_line).map_err(|_| LoadError::InvalidImage)?;
+        win32::crt_startup::initialize_data(self, command_line)
+            .map_err(|_| LoadError::InvalidImage)?;
         Ok(())
     }
 
     /// Load a same-ISA guest DLL transactionally. New libraries with DLL
     /// initialization or static TLS remain explicitly unsupported here.
-    pub fn load_library(&mut self, name: &str, resolver: &mut dyn ImportResolver) -> Result<u64, LinkError> {
+    pub fn load_library(
+        &mut self,
+        name: &str,
+        resolver: &mut dyn ImportResolver,
+    ) -> Result<u64, LinkError> {
         link::load_library(self, name, resolver, false, false)
     }
 
@@ -727,14 +870,23 @@ impl GuestImage {
     fn from_mapped(mapped: MappedImage, libraries: Vec<MappedImage>) -> Result<Self, LoadError> {
         let bad = LoadError::InvalidImage;
         let user_address_end = mapped.user_address_end();
-        if core::iter::once(&mapped).chain(libraries.iter()).any(|image|
-            image.region.base.checked_add(image.region.bytes.len() as u64)
-                .is_none_or(|end| end > user_address_end)) {
+        if core::iter::once(&mapped)
+            .chain(libraries.iter())
+            .any(|image| {
+                image
+                    .region
+                    .base
+                    .checked_add(image.region.bytes.len() as u64)
+                    .is_none_or(|end| end > user_address_end)
+            })
+        {
             return Err(bad);
         }
         let initialization = tls::InitialThread::plan(&mapped, &libraries)?;
         let mut module_metadata = Vec::new();
-        module_metadata.try_reserve_exact(libraries.len() + 1).map_err(|_| LoadError::OutOfMemory)?;
+        module_metadata
+            .try_reserve_exact(libraries.len() + 1)
+            .map_err(|_| LoadError::OutOfMemory)?;
         module_metadata.push(ModuleMetadata::from_image(&mapped));
         module_metadata.extend(libraries.iter().map(ModuleMetadata::from_image));
         let MappedImage {
@@ -747,9 +899,15 @@ impl GuestImage {
         let stack_reserve = if mode == DecodeMode::X86 {
             u32_at(&image.bytes, u32_at(&image.bytes, 0x3c)? as usize + 24 + 72)? as usize
         } else {
-            usize::try_from(u64_at(&image.bytes, u32_at(&image.bytes, 0x3c)? as usize + 24 + 72)?).map_err(|_| bad)?
+            usize::try_from(u64_at(
+                &image.bytes,
+                u32_at(&image.bytes, 0x3c)? as usize + 24 + 72,
+            )?)
+            .map_err(|_| bad)?
         };
-        let stack_reserve = if stack_reserve == 0 { 0x10_0000 } else {
+        let stack_reserve = if stack_reserve == 0 {
+            0x10_0000
+        } else {
             stack_reserve.checked_add(0xffff).ok_or(bad)? / 0x10000 * 0x10000
         };
         let (mut stack_base, peb, teb): (u64, u64, u64) = if mode == DecodeMode::X86 {
@@ -765,7 +923,8 @@ impl GuestImage {
         // Keep the usual address when available, but place the stack beyond
         // any image that occupies it. Static dependencies are already bound.
         let stack_top = loop {
-            let end = stack_base.checked_add(INITIAL_STACK_BYTES)
+            let end = stack_base
+                .checked_add(INITIAL_STACK_BYTES)
                 .filter(|end| *end <= 0x7f00_0000)
                 .ok_or(LoadError::OutOfMemory)?;
             let obstruction = core::iter::once(&image)
@@ -798,7 +957,10 @@ impl GuestImage {
         {
             return Err(LoadError::InvalidImage);
         }
-        let mut memory = ImageMemory { regions, region_hints: [usize::MAX; REGION_HINTS] };
+        let mut memory = ImageMemory {
+            regions,
+            region_hints: [usize::MAX; REGION_HINTS],
+        };
         // Win64 function entry has RSP % 16 == 8 (a return-address slot),
         // followed by the caller's 32-byte home area.
         let initial_sp = stack_top - if mode == DecodeMode::X86 { 0x40 } else { 0x48 };
@@ -814,17 +976,28 @@ impl GuestImage {
         let service_pack = "Service Pack 1";
         let csd_buffer = peb + 0xc00;
         let csd_length = (service_pack.len() * 2) as u64;
-        for (offset, value, bytes) in [(0, 6, 4), (4, 1, 4), (8, 7601, 2), (10, 0x100, 2), (12, 2, 4)] {
+        for (offset, value, bytes) in [
+            (0, 6, 4),
+            (4, 1, 4),
+            (8, 7601, 2),
+            (10, 0x100, 2),
+            (12, 2, 4),
+        ] {
             if !put(version + offset, value, bytes) {
                 return Err(bad);
             }
         }
-        if !put(csd, csd_length, 2) || !put(csd + 2, csd_length + 2, 2)
+        if !put(csd, csd_length, 2)
+            || !put(csd + 2, csd_length + 2, 2)
             || !put(csd + width as u64, csd_buffer, width)
         {
             return Err(bad);
         }
-        for (index, unit) in service_pack.encode_utf16().chain(core::iter::once(0)).enumerate() {
+        for (index, unit) in service_pack
+            .encode_utf16()
+            .chain(core::iter::once(0))
+            .enumerate()
+        {
             if !put(csd_buffer + 2 * index as u64, u64::from(unit), 2) {
                 return Err(bad);
             }
@@ -849,7 +1022,14 @@ impl GuestImage {
             }
         } else {
             thread.context.gs_base = teb;
-            for (offset, value) in [(8, stack_top), (0x10, stack_base), (0x30, teb), (0x40, GUEST_PROCESS_ID), (0x48, 1), (0x60, peb)] {
+            for (offset, value) in [
+                (8, stack_top),
+                (0x10, stack_base),
+                (0x30, teb),
+                (0x40, GUEST_PROCESS_ID),
+                (0x48, 1),
+                (0x60, peb),
+            ] {
                 if !put(teb + offset, value, 8) {
                     return Err(bad);
                 }
@@ -858,7 +1038,8 @@ impl GuestImage {
                 return Err(bad);
             }
         }
-        let (startup, tls_base) = initialization.install(&mut memory, &thread, teb, user_address_end)?;
+        let (startup, tls_base) =
+            initialization.install(&mut memory, &thread, teb, user_address_end)?;
         Ok(Self {
             thread,
             memory,
@@ -897,11 +1078,20 @@ struct ModuleMetadata {
 }
 impl ModuleMetadata {
     fn from_image(image: &MappedImage) -> Self {
-        Self { base: image.region.base, size: image.region.bytes.len(), mode: image.mode, directories: image.directories,
-            thread_notifications_disabled: false, system_library_search: false }
+        Self {
+            base: image.region.base,
+            size: image.region.bytes.len(),
+            mode: image.mode,
+            directories: image.directories,
+            thread_notifications_disabled: false,
+            system_library_search: false,
+        }
     }
     fn mapped_region<'a>(&self, memory: &'a ImageMemory) -> Result<&'a Region, LoadError> {
-        memory.regions.iter().find(|region| region.base == self.base && region.bytes.len() == self.size)
+        memory
+            .regions
+            .iter()
+            .find(|region| region.base == self.base && region.bytes.len() == self.size)
             .ok_or(LoadError::InvalidImage)
     }
 }
@@ -918,12 +1108,20 @@ impl MappedImage {
     // This is the exclusive maximum observed for the SP1 AMD64 process and
     // its two WOW64 address models, including the top reserved 64 KiB.
     fn address_end(mode: DecodeMode, large_address: bool) -> u64 {
-        if mode == DecodeMode::X64 { 0x0000_07ff_ffff_0000 }
-        else if large_address { 0xffff_0000 } else { 0x7fff_0000 }
+        if mode == DecodeMode::X64 {
+            0x0000_07ff_ffff_0000
+        } else if large_address {
+            0xffff_0000
+        } else {
+            0x7fff_0000
+        }
     }
 
     fn user_address_end(&self) -> u64 {
-        Self::address_end(self.mode, self.characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE != 0)
+        Self::address_end(
+            self.mode,
+            self.characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE != 0,
+        )
     }
 
     fn parse(file: &[u8], dll: bool) -> Result<Self, LoadError> {
@@ -934,7 +1132,11 @@ impl MappedImage {
         Self::parse_image(file, Some(dll), remaining)
     }
 
-    fn parse_image(file: &[u8], expected_dll: Option<bool>, remaining: usize) -> Result<Self, LoadError> {
+    fn parse_image(
+        file: &[u8],
+        expected_dll: Option<bool>,
+        remaining: usize,
+    ) -> Result<Self, LoadError> {
         let bad = LoadError::InvalidImage;
         if file.get(..2) != Some(b"MZ") {
             return Err(bad);
@@ -991,7 +1193,10 @@ impl MappedImage {
         let image_end = base.checked_add(size as u64).ok_or(bad)?;
         // DLLs inherit the executable's narrower limit at link time. Their
         // own LAA bit must neither enlarge nor restrict that process limit.
-        let limit = Self::address_end(mode, dll || characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE != 0);
+        let limit = Self::address_end(
+            mode,
+            dll || characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE != 0,
+        );
         if image_end > limit {
             return Err(bad);
         }
@@ -1065,8 +1270,14 @@ impl MappedImage {
             // Even a section with no access occupies its address range.
             pages.fill(permission | 8);
             let protection = if permission & WRITE != 0 {
-                if permission & EXECUTE != 0 { 0x80 } else { 8 }
-            } else { win32::win_protection(permission) };
+                if permission & EXECUTE != 0 {
+                    0x80
+                } else {
+                    8
+                }
+            } else {
+                win32::win_protection(permission)
+            };
             image.protections[rva / PAGE..section_end.div_ceil(PAGE)].fill(protection);
             let data = file
                 .get(raw..raw.checked_add(raw_size).ok_or(bad)?)

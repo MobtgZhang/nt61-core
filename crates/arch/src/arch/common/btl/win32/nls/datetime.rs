@@ -2,34 +2,72 @@
 use super::*;
 
 const DAYS: [&str; 7] = [
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
 ];
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August",
-    "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
-fn system_time(image: &mut GuestImage, address: u64, date: bool, services: &mut dyn GuestServices)
-    -> Result<system_time::SystemTime, ApiError>
-{
+fn system_time(
+    image: &mut GuestImage,
+    address: u64,
+    date: bool,
+    services: &mut dyn GuestServices,
+) -> Result<system_time::SystemTime, ApiError> {
     if address == 0 {
-        let abi = if image.thread.context.mode == DecodeMode::X86 { GuestAbi::X86_32 } else { GuestAbi::X86_64 };
-        let scratch = allocate(image, 0, 8, READ | WRITE)?;
-        let value = match services.call(abi, Service::QuerySystemTime, &[scratch], &mut image.memory) {
-            ServiceResult::Return(0) => word(&mut image.memory, scratch, 8).map_err(ApiError::from),
-            ServiceResult::Return(status) => Err(status_error(status).into()),
-            _ => Err(ApiError::Unsupported),
+        let abi = if image.thread.context.mode == DecodeMode::X86 {
+            GuestAbi::X86_32
+        } else {
+            GuestAbi::X86_64
         };
+        let scratch = allocate(image, 0, 8, READ | WRITE)?;
+        let value =
+            match services.call(abi, Service::QuerySystemTime, &[scratch], &mut image.memory) {
+                ServiceResult::Return(0) => {
+                    word(&mut image.memory, scratch, 8).map_err(ApiError::from)
+                }
+                ServiceResult::Return(status) => Err(status_error(status).into()),
+                _ => Err(ApiError::Unsupported),
+            };
         free(image, scratch)?;
         return Ok(system_time::system_time_from_filetime(value?));
     }
     let raw = read(&mut image.memory, address, 16)?;
     let field = |offset| u16::from_le_bytes([raw[offset], raw[offset + 1]]);
     let fields = if date {
-        system_time::SystemTime { year: field(0), month: field(2), day: field(6), ..Default::default() }
+        system_time::SystemTime {
+            year: field(0),
+            month: field(2),
+            day: field(6),
+            ..Default::default()
+        }
     } else {
-        system_time::SystemTime { year: 1601, month: 1, day: 1, hour: field(8),
-            minute: field(10), second: field(12), ..Default::default() }
+        system_time::SystemTime {
+            year: 1601,
+            month: 1,
+            day: 1,
+            hour: field(8),
+            minute: field(10),
+            second: field(12),
+            ..Default::default()
+        }
     };
     let filetime = system_time::filetime_from_system_time(fields).ok_or(INVALID_PARAMETER)?;
     Ok(system_time::system_time_from_filetime(filetime))
@@ -88,13 +126,18 @@ fn render(pattern: &str, time: system_time::SystemTime, date: bool) -> Result<St
         };
         write!(out, "{value:0count$}").expect("writing into a String is infallible");
     }
-    if quoted { return Err(INVALID_PARAMETER); }
+    if quoted {
+        return Err(INVALID_PARAMETER);
+    }
     Ok(out)
 }
 
-pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn GuestServices)
-    -> Result<u64, ApiError>
-{
+pub(super) fn invoke(
+    image: &mut GuestImage,
+    name: &str,
+    a: &[u64],
+    services: &mut dyn GuestServices,
+) -> Result<u64, ApiError> {
     let date = name.starts_with("GetDate");
     let wide = !name.ends_with('A');
     if name.ends_with("Ex") {
@@ -109,7 +152,9 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
     }
     let flags = (a[1] as u32) & !(LOCALE_USE_CP_ACP | LOCALE_NOUSEROVERRIDE);
     let pattern = if a[3] != 0 {
-        if flags != 0 { return Err(INVALID_FLAGS.into()); }
+        if flags != 0 {
+            return Err(INVALID_FLAGS.into());
+        }
         string(&mut image.memory, a[3], wide)?
     } else {
         String::from(match (date, flags) {
@@ -132,10 +177,17 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, a: &[u64], services: &m
     let time = system_time(image, a[2], date, services)?;
     let output = render(&pattern, time, date)?;
     let bytes: Vec<_> = if wide {
-        output.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect()
+        output
+            .encode_utf16()
+            .chain(core::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect()
     } else {
-        output.encode_utf16().map(|unit| encode_ansi(unit).unwrap_or(b'?'))
-            .chain(core::iter::once(0)).collect()
+        output
+            .encode_utf16()
+            .map(|unit| encode_ansi(unit).unwrap_or(b'?'))
+            .chain(core::iter::once(0))
+            .collect()
     };
     destination(image, a[4], a[5], &bytes, if wide { 2 } else { 1 }).map_err(Into::into)
 }
@@ -147,10 +199,19 @@ mod tests {
     #[test]
     fn formats_leap_day_and_twelve_hour_clock() {
         let time = system_time::SystemTime {
-            year: 2024, month: 2, day: 29, day_of_week: 4, hour: 0, minute: 9, second: 3,
+            year: 2024,
+            month: 2,
+            day: 29,
+            day_of_week: 4,
+            hour: 0,
+            minute: 9,
+            second: 3,
             ..Default::default()
         };
-        assert_eq!(render("dddd, MMMM d, yyyy", time, true).unwrap(), "Thursday, February 29, 2024");
+        assert_eq!(
+            render("dddd, MMMM d, yyyy", time, true).unwrap(),
+            "Thursday, February 29, 2024"
+        );
         assert_eq!(render("h:mm:ss tt", time, false).unwrap(), "12:09:03 AM");
         assert_eq!(render("HH:mm 'UTC'", time, false).unwrap(), "00:09 UTC");
     }

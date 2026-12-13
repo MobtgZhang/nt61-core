@@ -10,10 +10,10 @@
 use super::pe::{ImportSymbol, PeImageSpec, SectionSpec};
 use nt61_abi::thread_bridge::ThreadService;
 
-#[path = "../../../arch/src/arch/common/btl/win32/catalog.rs"]
-pub mod catalog;
 #[path = "../../../arch/src/arch/common/btl/win32/advapi/ordinals.rs"]
 mod advapi_ordinals;
+#[path = "../../../arch/src/arch/common/btl/win32/catalog.rs"]
+pub mod catalog;
 #[path = "sp1_reference.rs"]
 pub mod sp1_reference;
 #[path = "../../../abi/src/syscall_metadata.rs"]
@@ -106,7 +106,6 @@ pub const NTDLL_EXPORTS: &[(&str, u32)] = &[
     ("RtlInitUnicodeString", 940),
     ("LdrLoadDll", 132),
     ("LdrGetProcedureAddress", 125),
-
 ];
 
 /// The `kernel32.dll` surface.
@@ -171,6 +170,9 @@ pub const USER32_EXPORTS: &[(&str, u32)] = &[
     ("SetCapture", 2157),
     ("ReleaseCapture", 2129),
     ("GetForegroundWindow", 1812),
+    ("GetProcessWindowStation", 1823),
+    ("GetThreadDesktop", 1862),
+    ("GetUserObjectInformationW", 1907),
     ("SetForegroundWindow", 2178),
     ("OpenWindowStationW", 2074),
     ("CreateDesktopW", 1603),
@@ -494,7 +496,11 @@ pub const ALL_DLLS: &[DllSpec] = &[
     DllSpec {
         file_name: "winspool.drv",
         image_base: 0x0000_0700_d000_0000,
-        exports: &[("ClosePrinter", 146), ("GetPrinterDriverW", 283), ("OpenPrinterW", 293)],
+        exports: &[
+            ("ClosePrinter", 146),
+            ("GetPrinterDriverW", 283),
+            ("OpenPrinterW", 293),
+        ],
         imports: &[],
     },
 ];
@@ -533,8 +539,18 @@ fn build_dll_image_native(spec: &DllSpec, machine: u16, return_code: &[u8]) -> V
     image.module_name = spec.file_name.to_string();
     image.entry_point_rva = 0; // No DllMain; export zero is not an initializer.
 
-    let stride = if native_kernel32 { 80 } else if native_ntdll { 64 } else { STUB_STRIDE as usize };
-    let exports = if native_kernel32 { NATIVE_KERNEL32_EXPORTS } else { spec.exports };
+    let stride = if native_kernel32 {
+        80
+    } else if native_ntdll {
+        64
+    } else {
+        STUB_STRIDE as usize
+    };
+    let exports = if native_kernel32 {
+        NATIVE_KERNEL32_EXPORTS
+    } else {
+        spec.exports
+    };
     let exports = exports.iter().filter(|(name, _)| {
         (!native_ntdll || name.starts_with("Nt"))
             && !(machine == MACHINE_MIPS64EL && native_kernel32 && *name == "Sleep")
@@ -542,13 +558,18 @@ fn build_dll_image_native(spec: &DllSpec, machine: u16, return_code: &[u8]) -> V
     let mut text = vec![0u8; exports.clone().count() * stride];
     for (index, (name, ordinal)) in exports.enumerate() {
         let at = index * stride;
-        if let Some(service) = (spec.file_name == "kernel32.dll").then(|| ThreadService::from_export(name)).flatten() {
+        if let Some(service) = (spec.file_name == "kernel32.dll")
+            .then(|| ThreadService::from_export(name))
+            .flatten()
+        {
             let thunk = native_thread_thunk(machine, service);
             assert!(thunk.len() <= stride);
             text[at..at + thunk.len()].copy_from_slice(&thunk);
         } else if native_ntdll || native_kernel32 {
             let words = if native_ntdll {
-                let service = syscall_metadata::NATIVE_SERVICE_METADATA.iter().find(|entry| entry.name == *name)
+                let service = syscall_metadata::NATIVE_SERVICE_METADATA
+                    .iter()
+                    .find(|entry| entry.name == *name)
                     .expect("native ntdll service must exist in the SP1 table");
                 assert_eq!(u32::from(service.x64_nt_ordinal), *ordinal);
                 native_nt_thunk(machine, service.number, service.arguments)
@@ -562,7 +583,11 @@ fn build_dll_image_native(spec: &DllSpec, machine: u16, return_code: &[u8]) -> V
         } else {
             text[at..at + return_code.len()].copy_from_slice(return_code);
         }
-        image.export_named(name, u16::try_from(*ordinal).expect("SP1 export ordinal"), TEXT_RVA + at as u32);
+        image.export_named(
+            name,
+            u16::try_from(*ordinal).expect("SP1 export ordinal"),
+            TEXT_RVA + at as u32,
+        );
     }
 
     if !native_kernel32 {
@@ -591,16 +616,35 @@ fn native_thread_thunk(machine: u16, service: ThreadService) -> Vec<u8> {
     }
     let (load, trap, extend_word, ret) = match machine {
         0xaa64 => (0x5280_0010 | (number << 5), 0xd400_0001, None, 0xd65f_03c0),
-        0x5064 => (0x0000_0893 | (number << 20), 0x0000_0073, Some(0x0005_051b), 0x0000_8067),
-        0x6264 => (0x0280_000b | (number << 10), 0x002b_0000, Some(0x0280_0084), 0x4c00_0020),
+        0x5064 => (
+            0x0000_0893 | (number << 20),
+            0x0000_0073,
+            Some(0x0005_051b),
+            0x0000_8067,
+        ),
+        0x6264 => (
+            0x0280_000b | (number << 10),
+            0x002b_0000,
+            Some(0x0280_0084),
+            0x4c00_0020,
+        ),
         MACHINE_MIPS64EL => (0x3402_0000 | number, 0x0000_000c, None, 0x03e0_0008),
         _ => unreachable!("no native thread syscall ABI for machine {machine:#06x}"),
     };
-    let returns_word = matches!(service, ThreadService::GetLastError | ThreadService::TlsAlloc
-        | ThreadService::TlsFree | ThreadService::TlsSetValue);
-    [load, trap].into_iter().chain(extend_word.filter(|_| returns_word))
-        .chain([ret]).chain((machine == MACHINE_MIPS64EL).then_some(0u32))
-        .flat_map(u32::to_le_bytes).collect()
+    let returns_word = matches!(
+        service,
+        ThreadService::GetLastError
+            | ThreadService::TlsAlloc
+            | ThreadService::TlsFree
+            | ThreadService::TlsSetValue
+    );
+    [load, trap]
+        .into_iter()
+        .chain(extend_word.filter(|_| returns_word))
+        .chain([ret])
+        .chain((machine == MACHINE_MIPS64EL).then_some(0u32))
+        .flat_map(u32::to_le_bytes)
+        .collect()
 }
 
 fn native_kernel32_thunk(machine: u16, name: &str) -> &'static [u32] {
@@ -614,20 +658,61 @@ fn native_kernel32_thunk(machine: u16, name: &str) -> &'static [u32] {
         (MACHINE_MIPS64EL, "GetCurrentProcess") => &[0x6402_ffff, 0x03e0_0008, 0],
         (MACHINE_MIPS64EL, "GetCurrentThread") => &[0x6402_fffe, 0x03e0_0008, 0],
         (0xaa64, "Sleep") => &[
-            0x5284_e209, 0x9ba9_7c08, 0xcb08_03e8, 0xd2f0_000a, 0x3100_041f, 0x9a88_0148,
-            0xf81f_0fe8, 0x9100_03e1, 0x2a1f_03e0, 0x5280_0630, 0xd400_0001, 0x9100_43ff,
+            0x5284_e209,
+            0x9ba9_7c08,
+            0xcb08_03e8,
+            0xd2f0_000a,
+            0x3100_041f,
+            0x9a88_0148,
+            0xf81f_0fe8,
+            0x9100_03e1,
+            0x2a1f_03e0,
+            0x5280_0630,
+            0xd400_0001,
+            0x9100_43ff,
             0xd65f_03c0,
         ],
         (0x5064, "Sleep") => &[
-            0x0005_031b, 0xfff0_0293, 0x0253_0063, 0x0205_1313, 0x0203_5313, 0x0000_22b7,
-            0x7102_829b, 0x0253_02b3, 0x4050_02b3, 0x00c0_006f, 0xfff0_029b, 0x03f2_9293,
-            0xff01_0113, 0x0051_3023, 0x0001_0593, 0x0000_0513, 0x0310_0893, 0x0000_0073,
-            0x0101_0113, 0x0000_8067,
+            0x0005_031b,
+            0xfff0_0293,
+            0x0253_0063,
+            0x0205_1313,
+            0x0203_5313,
+            0x0000_22b7,
+            0x7102_829b,
+            0x0253_02b3,
+            0x4050_02b3,
+            0x00c0_006f,
+            0xfff0_029b,
+            0x03f2_9293,
+            0xff01_0113,
+            0x0051_3023,
+            0x0001_0593,
+            0x0000_0513,
+            0x0310_0893,
+            0x0000_0073,
+            0x0101_0113,
+            0x0000_8067,
         ],
         (0x6264, "Sleep") => &[
-            0x0040_808e, 0x02bf_fc0d, 0x5800_1dcd, 0x00df_008c, 0x1400_004d, 0x039c_41ad,
-            0x001d_b58c, 0x0011_b00c, 0x5000_0800, 0x0320_000c, 0x02ff_c063, 0x29c0_006c,
-            0x0015_0065, 0x0015_0004, 0x0280_c40b, 0x002b_0000, 0x02c0_4063, 0x4c00_0020,
+            0x0040_808e,
+            0x02bf_fc0d,
+            0x5800_1dcd,
+            0x00df_008c,
+            0x1400_004d,
+            0x039c_41ad,
+            0x001d_b58c,
+            0x0011_b00c,
+            0x5000_0800,
+            0x0320_000c,
+            0x02ff_c063,
+            0x29c0_006c,
+            0x0015_0065,
+            0x0015_0004,
+            0x0280_c40b,
+            0x002b_0000,
+            0x02c0_4063,
+            0x4c00_0020,
         ],
         _ => unreachable!("unsupported native Kernel32 export: {machine:#06x}/{name}"),
     }
@@ -645,14 +730,38 @@ fn native_nt_thunk(machine: u16, service: u16, arguments: u8) -> Vec<u32> {
     let extra = arguments.saturating_sub(7) as usize;
     let (reserve, spill, copies, load_service, trap, extend_status, restore, ret) = match machine {
         0x5064 => (
-            0xfe01_0113, 0x0111_3023,
-            [0x0201_3283, 0x0051_3423, 0x0281_3283, 0x0051_3823, 0x0301_3283, 0x0051_3c23],
-            0x0000_0893 | (service << 20), 0x0000_0073, 0x0005_051b, 0x0201_0113, 0x0000_8067,
+            0xfe01_0113,
+            0x0111_3023,
+            [
+                0x0201_3283,
+                0x0051_3423,
+                0x0281_3283,
+                0x0051_3823,
+                0x0301_3283,
+                0x0051_3c23,
+            ],
+            0x0000_0893 | (service << 20),
+            0x0000_0073,
+            0x0005_051b,
+            0x0201_0113,
+            0x0000_8067,
         ),
         0x6264 => (
-            0x02ff_8063, 0x29c0_006b,
-            [0x28c0_806c, 0x29c0_206c, 0x28c0_a06c, 0x29c0_406c, 0x28c0_c06c, 0x29c0_606c],
-            0x0280_000b | (service << 10), 0x002b_0000, 0x0010_0084, 0x02c0_8063, 0x4c00_0020,
+            0x02ff_8063,
+            0x29c0_006b,
+            [
+                0x28c0_806c,
+                0x29c0_206c,
+                0x28c0_a06c,
+                0x29c0_406c,
+                0x28c0_c06c,
+                0x29c0_606c,
+            ],
+            0x0280_000b | (service << 10),
+            0x002b_0000,
+            0x0010_0084,
+            0x02c0_8063,
+            0x4c00_0020,
         ),
         _ => unreachable!("no native NT syscall ABI for machine {machine:#06x}"),
     };
@@ -662,17 +771,43 @@ fn native_nt_thunk(machine: u16, service: u16, arguments: u8) -> Vec<u32> {
         words.extend_from_slice(&copies[..(extra - 1) * 2]);
     }
     words.extend([load_service, trap, extend_status]);
-    if extra != 0 { words.push(restore); }
+    if extra != 0 {
+        words.push(restore);
+    }
     words.push(ret);
     words
 }
 
 /// DLLs backed by the isolated x86/x64 runtime gateway. Keeping this set
 /// explicit avoids confusing native architecture placeholders with guest code.
-pub const RUNTIME_DLLS: &[&str] = &["kernel32.dll", "ntdll.dll", "crypt32.dll", "advapi32.dll", "comdlg32.dll", "comctl32.dll", "gdi32.dll", "user32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "oleaut32.dll", "shlwapi.dll", "msvcrt.dll", "version.dll", "winspool.drv", "ws2_32.dll", "rpcrt4.dll", "winmm.dll", "ktmw32.dll", "propsys.dll", "wintrust.dll"];
+pub const RUNTIME_DLLS: &[&str] = &[
+    "kernel32.dll",
+    "ntdll.dll",
+    "crypt32.dll",
+    "advapi32.dll",
+    "comdlg32.dll",
+    "comctl32.dll",
+    "gdi32.dll",
+    "user32.dll",
+    "bcrypt.dll",
+    "shell32.dll",
+    "ole32.dll",
+    "oleaut32.dll",
+    "shlwapi.dll",
+    "msvcrt.dll",
+    "version.dll",
+    "winspool.drv",
+    "ws2_32.dll",
+    "rpcrt4.dll",
+    "winmm.dll",
+    "ktmw32.dll",
+    "propsys.dll",
+    "wintrust.dll",
+];
 // Preserve the existing preferred image bases when adding guest DLLs.
-const RUNTIME_DLL_SLOTS: [u64; RUNTIME_DLLS.len()] =
-    [1, 0, 10, 11, 12, 9, 3, 2, 13, 4, 5, 8, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22];
+const RUNTIME_DLL_SLOTS: [u64; RUNTIME_DLLS.len()] = [
+    1, 0, 10, 11, 12, 9, 3, 2, 13, 4, 5, 8, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+];
 
 /// A source-owned facade export backed by an existing checked runtime handler.
 /// The ordinal belongs to the original image, independently for each bitness.
@@ -686,8 +821,10 @@ pub struct FoundationExport {
 // Non-x86 scaffold ports use the AMD64 semantic reference only; no original
 // ARM64/RISC-V/LoongArch SP1 binary or ABI equivalence is implied.
 fn apply_reference_header(image: &mut PeImageSpec, name: &str, x64: bool) {
-    if let Some(header) = sp1_reference::HEADERS.iter()
-        .find(|header| header.x64 == x64 && header.name.eq_ignore_ascii_case(name)) {
+    if let Some(header) = sp1_reference::HEADERS
+        .iter()
+        .find(|header| header.x64 == x64 && header.name.eq_ignore_ascii_case(name))
+    {
         image.subsystem = header.subsystem;
         image.os_version = header.os_version;
         image.subsystem_version = header.subsystem_version;
@@ -695,15 +832,28 @@ fn apply_reference_header(image: &mut PeImageSpec, name: &str, x64: bool) {
 }
 
 fn reference_module(name: &str, x64: bool) -> Option<&'static sp1_reference::Module> {
-    sp1_reference::MODULES.iter().find(|m| m.x64 == x64 && m.name.eq_ignore_ascii_case(name))
+    sp1_reference::MODULES
+        .iter()
+        .find(|m| m.x64 == x64 && m.name.eq_ignore_ascii_case(name))
 }
 
-fn foundation_target(dll: &str, name: &str, x64: bool, depth: usize, importer: Option<&str>) -> Option<&'static catalog::Api> {
-    if depth > 8 { return None; }
-    if let Some(api) = catalog::find(dll, name) { return Some(api); }
+fn foundation_target(
+    dll: &str,
+    name: &str,
+    x64: bool,
+    depth: usize,
+    importer: Option<&str>,
+) -> Option<&'static catalog::Api> {
+    if depth > 8 {
+        return None;
+    }
+    if let Some(api) = catalog::find(dll, name) {
+        return Some(api);
+    }
     let module = reference_module(dll, x64)?;
     let export = module.exports.iter().find(|e| e.name == name)?;
-    if module.name == "wsock32.dll" && export.forwarder.is_none()
+    if module.name == "wsock32.dll"
+        && export.forwarder.is_none()
         && matches!(name, "getsockopt" | "recv" | "recvfrom" | "setsockopt")
     {
         return catalog::find("ws2_32.dll", name);
@@ -717,7 +867,9 @@ fn foundation_target(dll: &str, name: &str, x64: bool, depth: usize, importer: O
     if let Some(forwarder) = export.forwarder {
         let (host, symbol) = forwarder.rsplit_once('.')?;
         // Ordinal-only forwarders require separate ABI evidence; do not guess.
-        if symbol.starts_with('#') { return None; }
+        if symbol.starts_with('#') {
+            return None;
+        }
         let host = format!("{}.dll", host.trim_end_matches(".dll").to_ascii_lowercase());
         // Some SP1 kernelbase entries forward to an ntdll identity for which
         // NT61 has no gateway yet. Preserve the explicit composition below
@@ -732,35 +884,86 @@ fn foundation_target(dll: &str, name: &str, x64: bool, depth: usize, importer: O
         "kernelbase.dll" => &["kernel32.dll", "advapi32.dll"],
         "sechost.dll" => &["advapi32.dll"],
         "kernel32.dll" if name.starts_with("Reg") => &["advapi32.dll"],
-        "kernel32.dll" if x64 && matches!(name, "RtlAddFunctionTable" | "RtlDeleteFunctionTable") =>
-            &["ntdll.dll"],
-        "msvcrt.dll" if matches!(name, "memcmp" | "memcpy" | "memmove" | "memset"
-            | "memchr" | "strstr" | "wcsstr" | "strpbrk" | "wcspbrk"
-            | "strspn" | "wcsspn" | "strcspn" | "wcscspn"
-            | "strlen" | "strnlen" | "strcmp" | "strncmp" | "strchr" | "strrchr"
-            | "wcslen" | "wcsnlen" | "wcscmp" | "wcsncmp" | "wcschr" | "wcsrchr"
-            | "strcpy" | "strncpy" | "strcat" | "strncat"
-            | "wcscpy" | "wcsncpy" | "wcscat" | "wcsncat") => &["ntdll.dll"],
+        "kernel32.dll"
+            if x64 && matches!(name, "RtlAddFunctionTable" | "RtlDeleteFunctionTable") =>
+        {
+            &["ntdll.dll"]
+        }
+        "msvcrt.dll"
+            if matches!(
+                name,
+                "memcmp"
+                    | "memcpy"
+                    | "memmove"
+                    | "memset"
+                    | "memchr"
+                    | "strstr"
+                    | "wcsstr"
+                    | "strpbrk"
+                    | "wcspbrk"
+                    | "strspn"
+                    | "wcsspn"
+                    | "strcspn"
+                    | "wcscspn"
+                    | "strlen"
+                    | "strnlen"
+                    | "strcmp"
+                    | "strncmp"
+                    | "strchr"
+                    | "strrchr"
+                    | "wcslen"
+                    | "wcsnlen"
+                    | "wcscmp"
+                    | "wcsncmp"
+                    | "wcschr"
+                    | "wcsrchr"
+                    | "strcpy"
+                    | "strncpy"
+                    | "strcat"
+                    | "strncat"
+                    | "wcscpy"
+                    | "wcsncpy"
+                    | "wcscat"
+                    | "wcsncat"
+            ) =>
+        {
+            &["ntdll.dll"]
+        }
         _ => &[],
     };
-    targets.iter().find_map(|target| catalog::find(target, name))
+    targets
+        .iter()
+        .find_map(|target| catalog::find(target, name))
 }
 
 /// Original SP1 names for which NT61 has an explicit checked gateway identity.
 /// Unsupported handlers retain their unsupported status; unknown ABI entries
 /// are omitted, never replaced with zero-return stubs.
 pub fn foundation_exports(name: &str, x64: bool) -> Vec<FoundationExport> {
-    let Some(module) = reference_module(name, x64) else { return Vec::new(); };
-    module.exports.iter().filter_map(|export| {
-        foundation_target(module.name, export.name, x64, 0, None).map(|target| FoundationExport {
-            name: export.name, ordinal: export.ordinal, target,
+    let Some(module) = reference_module(name, x64) else {
+        return Vec::new();
+    };
+    module
+        .exports
+        .iter()
+        .filter_map(|export| {
+            foundation_target(module.name, export.name, x64, 0, None).map(|target| {
+                FoundationExport {
+                    name: export.name,
+                    ordinal: export.ordinal,
+                    target,
+                }
+            })
         })
-    }).collect()
+        .collect()
 }
 
 pub fn runtime_library_names_for_arch(x64: bool) -> impl Iterator<Item = &'static str> {
     let mut names = RUNTIME_DLLS.to_vec();
-    for module in sp1_reference::MODULES.iter().filter(|module| module.x64 == x64) {
+    for module in sp1_reference::MODULES
+        .iter()
+        .filter(|module| module.x64 == x64)
+    {
         if !names.contains(&module.name) && !foundation_exports(module.name, x64).is_empty() {
             names.push(module.name);
         }
@@ -773,23 +976,35 @@ pub fn runtime_library_names() -> impl Iterator<Item = &'static str> {
 }
 
 fn kernel32_extra_forwarders(x64: bool) -> Vec<FoundationExport> {
-    foundation_exports("kernel32.dll", x64).into_iter().filter(|e|
-        catalog::find("kernel32.dll", e.name).is_none()
-        && !KERNEL32_FORWARDERS.contains(&e.name)).collect()
+    foundation_exports("kernel32.dll", x64)
+        .into_iter()
+        .filter(|e| {
+            catalog::find("kernel32.dll", e.name).is_none()
+                && !KERNEL32_FORWARDERS.contains(&e.name)
+        })
+        .collect()
 }
 
 fn msvcrt_extra_forwarders(x64: bool) -> impl Iterator<Item = FoundationExport> {
-    foundation_exports("msvcrt.dll", x64).into_iter()
+    foundation_exports("msvcrt.dll", x64)
+        .into_iter()
         .filter(|export| export.target.dll != "msvcrt.dll")
 }
 
 fn msvcrt_data_exports(x64: bool) -> impl Iterator<Item = (&'static str, u16, u32)> {
     let reference = reference_module("msvcrt.dll", x64).expect("audited MSVCRT reference");
-    catalog::MSVCRT_DATA_EXPORTS.iter().filter(move |&&(name, _)| !x64 || name != "_adjust_fdiv").map(move |&(name, offset)| {
-        let ordinal = reference.exports.iter().find(|export| export.name == name)
-            .expect("audited MSVCRT data export").ordinal;
-        (name, ordinal, catalog::MSVCRT_DATA_RVA + offset)
-    })
+    catalog::MSVCRT_DATA_EXPORTS
+        .iter()
+        .filter(move |&&(name, _)| !x64 || name != "_adjust_fdiv")
+        .map(move |&(name, offset)| {
+            let ordinal = reference
+                .exports
+                .iter()
+                .find(|export| export.name == name)
+                .expect("audited MSVCRT data export")
+                .ordinal;
+            (name, ordinal, catalog::MSVCRT_DATA_RVA + offset)
+        })
 }
 
 fn kernel32_ordinal(name: &str, x64: bool, private_index: usize) -> u16 {
@@ -834,11 +1049,18 @@ fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u1
 
 fn runtime_apis(x64: bool) -> impl Iterator<Item = &'static catalog::Api> {
     catalog::APIS.iter().filter(move |api| match api.name {
-        "__C_specific_handler" | "RtlAddFunctionTable" | "RtlDeleteFunctionTable"
+        "__C_specific_handler"
+        | "RtlAddFunctionTable"
+        | "RtlDeleteFunctionTable"
         | "RtlInstallFunctionTableCallback" => x64,
-        "_except_handler4_common" | "_except_handler3" | "_EH_prolog" | "??1type_info@@UAE@XZ" => !x64,
-        "InterlockedExchange" | "InterlockedCompareExchange" | "InterlockedExchangeAdd"
-        | "InterlockedIncrement" | "InterlockedDecrement" => !x64,
+        "_except_handler4_common" | "_except_handler3" | "_EH_prolog" | "??1type_info@@UAE@XZ" => {
+            !x64
+        }
+        "InterlockedExchange"
+        | "InterlockedCompareExchange"
+        | "InterlockedExchangeAdd"
+        | "InterlockedIncrement"
+        | "InterlockedDecrement" => !x64,
         _ => true,
     })
 }
@@ -846,29 +1068,50 @@ fn runtime_apis(x64: bool) -> impl Iterator<Item = &'static catalog::Api> {
 fn build_runtime_facade(file_name: &str, x64: bool) -> Option<Vec<u8>> {
     if let Some(module) = reference_module(file_name, x64) {
         let exports = foundation_exports(module.name, x64);
-        if exports.is_empty() { return None; }
-        let index = sp1_reference::MODULES.iter().position(|m| core::ptr::eq(m, module))?;
-        let base = if x64 { 0x0000_0720_0000_0000 } else { 0x4000_0000 }
-            + index as u64 * 0x0010_0000;
-        let mut image = PeImageSpec::new(base, super::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI,
-            true, if x64 { MACHINE_AMD64 } else { 0x014c });
+        if exports.is_empty() {
+            return None;
+        }
+        let index = sp1_reference::MODULES
+            .iter()
+            .position(|m| core::ptr::eq(m, module))?;
+        let base = if x64 {
+            0x0000_0720_0000_0000
+        } else {
+            0x4000_0000
+        } + index as u64 * 0x0010_0000;
+        let mut image = PeImageSpec::new(
+            base,
+            super::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI,
+            true,
+            if x64 { MACHINE_AMD64 } else { 0x014c },
+        );
         apply_reference_header(&mut image, module.name, x64);
         image.module_name = module.name.to_string();
         image.entry_point_rva = 0;
         let mut text = Vec::new();
         for export in exports {
             if module.name == "wsock32.dll"
-                && matches!(export.name, "getsockopt" | "recv" | "recvfrom" | "setsockopt")
+                && matches!(
+                    export.name,
+                    "getsockopt" | "recv" | "recvfrom" | "setsockopt"
+                )
             {
                 let rva = stub_rva((text.len() / STUB_STRIDE as usize) as u32);
-                let thunk = service_thunk(catalog::GATEWAY_BASE | export.target.id,
-                    export.target.x86_arguments, x64);
+                let thunk = service_thunk(
+                    catalog::GATEWAY_BASE | export.target.id,
+                    export.target.x86_arguments,
+                    x64,
+                );
                 text.extend_from_slice(&thunk);
                 text.resize(text.len() + STUB_STRIDE as usize - thunk.len(), 0xcc);
                 image.export_named(export.name, export.ordinal, rva);
             } else {
                 let host = export.target.dll.trim_end_matches(".dll");
-                image.export_forwarder(export.name, export.ordinal, &format!("{host}.{}", export.target.name));
+                image.export_forwarder(
+                    export.name,
+                    export.ordinal,
+                    &format!("{host}.{}", export.target.name),
+                );
             }
         }
         if !text.is_empty() {
@@ -914,7 +1157,11 @@ pub fn build_runtime_dll(file_name: &str, x64: bool) -> Option<Vec<u8>> {
 
 /// Compose source-generated desktop resources with runtime exports. The input
 /// is an NT61 resource PE, never a DLL copied from the Windows reference ISO.
-pub fn build_runtime_dll_with_resources(file_name: &str, x64: bool, resources: &[u8]) -> Option<Vec<u8>> {
+pub fn build_runtime_dll_with_resources(
+    file_name: &str,
+    x64: bool,
+    resources: &[u8],
+) -> Option<Vec<u8>> {
     build_runtime_image(file_name, x64, Some(resources))
 }
 
@@ -952,12 +1199,12 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
             let displacement = i32::try_from(text.len() as i64 - offset as i64 - 5)
                 .expect("EH prologue must fit in a rel32 jump");
             text.extend_from_slice(&[
-                0x6a, 0xff, 0x50,                         // push -1; push eax
-                0x64, 0xff, 0x35, 0, 0, 0, 0,             // push fs:[0]
-                0x8b, 0x44, 0x24, 0x0c,                   // mov eax, [esp+12]
-                0x64, 0x89, 0x25, 0, 0, 0, 0,             // mov fs:[0], esp
-                0x89, 0x6c, 0x24, 0x0c,                   // mov [esp+12], ebp
-                0x8d, 0x6c, 0x24, 0x0c, 0x50, 0xc3,       // lea ebp, [esp+12]; push eax; ret
+                0x6a, 0xff, 0x50, // push -1; push eax
+                0x64, 0xff, 0x35, 0, 0, 0, 0, // push fs:[0]
+                0x8b, 0x44, 0x24, 0x0c, // mov eax, [esp+12]
+                0x64, 0x89, 0x25, 0, 0, 0, 0, // mov fs:[0], esp
+                0x89, 0x6c, 0x24, 0x0c, // mov [esp+12], ebp
+                0x8d, 0x6c, 0x24, 0x0c, 0x50, 0xc3, // lea ebp, [esp+12]; push eax; ret
             ]);
             let mut jump = vec![0xe9];
             jump.extend_from_slice(&displacement.to_le_bytes());
@@ -982,8 +1229,8 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
                 ]);
             } else {
                 thunk.extend_from_slice(&[
-                    0x8d, 0x54, 0x24, 0x10, 0xcd, 0x2e,
-                    0x5a, 0x59, 0x8d, 0x64, 0x24, 0x04, 0xc2, 0x04, 0x00,
+                    0x8d, 0x54, 0x24, 0x10, 0xcd, 0x2e, 0x5a, 0x59, 0x8d, 0x64, 0x24, 0x04, 0xc2,
+                    0x04, 0x00,
                 ]);
             }
             text.extend_from_slice(&thunk);
@@ -1026,13 +1273,33 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
         // Nt/Zw identity with its original ordinal; unsupported services reach
         // the real dispatcher and fail explicitly instead of returning zero.
         for service in syscall_metadata::NATIVE_SERVICE_METADATA {
-            let number = if x64 { service.number } else { service.x86_number };
+            let number = if x64 {
+                service.number
+            } else {
+                service.x86_number
+            };
             let zw = format!("Zw{}", &service.name[2..]);
             for (name, ordinal) in [
-                (service.name, if x64 { service.x64_nt_ordinal } else { service.x86_nt_ordinal }),
-                (zw.as_str(), if x64 { service.x64_zw_ordinal } else { service.x86_zw_ordinal }),
+                (
+                    service.name,
+                    if x64 {
+                        service.x64_nt_ordinal
+                    } else {
+                        service.x86_nt_ordinal
+                    },
+                ),
+                (
+                    zw.as_str(),
+                    if x64 {
+                        service.x64_zw_ordinal
+                    } else {
+                        service.x86_zw_ordinal
+                    },
+                ),
             ] {
-                if apis.iter().any(|api| api.name == name) { continue; }
+                if apis.iter().any(|api| api.name == name) {
+                    continue;
+                }
                 let offset = text.len();
                 text.resize(offset + STUB_STRIDE as usize, 0xcc);
                 let code = if let Some(api) = apis.iter().find(|api| api.name == service.name) {
@@ -1058,8 +1325,15 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
             );
         }
         for export in kernel32_extra_forwarders(x64) {
-            image.export_forwarder(export.name, export.ordinal,
-                &format!("{}.{}", export.target.dll.trim_end_matches(".dll"), export.target.name));
+            image.export_forwarder(
+                export.name,
+                export.ordinal,
+                &format!(
+                    "{}.{}",
+                    export.target.dll.trim_end_matches(".dll"),
+                    export.target.name
+                ),
+            );
         }
     }
     image.sections = vec![SectionSpec::code(text)];
@@ -1070,7 +1344,11 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
         }
         for export in msvcrt_extra_forwarders(x64) {
             let host = export.target.dll.trim_end_matches(".dll");
-            image.export_forwarder(export.name, export.ordinal, &format!("{host}.{}", export.target.name));
+            image.export_forwarder(
+                export.name,
+                export.ordinal,
+                &format!("{host}.{}", export.target.name),
+            );
         }
         let mut data = vec![0; 16];
         data.extend_from_slice(&catalog::MSVCRT_DATA_TAG);
@@ -1084,27 +1362,40 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
     let mut bytes = super::pe::emit(&image).0;
     if let Some(resources) = resources {
         let source = super::pe_read::parse(resources)?;
-        if source.machine != image.machine { return None; }
+        if source.machine != image.machine {
+            return None;
+        }
         let (old_rva, size) = *source.data_directories.get(2)?;
-        let section = source.sections.iter().find(|s| s.virtual_address == old_rva && size <= s.virtual_size)?;
+        let section = source
+            .sections
+            .iter()
+            .find(|s| s.virtual_address == old_rva && size <= s.virtual_size)?;
         let start = section.pointer_to_raw_data as usize;
-        let mut data = resources.get(start..start.checked_add(size as usize)?)?.to_vec();
+        let mut data = resources
+            .get(start..start.checked_add(size as usize)?)?
+            .to_vec();
         let new_rva = super::pe_read::parse(&bytes)?.size_of_image;
         // Directory offsets are relative to the resource root; only each
         // IMAGE_RESOURCE_DATA_ENTRY payload RVA changes when moving .rsrc.
         fn collect(data: &[u8], at: usize, depth: u8, leaves: &mut Vec<usize>) -> Option<()> {
-            if depth > 2 { return None; }
+            if depth > 2 {
+                return None;
+            }
             let header = data.get(at..at.checked_add(16)?)?;
             let count = usize::from(u16::from_le_bytes(header[12..14].try_into().ok()?))
                 + usize::from(u16::from_le_bytes(header[14..16].try_into().ok()?));
-            let entries = data.get(at+16..(at+16).checked_add(count.checked_mul(8)?)?)?;
+            let entries = data.get(at + 16..(at + 16).checked_add(count.checked_mul(8)?)?)?;
             for entry in entries.chunks_exact(8) {
                 let child = u32::from_le_bytes(entry[4..8].try_into().ok()?);
                 if child & 0x80000000 != 0 {
-                    collect(data, (child & 0x7fffffff) as usize, depth+1, leaves)?;
+                    collect(data, (child & 0x7fffffff) as usize, depth + 1, leaves)?;
                 } else {
-                    if depth != 2 { return None; }
-                    if !leaves.contains(&(child as usize)) { leaves.push(child as usize); }
+                    if depth != 2 {
+                        return None;
+                    }
+                    if !leaves.contains(&(child as usize)) {
+                        leaves.push(child as usize);
+                    }
                 }
             }
             Some(())
@@ -1116,16 +1407,22 @@ fn build_runtime_image(file_name: &str, x64: bool, resources: Option<&[u8]>) -> 
             let offset = u32::from_le_bytes(entry[..4].try_into().ok()?).checked_sub(old_rva)?;
             let length = u32::from_le_bytes(entry[4..8].try_into().ok()?);
             data.get(offset as usize..offset.checked_add(length)? as usize)?;
-            data[at..at+4].copy_from_slice(&new_rva.checked_add(offset)?.to_le_bytes());
+            data[at..at + 4].copy_from_slice(&new_rva.checked_add(offset)?.to_le_bytes());
         }
-        image.sections.push(SectionSpec { name: ".rsrc".into(), characteristics: 0x40000040, data });
+        image.sections.push(SectionSpec {
+            name: ".rsrc".into(),
+            characteristics: 0x40000040,
+            data,
+        });
         bytes = super::pe::emit(&image).0;
         let placed = super::pe_read::parse(&bytes)?;
-        if placed.sections.last()?.virtual_address != new_rva { return None; }
+        if placed.sections.last()?.virtual_address != new_rva {
+            return None;
+        }
         let pe = u32::from_le_bytes(bytes.get(0x3c..0x40)?.try_into().ok()?) as usize;
         let directory = pe + 24 + if x64 { 0x70 } else { 0x60 };
-        bytes[directory+16..directory+20].copy_from_slice(&new_rva.to_le_bytes());
-        bytes[directory+20..directory+24].copy_from_slice(&size.to_le_bytes());
+        bytes[directory + 16..directory + 20].copy_from_slice(&new_rva.to_le_bytes());
+        bytes[directory + 20..directory + 24].copy_from_slice(&size.to_le_bytes());
     }
     Some(bytes)
 }
@@ -1165,8 +1462,10 @@ pub fn runtime_manifest(x64: bool) -> String {
         let ordinal = if api.dll == "advapi32.dll" {
             advapi_ordinals::ordinal(api.name, x64).expect("audited ADVAPI32 ordinal")
         } else {
-            let index = runtime_apis(x64).filter(|a| a.dll == api.dll)
-                .position(|a| a.id == api.id).expect("catalog member");
+            let index = runtime_apis(x64)
+                .filter(|a| a.dll == api.dll)
+                .position(|a| a.id == api.id)
+                .expect("catalog member");
             runtime_ordinal(api.dll, api.name, x64, index)
         };
         text.push_str(&format!("{{\"dll\":\"{}\",\"name\":\"{}\",\"ordinal\":{},\"ordinal_provenance\":\"{}\",\"service\":{},\"arguments\":{},\"x86_stack_words\":{},\"cdecl\":{}, {}}}",
@@ -1174,13 +1473,19 @@ pub fn runtime_manifest(x64: bool) -> String {
     }
     text.push_str("],\"data_exports\":[");
     for (index, (name, ordinal, rva)) in msvcrt_data_exports(x64).enumerate() {
-        if index != 0 { text.push(','); }
-        text.push_str(&format!("{{\"dll\":\"msvcrt.dll\",\"name\":\"{name}\",\"ordinal\":{ordinal},\"rva\":{rva},{}}}",
-            fields("msvcrt.dll", name)));
+        if index != 0 {
+            text.push(',');
+        }
+        text.push_str(&format!(
+            "{{\"dll\":\"msvcrt.dll\",\"name\":\"{name}\",\"ordinal\":{ordinal},\"rva\":{rva},{}}}",
+            fields("msvcrt.dll", name)
+        ));
     }
     text.push_str("],\"native_services\":[");
     for (index, service) in syscall_metadata::NATIVE_SERVICE_METADATA.iter().enumerate() {
-        if index != 0 { text.push(','); }
+        if index != 0 {
+            text.push(',');
+        }
         text.push_str(&format!("{{\"name\":\"{}\",\"zw_alias\":\"Zw{}\",\"number\":{},\"arguments\":{},\"implementation_verified\":false}}",
             service.name, &service.name[2..], if x64 { service.number } else { service.x86_number }, service.arguments));
     }
@@ -1189,7 +1494,10 @@ pub fn runtime_manifest(x64: bool) -> String {
         if i != 0 {
             text.push(',');
         }
-        let index = runtime_apis(x64).filter(|api| api.dll == "kernel32.dll").count() + i;
+        let index = runtime_apis(x64)
+            .filter(|api| api.dll == "kernel32.dll")
+            .count()
+            + i;
         let ordinal = kernel32_ordinal(name, x64, index);
         text.push_str(&format!(
             "{{\"dll\":\"kernel32.dll\",\"name\":\"{name}\",\"ordinal\":{ordinal},\"ordinal_provenance\":\"{}\",\"target\":\"ntdll.{name}\",{}}}",
@@ -1198,18 +1506,31 @@ pub fn runtime_manifest(x64: bool) -> String {
         ));
     }
     for export in kernel32_extra_forwarders(x64) {
-        text.push_str(&format!(",{{\"dll\":\"kernel32.dll\",\"name\":\"{}\",\"ordinal\":{},\"target\":\"{}.{}\",{}}}",
-            export.name, export.ordinal, export.target.dll.trim_end_matches(".dll"), export.target.name,
-            fields(export.target.dll, export.target.name)));
+        text.push_str(&format!(
+            ",{{\"dll\":\"kernel32.dll\",\"name\":\"{}\",\"ordinal\":{},\"target\":\"{}.{}\",{}}}",
+            export.name,
+            export.ordinal,
+            export.target.dll.trim_end_matches(".dll"),
+            export.target.name,
+            fields(export.target.dll, export.target.name)
+        ));
     }
     for export in msvcrt_extra_forwarders(x64) {
-        text.push_str(&format!(",{{\"dll\":\"msvcrt.dll\",\"name\":\"{}\",\"ordinal\":{},\"target\":\"{}.{}\",{}}}",
-            export.name, export.ordinal, export.target.dll.trim_end_matches(".dll"), export.target.name,
-            fields(export.target.dll, export.target.name)));
+        text.push_str(&format!(
+            ",{{\"dll\":\"msvcrt.dll\",\"name\":\"{}\",\"ordinal\":{},\"target\":\"{}.{}\",{}}}",
+            export.name,
+            export.ordinal,
+            export.target.dll.trim_end_matches(".dll"),
+            export.target.name,
+            fields(export.target.dll, export.target.name)
+        ));
     }
     text.push_str("],\"contracts\":[");
-    let contracts: Vec<_> = sp1_reference::MODULES.iter()
-        .filter(|m| m.x64 == x64 && !RUNTIME_DLLS.contains(&m.name)).map(|m| m.name).collect();
+    let contracts: Vec<_> = sp1_reference::MODULES
+        .iter()
+        .filter(|m| m.x64 == x64 && !RUNTIME_DLLS.contains(&m.name))
+        .map(|m| m.name)
+        .collect();
     for (i, contract) in contracts.iter().enumerate() {
         if i != 0 {
             text.push(',');
@@ -1219,21 +1540,31 @@ pub fn runtime_manifest(x64: bool) -> String {
             text.push_str(&format!("{{\"dll\":\"{contract}\",\"baseline\":\"Windows 7 SP1 reference\",\"delivered\":{},\"original_export_count\":{},\"schema_default_host\":{},\"forwarders\":[",
                 !exports.is_empty(), module.exports.len(), module.host.map(quoted).unwrap_or_else(|| "null".into())));
             for (j, export) in exports.iter().enumerate() {
-                if j != 0 { text.push(','); }
-                text.push_str(&format!("{{\"name\":\"{}\",\"ordinal\":{},\"target\":\"{}.{}\",{}}}",
-                    export.name, export.ordinal, export.target.dll.trim_end_matches(".dll"), export.target.name,
-                    fields(export.target.dll, export.target.name)));
+                if j != 0 {
+                    text.push(',');
+                }
+                text.push_str(&format!(
+                    "{{\"name\":\"{}\",\"ordinal\":{},\"target\":\"{}.{}\",{}}}",
+                    export.name,
+                    export.ordinal,
+                    export.target.dll.trim_end_matches(".dll"),
+                    export.target.name,
+                    fields(export.target.dll, export.target.name)
+                ));
             }
             text.push_str("],\"unavailable_exports\":[");
             let mut separator = "";
-            for export in module.exports.iter().filter(|e| !exports.iter().any(|a| a.name == e.name)) {
+            for export in module
+                .exports
+                .iter()
+                .filter(|e| !exports.iter().any(|a| a.name == e.name))
+            {
                 text.push_str(&format!("{separator}{{\"name\":\"{}\",\"ordinal\":{},\"reason\":\"No checked runtime ABI target\"}}", export.name, export.ordinal));
                 separator = ",";
             }
             text.push_str("]}");
             continue;
         }
-
     }
     text.push_str("]}\n");
     text
@@ -1254,7 +1585,10 @@ pub fn build_dll_image_for_arch(spec: &DllSpec, arch: &str) -> crate::error::Res
         "aarch64" | "arm64" => (0xaa64, &[0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6]), // mov w0,#0; ret
         "riscv64" => (0x5064, &[0x13, 0x05, 0x00, 0x00, 0x67, 0x80, 0x00, 0x00]), // li a0,0; ret
         "loongarch64" => (0x6264, &[0x04, 0x00, 0x80, 0x02, 0x20, 0x00, 0x00, 0x4c]), // addi.w a0,zero,0; jr ra
-        "mips64el" => (MACHINE_MIPS64EL, &[0x25, 0x10, 0, 0, 8, 0, 0xe0, 3, 0, 0, 0, 0]),
+        "mips64el" => (
+            MACHINE_MIPS64EL,
+            &[0x25, 0x10, 0, 0, 8, 0, 0xe0, 3, 0, 0, 0, 0],
+        ),
         _ => {
             return Err(crate::error::BuildError::InvalidParam(format!(
                 "unsupported DLL architecture: {arch}"
@@ -1287,7 +1621,11 @@ mod architecture_tests {
                 0x6264,
                 &[0x04, 0x00, 0x80, 0x02, 0x20, 0x00, 0x00, 0x4c],
             ),
-            ("mips64el", MACHINE_MIPS64EL, &[0x25, 0x10, 0, 0, 8, 0, 0xe0, 3, 0, 0, 0, 0]),
+            (
+                "mips64el",
+                MACHINE_MIPS64EL,
+                &[0x25, 0x10, 0, 0, 8, 0, 0xe0, 3, 0, 0, 0, 0],
+            ),
         ];
         for &(arch, machine, code) in cases {
             for spec in ALL_DLLS {
@@ -1295,13 +1633,20 @@ mod architecture_tests {
                 let image = super::super::pe_read::parse(&bytes).expect("valid PE");
                 assert_eq!(image.machine, machine, "{arch}/{}", spec.file_name);
                 let real_native_ntdll = machine != MACHINE_AMD64 && spec.file_name == "ntdll.dll";
-                let real_native_kernel32 = machine != MACHINE_AMD64 && spec.file_name == "kernel32.dll";
-                let exports = if real_native_kernel32 { NATIVE_KERNEL32_EXPORTS } else { spec.exports };
+                let real_native_kernel32 =
+                    machine != MACHINE_AMD64 && spec.file_name == "kernel32.dll";
+                let exports = if real_native_kernel32 {
+                    NATIVE_KERNEL32_EXPORTS
+                } else {
+                    spec.exports
+                };
                 if real_native_kernel32 {
                     assert!(image.imports.is_empty(), "{arch}/{}", spec.file_name);
                 }
-                let is_exported = |name: &str| (!real_native_ntdll || name.starts_with("Nt"))
-                    && !(machine == MACHINE_MIPS64EL && real_native_kernel32 && name == "Sleep");
+                let is_exported = |name: &str| {
+                    (!real_native_ntdll || name.starts_with("Nt"))
+                        && !(machine == MACHINE_MIPS64EL && real_native_kernel32 && name == "Sleep")
+                };
                 let count = exports.iter().filter(|(name, _)| is_exported(name)).count();
                 assert_eq!(image.exports_by_name.len(), count);
                 if (real_native_ntdll || real_native_kernel32) && machine == 0x5064 {
@@ -1318,9 +1663,12 @@ mod architecture_tests {
                     }
                     let rva = image.exports_by_name[name];
                     assert_eq!(image.exports_by_ordinal[&(ordinal as u16)], rva);
-                    let offset = text.pointer_to_raw_data as usize + (rva - text.virtual_address) as usize;
-                    if real_native_ntdll || real_native_kernel32
-                        || (spec.file_name == "kernel32.dll" && ThreadService::from_export(name).is_some())
+                    let offset =
+                        text.pointer_to_raw_data as usize + (rva - text.virtual_address) as usize;
+                    if real_native_ntdll
+                        || real_native_kernel32
+                        || (spec.file_name == "kernel32.dll"
+                            && ThreadService::from_export(name).is_some())
                     {
                         assert_ne!(&bytes[offset..offset + code.len()], code, "{arch}/{name}");
                         continue;
@@ -1342,19 +1690,62 @@ mod architecture_tests {
         let cases: &[(&str, &[u32])] = &[
             ("aarch64", &[0x5280_0a50, 0xd400_0001, 0xd65f_03c0]),
             ("mips64el", &[0x3402_0052, 0x0000_000c, 0x03e0_0008, 0]),
-            ("riscv64", &[0xfe01_0113, 0x0111_3023, 0x0201_3283, 0x0051_3423, 0x0281_3283, 0x0051_3823,
-                0x0301_3283, 0x0051_3c23, 0x0520_0893, 0x0000_0073, 0x0005_051b, 0x0201_0113, 0x0000_8067]),
-            ("loongarch64", &[0x02ff_8063, 0x29c0_006b, 0x28c0_806c, 0x29c0_206c, 0x28c0_a06c, 0x29c0_406c,
-                0x28c0_c06c, 0x29c0_606c, 0x0281_480b, 0x002b_0000, 0x0010_0084, 0x02c0_8063, 0x4c00_0020]),
+            (
+                "riscv64",
+                &[
+                    0xfe01_0113,
+                    0x0111_3023,
+                    0x0201_3283,
+                    0x0051_3423,
+                    0x0281_3283,
+                    0x0051_3823,
+                    0x0301_3283,
+                    0x0051_3c23,
+                    0x0520_0893,
+                    0x0000_0073,
+                    0x0005_051b,
+                    0x0201_0113,
+                    0x0000_8067,
+                ],
+            ),
+            (
+                "loongarch64",
+                &[
+                    0x02ff_8063,
+                    0x29c0_006b,
+                    0x28c0_806c,
+                    0x29c0_206c,
+                    0x28c0_a06c,
+                    0x29c0_406c,
+                    0x28c0_c06c,
+                    0x29c0_606c,
+                    0x0281_480b,
+                    0x002b_0000,
+                    0x0010_0084,
+                    0x02c0_8063,
+                    0x4c00_0020,
+                ],
+            ),
         ];
-        let spec = ALL_DLLS.iter().find(|spec| spec.file_name == "ntdll.dll").unwrap();
+        let spec = ALL_DLLS
+            .iter()
+            .find(|spec| spec.file_name == "ntdll.dll")
+            .unwrap();
         for &(arch, expected) in cases {
             let bytes = build_dll_image_for_arch(spec, arch).unwrap();
             let parsed = super::super::pe_read::parse(&bytes).unwrap();
-            let text = parsed.sections.iter().find(|section| section.name == ".text").unwrap();
+            let text = parsed
+                .sections
+                .iter()
+                .find(|section| section.name == ".text")
+                .unwrap();
             let rva = parsed.exports_by_name["NtCreateFile"];
             let offset = (text.pointer_to_raw_data + rva - text.virtual_address) as usize;
-            let expected: Vec<u8> = expected.iter().copied().flat_map(u32::to_le_bytes).collect();
+            let expected: Vec<u8> = expected
+                .iter()
+                .copied()
+                .flat_map(u32::to_le_bytes)
+                .collect();
             assert_eq!(&bytes[offset..offset + expected.len()], expected, "{arch}");
         }
     }
@@ -1363,20 +1754,36 @@ mod architecture_tests {
     fn profile_api_set_keeps_win7_performance_exports() {
         for x64 in [false, true] {
             let exports = foundation_exports("api-ms-win-core-profile-l1-1-0.dll", x64);
-            assert!(exports.iter().any(|e| e.name == "QueryPerformanceFrequency"), "x64={x64}");
-            let image = build_runtime_dll("api-ms-win-core-profile-l1-1-0.dll", x64).expect("profile facade");
+            assert!(
+                exports
+                    .iter()
+                    .any(|e| e.name == "QueryPerformanceFrequency"),
+                "x64={x64}"
+            );
+            let image = build_runtime_dll("api-ms-win-core-profile-l1-1-0.dll", x64)
+                .expect("profile facade");
             let parsed = super::super::pe_read::parse(&image).expect("valid profile PE");
-            assert!(parsed.exports_by_name.contains_key("QueryPerformanceFrequency"));
+            assert!(parsed
+                .exports_by_name
+                .contains_key("QueryPerformanceFrequency"));
         }
     }
 
     #[test]
     fn ole_exports_keep_sp1_ordinals() {
-        for (x64, initialize, uninitialize, iid) in [(false, 308, 331, 208), (true, 360, 383, 260)] {
+        for (x64, initialize, uninitialize, iid) in [(false, 308, 331, 208), (true, 360, 383, 260)]
+        {
             let bytes = build_runtime_dll("ole32.dll", x64).unwrap();
             let library = super::super::pe_read::parse(&bytes).unwrap();
-            for (name, ordinal) in [("OleInitialize", initialize), ("OleUninitialize", uninitialize), ("IIDFromString", iid)] {
-                assert_eq!(library.exports_by_ordinal[&ordinal], library.exports_by_name[name]);
+            for (name, ordinal) in [
+                ("OleInitialize", initialize),
+                ("OleUninitialize", uninitialize),
+                ("IIDFromString", iid),
+            ] {
+                assert_eq!(
+                    library.exports_by_ordinal[&ordinal],
+                    library.exports_by_name[name]
+                );
             }
         }
     }
@@ -1389,15 +1796,33 @@ mod architecture_tests {
         ] {
             let bytes = build_runtime_dll("kernel32.dll", x64).unwrap();
             let library = super::super::pe_read::parse(&bytes).unwrap();
-            let code = library.sections.iter().find(|section| section.name == ".text").unwrap();
-            for (name, ordinal) in ["CancelIo", "GetOverlappedResult", "CreateMutexA", "CreateMutexW", "ReleaseMutex",
-                "CreateSemaphoreA", "CreateSemaphoreW", "ReleaseSemaphore"].into_iter().zip(ordinals) {
+            let code = library
+                .sections
+                .iter()
+                .find(|section| section.name == ".text")
+                .unwrap();
+            for (name, ordinal) in [
+                "CancelIo",
+                "GetOverlappedResult",
+                "CreateMutexA",
+                "CreateMutexW",
+                "ReleaseMutex",
+                "CreateSemaphoreA",
+                "CreateSemaphoreW",
+                "ReleaseSemaphore",
+            ]
+            .into_iter()
+            .zip(ordinals)
+            {
                 let rva = library.exports_by_name[name];
                 assert_eq!(library.exports_by_ordinal[&ordinal], rva);
                 let offset = (code.pointer_to_raw_data + (rva - code.virtual_address)) as usize;
                 let api = catalog::find("kernel32.dll", name).unwrap();
                 assert_eq!(bytes[offset], 0xb8);
-                assert_eq!(&bytes[offset + 1..offset + 5], &(catalog::GATEWAY_BASE | api.id).to_le_bytes());
+                assert_eq!(
+                    &bytes[offset + 1..offset + 5],
+                    &(catalog::GATEWAY_BASE | api.id).to_le_bytes()
+                );
             }
         }
     }
@@ -1413,20 +1838,49 @@ mod architecture_tests {
             let legacy = super::super::pe_read::parse(&legacy_bytes).unwrap();
             let runtime = super::super::pe_read::parse(&runtime_bytes).unwrap();
             let original = reference_module("ws2_32.dll", x64).unwrap();
-            let text = runtime.sections.iter().find(|section| section.name == ".text").unwrap();
+            let text = runtime
+                .sections
+                .iter()
+                .find(|section| section.name == ".text")
+                .unwrap();
             for (name, legacy_ordinal) in [
-                ("accept", 1), ("bind", 2), ("connect", 4), ("getpeername", 5),
-                ("getsockname", 6), ("getsockopt", 7), ("ioctlsocket", 12), ("listen", 13),
-                ("recv", 16), ("recvfrom", 17), ("select", 18), ("send", 19),
-                ("sendto", 20), ("setsockopt", 21), ("shutdown", 22),
-                ("gethostbyaddr", 51), ("gethostbyname", 52), ("getprotobyname", 53),
-                ("getprotobynumber", 54), ("gethostname", 57),
-                ("closesocket", 3), ("socket", 23),
-                ("htonl", 8), ("htons", 9), ("ntohl", 14), ("ntohs", 15),
-                ("WSAGetLastError", 111), ("WSASetLastError", 112), ("WSAStartup", 115),
-                ("WSACleanup", 116), ("__WSAFDIsSet", 151),
+                ("accept", 1),
+                ("bind", 2),
+                ("connect", 4),
+                ("getpeername", 5),
+                ("getsockname", 6),
+                ("getsockopt", 7),
+                ("ioctlsocket", 12),
+                ("listen", 13),
+                ("recv", 16),
+                ("recvfrom", 17),
+                ("select", 18),
+                ("send", 19),
+                ("sendto", 20),
+                ("setsockopt", 21),
+                ("shutdown", 22),
+                ("gethostbyaddr", 51),
+                ("gethostbyname", 52),
+                ("getprotobyname", 53),
+                ("getprotobynumber", 54),
+                ("gethostname", 57),
+                ("closesocket", 3),
+                ("socket", 23),
+                ("htonl", 8),
+                ("htons", 9),
+                ("ntohl", 14),
+                ("ntohs", 15),
+                ("WSAGetLastError", 111),
+                ("WSASetLastError", 112),
+                ("WSAStartup", 115),
+                ("WSACleanup", 116),
+                ("__WSAFDIsSet", 151),
             ] {
-                let export = original.exports.iter().find(|entry| entry.name == name).unwrap();
+                let export = original
+                    .exports
+                    .iter()
+                    .find(|entry| entry.name == name)
+                    .unwrap();
                 let runtime_rva = runtime.exports_by_name[name];
                 assert_eq!(runtime.exports_by_ordinal[&export.ordinal], runtime_rva);
                 assert!(!runtime.forwarders_by_rva.contains_key(&runtime_rva));
@@ -1435,26 +1889,66 @@ mod architecture_tests {
                 let file_offset = (text.pointer_to_raw_data + section_offset) as usize;
                 let service = catalog::GATEWAY_BASE | catalog::find("ws2_32.dll", name).unwrap().id;
                 assert_eq!(runtime_bytes[file_offset], 0xb8);
-                assert_eq!(&runtime_bytes[file_offset + 1..file_offset + 5], &service.to_le_bytes());
-                assert_eq!(legacy.exports_by_ordinal[&legacy_ordinal], legacy.exports_by_name[name]);
-                if let Some(forwarder) = reference_module("wsock32.dll", x64).unwrap().exports.iter()
-                    .find(|entry| entry.name == name).unwrap().forwarder
+                assert_eq!(
+                    &runtime_bytes[file_offset + 1..file_offset + 5],
+                    &service.to_le_bytes()
+                );
+                assert_eq!(
+                    legacy.exports_by_ordinal[&legacy_ordinal],
+                    legacy.exports_by_name[name]
+                );
+                if let Some(forwarder) = reference_module("wsock32.dll", x64)
+                    .unwrap()
+                    .exports
+                    .iter()
+                    .find(|entry| entry.name == name)
+                    .unwrap()
+                    .forwarder
                 {
                     assert_eq!(legacy.forwarders[name], forwarder);
                 } else {
-                    let section = legacy.sections.iter().find(|section| section.name == ".text").unwrap();
+                    let section = legacy
+                        .sections
+                        .iter()
+                        .find(|section| section.name == ".text")
+                        .unwrap();
                     let rva = legacy.exports_by_name[name];
                     assert!(!legacy.forwarders_by_rva.contains_key(&rva));
-                    let offset = (section.pointer_to_raw_data + (rva - section.virtual_address)) as usize;
-                    assert_eq!(&legacy_bytes[offset..offset + 5], &runtime_bytes[file_offset..file_offset + 5]);
+                    let offset =
+                        (section.pointer_to_raw_data + (rva - section.virtual_address)) as usize;
+                    assert_eq!(
+                        &legacy_bytes[offset..offset + 5],
+                        &runtime_bytes[file_offset..file_offset + 5]
+                    );
                 }
             }
-            for name in ["WSAIoctl", "WSASocketW", "WSCEnumProtocols", "WSCGetProviderInfo",
-                "WSCGetProviderPath", "freeaddrinfo", "getaddrinfo", "getnameinfo", "inet_ntop",
-                "inet_pton", "inet_addr", "inet_ntoa"] {
-                let export = original.exports.iter().find(|entry| entry.name == name).unwrap();
-                assert_eq!(runtime.exports_by_ordinal.get(&export.ordinal), runtime.exports_by_name.get(name));
-                assert!(runtime.exports_by_name.contains_key(name), "missing {name}, x64={x64}");
+            for name in [
+                "WSAIoctl",
+                "WSASocketW",
+                "WSCEnumProtocols",
+                "WSCGetProviderInfo",
+                "WSCGetProviderPath",
+                "freeaddrinfo",
+                "getaddrinfo",
+                "getnameinfo",
+                "inet_ntop",
+                "inet_pton",
+                "inet_addr",
+                "inet_ntoa",
+            ] {
+                let export = original
+                    .exports
+                    .iter()
+                    .find(|entry| entry.name == name)
+                    .unwrap();
+                assert_eq!(
+                    runtime.exports_by_ordinal.get(&export.ordinal),
+                    runtime.exports_by_name.get(name)
+                );
+                assert!(
+                    runtime.exports_by_name.contains_key(name),
+                    "missing {name}, x64={x64}"
+                );
             }
         }
     }

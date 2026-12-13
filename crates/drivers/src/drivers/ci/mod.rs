@@ -48,18 +48,25 @@ pub fn verify_pe_signature_integrity(
     signature: core::ops::Range<usize>,
 ) -> Result<(), CatalogImageError> {
     use CatalogImageError::{Catalog, Image};
-    let bytes = image.get(signature).ok_or(Image(ImageHashError::Certificate))?;
+    let bytes = image
+        .get(signature)
+        .ok_or(Image(ImageHashError::Certificate))?;
     let signature = catalog::PeSignature::parse(bytes).map_err(Catalog)?;
     match signature.algorithm() {
-        DigestAlgorithm::Sha1 => signature.verify_integrity(&compute_pe_sha1(image).map_err(Image)?),
-        DigestAlgorithm::Sha256 => signature.verify_integrity(&compute_pe_hash(image).map_err(Image)?),
+        DigestAlgorithm::Sha1 => {
+            signature.verify_integrity(&compute_pe_sha1(image).map_err(Image)?)
+        }
+        DigestAlgorithm::Sha256 => {
+            signature.verify_integrity(&compute_pe_hash(image).map_err(Image)?)
+        }
         DigestAlgorithm::Sha384 => {
             let mut hash = crate::crypto::hash::Sha384::new();
             image_hash::hash_pe_content(image, |bytes| hash.update(bytes)).map_err(Image)?;
             signature.verify_integrity(&hash.finalize())
         }
         DigestAlgorithm::LegacyMd5 => Err(catalog::Error::UnsupportedAlgorithm),
-    }.map_err(Catalog)
+    }
+    .map_err(Catalog)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +74,10 @@ pub enum DriverPackageError {
     EmptyPackage,
     Catalog(catalog::Error),
     Inf(catalog::Error),
-    Payload { index: usize, error: CatalogImageError },
+    Payload {
+        index: usize,
+        error: CatalogImageError,
+    },
 }
 
 pub enum DriverPackagePayload<'a> {
@@ -101,16 +111,22 @@ pub(crate) fn validate_driver_catalog_members(
     validate_raw_file(inf, &authenticated).map_err(DriverPackageError::Inf)?;
     for (index, payload) in payloads.iter().enumerate() {
         match payload {
-            DriverPackagePayload::PeImage(bytes) => validate_catalog_member(bytes, &authenticated).map(|_| ()),
-            DriverPackagePayload::RawFile(bytes) => validate_raw_file(bytes, &authenticated)
-                .map_err(CatalogImageError::Catalog),
+            DriverPackagePayload::PeImage(bytes) => {
+                validate_catalog_member(bytes, &authenticated).map(|_| ())
+            }
+            DriverPackagePayload::RawFile(bytes) => {
+                validate_raw_file(bytes, &authenticated).map_err(CatalogImageError::Catalog)
+            }
         }
         .map_err(|error| DriverPackageError::Payload { index, error })?;
     }
     Ok(())
 }
 
-fn validate_raw_file(bytes: &[u8], catalog: &AuthenticatedCatalog<'_>) -> Result<(), catalog::Error> {
+fn validate_raw_file(
+    bytes: &[u8],
+    catalog: &AuthenticatedCatalog<'_>,
+) -> Result<(), catalog::Error> {
     for algorithm in [DigestAlgorithm::Sha256, DigestAlgorithm::Sha1] {
         match catalog.require_member(MemberKind::RawFile, algorithm, &algorithm.hash(bytes)) {
             Ok(()) => return Ok(()),

@@ -165,6 +165,32 @@ fn processor_feature_query_reports_guest_sse_sse2_and_nx_in_both_abis() {
 }
 
 #[test]
+fn is_process_in_job_reports_current_process_membership_in_both_abis() {
+    let kernel = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let current = win32_value(&mut image, kernel, "GetCurrentProcess", &[]);
+        let buffer = win32_value(&mut image, kernel, "VirtualAlloc", &[0, 4096, 0x3000, 4]);
+        let output = buffer + 1;
+        let sentinel = [0x5a; 6];
+        assert!(image.memory.write_virt(buffer, &sentinel));
+        assert_eq!(win32_value(&mut image, kernel, "SetLastError", &[123]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "IsProcessInJob", &[current, 0, output]), 1);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 123);
+        let mut bytes = [0; 6];
+        assert_eq!(image.memory.read_virt(buffer, &mut bytes), bytes.len());
+        assert_eq!(bytes, [0x5a, 0, 0, 0, 0, 0x5a]);
+        assert!(image.memory.write_virt(buffer, &sentinel));
+        for (args, error) in [([0, 0, output], 6), ([current, 1, output], 6), ([current, 0, 0], 998)] {
+            assert_eq!(win32_value(&mut image, kernel, "IsProcessInJob", &args), 0);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), error);
+            assert_eq!(image.memory.read_virt(buffer, &mut bytes), bytes.len());
+            assert_eq!(bytes, sentinel);
+        }
+    }
+}
+
+#[test]
 fn heap_termination_policy_accepts_only_process_wide_empty_input() {
     for x64 in [false, true] {
         let mut image = win32_image(x64);
@@ -199,6 +225,43 @@ fn message_beep_passes_a_uint_and_returns_the_audio_result() {
             assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 123);
         }
         assert_eq!(audio.0, [u32::MAX, 0x40]);
+    }
+}
+
+#[test]
+fn user_object_queries_report_default_session_handles_in_both_abis() {
+    let text = |value: &str| value.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let stack = image.thread.context.reg(X86Reg::Rsp);
+        let output = stack - 0x100;
+        let needed = output + 0x80;
+        let flags = output + 0x90;
+        assert_eq!(win32_value(&mut image, "user32.dll", "GetProcessWindowStation", &[]), 0x000e_0001);
+        let thread_id = u64::from(image.thread_id());
+        assert_eq!(win32_value(&mut image, "user32.dll", "GetThreadDesktop", &[thread_id]), 0x000e_0002);
+        assert_eq!(win32_value(&mut image, "user32.dll", "GetThreadDesktop", &[u64::MAX]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
+        for (handle, index, expected) in [(0xe0001, 2, "WinSta0"), (0xe0001, 3, "WindowStation"), (0xe0002, 2, "Default"), (0xe0002, 3, "Desktop")] {
+            let required = ((expected.encode_utf16().count() + 1) * 2) as u32;
+            assert_eq!(win32_value(&mut image, "user32.dll", "GetUserObjectInformationW", &[handle, index, output, u64::from(required - 2), needed]), 0);
+            assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 122);
+            assert_eq!(win32_value(&mut image, "user32.dll", "GetUserObjectInformationW", &[handle, index, output, u64::from(required), needed]), 1);
+            let mut actual = vec![0; required as usize];
+            assert_eq!(image.memory.read_virt(output, &mut actual), actual.len());
+            assert_eq!(actual, text(&format!("{expected}\0")));
+            let mut actual_needed = [0; 4];
+            assert_eq!(image.memory.read_virt(needed, &mut actual_needed), 4);
+            assert_eq!(u32::from_le_bytes(actual_needed), required);
+        }
+        assert_eq!(win32_value(&mut image, "user32.dll", "GetUserObjectInformationW", &[0xe0002, 6, output, 4, needed]), 1);
+        let mut io = [0; 4];
+        assert_eq!(image.memory.read_virt(output, &mut io), 4);
+        assert_eq!(u32::from_le_bytes(io), 1);
+        assert_eq!(win32_value(&mut image, "user32.dll", "GetUserObjectInformationW", &[0xe0001, 1, flags, 12, needed]), 1);
+        let mut object_flags = [0; 12];
+        assert_eq!(image.memory.read_virt(flags, &mut object_flags), 12);
+        assert_eq!(u32::from_le_bytes(object_flags[8..12].try_into().unwrap()), 1);
     }
 }
 
@@ -2448,10 +2511,6 @@ fn unnamed_events_forward_checked_calls_and_release_owned_backend_handles_in_bot
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 120);
         assert_eq!(call(&mut image, &mut services, "CreateEventW", &[0, 1, 0, 1]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
-        let address = image.thread.context.reg(X86Reg::Rsp) - 0x200;
-        assert!(image.memory.write_virt(address, &[b'x', 0, 0, 0]));
-        assert_eq!(call(&mut image, &mut services, "CreateEventW", &[0, 1, 0, address]), 0);
-        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 120);
         assert_eq!(services.host.created.len(), 2);
         assert_eq!(call(&mut image, &mut services, "CloseHandle", &[manual]), 1);
         assert_eq!(*closed.borrow(), [0xfeed0001]);
@@ -2461,6 +2520,55 @@ fn unnamed_events_forward_checked_calls_and_release_owned_backend_handles_in_bot
         assert_eq!(*closed.borrow(), [0xfeed0001, 0xfeed0002], "fault/exit drops remaining owned event handles");
         assert_eq!(win32_value(&mut image, "kernel32.dll", "CreateEventW", &[0, 1, 0, 0]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 120, "unavailable backend never returns a phantom event");
+    }
+}
+
+#[test]
+fn named_wait_objects_share_state_names_and_rights_in_both_abis() {
+    const DLL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let name = image.thread.context.reg(X86Reg::Rsp) - 0x300;
+        let wide_name = name + 32;
+        assert!(image.memory.write_virt(name, b"same-name\0"));
+        let wide: Vec<_> = "same-name\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(image.memory.write_virt(wide_name, &wide));
+        let event = win32_value(&mut image, DLL, "CreateEventA", &[0, 0, 0, name]);
+        assert_ne!(event, 0);
+        let same = win32_value(&mut image, DLL, "CreateEventW", &[0, 1, 1, wide_name]);
+        assert_ne!(same, event);
+        assert_ne!(same, 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 183);
+        assert_eq!(win32_value(&mut image, DLL, "CreateMutexA", &[0, 0, name]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 6);
+
+        let waiter = win32_value(&mut image, DLL, "OpenEventW", &[0x0010_0000, 0, wide_name]);
+        let setter = win32_value(&mut image, DLL, "OpenEventA", &[2, 0, name]);
+        assert_ne!(waiter, 0);
+        assert_ne!(setter, 0);
+        assert_eq!(win32_value(&mut image, DLL, "WaitForSingleObject", &[waiter, 0]), 258);
+        assert_eq!(win32_value(&mut image, DLL, "SetEvent", &[waiter]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 5);
+        assert_eq!(win32_value(&mut image, DLL, "WaitForSingleObject", &[setter, 0]), u32::MAX as u64);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 5);
+        assert_eq!(win32_value(&mut image, DLL, "SetEvent", &[setter]), 1);
+        assert_eq!(win32_value(&mut image, DLL, "WaitForSingleObject", &[same, 0]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "WaitForSingleObject", &[waiter, 0]), 258);
+        for handle in [event, same, waiter, setter] {
+            assert_eq!(win32_value(&mut image, DLL, "CloseHandle", &[handle]), 1);
+        }
+        assert_eq!(win32_value(&mut image, DLL, "OpenEventW", &[2, 0, wide_name]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 2);
+
+        let mutex = win32_value(&mut image, DLL, "CreateMutexW", &[0, 1, wide_name]);
+        let mutex_waiter = win32_value(&mut image, DLL, "OpenMutexA", &[0x0010_0000, 0, name]);
+        assert_ne!(mutex, 0);
+        assert_ne!(mutex_waiter, 0);
+        assert_eq!(win32_value(&mut image, DLL, "WaitForSingleObject", &[mutex_waiter, 0]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "ReleaseMutex", &[mutex]), 1);
+        assert_eq!(win32_value(&mut image, DLL, "ReleaseMutex", &[mutex]), 1);
+        assert_eq!(win32_value(&mut image, DLL, "ReleaseMutex", &[mutex]), 0);
+        assert_eq!(win32_value(&mut image, DLL, "GetLastError", &[]), 288);
     }
 }
 
@@ -2876,6 +2984,30 @@ fn win32_failed_heap_size_returns_pointer_width_failure_sentinel() {
         let heap = win32_value(&mut image, "kernel32.dll", "GetProcessHeap", &[]);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "HeapSize", &[heap, 0, 0xdead]), if x64 {u64::MAX} else {u32::MAX as u64});
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
+    }
+}
+
+#[test]
+fn win32_global_realloc_preserves_data_and_keeps_original_on_failure() {
+    const KERNEL: &str = "kernel32.dll";
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let block = win32_value(&mut image, KERNEL, "GlobalAlloc", &[0, 8]);
+        assert_ne!(block, 0);
+        assert!(image.memory.write_virt(block, b"abcdefgh"));
+        assert_eq!(win32_value(&mut image, KERNEL, "GlobalReAlloc", &[block, 4, 0]), block);
+        assert_eq!(win32_value(&mut image, KERNEL, "GlobalReAlloc", &[block, 8, 0x40]), block);
+        assert_eq!(win32_value(&mut image, KERNEL, "GlobalReAlloc", &[block, 8192, 0]), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GetLastError", &[]), 8);
+        assert_eq!(win32_value(&mut image, KERNEL, "GlobalSize", &[block]), 8);
+        let moved = win32_value(&mut image, KERNEL, "GlobalReAlloc", &[block, 8192, 0x42]);
+        assert_ne!(moved, 0);
+        assert_ne!(moved, block);
+        let mut data = [0xff; 16];
+        assert_eq!(image.memory.read_virt(moved, &mut data), data.len());
+        assert_eq!(&data, b"abcd\0\0\0\0\0\0\0\0\0\0\0\0");
+        assert_eq!(image.memory.read_virt(block, &mut data), 0);
+        assert_eq!(win32_value(&mut image, KERNEL, "GlobalFree", &[moved]), 0);
     }
 }
 
@@ -3323,6 +3455,7 @@ fn overlapped_disk_io_reports_backend_completion_in_both_abis() {
         let overlapped = address + 0x100;
         let buffer = address + 0x180;
         let count = address + 0x200;
+        let packet = count + 0x20;
         let width = if x64 { 8 } else { 4 };
         let offset = overlapped + 2 * width as u64;
         let mut call = |image: &mut GuestImage, name, arguments: &[u64]| win32_io_value(image, &mut services, name, arguments);
@@ -3331,17 +3464,33 @@ fn overlapped_disk_io_reports_backend_completion_in_both_abis() {
         assert_eq!(handle, 0x100);
         let event = call(&mut image, "CreateEventW", &[0, 1, 0, 0]);
         assert_ne!(event, 0);
+        let port = call(&mut image, "CreateIoCompletionPort", &[handle, 0, 0x1234, 0]);
+        assert_ne!(port, 0);
+        assert_eq!(call(&mut image, "CreateIoCompletionPort", &[handle, port, 7, 0]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
+        assert_eq!(call(&mut image, "CreateIoCompletionPort", &[event, port, 7, 0]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 6);
         assert!(image.memory.write_virt(offset + 8, &(event | 1).to_le_bytes()[..width]));
         assert!(image.memory.write_virt(offset, &3u64.to_le_bytes()));
         assert!(image.memory.write_virt(buffer, b"XY"));
         assert_eq!(call(&mut image, "WriteFile", &[handle, buffer, 2, 0, overlapped]), 1);
+        assert_eq!(call(&mut image, "GetQueuedCompletionStatusEx", &[port, packet, 1, count, 0, 0]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 258);
         assert_eq!(call(&mut image, "GetOverlappedResult", &[handle, overlapped, count, 1]), 1);
         assert_eq!(win32_u32(&mut image, count), 2);
         assert_eq!(call(&mut image, "ReadFile", &[handle, buffer, 2, count, 0]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
         assert!(image.memory.write_virt(offset, &1u64.to_le_bytes()));
+        assert!(image.memory.write_virt(offset + 8, &event.to_le_bytes()[..width]));
         assert_eq!(call(&mut image, "ReadFile", &[handle, buffer, 4, count, overlapped]), 1);
         assert_eq!(win32_u32(&mut image, count), 4);
+        assert_eq!(call(&mut image, "GetQueuedCompletionStatusEx", &[port, packet, 1, count, 0, 0]), 1);
+        assert_eq!(win32_u32(&mut image, count), 1);
+        let mut entry = [0; 32];
+        assert_eq!(image.memory.read_virt(packet, &mut entry[..width * 4]), width * 4);
+        assert_eq!(&entry[..width], &0x1234u64.to_le_bytes()[..width]);
+        assert_eq!(&entry[width..2 * width], &overlapped.to_le_bytes()[..width]);
+        assert_eq!(win32_u32(&mut image, packet + 3 * width as u64), 4);
         assert_eq!(call(&mut image, "GetOverlappedResult", &[handle, overlapped, count, 0]), 1);
         let mut contents = [0; 4];
         assert_eq!(image.memory.read_virt(buffer, &mut contents), 4);
@@ -3354,6 +3503,8 @@ fn overlapped_disk_io_reports_backend_completion_in_both_abis() {
             assert_eq!(win32_u32(&mut image, count), 0);
             assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), error);
         }
+        assert_eq!(call(&mut image, "GetQueuedCompletionStatusEx", &[port, packet, 1, count, 0, 0]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 258);
         assert!(image.memory.write_virt(overlapped, &0x103u32.to_le_bytes()));
         assert_eq!(call(&mut image, "GetOverlappedResult", &[handle, overlapped, count, 0]), 0);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 996);
@@ -3755,6 +3906,104 @@ fn system_info_describes_virtual_cpu_memory_limits_and_host_processor_mask() {
         services.host.mask=Err(0xc0000002);
         assert!(matches!(win32_call_with_services(&mut image,"kernel32.dll","GetSystemInfo",&[p],&mut services),ImageRunResult::Fault(StopReason::UnsupportedApi{..})));
         let mut after=[0;64];image.memory.read_virt(p,&mut after);assert_eq!(after,bytes);
+    }
+}
+
+#[test]
+fn logical_processor_information_reports_core_masks_in_both_abis() {
+    use arch::common::btl::io::IoServices;
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let buffer = image.thread.context.reg(X86Reg::Rsp) - 0x2000;
+        let returned = buffer - 0x100;
+        let record_size = if x64 { 32usize } else { 24 };
+        let mut services = IoServices::new(Win32AffinityHost { mask: Ok(0x5), samples: 0 });
+
+        image.memory.write_virt(buffer, &[0xa5; 64]);
+        image.memory.write_virt(returned, &[0; 4]);
+        assert_eq!(win32_io_value(&mut image, &mut services, "GetLogicalProcessorInformation", &[buffer, returned]), 0);
+        let mut length = [0; 4];
+        image.memory.read_virt(returned, &mut length);
+        assert_eq!(u32::from_le_bytes(length), (2 * record_size) as u32);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 122);
+        let mut untouched = [0; 64];
+        image.memory.read_virt(buffer, &mut untouched);
+        assert_eq!(untouched, [0xa5; 64]);
+
+        image.memory.write_virt(returned, &((2 * record_size) as u32).to_le_bytes());
+        assert_eq!(win32_io_value(&mut image, &mut services, "GetLogicalProcessorInformation", &[buffer, returned]), 1);
+        let mut records = [0; 64];
+        image.memory.read_virt(buffer, &mut records);
+        let width = if x64 { 8 } else { 4 };
+        let mut processor_mask = [0; 8];
+        processor_mask[..width].copy_from_slice(&records[..width]);
+        assert_eq!(u64::from_le_bytes(processor_mask), 1);
+        processor_mask = [0; 8];
+        processor_mask[..width].copy_from_slice(&records[record_size..record_size + width]);
+        assert_eq!(u64::from_le_bytes(processor_mask), 4);
+        assert!(records[record_size * 2..].iter().all(|&byte| byte == 0xa5));
+        let first_relationship = width;
+        assert_eq!(u32::from_le_bytes(records[first_relationship..first_relationship + 4].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(records[record_size + first_relationship..record_size + first_relationship + 4].try_into().unwrap()), 0);
+        image.memory.read_virt(returned, &mut length);
+        assert_eq!(u32::from_le_bytes(length), (2 * record_size) as u32);
+
+        image.memory.write_virt(returned, &((record_size as u32) - 1).to_le_bytes());
+        image.memory.write_virt(buffer, &[0xa5; 64]);
+        assert_eq!(win32_io_value(&mut image, &mut services, "GetLogicalProcessorInformation", &[buffer, returned]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 122);
+        image.memory.read_virt(returned, &mut length);
+        assert_eq!(u32::from_le_bytes(length), (2 * record_size) as u32);
+        image.memory.read_virt(buffer, &mut untouched);
+        assert_eq!(untouched, [0xa5; 64]);
+    }
+}
+
+#[test]
+fn locale_names_and_preferred_ui_languages_use_guest_utf16_buffers() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let input = image.thread.context.reg(X86Reg::Rsp) - 0x400;
+        let buffer = input + 0x80;
+        let count = input + 0x100;
+        let size = count + 4;
+        let invoke = |image: &mut GuestImage, name, args: &[u64]| {
+            win32_value(image, "kernel32.dll", name, args)
+        };
+        assert!(image.win32.set_ui_language("zh-CN"));
+        assert_eq!(invoke(&mut image, "GetSystemDefaultLangID", &[]), 0x0409);
+        assert_eq!(invoke(&mut image, "GetThreadLocale", &[]), 0x0409);
+        assert!(image.memory.write_virt(size, &0u32.to_le_bytes()));
+        assert_eq!(invoke(&mut image, "GetUserPreferredUILanguages", &[8, count, 0, size]), 1);
+        assert_eq!(win32_u32(&mut image, count), 1);
+        assert_eq!(win32_u32(&mut image, size), 7);
+
+        assert!(image.memory.write_virt(buffer, &[0xa5; 16]));
+        assert!(image.memory.write_virt(size, &6u32.to_le_bytes()));
+        assert_eq!(invoke(&mut image, "GetUserPreferredUILanguages", &[8, count, buffer, size]), 0);
+        assert_eq!(invoke(&mut image, "GetLastError", &[]), 122);
+        let mut bytes = [0; 16];
+        assert_eq!(image.memory.read_virt(buffer, &mut bytes), bytes.len());
+        assert_eq!(bytes, [0xa5; 16]);
+        assert_eq!(win32_u32(&mut image, size), 7);
+        assert_eq!(invoke(&mut image, "GetUserPreferredUILanguages", &[8, count, buffer, size]), 1);
+        assert_eq!(image.memory.read_virt(buffer, &mut bytes), bytes.len());
+        assert_eq!(&bytes[..14], b"z\0h\0-\0C\0N\0\0\0\0\0");
+        assert_eq!(&bytes[14..], &[0xa5; 2]);
+        assert_eq!(invoke(&mut image, "GetUserPreferredUILanguages", &[4, count, buffer, size]), 1);
+        assert_eq!(win32_u32(&mut image, size), 6);
+        assert_eq!(image.memory.read_virt(buffer, &mut bytes[..12]), 12);
+        assert_eq!(&bytes[..12], b"0\08\00\04\0\0\0\0\0");
+
+        assert!(image.memory.write_virt(input, b"E\0n\0\0\0"));
+        assert_eq!(invoke(&mut image, "LocaleNameToLCID", &[input, 0x0800_0000]), 0x0009);
+        assert_eq!(invoke(&mut image, "LocaleNameToLCID", &[0, 0]), 0x0409);
+        assert_eq!(invoke(&mut image, "LCIDToLocaleName", &[0x0400, 0, 0, 0]), 6);
+        assert_eq!(invoke(&mut image, "LCIDToLocaleName", &[0x0409, buffer, 5, 0]), 0);
+        assert_eq!(invoke(&mut image, "GetLastError", &[]), 122);
+        assert_eq!(invoke(&mut image, "ResolveLocaleName", &[input, buffer, 6]), 6);
+        assert_eq!(image.memory.read_virt(buffer, &mut bytes[..12]), 12);
+        assert_eq!(&bytes[..12], b"e\0n\0-\0U\0S\0\0\0");
     }
 }
 
@@ -4284,6 +4533,61 @@ fn slist_flush_detaches_the_chain_and_matches_sp1_header_updates() {
         assert!(matches!(win32_call(&mut image, kernel, flush, &[address + 1]),
                          ImageRunResult::Fault(StopReason::DataFault { .. })));
     }
+}
+
+#[test]
+fn slist_push_and_pop_preserve_lifo_order_for_both_guest_abis() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let address = (image.thread.context.reg(X86Reg::Rsp) - 0x400) & !15;
+        let first = address + 0x40;
+        let second = address + 0x50;
+        let width = if x64 { 8 } else { 4 };
+        let kernel = "kernel32.dll";
+        assert_eq!(win32_value(&mut image, kernel, "InitializeSListHead", &[address]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "InterlockedPushEntrySList", &[address, first]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "InterlockedPushEntrySList", &[address, second]), first);
+
+        let mut next = [0; 8];
+        assert_eq!(image.memory.read_virt(second, &mut next[..width]), width);
+        assert_eq!(u64::from_le_bytes(next), first);
+        assert_eq!(win32_value(&mut image, kernel, "InterlockedPopEntrySList", &[address]), second);
+        assert_eq!(win32_value(&mut image, kernel, "InterlockedPopEntrySList", &[address]), first);
+        assert_eq!(win32_value(&mut image, kernel, "InterlockedPopEntrySList", &[address]), 0);
+
+        let size = if x64 { 16 } else { 8 };
+        let mut header = [0; 16];
+        assert_eq!(image.memory.read_virt(address, &mut header[..size]), size);
+        if x64 {
+            assert_eq!(u64::from_le_bytes(header[..8].try_into().unwrap()) as u16, 0);
+            assert_eq!(u64::from_le_bytes(header[8..16].try_into().unwrap()) & !0xf, 0);
+        } else {
+            let metadata = u32::from_le_bytes(header[4..8].try_into().unwrap());
+            assert_eq!(metadata as u16, 0);
+            assert_eq!((metadata >> 16) as u16, 4);
+        }
+    }
+}
+
+#[test]
+fn slist_push_and_pop_reject_misaligned_or_unreadable_entries() {
+    let mut image = win32_image(true);
+    let address = (image.thread.context.reg(X86Reg::Rsp) - 0x400) & !15;
+    assert!(matches!(
+        win32_call(&mut image, "kernel32.dll", "InterlockedPushEntrySList", &[address, address + 0x41]),
+        ImageRunResult::Fault(StopReason::DataFault { .. })
+    ));
+
+    let entry = 0x0000_7fff_ffff_fff0u64;
+    assert!(image.memory.write_virt(address, &1u64.to_le_bytes()));
+    assert!(image.memory.write_virt(address + 8, &(entry | 1).to_le_bytes()));
+    assert!(matches!(
+        win32_call(&mut image, "kernel32.dll", "InterlockedPopEntrySList", &[address]),
+        ImageRunResult::Fault(StopReason::DataFault { .. })
+    ));
+    let mut header = [0; 8];
+    assert_eq!(image.memory.read_virt(address + 8, &mut header), header.len());
+    assert_eq!(u64::from_le_bytes(header), entry | 1);
 }
 
 #[test]
@@ -5823,6 +6127,27 @@ fn private_heap_blocks_are_owned_reallocated_and_released_by_their_heap() {
         assert_eq!(win32_value(&mut image, kernel, "HeapAlloc", &[first, 0, 1]), 0);
         assert_eq!(win32_value(&mut image, kernel, "HeapDestroy", &[second]), 1);
         assert_eq!(win32_value(&mut image, kernel, "GetProcessHeaps", &[0, 0]), 1);
+    }
+}
+
+#[test]
+fn heap_lock_and_unlock_validate_heap_handles_without_changing_last_error() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let kernel = "kernel32.dll";
+        let default = win32_value(&mut image, kernel, "GetProcessHeap", &[]);
+        let private = win32_value(&mut image, kernel, "HeapCreate", &[0, 0, 0]);
+        win32_value(&mut image, kernel, "SetLastError", &[4321]);
+        for heap in [default, private] {
+            assert_eq!(win32_value(&mut image, kernel, "HeapLock", &[heap]), 1);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 4321);
+            assert_eq!(win32_value(&mut image, kernel, "HeapUnlock", &[heap]), 1);
+            assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 4321);
+        }
+        assert_eq!(win32_value(&mut image, kernel, "HeapLock", &[u64::MAX]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 6);
+        assert_eq!(win32_value(&mut image, kernel, "HeapUnlock", &[u64::MAX]), 0);
+        assert_eq!(win32_value(&mut image, kernel, "GetLastError", &[]), 6);
     }
 }
 
