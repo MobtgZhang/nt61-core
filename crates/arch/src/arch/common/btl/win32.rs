@@ -1468,7 +1468,8 @@ fn invoke(
         ("version.dll", _) => return version::invoke(image, api.name, a, services),
         ("wintrust.dll", _) => return wintrust::invoke(image, services, api.name, a),
         ("ntdll.dll", "WinSqmAddToStream" | "WinSqmIncrementDWORD") => return Ok(0),
-        ("comctl32.dll", "TaskDialogIndirect") | ("comdlg32.dll", "PrintDlgExW") => {
+        ("comctl32.dll", "TaskDialogIndirect") => return dialogs::task_dialog(image, a, services),
+        ("comdlg32.dll", "PrintDlgExW") => {
             return Err(ApiError::Hresult(0x80004001, "dialog backend unavailable"));
         }
         ("comdlg32.dll", "FindTextW" | "ReplaceTextW") => {

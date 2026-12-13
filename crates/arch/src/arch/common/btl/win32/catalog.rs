@@ -9324,7 +9324,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "ImageList_AddMasked" => (L, "Copies indexed bitmap strips and applies a color-key mask to process-private list entries"),
             "InitCommonControls" | "InitCommonControlsEx" => (L, "Registers process-private list, tree and toolbar classes for the desktop HWND transport"),
             "CreateStatusWindowW" => (H, "Creates a single-pane text status control through the desktop window transport"),
-            "TaskDialogIndirect" => (U, "Returns E_NOTIMPL; no task dialog backend"),
+            "TaskDialogIndirect" => (L, "System task dialog with text, common buttons and one custom button"),
             _ => (U, "No runtime handler; dispatch stops with UnsupportedApi"),
         }
     } else if dll.eq_ignore_ascii_case("user32.dll") {

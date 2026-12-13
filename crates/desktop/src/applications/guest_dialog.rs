@@ -2,10 +2,14 @@
 use super::{
     common_dialogs::{self, Dialog},
     file_dialog::{self, FileDialog},
-    AppId, ApplicationSession,
+    AppId, AppState, ApplicationSession,
 };
 use crate::{platform::services, shell::ShellModel};
-use alloc::{format, string::{String, ToString}, vec::Vec};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use nt61_abi::dialog_bridge as w;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -82,17 +86,31 @@ impl ShellModel {
     /// Locate a pending modal owned by this guest HWND. Other processes keep
     /// receiving input, while activation of the owner returns to its dialog.
     pub fn guest_modal_for(&self, id: u32) -> Option<u32> {
-        let scene = self.application(id)?.guest_window.as_ref()?;
+        let scene = self.application(id)?.guest_window.as_ref();
         self.applications.iter().rev().find_map(|app| {
+            if matches!(&app.state, AppState::TaskDialog(dialog) if dialog.owner == Some(id)) {
+                return Some(app.window_id);
+            }
+            if app.modal_owner == Some(id) {
+                return Some(app.window_id);
+            }
+            let scene = scene?;
             if app.guest_window.as_ref().is_some_and(|modal| {
                 modal.client == scene.client && modal.message_box_owner == scene.hwnd
-            }) && self.taskbar.windows.iter().any(|window| window.id == app.window_id && !window.minimized) {
+            }) && self
+                .taskbar
+                .windows
+                .iter()
+                .any(|window| window.id == app.window_id && !window.minimized)
+            {
                 return Some(app.window_id);
             }
             let request = app.guest_dialog.as_ref()?;
             let p = &request.packet;
-            (p.values[1] == w::PENDING && p.values[63] == scene.client
-                && p.values[60] == scene.hwnd).then_some(app.window_id)
+            (p.values[1] == w::PENDING
+                && p.values[63] == scene.client
+                && p.values[60] == scene.hwnd)
+                .then_some(app.window_id)
         })
     }
     pub fn poll_guest_dialogs(&mut self) -> bool {
@@ -136,6 +154,23 @@ impl ShellModel {
             let mut packet = packet;
             super::guest_window::execute(self, &mut packet);
             let _ = complete(&Request { ticket, packet });
+            return;
+        }
+        if kind == w::TASK_DIALOG {
+            let owner = self.applications.iter().find_map(|app| {
+                app.guest_window.as_ref()
+                    .filter(|scene| scene.client == packet.values[63] && scene.hwnd == packet.values[60])
+                    .map(|_| app.window_id)
+            });
+            if let Some(id) = self.open_task_dialog(&packet, owner) {
+                self.applications.iter_mut().find(|app| app.window_id == id).unwrap()
+                    .guest_dialog = Some(Request { ticket, packet });
+            } else {
+                let mut packet = packet;
+                packet.values[1] = w::FAILED;
+                packet.values[2] = 50;
+                let _ = complete(&Request { ticket, packet });
+            }
             return;
         }
         let id = self.launch_application(if kind == w::COLOR {
@@ -212,11 +247,19 @@ impl ShellModel {
             if (1..=w::FILE_MAX_ENCODINGS).contains(&encodings) {
                 let filters_end = fields.iter().map(|field| field.len() + 1).sum::<usize>();
                 if let Some(labels) = packet.text[2].get(filters_end + 1..) {
-                    dialog.guest_encodings = labels.split(|byte| *byte == 0).take(encodings)
-                        .map_while(|label| core::str::from_utf8(label).ok().filter(|label| !label.is_empty()))
-                        .map(String::from).collect();
+                    dialog.guest_encodings = labels
+                        .split(|byte| *byte == 0)
+                        .take(encodings)
+                        .map_while(|label| {
+                            core::str::from_utf8(label)
+                                .ok()
+                                .filter(|label| !label.is_empty())
+                        })
+                        .map(String::from)
+                        .collect();
                     dialog.text_encoding = dialog.guest_encodings.len() == encodings;
-                    dialog.guest_encoding_index = (packet.values[w::FILE_ENCODING_SELECTION] as usize)
+                    dialog.guest_encoding_index = (packet.values[w::FILE_ENCODING_SELECTION]
+                        as usize)
                         .min(dialog.guest_encodings.len().saturating_sub(1));
                 }
             }
@@ -268,7 +311,8 @@ impl ShellModel {
             w::PAGE => {
                 common_dialogs::open_page(app);
                 if let Some(Dialog::Page { draft, .. }) = &mut app.common_dialog {
-                    draft.landscape=packet.values[12]!=0;draft.letter=packet.values[13]!=0;
+                    draft.landscape = packet.values[12] != 0;
+                    draft.letter = packet.values[13] != 0;
                     if packet.values[3] & 2 != 0 {
                         let scale = if packet.values[3] & 8 != 0 {
                             100.0
@@ -333,14 +377,51 @@ impl ShellModel {
 
 #[cfg(test)]
 mod tests {
- use super::*;
- use crate::theme::Theme;
- #[test]
- fn copied_guest_dialogs_preserve_filters_and_complete_without_native_file_writes(){
-    let mut shell=ShellModel::new(Theme::aero());let mut p=w::EMPTY;p.values[0]=w::SAVE;p.values[4]=2;p.set_string(0,"example.txt");p.set_string(3,"txt");let filters=b"Text\0*.txt;*.log\0All files\0*.*\0\0";p.text[2][..filters.len()].copy_from_slice(filters);
-    shell.show_guest_dialog(41,p);let id=shell.applications[0].window_id;let dialog=shell.applications[0].dialog.clone().unwrap();assert_eq!(dialog.guest_filters.len(),2);assert_eq!(dialog.guest_filter_index,1);assert_eq!(dialog.guest_extension,"txt");
-    assert!(shell.finish_guest_file(id,&dialog,&file_dialog::Result::Cancel));assert_eq!(shell.applications[0].guest_dialog.as_ref().unwrap().packet.values[1],w::CANCELLED);
-    p.values[0]=w::PAGE;p.values[3]=2|8;p.values[8..12].copy_from_slice(&[100,200,300,400]);p.values[12]=1;p.values[13]=1;shell.show_guest_dialog(42,p);
-    let app=shell.applications.last_mut().unwrap();let dialog=app.common_dialog.clone().unwrap();let Dialog::Page{draft,..}=&dialog else{panic!()};assert!(draft.landscape&&draft.letter);assert_eq!(draft.margins[0],"1.00");finish(app,&dialog,true);let reply=app.guest_dialog.as_ref().unwrap().packet;assert_eq!(reply.values[1],w::ACCEPTED);assert_eq!(&reply.values[8..12],&[100,200,300,400]);assert!(reply.values[4]>reply.values[5]);
- }
+    use super::*;
+    use crate::theme::Theme;
+    #[test]
+    fn copied_guest_dialogs_preserve_filters_and_complete_without_native_file_writes() {
+        let mut shell = ShellModel::new(Theme::aero());
+        let mut p = w::EMPTY;
+        p.values[0] = w::SAVE;
+        p.values[4] = 2;
+        p.set_string(0, "example.txt");
+        p.set_string(3, "txt");
+        let filters = b"Text\0*.txt;*.log\0All files\0*.*\0\0";
+        p.text[2][..filters.len()].copy_from_slice(filters);
+        shell.show_guest_dialog(41, p);
+        let id = shell.applications[0].window_id;
+        let dialog = shell.applications[0].dialog.clone().unwrap();
+        assert_eq!(dialog.guest_filters.len(), 2);
+        assert_eq!(dialog.guest_filter_index, 1);
+        assert_eq!(dialog.guest_extension, "txt");
+        assert!(shell.finish_guest_file(id, &dialog, &file_dialog::Result::Cancel));
+        assert_eq!(
+            shell.applications[0]
+                .guest_dialog
+                .as_ref()
+                .unwrap()
+                .packet
+                .values[1],
+            w::CANCELLED
+        );
+        p.values[0] = w::PAGE;
+        p.values[3] = 2 | 8;
+        p.values[8..12].copy_from_slice(&[100, 200, 300, 400]);
+        p.values[12] = 1;
+        p.values[13] = 1;
+        shell.show_guest_dialog(42, p);
+        let app = shell.applications.last_mut().unwrap();
+        let dialog = app.common_dialog.clone().unwrap();
+        let Dialog::Page { draft, .. } = &dialog else {
+            panic!()
+        };
+        assert!(draft.landscape && draft.letter);
+        assert_eq!(draft.margins[0], "1.00");
+        finish(app, &dialog, true);
+        let reply = app.guest_dialog.as_ref().unwrap().packet;
+        assert_eq!(reply.values[1], w::ACCEPTED);
+        assert_eq!(&reply.values[8..12], &[100, 200, 300, 400]);
+        assert!(reply.values[4] > reply.values[5]);
+    }
 }

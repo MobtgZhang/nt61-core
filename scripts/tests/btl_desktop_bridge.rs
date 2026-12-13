@@ -26,6 +26,7 @@ impl arch::common::btl::io::IoHost for DesktopBridgeHost {
             dialog_wire::FONT=>{p.set_string(2,"Arial");p.values[4]=18;p.values[5]=3;p.values[6]=1;},
             dialog_wire::COLOR=>{p.values[4]=0x112233;p.values[8]=0x998877;},
             dialog_wire::PAGE=>{p.values[4]=21000;p.values[5]=29700;p.values[8..12].copy_from_slice(&[100,200,300,400]);},
+            dialog_wire::TASK_DIALOG => p.values[7] = 2,
             dialog_wire::WINDOW => {
                 p.values[20] = match p.values[4] {
                     dialog_wire::SYSTEM_METRICS => match p.values[6] { 0 => 1024, 1 => 768, 68 => 4, _ => 0 },
@@ -115,6 +116,49 @@ fn bridge_value(image:&mut GuestImage,dll:&str,name:&str,args:&[u64],services:&m
 fn bridge_put(image:&mut GuestImage,p:u64,value:u64,n:usize){assert!(image.memory.write_virt(p,&value.to_le_bytes()[..n]));}
 fn bridge_word(image:&mut GuestImage,p:u64,n:usize)->u64{let mut b=[0;8];assert_eq!(image.memory.read_virt(p,&mut b[..n]),n);u64::from_le_bytes(b)}
 fn bridge_text(image:&mut GuestImage,p:u64,s:&str,wide:bool){let b:Vec<u8>=if wide{s.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect()}else{s.bytes().chain(Some(0)).collect()};assert!(image.memory.write_virt(p,&b));}
+
+#[test]
+fn desktop_bridge_task_dialog_marshals_packed_config_and_returns_cancel() {
+    for x64 in [false, true] {
+        let mut image = win32_image(x64);
+        let mut services = IoServices::new(DesktopBridgeHost::new());
+        let config = image.thread.context.reg(X86Reg::Rsp) - 0x1000;
+        let button = config + 0x100;
+        let title = config + 0x200;
+        let instruction = config + 0x260;
+        let label = config + 0x300;
+        let result = config + 0x380;
+        let (width, size, common, title_at, instruction_at, count, buttons, default) = if x64 {
+            (8, 160, 24, 28, 44, 60, 64, 72)
+        } else {
+            (4, 96, 16, 20, 28, 36, 40, 44)
+        };
+        assert!(image.memory.write_virt(config, &[0; 160]));
+        for (offset, value, bytes) in [
+            (0, size, 4), (4, 42, width), (common, 8, 4), (title_at, title, width),
+            (instruction_at, instruction, width), (count, 1, 4), (buttons, button, width),
+            (default, 1, 4),
+        ] {
+            bridge_put(&mut image, config + offset, value, bytes);
+        }
+        bridge_put(&mut image, button, 1, 4);
+        bridge_put(&mut image, button + 4, label, width);
+        bridge_text(&mut image, title, "Disk Cleanup", true);
+        bridge_text(&mut image, instruction, "Delete the selected files?", true);
+        bridge_text(&mut image, label, "Delete Files", true);
+
+        assert_eq!(bridge_value(&mut image, "comctl32.dll", "TaskDialogIndirect",
+            &[config, result, 0, 0], &mut services), 0);
+        assert_eq!(bridge_word(&mut image, result, 4), 2);
+        let [request] = services.host.requests.as_slice() else { panic!("expected one request") };
+        assert_eq!(request.values[0], dialog_wire::TASK_DIALOG);
+        assert_eq!(request.values[4..7], [8, 1, 1]);
+        assert_eq!(request.values[60], 42);
+        assert_eq!(request.string(0), Some("Disk Cleanup"));
+        assert_eq!(request.string(1), Some("Delete the selected files?"));
+        assert_eq!(request.string(3), Some("Delete Files"));
+    }
+}
 
 #[test]
 fn user32_class_info_round_trips_legacy_fields_in_both_abis() {

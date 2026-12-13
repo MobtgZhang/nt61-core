@@ -1,7 +1,7 @@
 use crate::{
-    graphics::{Rect, Surface, blit::blit_rgba, font::FontLib, surface::lerp_color},
+    graphics::{blit::blit_rgba, font::FontLib, surface::lerp_color, Rect, Surface},
     shell::TASKBAR_HEIGHT,
-    shell_resources::{IconImage, decode_icon, decode_icon_frame},
+    shell_resources::{decode_icon, decode_icon_frame, IconImage},
 };
 use alloc::{string::String, vec::Vec};
 use nt61_abi::dialog_bridge as wire;
@@ -45,10 +45,22 @@ impl MessageBox {
         }
         let icon = match (packet.values[wire::MESSAGE_BOX_ICON], staged_icon) {
             (0, None) => None,
-            (0x10, None) => Some(decode_icon(include_bytes!("../../../assets/windows7/icons/imageres/ICON98_1.ico"), ICON)?),
-            (0x20, None) => Some(decode_icon(include_bytes!("../../../assets/windows7/icons/imageres/ICON99_1.ico"), ICON)?),
-            (0x30, None) => Some(decode_icon(include_bytes!("../../../assets/windows7/icons/imageres/ICON84_1.ico"), ICON)?),
-            (0x40, None) => Some(decode_icon(include_bytes!("../../../assets/windows7/icons/imageres/ICON81_1.ico"), ICON)?),
+            (0x10, None) => Some(decode_icon(
+                include_bytes!("../../../assets/windows7/icons/imageres/ICON98_1.ico"),
+                ICON,
+            )?),
+            (0x20, None) => Some(decode_icon(
+                include_bytes!("../../../assets/windows7/icons/imageres/ICON99_1.ico"),
+                ICON,
+            )?),
+            (0x30, None) => Some(decode_icon(
+                include_bytes!("../../../assets/windows7/icons/imageres/ICON84_1.ico"),
+                ICON,
+            )?),
+            (0x40, None) => Some(decode_icon(
+                include_bytes!("../../../assets/windows7/icons/imageres/ICON81_1.ico"),
+                ICON,
+            )?),
             (0x80, Some(bytes)) => Some(decode_icon_frame(bytes, ICON)?),
             _ => return None,
         };
@@ -256,7 +268,7 @@ impl MessageBox {
     }
 }
 
-pub(super) fn draw_button(
+pub(in crate::applications) fn draw_button(
     frame: &mut Surface,
     bounds: Rect,
     font: &FontLib,
@@ -348,12 +360,10 @@ mod tests {
         let size = (330, 240);
         let mut layout = MessageBox::new(&font, &packet, size, None, None).unwrap();
         assert_eq!(&layout.lines[..2], ["First paragraph", ""]);
-        assert!(
-            layout
-                .lines
-                .iter()
-                .all(|line| font.measure(line, TEXT_SIZE).unwrap().width <= layout.width - 70)
-        );
+        assert!(layout
+            .lines
+            .iter()
+            .all(|line| font.measure(line, TEXT_SIZE).unwrap().width <= layout.width - 70));
         let bounds = layout.position(size, Some(Rect::new(220, 140, 400, 300)));
         assert_eq!(bounds.x + bounds.width as i32, 330);
         assert_eq!(bounds.y + bounds.height as i32, 240 - TASKBAR_HEIGHT as i32);
@@ -409,16 +419,45 @@ mod tests {
         packet.values[wire::MESSAGE_BOX_ICON] = 0x80;
         assert!(packet.set_string(1, "Message"));
         let dib = [
-            12, 0, 0, 0, 2, 0, 2, 0, 1, 0, 1, 0, // 2 x 1 icon, XOR and AND rows.
-            0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, // BGR palette entries.
-            0b0100_0000, 0, 0, 0,
-            0, 0, 0, 0,
+            12,
+            0,
+            0,
+            0,
+            2,
+            0,
+            2,
+            0,
+            1,
+            0,
+            1,
+            0, // 2 x 1 icon, XOR and AND rows.
+            0x56,
+            0x34,
+            0x12,
+            0xef,
+            0xcd,
+            0xab, // BGR palette entries.
+            0b0100_0000,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
         ];
         let layout = MessageBox::new(&font, &packet, (800, 600), None, Some(&dib)).unwrap();
         let mut frame = Surface::new(layout.width, layout.height);
-        layout.draw(&mut frame, Rect::new(0, 0, layout.width, layout.height), &font);
+        layout.draw(
+            &mut frame,
+            Rect::new(0, 0, layout.width, layout.height),
+            &font,
+        );
         assert_eq!(frame.pixel(MARGIN, TOP), Some(0xff123456));
-        assert_eq!(frame.pixel(MARGIN + ICON / 2, TOP + ICON - 1), Some(0xffabcdef));
+        assert_eq!(
+            frame.pixel(MARGIN + ICON / 2, TOP + ICON - 1),
+            Some(0xffabcdef)
+        );
         assert!(MessageBox::new(&font, &packet, (800, 600), None, None).is_none());
         assert!(MessageBox::new(&font, &packet, (800, 600), None, Some(&dib[..21])).is_none());
     }
@@ -458,7 +497,8 @@ mod tests {
                         let painted = labeled.pixel(column, row).unwrap() & 0xff;
                         let foreground = if enabled { 0 } else { 0x77 };
                         if background == painted
-                            || background.saturating_sub(painted) * 2 < background.saturating_sub(foreground)
+                            || background.saturating_sub(painted) * 2
+                                < background.saturating_sub(foreground)
                         {
                             continue;
                         }

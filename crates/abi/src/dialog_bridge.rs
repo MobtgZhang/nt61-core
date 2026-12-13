@@ -12,6 +12,18 @@ pub const COLOR: u32 = 4;
 pub const PRINT: u32 = 5;
 pub const PAGE: u32 = 6;
 pub const WINDOW: u32 = 7;
+/// Task dialog title, instruction, content and custom button text in text[0..4].
+/// Values 3–7 hold flags, common buttons, custom button ID, default ID and result ID.
+pub const TASK_DIALOG: u32 = 8;
+pub const TASK_DIALOG_CAN_CANCEL: u32 = 0x0008;
+pub const TASK_DIALOG_COMMON_BUTTONS: [(u32, u32, &str); 6] = [
+    (0x01, 1, "OK"),
+    (0x02, 6, "Yes"),
+    (0x04, 7, "No"),
+    (0x08, 2, "Cancel"),
+    (0x10, 4, "Retry"),
+    (0x20, 8, "Close"),
+];
 pub const WINDOW_KEY_CONTROL: u32 = 0x08;
 pub const WINDOW_EVENT_POSITION: core::ops::Range<usize> = 32..34;
 pub const WINDOW_EVENT_HAS_POSITION: usize = 34;
@@ -31,7 +43,10 @@ pub struct Packet {
     pub values: [u32; 64],
     pub text: [[u8; 1024]; 4],
 }
-pub const EMPTY: Packet = Packet { values: [0; 64], text: [[0; 1024]; 4] };
+pub const EMPTY: Packet = Packet {
+    values: [0; 64],
+    text: [[0; 1024]; 4],
+};
 pub const PACKET_SIZE: usize = 4352;
 const _: () = assert!(core::mem::size_of::<Packet>() == PACKET_SIZE);
 
@@ -41,17 +56,27 @@ impl Packet {
         packet.decode_into(bytes).then_some(packet)
     }
     pub fn decode_into(&mut self, bytes: &[u8]) -> bool {
-        if bytes.len() != PACKET_SIZE { return false; }
+        if bytes.len() != PACKET_SIZE {
+            return false;
+        }
         for (value, bytes) in self.values.iter_mut().zip(bytes[..256].chunks_exact(4)) {
             *value = u32::from_le_bytes(bytes.try_into().unwrap());
         }
-        for (text, bytes) in self.text.iter_mut().zip(bytes[256..].chunks_exact(1024)) { text.copy_from_slice(bytes); }
+        for (text, bytes) in self.text.iter_mut().zip(bytes[256..].chunks_exact(1024)) {
+            text.copy_from_slice(bytes);
+        }
         true
     }
     pub fn encode(&self, bytes: &mut [u8]) -> bool {
-        if bytes.len() != PACKET_SIZE { return false; }
-        for (value, bytes) in self.values.iter().zip(bytes[..256].chunks_exact_mut(4)) { bytes.copy_from_slice(&value.to_le_bytes()); }
-        for (text, bytes) in self.text.iter().zip(bytes[256..].chunks_exact_mut(1024)) { bytes.copy_from_slice(text); }
+        if bytes.len() != PACKET_SIZE {
+            return false;
+        }
+        for (value, bytes) in self.values.iter().zip(bytes[..256].chunks_exact_mut(4)) {
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+        for (text, bytes) in self.text.iter().zip(bytes[256..].chunks_exact_mut(1024)) {
+            bytes.copy_from_slice(text);
+        }
         true
     }
     pub fn string(&self, index: usize) -> Option<&str> {
@@ -59,9 +84,15 @@ impl Packet {
         core::str::from_utf8(&bytes[..bytes.iter().position(|b| *b == 0)?]).ok()
     }
     pub fn set_string(&mut self, index: usize, text: &str) -> bool {
-        let Some(bytes) = self.text.get_mut(index) else { return false; };
-        if text.len() >= bytes.len() || text.contains('\0') { return false; }
-        bytes.fill(0); bytes[..text.len()].copy_from_slice(text.as_bytes()); true
+        let Some(bytes) = self.text.get_mut(index) else {
+            return false;
+        };
+        if text.len() >= bytes.len() || text.contains('\0') {
+            return false;
+        }
+        bytes.fill(0);
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        true
     }
 }
 
