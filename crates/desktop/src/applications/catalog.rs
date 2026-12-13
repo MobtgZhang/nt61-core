@@ -112,7 +112,9 @@ impl Application {
             AppId::WordPad => "Program Files/Windows NT/Accessories/wordpad.exe",
             AppId::Minesweeper => "Program Files/Microsoft Games/Minesweeper/Minesweeper.exe",
             AppId::Solitaire => "Program Files/Microsoft Games/Solitaire/Solitaire.exe",
-            AppId::SpiderSolitaire => "Program Files/Microsoft Games/SpiderSolitaire/SpiderSolitaire.exe",
+            AppId::SpiderSolitaire => {
+                "Program Files/Microsoft Games/SpiderSolitaire/SpiderSolitaire.exe"
+            }
             AppId::FreeCell => "Program Files/Microsoft Games/FreeCell/FreeCell.exe",
             AppId::Hearts => "Program Files/Microsoft Games/Hearts/Hearts.exe",
             AppId::Chess => "Program Files/Microsoft Games/Chess/Chess.exe",
@@ -142,8 +144,13 @@ impl Application {
 }
 impl AppId {
     pub const GAMES: [Self; 7] = [
-        Self::Chess, Self::FreeCell, Self::Hearts, Self::Mahjong,
-        Self::Minesweeper, Self::Solitaire, Self::SpiderSolitaire,
+        Self::Chess,
+        Self::FreeCell,
+        Self::Hearts,
+        Self::Mahjong,
+        Self::Minesweeper,
+        Self::Solitaire,
+        Self::SpiderSolitaire,
     ];
 
     pub fn from_raw(value: u32) -> Option<Self> {
@@ -268,10 +275,7 @@ pub const DEFERRED: &[(&str, &str)] = &[
     ),
     ("Windows Journal", "ink documents and tablet input"),
     ("Windows PowerShell / ISE", "CLR and PowerShell runtime"),
-    (
-        "Purble Place",
-        "game rules, assets and 3D rendering",
-    ),
+    ("Purble Place", "game rules, assets and 3D rendering"),
     (
         "Internet Backgammon / Checkers / Spades",
         "online game protocol and services",

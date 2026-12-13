@@ -43,7 +43,9 @@ impl Shell {
         {
             aero::shadow(frame, b, 2);
             aero::menu_item(frame, b, true);
-            if self.model.controls.pressed() == id { aero::blend_rounded_rect(frame, inset(b, 1), 2, 0x304896CC); }
+            if self.model.controls.pressed() == id {
+                aero::blend_rounded_rect(frame, inset(b, 1), 2, 0x304896CC);
+            }
         }
     }
     pub(super) fn label(&self, frame: &mut Surface, text: &str, b: Rect, color: u32) {
@@ -55,41 +57,86 @@ impl Shell {
     }
     fn program_icon(&self, frame: &mut Surface, program: StartProgram, b: Rect) {
         match program {
-            StartProgram::Folder(_) => image(frame,&self.folder,b),
-            StartProgram::Application(id) => nt61_desktop::applications::icons::draw(frame,id,b),
-            StartProgram::Notepad => nt61_desktop::applications::icons::draw(frame,nt61_desktop::applications::AppId::Notepad,b),
+            StartProgram::Folder(_) => image(frame, &self.folder, b),
+            StartProgram::Application(id) => nt61_desktop::applications::icons::draw(frame, id, b),
+            StartProgram::Notepad => nt61_desktop::applications::icons::draw(
+                frame,
+                nt61_desktop::applications::AppId::Notepad,
+                b,
+            ),
             StartProgram::Computer => image(frame, &self.computer, b),
             StartProgram::Explorer => image(frame, &self.folder, b),
             StartProgram::CommandPrompt => nt61_desktop::applications::icons::draw(
-                frame, nt61_desktop::applications::AppId::CommandPrompt, b,
+                frame,
+                nt61_desktop::applications::AppId::CommandPrompt,
+                b,
             ),
         }
     }
     pub(super) fn draw_namespace_window(&self, frame: &mut Surface, body: Rect, kind: WindowKind) {
-        if kind==WindowKind::Personalization {nt61_desktop::personalization::draw(&self.model.personalization,frame,body,|f,t,b,c|self.label(f,t,b,c));return;}
-        if kind==WindowKind::SoundSettings {nt61_desktop::sound_settings::draw(&self.model.sound_settings,frame,body,|f,t,b,c|self.label(f,t,b,c));return;}
-        if kind==WindowKind::UserAccounts {
-            if let Ok(font)=self.model.fonts.get(nt61_desktop::control_browser::paint::FONT){
-                nt61_desktop::control_panel::draw(&self.model.account_settings,frame,body,&font,|f,t,b,c|self.label(f,t,b,c));
+        if kind == WindowKind::Personalization {
+            nt61_desktop::personalization::draw(
+                &self.model.personalization,
+                frame,
+                body,
+                |f, t, b, c| self.label(f, t, b, c),
+            );
+            return;
+        }
+        if kind == WindowKind::SoundSettings {
+            nt61_desktop::sound_settings::draw(
+                &self.model.sound_settings,
+                frame,
+                body,
+                |f, t, b, c| self.label(f, t, b, c),
+            );
+            return;
+        }
+        if kind == WindowKind::UserAccounts {
+            if let Ok(font) = self
+                .model
+                .fonts
+                .get(nt61_desktop::control_browser::paint::FONT)
+            {
+                nt61_desktop::control_panel::draw(
+                    &self.model.account_settings,
+                    frame,
+                    body,
+                    &font,
+                    |f, t, b, c| self.label(f, t, b, c),
+                );
             }
             return;
         }
         if kind == WindowKind::System {
-            let Ok(font) = self.model.fonts.get(nt61_desktop::control_browser::paint::FONT) else { return; };
+            let Ok(font) = self
+                .model
+                .fonts
+                .get(nt61_desktop::control_browser::paint::FONT)
+            else {
+                return;
+            };
             nt61_desktop::applications::explorer::system::draw(
-                frame, body, self.model.process_snapshot.as_ref().map(|s| s.cpu_count), &font,
+                frame,
+                body,
+                self.model.process_snapshot.as_ref().map(|s| s.cpu_count),
+                &font,
                 |frame, value, rect, color| self.label(frame, value, rect, color),
             );
             return;
         }
-        frame.fill_rect(body.x,body.y,body.width,body.height,0xFFFFFFFF);
+        frame.fill_rect(body.x, body.y, body.width, body.height, 0xFFFFFFFF);
         let heading = match kind {
             WindowKind::System => "View basic information about your computer",
             WindowKind::ControlPanel => "Adjust your computer's settings",
             WindowKind::ControlCategory(index) => match index {
-                0 => "System and Security", 1 => "Network and Internet",
-                2 => "Hardware and Sound", 3 => "Programs", 4 => "User Accounts and Family Safety",
-                5 => "Appearance and Personalization", 6 => "Clock, Language, and Region",
+                0 => "System and Security",
+                1 => "Network and Internet",
+                2 => "Hardware and Sound",
+                3 => "Programs",
+                4 => "User Accounts and Family Safety",
+                5 => "Appearance and Personalization",
+                6 => "Clock, Language, and Region",
                 _ => "Ease of Access",
             },
             WindowKind::ComputerManagement => "Computer Management (Local)",
@@ -99,36 +146,88 @@ impl Shell {
             WindowKind::Personalization => "Change the visuals and sounds on your computer",
             _ => "Delete Items",
         };
-        self.label(frame,heading,Rect::new(body.x+16,body.y+14,body.width.saturating_sub(32),20),BLUE);
-        if kind==WindowKind::DisplaySettings {
-            let Ok(font) = self.model.fonts.get(nt61_desktop::control_browser::paint::FONT) else { return; };
-            nt61_desktop::display_settings::draw(&self.model.display,frame,body,self.model.display.now,&font,|f,t,b,c|self.label(f,t,b,c));return;
+        self.label(
+            frame,
+            heading,
+            Rect::new(body.x + 16, body.y + 14, body.width.saturating_sub(32), 20),
+            BLUE,
+        );
+        if kind == WindowKind::DisplaySettings {
+            let Ok(font) = self
+                .model
+                .fonts
+                .get(nt61_desktop::control_browser::paint::FONT)
+            else {
+                return;
+            };
+            nt61_desktop::display_settings::draw(
+                &self.model.display,
+                frame,
+                body,
+                self.model.display.now,
+                &font,
+                |f, t, b, c| self.label(f, t, b, c),
+            );
+            return;
         }
         let links = ShellModel::namespace_links(kind);
-        for (index,(title,_)) in links.iter().enumerate() {
-            let row = self.model.namespace_link_rect(body,kind,index);
-            if kind==WindowKind::ControlPanel&&body.width>=640 {
-                nt61_desktop::applications::explorer::theme::control_category(frame,index,Rect::new(row.x,row.y+2,48,48));
-                self.label(frame,title,Rect::new(row.x+60,row.y+4,row.width.saturating_sub(60),22),0xFF006600);
-                let descriptions=["System and administrative tools","Network and Sharing Center","Sound and display settings","Default Programs","User Accounts","Personalization and resolution","Date and Time","Accessibility tools"];
-                self.label(frame,descriptions[index],Rect::new(row.x+60,row.y+30,row.width.saturating_sub(60),22),TEXT);
+        for (index, (title, _)) in links.iter().enumerate() {
+            let row = self.model.namespace_link_rect(body, kind, index);
+            if kind == WindowKind::ControlPanel && body.width >= 640 {
+                nt61_desktop::applications::explorer::theme::control_category(
+                    frame,
+                    index,
+                    Rect::new(row.x, row.y + 2, 48, 48),
+                );
+                self.label(
+                    frame,
+                    title,
+                    Rect::new(row.x + 60, row.y + 4, row.width.saturating_sub(60), 22),
+                    0xFF006600,
+                );
+                let descriptions = [
+                    "System and administrative tools",
+                    "Network and Sharing Center",
+                    "Sound and display settings",
+                    "Default Programs",
+                    "User Accounts",
+                    "Personalization and resolution",
+                    "Date and Time",
+                    "Accessibility tools",
+                ];
+                self.label(
+                    frame,
+                    descriptions[index],
+                    Rect::new(row.x + 60, row.y + 30, row.width.saturating_sub(60), 22),
+                    TEXT,
+                );
                 continue;
             }
-            aero::blend_rounded_rect(frame,row,3,0xFFF0F7FC);
-            self.label(frame,title,Rect::new(row.x+12,row.y+8,row.width.saturating_sub(24),18),BLUE);
+            aero::blend_rounded_rect(frame, row, 3, 0xFFF0F7FC);
+            self.label(
+                frame,
+                title,
+                Rect::new(row.x + 12, row.y + 8, row.width.saturating_sub(24), 18),
+                BLUE,
+            );
         }
-        if !links.is_empty() { return; }
+        if !links.is_empty() {
+            return;
+        }
         let lines: alloc::vec::Vec<alloc::string::String> = match kind {
             WindowKind::System => alloc::vec![
                 "NT 6.1".into(),
-                alloc::format!("System type: {}", nt61_desktop::applications::explorer::system::architecture()),
+                alloc::format!(
+                    "System type: {}",
+                    nt61_desktop::applications::explorer::system::architecture()
+                ),
                 "Version 6.1.7601".into(),
-                alloc::format!("Network adapters detected: {}",self.model.network_adapters),
-                alloc::format!("Audio device available: {}",self.model.audio_available),
+                alloc::format!("Network adapters detected: {}", self.model.network_adapters),
+                alloc::format!("Audio device available: {}", self.model.audio_available),
             ],
             WindowKind::DisplaySettings => alloc::vec![
                 "Display: Primary monitor".into(),
-                alloc::format!("Resolution: {} x {}",frame.width(),frame.height()),
+                alloc::format!("Resolution: {} x {}", frame.width(), frame.height()),
                 "Colors: True Color (32 bit)".into(),
                 "Orientation: Landscape".into(),
             ],
@@ -145,28 +244,71 @@ impl Shell {
                 "Use Restore all items in the Recycle Bin to recover items.".into(),
             ],
             WindowKind::ConfirmEmptyRecycleBin => {
-                self.label(frame,"Permanently delete all items in the Recycle Bin?",Rect::new(body.x+16,body.y+50,body.width-32,20),TEXT);
-                for (offset,title) in [(194,"Yes"),(102,"No")] {
-                    let b=Rect::new(body.x+body.width as i32-offset,body.y+body.height as i32-36,80,26);
-                    aero::menu_item(frame,b,true);
-                    self.centered(frame,title,Rect::new(b.x,b.y+5,b.width,18),TEXT);
+                self.label(
+                    frame,
+                    "Permanently delete all items in the Recycle Bin?",
+                    Rect::new(body.x + 16, body.y + 50, body.width - 32, 20),
+                    TEXT,
+                );
+                for (offset, title) in [(194, "Yes"), (102, "No")] {
+                    let b = Rect::new(
+                        body.x + body.width as i32 - offset,
+                        body.y + body.height as i32 - 36,
+                        80,
+                        26,
+                    );
+                    aero::menu_item(frame, b, true);
+                    self.centered(frame, title, Rect::new(b.x, b.y + 5, b.width, 18), TEXT);
                 }
                 return;
             }
             WindowKind::RecycleBin => {
-                let restore=Rect::new(body.x+12,body.y+40,140,26);
-                aero::menu_item(frame,restore,true);
-                self.label(frame,"Restore all items",Rect::new(restore.x+6,restore.y+5,128,18),BLUE);
-                let items=self.model.files.recycle_bin();
-                if items.is_empty() { alloc::vec!["The Recycle Bin is empty.".into()] }
-                else { items.iter().map(|n|alloc::format!("{}    {}",n.name,n.original_path.as_deref().unwrap_or(""))).collect() }
+                let restore = Rect::new(body.x + 12, body.y + 40, 140, 26);
+                aero::menu_item(frame, restore, true);
+                self.label(
+                    frame,
+                    "Restore all items",
+                    Rect::new(restore.x + 6, restore.y + 5, 128, 18),
+                    BLUE,
+                );
+                let items = self.model.files.recycle_bin();
+                if items.is_empty() {
+                    alloc::vec!["The Recycle Bin is empty.".into()]
+                } else {
+                    items
+                        .iter()
+                        .map(|n| {
+                            alloc::format!(
+                                "{}    {}",
+                                n.name,
+                                n.original_path.as_deref().unwrap_or("")
+                            )
+                        })
+                        .collect()
+                }
             }
             _ => alloc::vec![],
         };
-        let top = if kind == WindowKind::RecycleBin { 84 } else { 56 };
-        for (index,line) in lines.iter().enumerate() {
-            if top + index as u32 * 30 + 18 > body.height { break; }
-            self.label(frame,line,Rect::new(body.x+18,body.y+top as i32+index as i32*30,body.width.saturating_sub(36),20),TEXT);
+        let top = if kind == WindowKind::RecycleBin {
+            84
+        } else {
+            56
+        };
+        for (index, line) in lines.iter().enumerate() {
+            if top + index as u32 * 30 + 18 > body.height {
+                break;
+            }
+            self.label(
+                frame,
+                line,
+                Rect::new(
+                    body.x + 18,
+                    body.y + top as i32 + index as i32 * 30,
+                    body.width.saturating_sub(36),
+                    20,
+                ),
+                TEXT,
+            );
         }
     }
 
@@ -288,7 +430,9 @@ impl Shell {
             }
             Flyout::Network => {
                 nt61_desktop::applications::explorer::theme::network_tray(
-                    frame, b, self.model.network_settings.link_up(),
+                    frame,
+                    b,
+                    self.model.network_settings.link_up(),
                 );
             }
             Flyout::Volume => {
@@ -313,10 +457,14 @@ impl Shell {
         aero::shadow(frame, b, 8);
         aero::blend_rounded_rect(frame, b, 8, 0xFF1B3148);
         aero::blend_rounded_rect(frame, inset(b, 1), 7, 0xA0759DBA);
-        frame.copy_region(&self.glass, inset(b,2), b.x+2, b.y+2);
+        frame.copy_region(&self.glass, inset(b, 2), b.x + 2, b.y + 2);
         aero::blend_rounded_rect(frame, inset(b, 2), 6, 0xA023405C);
         // Soft reflection across the upper glass and a bright inner rim.
-        aero::blend_rect(frame, Rect::new(b.x+3,b.y+3,b.width-6,1),0xA0FFFFFF);
+        aero::blend_rect(
+            frame,
+            Rect::new(b.x + 3, b.y + 3, b.width - 6, 1),
+            0xA0FFFFFF,
+        );
         // White application column, blue glass places column and a separate footer.
         aero::blend_rounded_rect(
             frame,
@@ -335,9 +483,9 @@ impl Shell {
             0x184FA7E4,
         );
         let results = self.model.start_menu.visible_programs();
-        let offset=self.model.start_menu.program_offset();
+        let offset = self.model.start_menu.program_offset();
         for (i, program) in results.iter().enumerate().skip(offset).take(7) {
-            let row = l.program(i-offset);
+            let row = l.program(i - offset);
             self.item(
                 frame,
                 row,
@@ -356,15 +504,28 @@ impl Shell {
         if results.is_empty() {
             self.label(
                 frame,
-                if self.model.start_menu.query.is_empty() {"(Empty)"}else{"No items match your search."},
+                if self.model.start_menu.query.is_empty() {
+                    "(Empty)"
+                } else {
+                    "No items match your search."
+                },
                 Rect::new(b.x + 18, b.y + 24, left - 30, 18),
                 TEXT,
             );
         }
-        if results.len()>7 {
-            for (next,label,id) in [(false,"Previous",CONTROL_PROGRAM_PREV),(true,"More programs",CONTROL_PROGRAM_NEXT)] {
-                let row=l.program_page(next);self.item(frame,row,id,false);
-                self.label(frame,label,Rect::new(row.x+5,row.y+6,row.width.saturating_sub(10),18),TEXT);
+        if results.len() > 7 {
+            for (next, label, id) in [
+                (false, "Previous", CONTROL_PROGRAM_PREV),
+                (true, "More programs", CONTROL_PROGRAM_NEXT),
+            ] {
+                let row = l.program_page(next);
+                self.item(frame, row, id, false);
+                self.label(
+                    frame,
+                    label,
+                    Rect::new(row.x + 5, row.y + 6, row.width.saturating_sub(10), 18),
+                    TEXT,
+                );
             }
         }
         let a = l.all_programs();
@@ -392,10 +553,25 @@ impl Shell {
             search.y - 1,
             search.width + 2,
             search.height + 2,
-            if self.model.controls.focus() == CONTROL_SEARCH || self.model.controls.hot() == CONTROL_SEARCH { 0xFF3C7FB1 } else { 0xFF829DB3 },
+            if self.model.controls.focus() == CONTROL_SEARCH
+                || self.model.controls.hot() == CONTROL_SEARCH
+            {
+                0xFF3C7FB1
+            } else {
+                0xFF829DB3
+            },
         );
         if self.model.controls.focus() == CONTROL_SEARCH {
-            aero::shadow(frame, Rect::new(search.x-1,search.y-1,search.width+2,search.height+2), 2);
+            aero::shadow(
+                frame,
+                Rect::new(
+                    search.x - 1,
+                    search.y - 1,
+                    search.width + 2,
+                    search.height + 2,
+                ),
+                2,
+            );
         }
         frame.fill_rect(search.x, search.y, search.width, search.height, 0xFFFFFFFF);
         let text = if self.model.start_menu.query.is_empty() {
@@ -502,34 +678,70 @@ impl Shell {
         }
         let primary = l.shutdown();
         let arrow = l.power_arrow();
-        let joined = Rect::new(primary.x, primary.y, primary.width + arrow.width, primary.height);
+        let joined = Rect::new(
+            primary.x,
+            primary.y,
+            primary.width + arrow.width,
+            primary.height,
+        );
         // One glass frame with a narrow internal seam: the primary command is
         // sized to its label rather than stretched across the entire right pane.
         aero::blend_rounded_rect(frame, joined, 3, 0xE017293B);
         let inner = inset(joined, 1);
         for row in 0..inner.height {
-            let color = nt61_desktop::graphics::lerp_color(0xFF819EB3, 0xFF354F68,
-                row * 255 / inner.height.max(1));
+            let color = nt61_desktop::graphics::lerp_color(
+                0xFF819EB3,
+                0xFF354F68,
+                row * 255 / inner.height.max(1),
+            );
             let corner = u32::from(row == 0 || row + 1 == inner.height);
-            frame.blend_rect(Rect::new(inner.x + corner as i32, inner.y + row as i32,
-                inner.width.saturating_sub(corner * 2), 1), 0xC0000000 | (color & 0xFFFFFF));
+            frame.blend_rect(
+                Rect::new(
+                    inner.x + corner as i32,
+                    inner.y + row as i32,
+                    inner.width.saturating_sub(corner * 2),
+                    1,
+                ),
+                0xC0000000 | (color & 0xFFFFFF),
+            );
         }
-        frame.blend_rect(Rect::new(inner.x + 1, inner.y, inner.width - 2, 1), 0xA0ECF7FF);
-        frame.blend_rect(Rect::new(inner.x, inner.y + 1, inner.width, inner.height / 2 - 1), 0x20FFFFFF);
+        frame.blend_rect(
+            Rect::new(inner.x + 1, inner.y, inner.width - 2, 1),
+            0xA0ECF7FF,
+        );
+        frame.blend_rect(
+            Rect::new(inner.x, inner.y + 1, inner.width, inner.height / 2 - 1),
+            0x20FFFFFF,
+        );
         for (button, id) in [(primary, CONTROL_SHUTDOWN), (arrow, CONTROL_POWER_ARROW)] {
             let pressed = self.model.controls.pressed() == id
                 || (id == CONTROL_POWER_ARROW && self.model.flyout == Some(Flyout::Power));
             if pressed || self.model.controls.hot() == id {
-                aero::blend_rounded_rect(frame, inset(button, 1), 2,
-                    if pressed { 0x80618AAB } else { 0x607AC8FC });
+                aero::blend_rounded_rect(
+                    frame,
+                    inset(button, 1),
+                    2,
+                    if pressed { 0x80618AAB } else { 0x607AC8FC },
+                );
             }
             if self.model.controls.focus() == id {
                 frame.stroke_rounded_rect(inset(button, 2), 2, 1, 0xB0C1E5FF);
             }
         }
-        frame.blend_rect(Rect::new(arrow.x, arrow.y + 1, 1, arrow.height - 2), 0xB0254058);
-        frame.blend_rect(Rect::new(arrow.x + 1, arrow.y + 2, 1, arrow.height - 4), 0x60D4E9F8);
-        self.centered(frame, "Shut down", Rect::new(primary.x, primary.y + 5, primary.width, 16), 0xFFFFFFFF);
+        frame.blend_rect(
+            Rect::new(arrow.x, arrow.y + 1, 1, arrow.height - 2),
+            0xB0254058,
+        );
+        frame.blend_rect(
+            Rect::new(arrow.x + 1, arrow.y + 2, 1, arrow.height - 4),
+            0x60D4E9F8,
+        );
+        self.centered(
+            frame,
+            "Shut down",
+            Rect::new(primary.x, primary.y + 5, primary.width, 16),
+            0xFFFFFFFF,
+        );
         aero::arrow_right(frame, Rect::new(arrow.x + 6, arrow.y + 8, 5, 8), 0xFFFFFFFF);
         if self.model.start_menu.submenu.is_some() {
             if let Some(bounds) = self.model.context_submenu_bounds(fb.width, fb.height) {
@@ -644,12 +856,26 @@ impl Shell {
                 );
                 self.label(
                     frame,
-                    &self.model.network_settings.adapters.first().map(|adapter|{
-                        if adapter.configured {
-                            let [a,b,c,d]=adapter.address.to_be_bytes();
-                            alloc::format!("IPv4 address: {a}.{b}.{c}.{d}")
-                        }else{alloc::string::String::from("No network address")}
-                    }).unwrap_or_else(||if self.model.network_settings.message.is_empty(){alloc::string::String::from("No network connection")}else{self.model.network_settings.message.clone()}),
+                    &self
+                        .model
+                        .network_settings
+                        .adapters
+                        .first()
+                        .map(|adapter| {
+                            if adapter.configured {
+                                let [a, b, c, d] = adapter.address.to_be_bytes();
+                                alloc::format!("IPv4 address: {a}.{b}.{c}.{d}")
+                            } else {
+                                alloc::string::String::from("No network address")
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            if self.model.network_settings.message.is_empty() {
+                                alloc::string::String::from("No network connection")
+                            } else {
+                                self.model.network_settings.message.clone()
+                            }
+                        }),
                     Rect::new(b.x + 18, b.y + 120, b.width - 36, 18),
                     0xFF677888,
                 );
@@ -687,20 +913,29 @@ impl Shell {
             }
             Flyout::Overflow => {
                 if self.model.task_manager_tray().is_some() {
-                    self.program_icon(frame, StartProgram::Application(nt61_desktop::applications::AppId::TaskManager),
-                        Rect::new(b.x + 18, b.y + 48, 32, 32));
-                    self.label(frame, "Windows Task Manager",
-                        Rect::new(b.x + 58, b.y + 55, b.width.saturating_sub(66), 24), TEXT);
-                } else { self.centered(
-                    frame,
-                    if self.model.taskbar.notifications.is_empty() {
-                        "No hidden notification icons"
-                    } else {
-                        "Notifications are shown in Action Center"
-                    },
-                    Rect::new(b.x + 12, b.y + 64, b.width - 24, 18),
-                    0xFF617484,
-                ); }
+                    self.program_icon(
+                        frame,
+                        StartProgram::Application(nt61_desktop::applications::AppId::TaskManager),
+                        Rect::new(b.x + 18, b.y + 48, 32, 32),
+                    );
+                    self.label(
+                        frame,
+                        "Windows Task Manager",
+                        Rect::new(b.x + 58, b.y + 55, b.width.saturating_sub(66), 24),
+                        TEXT,
+                    );
+                } else {
+                    self.centered(
+                        frame,
+                        if self.model.taskbar.notifications.is_empty() {
+                            "No hidden notification icons"
+                        } else {
+                            "Notifications are shown in Action Center"
+                        },
+                        Rect::new(b.x + 12, b.y + 64, b.width - 24, 18),
+                        0xFF617484,
+                    );
+                }
                 self.centered(
                     frame,
                     "Customize...",
@@ -718,9 +953,16 @@ impl Shell {
                 );
             }
             Flyout::Power => {
-                for (i, title) in ["Switch user", "Log off", "Lock", "Restart", "Sleep", "Shut down"]
-                    .iter()
-                    .enumerate()
+                for (i, title) in [
+                    "Switch user",
+                    "Log off",
+                    "Lock",
+                    "Restart",
+                    "Sleep",
+                    "Shut down",
+                ]
+                .iter()
+                .enumerate()
                 {
                     let row = Rect::new(b.x + 4, b.y + 4 + i as i32 * 34, b.width - 8, 34);
                     self.item(frame, row, CONTROL_POWER_BASE + i as u32, false);
@@ -735,7 +977,15 @@ impl Shell {
         }
     }
     pub(super) fn draw_shell_settings(&self, frame: &mut Surface, b: Rect, kind: Flyout) {
-        if kind==Flyout::Network {nt61_desktop::network_settings::draw(&self.model.network_settings,frame,b,|f,t,b,c|self.label(f,t,b,c));return;}
+        if kind == Flyout::Network {
+            nt61_desktop::network_settings::draw(
+                &self.model.network_settings,
+                frame,
+                b,
+                |f, t, b, c| self.label(f, t, b, c),
+            );
+            return;
+        }
         frame.fill_rect(b.x, b.y, b.width, b.height, 0xFFFFFFFF);
         let (heading, lines) = match kind {
             Flyout::Volume => (

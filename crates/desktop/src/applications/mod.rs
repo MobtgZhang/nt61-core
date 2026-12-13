@@ -7,34 +7,34 @@ pub mod calculator;
 pub mod catalog;
 pub mod command_prompt;
 pub mod common_dialogs;
+pub mod document;
 pub mod guest_dialog;
 pub mod guest_window;
 pub mod printing;
-pub mod document;
 pub use wordpad::formats as rich_text;
+pub mod device_manager;
 pub mod editor_view;
 pub mod explorer;
 pub mod file_dialog;
+pub mod games;
 pub mod host;
 pub mod icons;
-pub mod games;
-pub mod minesweeper;
+pub mod math_input;
 pub mod media_player;
-pub mod photo_viewer;
-pub mod device_manager;
-pub mod system_icons;
-mod system_text;
+pub mod minesweeper;
 pub mod notepad;
 pub mod paint;
+pub mod photo_viewer;
 pub mod processes;
-pub mod system_monitor;
-pub mod task_manager;
 pub mod resource_monitor;
+pub mod snipping_tool;
+pub mod sound_recorder;
+pub mod system_icons;
+pub mod system_monitor;
+mod system_text;
+pub mod task_manager;
 pub mod view;
 pub mod wordpad;
-pub mod snipping_tool;
-pub mod math_input;
-pub mod sound_recorder;
 pub(crate) mod shared {
     pub mod scrollbar;
     pub mod toolbar;
@@ -157,7 +157,7 @@ pub struct Environment {
     pub processes: Option<processes::Snapshot>,
     pub monitor: Option<system_monitor::Sample>,
     pub services: Vec<system_monitor::Service>,
-    pub users: Vec<(String,bool)>,
+    pub users: Vec<(String, bool)>,
 }
 impl ApplicationSession {
     pub fn new(window_id: u32, id: AppId, seed: u64) -> Self {
@@ -201,8 +201,12 @@ impl ApplicationSession {
             },
             AppId::SnippingTool => AppState::Snipping { image: None },
             AppId::Minesweeper => AppState::Minesweeper(Box::new(Minesweeper::new(seed))),
-            AppId::Solitaire | AppId::SpiderSolitaire | AppId::FreeCell | AppId::Hearts
-            | AppId::Chess | AppId::Mahjong => AppState::Game(Box::new(games::Game::new(id, seed))),
+            AppId::Solitaire
+            | AppId::SpiderSolitaire
+            | AppId::FreeCell
+            | AppId::Hearts
+            | AppId::Chess
+            | AppId::Mahjong => AppState::Game(Box::new(games::Game::new(id, seed))),
             AppId::ResourceMonitor => {
                 AppState::ResourceMonitor(resource_monitor::Monitor::default())
             }
@@ -244,12 +248,25 @@ impl ApplicationSession {
         }
     }
     pub fn key(&mut self, key: u8) -> AppAction {
-        if self.id == AppId::PhotoViewer { return photo_viewer::key(self, key); }
-        if self.id == AppId::DeviceManager { return device_manager::key(self, key); }
-        if self.id==AppId::MediaPlayer {return media_player::key(self,key);}
-        if self.id==AppId::TaskManager {return task_manager::key(self,key);}
-        if let Some(scene)=&mut self.guest_window {scene.key(key);return AppAction::None;}
-        if self.common_dialog.is_some() { return common_dialogs::key(self, key); }
+        if self.id == AppId::PhotoViewer {
+            return photo_viewer::key(self, key);
+        }
+        if self.id == AppId::DeviceManager {
+            return device_manager::key(self, key);
+        }
+        if self.id == AppId::MediaPlayer {
+            return media_player::key(self, key);
+        }
+        if self.id == AppId::TaskManager {
+            return task_manager::key(self, key);
+        }
+        if let Some(scene) = &mut self.guest_window {
+            scene.key(key);
+            return AppAction::None;
+        }
+        if self.common_dialog.is_some() {
+            return common_dialogs::key(self, key);
+        }
         if key == 16 && matches!(self.state, AppState::Document(_) | AppState::Paint(_)) {
             common_dialogs::open_print(self);
             return AppAction::None;
@@ -356,8 +373,9 @@ impl ApplicationSession {
             AppState::Snipping { image: Some(image) } => {
                 AppAction::Save("Capture.bmp".into(), paint::encode_bmp(image))
             }
-            AppState::SoundRecorder(recorder) => recorder.wav().map_or(AppAction::None,
-                |bytes| AppAction::Save("Recording.wav".into(), bytes)),
+            AppState::SoundRecorder(recorder) => recorder.wav().map_or(AppAction::None, |bytes| {
+                AppAction::Save("Recording.wav".into(), bytes)
+            }),
             _ => AppAction::None,
         }
     }
@@ -391,9 +409,15 @@ impl ApplicationSession {
     }
     pub fn saved(&mut self, id: u32, name: String) {
         match &mut self.state {
-            AppState::PhotoViewer(p) => {p.current=Some(id);p.name=name;},
+            AppState::PhotoViewer(p) => {
+                p.current = Some(id);
+                p.name = name;
+            }
             AppState::SoundRecorder(recorder) => recorder.clear(),
-            AppState::MediaPlayer(p) => {p.playlist_file=Some(id);p.playlist_name=name;},
+            AppState::MediaPlayer(p) => {
+                p.playlist_file = Some(id);
+                p.playlist_name = name;
+            }
             AppState::Document(d) => {
                 d.file_id = Some(id);
                 d.filename = name;

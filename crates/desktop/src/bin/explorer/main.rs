@@ -89,6 +89,7 @@ struct Shell {
     wallpaper_preference: nt61_desktop::personalization::Preference,
     wallpaper_revision: u64,
     session_background: nt61_desktop::graphics::Surface,
+    font_revision: u64,
     fonts: font_view::FontPack,
     model: ShellModel,
     wallpaper: nt61_desktop::graphics::Surface,
@@ -149,9 +150,13 @@ fn desktop_main() -> ! {
     let mut frame = nt61_desktop::graphics::Surface::new(framebuffer.width, framebuffer.height);
     shell.update_wallpaper();
     shell.prepare_aero(framebuffer.width, framebuffer.height);
-    shell.model.refresh_controls(framebuffer.width, framebuffer.height);
+    shell
+        .model
+        .refresh_controls(framebuffer.width, framebuffer.height);
     shell.model.refresh_desktop_files();
-    if shell.model.show_boot_memory_result() { arch::debug_str("[MEMORY-RESULT] desktop notification shown\r\n"); }
+    if shell.model.show_boot_memory_result() {
+        arch::debug_str("[MEMORY-RESULT] desktop notification shown\r\n");
+    }
     shell.model.update_clock(arch::shell_time());
     let devices = arch::shell_devices();
     shell.model.network_adapters = (devices >> 8) as u32;
@@ -173,10 +178,10 @@ fn desktop_main() -> ! {
     let mut next_process_poll = 0u64;
     let mut telemetry_dirty = false;
     let mut directory_poll_index = 0usize;
-    let mut session_decoder=nt61_desktop::applications::explorer::input::Decoder::default();
-    let mut display_decoder=nt61_desktop::applications::explorer::input::Decoder::default();
-    let mut secure_desktop=false;
-    let mut committed_power:Option<(nt61_desktop::shell::PowerAction,u64)>=None;
+    let mut session_decoder = nt61_desktop::applications::explorer::input::Decoder::default();
+    let mut display_decoder = nt61_desktop::applications::explorer::input::Decoder::default();
+    let mut secure_desktop = false;
+    let mut committed_power: Option<(nt61_desktop::shell::PowerAction, u64)> = None;
     let mut frame_rgba = alloc::vec![0u8; frame.pixels().len() * 4];
     shell.compose_desktop(&framebuffer, &mut frame);
     fade_desktop(&frame, &mut frame_rgba, 450);
@@ -188,44 +193,103 @@ fn desktop_main() -> ! {
     let mut snip: Option<nt61_desktop::applications::snipping_tool::Selection> = None;
     loop {
         let mut redraw = core::mem::take(&mut telemetry_dirty);
-        if shell.model.session.screen != nt61_desktop::session::Screen::Desktop && snip.take().is_some() {
+        if shell.model.session.screen != nt61_desktop::session::Screen::Desktop
+            && snip.take().is_some()
+        {
             shell.scene_dirty.set(true);
             redraw = true;
         }
         let ticks = arch::shell_ticks();
         let previous_display_second = shell.model.display.now / 1000;
-        if shell.model.display_tick(ticks) || shell.model.display.previous.is_some() && ticks / 1000 != previous_display_second {
-            shell.scene_dirty.set(true); redraw = true;
+        if shell.model.display_tick(ticks)
+            || shell.model.display.previous.is_some() && ticks / 1000 != previous_display_second
+        {
+            shell.scene_dirty.set(true);
+            redraw = true;
         }
-        if shell.model.taskbar.windows.iter().any(|w|w.kind==nt61_desktop::shell::WindowKind::DisplaySettings) {
+        if shell
+            .model
+            .taskbar
+            .windows
+            .iter()
+            .any(|w| w.kind == nt61_desktop::shell::WindowKind::DisplaySettings)
+        {
             shell.model.load_display_modes();
         }
-        let secure=matches!(shell.model.session.screen,nt61_desktop::session::Screen::Users|nt61_desktop::session::Screen::Security|nt61_desktop::session::Screen::Credentials|nt61_desktop::session::Screen::ChangePassword|nt61_desktop::session::Screen::Progress);
-        if secure!=secure_desktop{if nt61_desktop::platform::services::session(if secure{"secure"}else{"unsecure"},&[]).is_ok(){secure_desktop=secure;}}
-        if let Some((action,due))=committed_power.filter(|(_,due)|ticks>=*due) {
-            let _=due;committed_power=None;
-            use nt61_desktop::{platform::services,session::Screen,shell::PowerAction};
-            let operation=match action {PowerAction::LogOff=>"logoff",PowerAction::Restart=>"restart",_=>"shutdown"};
-            let result=services::session(operation,&[]);
-            if action==PowerAction::LogOff && result.is_ok(){
-                shell.model.session.logged_off=true;shell.model.session.locked=true;shell.model.session.switching=true;shell.model.session.select_users();
-            }else{shell.model.session.show(Screen::ShutDown);shell.model.session.message=alloc::format!("The operation could not be completed (0x{:08X}).",result.err().unwrap_or(0));}
-            shell.scene_dirty.set(true);redraw=true;
+        let secure = matches!(
+            shell.model.session.screen,
+            nt61_desktop::session::Screen::Users
+                | nt61_desktop::session::Screen::Security
+                | nt61_desktop::session::Screen::Credentials
+                | nt61_desktop::session::Screen::ChangePassword
+                | nt61_desktop::session::Screen::Progress
+        );
+        if secure != secure_desktop {
+            if nt61_desktop::platform::services::session(
+                if secure { "secure" } else { "unsecure" },
+                &[],
+            )
+            .is_ok()
+            {
+                secure_desktop = secure;
+            }
         }
-        if let Ok(keys)=nt61_desktop::platform::services::desktop_hotkeys(){if keys!=0{shell.model.session_hotkeys(keys);session_decoder=Default::default();shell.scene_dirty.set(true);redraw=true;}}
-        if shell.model.session.screen!=nt61_desktop::session::Screen::Desktop {
-            if let Some(key)=session_decoder.expire(ticks){let intent=shell.model.session.key(key);shell.model.session_intent(intent);shell.scene_dirty.set(true);redraw=true;}
+        if let Some((action, due)) = committed_power.filter(|(_, due)| ticks >= *due) {
+            let _ = due;
+            committed_power = None;
+            use nt61_desktop::{platform::services, session::Screen, shell::PowerAction};
+            let operation = match action {
+                PowerAction::LogOff => "logoff",
+                PowerAction::Restart => "restart",
+                _ => "shutdown",
+            };
+            let result = services::session(operation, &[]);
+            if action == PowerAction::LogOff && result.is_ok() {
+                shell.model.session.logged_off = true;
+                shell.model.session.locked = true;
+                shell.model.session.switching = true;
+                shell.model.session.select_users();
+            } else {
+                shell.model.session.show(Screen::ShutDown);
+                shell.model.session.message = alloc::format!(
+                    "The operation could not be completed (0x{:08X}).",
+                    result.err().unwrap_or(0)
+                );
+            }
+            shell.scene_dirty.set(true);
+            redraw = true;
         }
-        let display_focused = shell.model.taskbar.windows.iter().any(|w|
-            Some(w.id) == shell.model.selected_window && shell.model.control_browser(w.id).is_some());
+        if let Ok(keys) = nt61_desktop::platform::services::desktop_hotkeys() {
+            if keys != 0 {
+                shell.model.session_hotkeys(keys);
+                session_decoder = Default::default();
+                shell.scene_dirty.set(true);
+                redraw = true;
+            }
+        }
+        if shell.model.session.screen != nt61_desktop::session::Screen::Desktop {
+            if let Some(key) = session_decoder.expire(ticks) {
+                let intent = shell.model.session.key(key);
+                shell.model.session_intent(intent);
+                shell.scene_dirty.set(true);
+                redraw = true;
+            }
+        }
+        let display_focused = shell.model.taskbar.windows.iter().any(|w| {
+            Some(w.id) == shell.model.selected_window && shell.model.control_browser(w.id).is_some()
+        });
         if display_focused {
             if let Some(key) = display_decoder.expire(ticks) {
                 let geometry = shell.window_geometry();
-                if let Some(id)=shell.model.selected_window {
-                    if !shell.model.control_key(id,key) { shell.model.handle_window_key(key); }
+                if let Some(id) = shell.model.selected_window {
+                    if !shell.model.control_key(id, key) {
+                        shell.model.handle_window_key(key);
+                    }
                     shell.mark_window_dirty(id);
                 }
-                if shell.window_geometry() != geometry { shell.scene_dirty.set(true); }
+                if shell.window_geometry() != geometry {
+                    shell.scene_dirty.set(true);
+                }
                 redraw = true;
             }
         } else {
@@ -263,7 +327,9 @@ fn desktop_main() -> ! {
                 break;
             }
             cursor_x = mouse.x.clamp(0, framebuffer.width.saturating_sub(1) as i32);
-            cursor_y = mouse.y.clamp(0, framebuffer.height.saturating_sub(1) as i32);
+            cursor_y = mouse
+                .y
+                .clamp(0, framebuffer.height.saturating_sub(1) as i32);
             shell.model.set_pointer_position(cursor_x, cursor_y);
             if let Some(selection) = &mut snip {
                 let pressed = mouse.buttons & 1 != 0 && previous_buttons & 1 == 0;
@@ -284,17 +350,31 @@ fn desktop_main() -> ! {
                 previous_buttons = mouse.buttons;
                 continue;
             }
-            if shell.model.session.screen!=nt61_desktop::session::Screen::Desktop {
-                if mouse.buttons&1!=0 && previous_buttons&1==0 {let intent=shell.model.session.hit(cursor_x,cursor_y,framebuffer.width,framebuffer.height);shell.model.session_intent(intent);shell.scene_dirty.set(true);pointer_full=true;}
-                pointer_moved|=cursor_x!=previous_cursor_x||cursor_y!=previous_cursor_y;previous_buttons=mouse.buttons;continue;
+            if shell.model.session.screen != nt61_desktop::session::Screen::Desktop {
+                if mouse.buttons & 1 != 0 && previous_buttons & 1 == 0 {
+                    let intent = shell.model.session.hit(
+                        cursor_x,
+                        cursor_y,
+                        framebuffer.width,
+                        framebuffer.height,
+                    );
+                    shell.model.session_intent(intent);
+                    shell.scene_dirty.set(true);
+                    pointer_full = true;
+                }
+                pointer_moved |= cursor_x != previous_cursor_x || cursor_y != previous_cursor_y;
+                previous_buttons = mouse.buttons;
+                continue;
             }
             if shell.model.desktop_editor.is_some() || !shell.model.desktop_error.is_empty() {
                 if mouse.buttons & 1 != 0 && previous_buttons & 1 == 0 {
                     shell.model.desktop_editor_click(cursor_x, cursor_y);
-                    shell.scene_dirty.set(true); pointer_full = true;
+                    shell.scene_dirty.set(true);
+                    pointer_full = true;
                 }
                 pointer_moved |= cursor_x != previous_cursor_x || cursor_y != previous_cursor_y;
-                previous_buttons = mouse.buttons; continue;
+                previous_buttons = mouse.buttons;
+                continue;
             }
             let previous_scene = shell.window_geometry();
             if mouse.wheel != 0 {
@@ -393,7 +473,10 @@ fn desktop_main() -> ! {
                     }
                     shell.hovered_application = hovered_application;
                 }
-                let hovered_caption = if over_window && shell.model.drag_window.is_none() && shell.model.fullscreen_photo().is_none() {
+                let hovered_caption = if over_window
+                    && shell.model.drag_window.is_none()
+                    && shell.model.fullscreen_photo().is_none()
+                {
                     shell
                         .model
                         .window_hit_test(cursor_x, cursor_y)
@@ -419,10 +502,21 @@ fn desktop_main() -> ! {
                     if let Some(window_id) = shell.model.window_hit_test(cursor_x, cursor_y) {
                         let browser_content = Some(window_id) == shell.model.selected_window
                             && shell.model.control_browser(window_id).is_some()
-                            && shell.model.taskbar.windows.iter().find(|w|w.id==window_id)
-                                .is_some_and(|w|nt61_desktop::control_browser::body(w).contains(cursor_x,cursor_y));
-                        if browser_content { shell.mark_window_dirty(window_id); }
-                        else { shell.scene_dirty.set(true); }
+                            && shell
+                                .model
+                                .taskbar
+                                .windows
+                                .iter()
+                                .find(|w| w.id == window_id)
+                                .is_some_and(|w| {
+                                    nt61_desktop::control_browser::body(w)
+                                        .contains(cursor_x, cursor_y)
+                                });
+                        if browser_content {
+                            shell.mark_window_dirty(window_id);
+                        } else {
+                            shell.scene_dirty.set(true);
+                        }
                         if !shell.model.handle_window_control_click(
                             window_id,
                             cursor_x,
@@ -442,7 +536,9 @@ fn desktop_main() -> ! {
                 if action == PointerAction::Down && over_window && shell.model.drag_window.is_none()
                 {
                     if let Some(id) = shell.model.window_hit_test(cursor_x, cursor_y) {
-                        if let Some(rectangular) = shell.model.capture_mode_at(id, cursor_x, cursor_y) {
+                        if let Some(rectangular) =
+                            shell.model.capture_mode_at(id, cursor_x, cursor_y)
+                        {
                             let hidden =
                                 shell.model.taskbar.windows.iter().position(|w| w.id == id);
                             if let Some(index) = hidden {
@@ -450,7 +546,12 @@ fn desktop_main() -> ! {
                                 shell.scene_dirty.set(true);
                                 shell.compose_desktop(&framebuffer, &mut frame);
                                 if rectangular {
-                                    snip = Some(nt61_desktop::applications::snipping_tool::Selection::new(id, frame.clone()));
+                                    snip = Some(
+                                        nt61_desktop::applications::snipping_tool::Selection::new(
+                                            id,
+                                            frame.clone(),
+                                        ),
+                                    );
                                 } else {
                                     shell.model.capture_application(id, frame.clone());
                                 }
@@ -637,39 +738,72 @@ fn desktop_main() -> ! {
             if !key_pending {
                 break;
             }
-            let changed = if shell.model.session.screen!=nt61_desktop::session::Screen::Desktop {
-                if let Some(decoded)=session_decoder.feed(key,ticks){let decoded=match decoded{nt61_desktop::applications::explorer::input::UP=>0x26,nt61_desktop::applications::explorer::input::DOWN=>0x28,_=>decoded};let intent=shell.model.session.key(decoded);shell.model.session_intent(intent);}
-                shell.scene_dirty.set(true);true
+            let changed = if shell.model.session.screen != nt61_desktop::session::Screen::Desktop {
+                if let Some(decoded) = session_decoder.feed(key, ticks) {
+                    let decoded = match decoded {
+                        nt61_desktop::applications::explorer::input::UP => 0x26,
+                        nt61_desktop::applications::explorer::input::DOWN => 0x28,
+                        _ => decoded,
+                    };
+                    let intent = shell.model.session.key(decoded);
+                    shell.model.session_intent(intent);
+                }
+                shell.scene_dirty.set(true);
+                true
             } else if snip.is_some() {
                 if key == 27 {
                     snip = None;
                     shell.scene_dirty.set(true);
                 }
                 true
-            } else if display_focused && shell.model.context_menu.is_none()
-                && !shell.model.start_menu.open && shell.model.flyout.is_none() {
+            } else if display_focused
+                && shell.model.context_menu.is_none()
+                && !shell.model.start_menu.open
+                && shell.model.flyout.is_none()
+            {
                 if let Some(decoded) = display_decoder.feed(key, ticks) {
-                    let resolution_keys = shell.model.selected_window
+                    let resolution_keys = shell
+                        .model
+                        .selected_window
                         .and_then(|id| shell.model.control_browser(id))
-                        .is_some_and(|browser| browser.current().kind == nt61_desktop::shell::WindowKind::DisplaySettings && !browser.search_focus);
+                        .is_some_and(|browser| {
+                            browser.current().kind
+                                == nt61_desktop::shell::WindowKind::DisplaySettings
+                                && !browser.search_focus
+                        });
                     let decoded = match decoded {
                         nt61_desktop::applications::explorer::input::UP if resolution_keys => 0x26,
-                        nt61_desktop::applications::explorer::input::DOWN if resolution_keys => 0x28,
+                        nt61_desktop::applications::explorer::input::DOWN if resolution_keys => {
+                            0x28
+                        }
                         b'&' | b'(' if resolution_keys => 0,
                         _ => decoded,
                     };
                     let geometry = shell.window_geometry();
-                    if let Some(id)=shell.model.selected_window {
-                        if !shell.model.control_key(id,decoded) { shell.model.handle_window_key(decoded); }
+                    if let Some(id) = shell.model.selected_window {
+                        if !shell.model.control_key(id, decoded) {
+                            shell.model.handle_window_key(decoded);
+                        }
                         shell.mark_window_dirty(id);
                     }
-                    if shell.window_geometry() != geometry { shell.scene_dirty.set(true); }
+                    if shell.window_geometry() != geometry {
+                        shell.scene_dirty.set(true);
+                    }
                     true
-                } else { false }
-            } else if shell.model.desktop_editor.is_some() || !shell.model.desktop_error.is_empty() {
+                } else {
+                    false
+                }
+            } else if shell.model.desktop_editor.is_some() || !shell.model.desktop_error.is_empty()
+            {
                 shell.scene_dirty.set(true);
-                if shell.model.desktop_editor.is_some() { shell.model.desktop_editor_key(key) }
-                else { if matches!(key, 27 | 13 | 10) { shell.model.desktop_error.clear(); } true }
+                if shell.model.desktop_editor.is_some() {
+                    shell.model.desktop_editor_key(key)
+                } else {
+                    if matches!(key, 27 | 13 | 10) {
+                        shell.model.desktop_error.clear();
+                    }
+                    true
+                }
             } else if shell.model.context_menu.is_some()
                 || shell.model.start_menu.open
                 || shell.model.flyout.is_some()
@@ -715,8 +849,11 @@ fn desktop_main() -> ! {
             }
         }
         if shell.model.sync_desktop_files() {
-            shell.scene_dirty.set(true); redraw = true;
-            shell.model.refresh_controls(framebuffer.width, framebuffer.height);
+            shell.scene_dirty.set(true);
+            redraw = true;
+            shell
+                .model
+                .refresh_controls(framebuffer.width, framebuffer.height);
         }
         // Give input priority, then service one cancellable directory-search batch.
         let count = shell.model.explorers.len();
@@ -736,45 +873,86 @@ fn desktop_main() -> ! {
             next_directory_poll = ticks.saturating_add(250);
             let index = directory_poll_index % (count + 1);
             directory_poll_index = (index + 1) % (count + 1);
-            let changed = if index == count { shell.model.refresh_desktop_files() }
-                else { shell.model.explorers[index].poll_directory(&mut shell.model.files) };
+            let changed = if index == count {
+                shell.model.refresh_desktop_files()
+            } else {
+                shell.model.explorers[index].poll_directory(&mut shell.model.files)
+            };
             if changed {
                 shell.scene_dirty.set(true);
                 redraw = true;
-                shell.model.refresh_controls(framebuffer.width, framebuffer.height);
+                shell
+                    .model
+                    .refresh_controls(framebuffer.width, framebuffer.height);
             }
         }
         if old_audio != (shell.model.volume, shell.model.muted) {
-            if arch::shell_audio(shell.model.volume, shell.model.muted)!=0 {
+            if arch::shell_audio(shell.model.volume, shell.model.muted) != 0 {
                 shell.model.refresh_audio();
-                shell.scene_dirty.set(true);redraw=true;
+                shell.scene_dirty.set(true);
+                redraw = true;
             }
         }
-        if shell.model.personalization.work(&mut shell.model.files) {shell.scene_dirty.set(true);redraw=true;}
-        if shell.update_wallpaper() {shell.prepare_aero(framebuffer.width,framebuffer.height);redraw=true;}
-        let old_identity=shell.model.session.identity.clone();
-        let old_session=shell.model.session.screen;
-        let closing=shell.model.session.pending_close.is_some() || shell.model.power_action.is_some();
-        if let Some(action)=shell.model.advance_session(ticks){committed_power=Some((action,ticks.saturating_add(250)));}
-        if old_identity!=shell.model.session.identity {shell.model.personalization.load();}
-        if closing || old_session!=shell.model.session.screen {shell.scene_dirty.set(true);redraw=true;shell.model.refresh_controls(framebuffer.width,framebuffer.height);}
+        if shell.model.personalization.work(&mut shell.model.files) {
+            shell.scene_dirty.set(true);
+            redraw = true;
+        }
+        if shell.font_revision != shell.model.personalization.font_revision {
+            shell.font_revision = shell.model.personalization.font_revision;
+            if shell.update_font() {
+                shell.scene_dirty.set(true);
+                redraw = true;
+            }
+        }
+        if shell.update_wallpaper() {
+            shell.prepare_aero(framebuffer.width, framebuffer.height);
+            redraw = true;
+        }
+        let old_identity = shell.model.session.identity.clone();
+        let old_session = shell.model.session.screen;
+        let closing =
+            shell.model.session.pending_close.is_some() || shell.model.power_action.is_some();
+        if let Some(action) = shell.model.advance_session(ticks) {
+            committed_power = Some((action, ticks.saturating_add(250)));
+        }
+        if old_identity != shell.model.session.identity {
+            shell.model.personalization.load();
+            shell.update_font();
+        }
+        if closing || old_session != shell.model.session.screen {
+            shell.scene_dirty.set(true);
+            redraw = true;
+            shell
+                .model
+                .refresh_controls(framebuffer.width, framebuffer.height);
+        }
         let mut updated = arch::DesktopFramebufferInfo::default();
         arch::desktop_info(&mut updated);
-        if updated.width != 0 && updated.height != 0 && (updated.width,updated.height)!=(framebuffer.width,framebuffer.height) {
+        if updated.width != 0
+            && updated.height != 0
+            && (updated.width, updated.height) != (framebuffer.width, framebuffer.height)
+        {
             snip = None;
             framebuffer = updated;
-            frame = nt61_desktop::graphics::Surface::new(framebuffer.width,framebuffer.height);
-            frame_rgba.resize(frame.pixels().len()*4,0);
-            shell.prepare_aero(framebuffer.width,framebuffer.height);
-            shell.model.refresh_controls(framebuffer.width,framebuffer.height);
+            frame = nt61_desktop::graphics::Surface::new(framebuffer.width, framebuffer.height);
+            frame_rgba.resize(frame.pixels().len() * 4, 0);
+            shell.prepare_aero(framebuffer.width, framebuffer.height);
+            shell
+                .model
+                .refresh_controls(framebuffer.width, framebuffer.height);
             for window in &mut shell.model.taskbar.windows {
-                window.x=window.x.clamp(0,framebuffer.width.saturating_sub(80)as i32);
-                window.y=window.y.clamp(0,framebuffer.height.saturating_sub(TASKBAR_HEIGHT+60)as i32);
+                window.x = window
+                    .x
+                    .clamp(0, framebuffer.width.saturating_sub(80) as i32);
+                window.y = window.y.clamp(
+                    0,
+                    framebuffer.height.saturating_sub(TASKBAR_HEIGHT + 60) as i32,
+                );
             }
-            cursor_x=cursor_x.clamp(0,framebuffer.width as i32-1);
-            cursor_y=cursor_y.clamp(0,framebuffer.height as i32-1);
-            previous_cursor_bounds=shell.cursor_bounds(cursor_x,cursor_y);
-            redraw=true;
+            cursor_x = cursor_x.clamp(0, framebuffer.width as i32 - 1);
+            cursor_y = cursor_y.clamp(0, framebuffer.height as i32 - 1);
+            previous_cursor_bounds = shell.cursor_bounds(cursor_x, cursor_y);
+            redraw = true;
         }
         if redraw {
             if let Some(selection) = &snip {
@@ -810,18 +988,20 @@ fn desktop_main() -> ! {
                     )
                 })
                 .filter(|app| {
-                    shell
-                        .model
-                        .taskbar
-                        .windows
-                        .iter()
-                        .any(|w| w.id == app.window_id && (!w.minimized || (app.id == nt61_desktop::applications::AppId::TaskManager && app.manager.network_active)))
+                    shell.model.taskbar.windows.iter().any(|w| {
+                        w.id == app.window_id
+                            && (!w.minimized
+                                || (app.id == nt61_desktop::applications::AppId::TaskManager
+                                    && app.manager.network_active))
+                    })
                 })
                 .map(|app| app.window_id)
                 .collect();
             if !observers.is_empty() {
                 shell.model.sample_task_manager();
-                for id in &observers {shell.mark_window_dirty(*id);}
+                for id in &observers {
+                    shell.mark_window_dirty(*id);
+                }
                 // Paint telemetry on the next loop, after input has been consumed.
                 telemetry_dirty = true;
                 if let Ok(snapshot) = nt61_desktop::platform::services::processes() {
@@ -939,11 +1119,19 @@ impl Shell {
         let mut model = ShellModel::new(Theme::aero());
         // LogonUI installs the authenticated token before Explorer starts.
         // Resolve it before projecting profile folders or creating windows.
-        let user=alloc::string::String::from_utf8(nt61_desktop::platform::services::session("user",&[]).ok()?).ok()?;
-        if user.is_empty(){return None;}
-        model.session.user=user.clone();
-        model.session.identity=user;
+        let user = alloc::string::String::from_utf8(
+            nt61_desktop::platform::services::session("user", &[]).ok()?,
+        )
+        .ok()?;
+        if user.is_empty() {
+            return None;
+        }
+        model.session.user = user.clone();
+        model.session.identity = user;
         model.personalization.load();
+        if let Ok(bytes) = nt61_desktop::platform::services::session("font-get", &[]) {
+            let _ = model.fonts.activate(&bytes);
+        }
         model.refresh_audio();
         model.files = match nt61_desktop::file::FileSystem::mounted(nt61_desktop::file::Backend(
             nt61_desktop::platform::services::transfer,
@@ -1031,7 +1219,16 @@ impl Shell {
             wallpaper_asset: decoded_wallpaper()?,
             wallpaper_preference: Default::default(),
             wallpaper_revision: u64::MAX,
-            session_background: {let asset=png::decode_png(include_bytes!("../../../assets/windows7/wallpapers/login-1024.png")).ok()?;let mut surface=nt61_desktop::graphics::Surface::new(1024,768);cover_image(&asset,&mut surface);surface},
+            font_revision: 0,
+            session_background: {
+                let asset = png::decode_png(include_bytes!(
+                    "../../../assets/windows7/wallpapers/login-1024.png"
+                ))
+                .ok()?;
+                let mut surface = nt61_desktop::graphics::Surface::new(1024, 768);
+                cover_image(&asset, &mut surface);
+                surface
+            },
             fonts: font_view::FontPack::with_library(
                 nt61_desktop::shell::layout::UI_FONT_SIZE,
                 &model.fonts,
@@ -1042,31 +1239,68 @@ impl Shell {
         })
     }
 
+    fn update_font(&mut self) -> bool {
+        let Ok(bytes) = nt61_desktop::platform::services::session("font-get", &[]) else {
+            return false;
+        };
+        if self.model.fonts.activate(&bytes).is_err() {
+            return false;
+        }
+        let Some(fonts) = font_view::FontPack::with_library(
+            nt61_desktop::shell::layout::UI_FONT_SIZE,
+            &self.model.fonts,
+        ) else {
+            return false;
+        };
+        self.fonts = fonts;
+        true
+    }
+
     fn update_wallpaper(&mut self) -> bool {
-        if self.wallpaper_revision==self.model.personalization.revision {return false;}
-        let initial=self.wallpaper_revision==u64::MAX;
-        self.wallpaper_revision=self.model.personalization.revision;
-        let preference=self.model.personalization.current.clone();
-        if initial || preference.path!=self.wallpaper_preference.path {
-            let asset=self.model.files.resolve(&preference.path).and_then(|id|self.model.files.read_media(id).ok()).and_then(|b|nt61_desktop::applications::photo_viewer::codec::decode(&b,0).ok()).map(|(s,_)| {
-                let mut pixels=alloc::vec::Vec::with_capacity(s.pixels().len()*4);
-                for p in s.pixels(){pixels.extend([(p>>16)as u8,(p>>8)as u8,*p as u8,(p>>24)as u8]);}
-                png::Image{width:s.width(),height:s.height(),pixels}
-            });
-            let Some(asset)=asset else {
-                self.model.personalization.message="This picture could not be loaded.".into();
-                self.model.personalization.current=self.wallpaper_preference.clone();
+        if self.wallpaper_revision == self.model.personalization.revision {
+            return false;
+        }
+        let initial = self.wallpaper_revision == u64::MAX;
+        self.wallpaper_revision = self.model.personalization.revision;
+        let preference = self.model.personalization.current.clone();
+        if initial || preference.path != self.wallpaper_preference.path {
+            let asset = self
+                .model
+                .files
+                .resolve(&preference.path)
+                .and_then(|id| self.model.files.read_media(id).ok())
+                .and_then(|b| nt61_desktop::applications::photo_viewer::codec::decode(&b, 0).ok())
+                .map(|(s, _)| {
+                    let mut pixels = alloc::vec::Vec::with_capacity(s.pixels().len() * 4);
+                    for p in s.pixels() {
+                        pixels.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]);
+                    }
+                    png::Image {
+                        width: s.width(),
+                        height: s.height(),
+                        pixels,
+                    }
+                });
+            let Some(asset) = asset else {
+                self.model.personalization.message = "This picture could not be loaded.".into();
+                self.model.personalization.current = self.wallpaper_preference.clone();
                 return false;
             };
-            self.wallpaper_asset=asset;
+            self.wallpaper_asset = asset;
         }
-        self.wallpaper_preference=preference;
+        self.wallpaper_preference = preference;
         true
     }
 
     fn prepare_aero(&mut self, width: u32, height: u32) {
-        if self.session_background.width()!=width||self.session_background.height()!=height {
-            if let Ok(asset)=png::decode_png(include_bytes!("../../../assets/windows7/wallpapers/login-1024.png")){let mut surface=nt61_desktop::graphics::Surface::new(width,height);cover_image(&asset,&mut surface);self.session_background=surface;}
+        if self.session_background.width() != width || self.session_background.height() != height {
+            if let Ok(asset) = png::decode_png(include_bytes!(
+                "../../../assets/windows7/wallpapers/login-1024.png"
+            )) {
+                let mut surface = nt61_desktop::graphics::Surface::new(width, height);
+                cover_image(&asset, &mut surface);
+                self.session_background = surface;
+            }
         }
         let Some(mut wallpaper) = nt61_desktop::graphics::Surface::try_new(width, height) else {
             return;
@@ -1074,8 +1308,15 @@ impl Shell {
         let Some(mut glass) = nt61_desktop::graphics::Surface::try_new(width, height) else {
             return;
         };
-        let rendered=if self.wallpaper_preference.position==0 {cover_image(&self.wallpaper_asset,&mut wallpaper)}
-            else {nt61_desktop::personalization::render(&self.wallpaper_asset,&mut wallpaper,self.wallpaper_preference.position)};
+        let rendered = if self.wallpaper_preference.position == 0 {
+            cover_image(&self.wallpaper_asset, &mut wallpaper)
+        } else {
+            nt61_desktop::personalization::render(
+                &self.wallpaper_asset,
+                &mut wallpaper,
+                self.wallpaper_preference.position,
+            )
+        };
         if !rendered {
             draw_wallpaper_into(&mut wallpaper, width, height);
         }
@@ -1131,7 +1372,8 @@ impl Shell {
     ) {
         self.compose_desktop(framebuffer, frame);
         let damage = self.scene.borrow().damage();
-        let has_overlay = self.model.session.screen!=nt61_desktop::session::Screen::Desktop || self.model.start_menu.open
+        let has_overlay = self.model.session.screen != nt61_desktop::session::Screen::Desktop
+            || self.model.start_menu.open
             || self.model.context_menu.is_some()
             || self.model.flyout.is_some()
             || self.task_menu_overlay.get();
@@ -1162,10 +1404,19 @@ impl Shell {
         let damage = self.hover_damage.take();
         let dirty = self.window_dirty.take();
         let selected = self.model.selected_window;
-        let task_menu = self.model.applications.iter().any(|a| a.manager.menu.is_some()
-            && self.model.taskbar.windows.iter().any(|w|w.id==a.window_id && !w.minimized));
+        let task_menu = self.model.applications.iter().any(|a| {
+            a.manager.menu.is_some()
+                && self
+                    .model
+                    .taskbar
+                    .windows
+                    .iter()
+                    .any(|w| w.id == a.window_id && !w.minimized)
+        });
         let previous_task_menu = self.task_menu_overlay.replace(task_menu);
-        let all = self.scene_dirty.replace(false) || task_menu || previous_task_menu
+        let all = self.scene_dirty.replace(false)
+            || task_menu
+            || previous_task_menu
             || damage.zip(dirty).is_some_and(|(rect, dirty)| {
                 let dirty_order = (Some(dirty) == selected, dirty);
                 self.window_glass
@@ -1195,19 +1446,39 @@ impl Shell {
         self.draw_flyout(frame, framebuffer);
         self.draw_desktop_editor(frame);
         if self.model.display.now < self.model.display.identified_until {
-            use nt61_desktop::{graphics::Rect, control_browser::paint};
-            let r=Rect::new(frame.width() as i32/2-70,frame.height() as i32/2-80,140,160);
-            frame.blend_rounded_rect(r,8,0xDD123C70);
-            if let Ok(font)=self.model.fonts.get(paint::FONT) {paint::label(&font,frame,"1",Rect::new(r.x+42,r.y+22,80,120),0xFFFFFFFF,96);}
+            use nt61_desktop::{control_browser::paint, graphics::Rect};
+            let r = Rect::new(
+                frame.width() as i32 / 2 - 70,
+                frame.height() as i32 / 2 - 80,
+                140,
+                160,
+            );
+            frame.blend_rounded_rect(r, 8, 0xDD123C70);
+            if let Ok(font) = self.model.fonts.get(paint::FONT) {
+                paint::label(
+                    &font,
+                    frame,
+                    "1",
+                    Rect::new(r.x + 42, r.y + 22, 80, 120),
+                    0xFFFFFFFF,
+                    96,
+                );
+            }
         }
         if let Some(app)=self.model.selected_window.and_then(|id|self.model.application(id)).filter(|app|matches!(&app.state,nt61_desktop::applications::AppState::PhotoViewer(v) if v.slideshow)&&self.model.taskbar.windows.iter().any(|w|w.id==app.window_id&&!w.minimized)) {
             let b=nt61_desktop::graphics::Rect::new(0,0,frame.width(),frame.height());
             nt61_desktop::applications::view::draw(app,frame,b,&self.model.application_environment(),|f,t,r,c|self.fonts.draw_fit(f,t,r.x,r.y,r.width,c));
         }
         nt61_desktop::session::draw_with_button_text(
-            &self.model.session, frame, Some(&self.session_background),
+            &self.model.session,
+            frame,
+            Some(&self.session_background),
             |frame, text, bounds, color| {
-                if matches!(self.model.session.screen, nt61_desktop::session::Screen::Users | nt61_desktop::session::Screen::Credentials) {
+                if matches!(
+                    self.model.session.screen,
+                    nt61_desktop::session::Screen::Users
+                        | nt61_desktop::session::Screen::Credentials
+                ) {
                     self.centered(frame, text, bounds, color);
                 } else {
                     self.label(frame, text, bounds, color);
@@ -1219,31 +1490,83 @@ impl Shell {
 
     fn draw_desktop_editor(&self, frame: &mut nt61_desktop::graphics::Surface) {
         use nt61_desktop::{desktop_files::Editor, graphics::Rect};
-        if self.model.desktop_editor.is_none() && self.model.desktop_error.is_empty() { return; }
+        if self.model.desktop_editor.is_none() && self.model.desktop_error.is_empty() {
+            return;
+        }
         let b = self.model.desktop_editor_bounds();
-        aero::blend_rounded_rect(frame, Rect::new(b.x-4,b.y-4,b.width+8,b.height+10),6,0x70546D88);
-        frame.fill_rect(b.x,b.y,b.width,b.height,0xFFF0F0F0);
-        frame.fill_rect(b.x+1,b.y+1,b.width-2,32,0xFFE1ECF7);
+        aero::blend_rounded_rect(
+            frame,
+            Rect::new(b.x - 4, b.y - 4, b.width + 8, b.height + 10),
+            6,
+            0x70546D88,
+        );
+        frame.fill_rect(b.x, b.y, b.width, b.height, 0xFFF0F0F0);
+        frame.fill_rect(b.x + 1, b.y + 1, b.width - 2, 32, 0xFFE1ECF7);
         let (title, prompt, value, button) = match &self.model.desktop_editor {
-            Some(Editor::Rename { value, .. }) => ("Rename", "Type a name (Ctrl+A to replace):", Some(value.as_str()), "OK"),
-            Some(Editor::Shortcut { target, name, naming }) => ("Create Shortcut",
-                if *naming { "Type a name for this shortcut:" } else { "Type the location of the item:" },
-                Some(if *naming { name.as_str() } else { target.as_str() }), if *naming { "Finish" } else { "Next" }),
+            Some(Editor::Rename { value, .. }) => (
+                "Rename",
+                "Type a name (Ctrl+A to replace):",
+                Some(value.as_str()),
+                "OK",
+            ),
+            Some(Editor::Shortcut {
+                target,
+                name,
+                naming,
+            }) => (
+                "Create Shortcut",
+                if *naming {
+                    "Type a name for this shortcut:"
+                } else {
+                    "Type the location of the item:"
+                },
+                Some(if *naming {
+                    name.as_str()
+                } else {
+                    target.as_str()
+                }),
+                if *naming { "Finish" } else { "Next" },
+            ),
             None => ("Desktop", "", None, "OK"),
         };
-        self.label(frame,title,Rect::new(b.x+12,b.y+8,b.width-24,20),0xFF173F67);
-        self.label(frame,prompt,Rect::new(b.x+16,b.y+52,b.width-32,22),0xFF111111);
+        self.label(
+            frame,
+            title,
+            Rect::new(b.x + 12, b.y + 8, b.width - 24, 20),
+            0xFF173F67,
+        );
+        self.label(
+            frame,
+            prompt,
+            Rect::new(b.x + 16, b.y + 52, b.width - 32, 22),
+            0xFF111111,
+        );
         if let Some(value) = value {
-            frame.fill_rect(b.x+16,b.y+82,b.width-32,28,0xFF7A9CBF);
-            frame.fill_rect(b.x+17,b.y+83,b.width-34,26,0xFFFFFFFF);
-            self.label(frame,value,Rect::new(b.x+22,b.y+88,b.width-44,20),0xFF111111);
+            frame.fill_rect(b.x + 16, b.y + 82, b.width - 32, 28, 0xFF7A9CBF);
+            frame.fill_rect(b.x + 17, b.y + 83, b.width - 34, 26, 0xFFFFFFFF);
+            self.label(
+                frame,
+                value,
+                Rect::new(b.x + 22, b.y + 88, b.width - 44, 20),
+                0xFF111111,
+            );
         }
-        self.label(frame,&self.model.desktop_error,Rect::new(b.x+16,b.y+122,b.width-32,48),0xFF9A1515);
-        for (offset,label) in [(232,button),(332,"Cancel")] {
-            let r=Rect::new(b.x+offset,b.y+178,88,26);
-            frame.fill_rect(r.x,r.y,r.width,r.height,0xFF7F9DB9);
-            frame.fill_rect(r.x+1,r.y+1,r.width-2,r.height-2,0xFFF7F7F7);
-            self.label(frame,label,Rect::new(r.x+18,r.y+5,68,20),0xFF111111);
+        self.label(
+            frame,
+            &self.model.desktop_error,
+            Rect::new(b.x + 16, b.y + 122, b.width - 32, 48),
+            0xFF9A1515,
+        );
+        for (offset, label) in [(232, button), (332, "Cancel")] {
+            let r = Rect::new(b.x + offset, b.y + 178, 88, 26);
+            frame.fill_rect(r.x, r.y, r.width, r.height, 0xFF7F9DB9);
+            frame.fill_rect(r.x + 1, r.y + 1, r.width - 2, r.height - 2, 0xFFF7F7F7);
+            self.label(
+                frame,
+                label,
+                Rect::new(r.x + 18, r.y + 5, 68, 20),
+                0xFF111111,
+            );
         }
     }
 
@@ -1377,17 +1700,27 @@ impl Shell {
             {
                 continue;
             }
-            let explorer_glass = self.model.control_browser(window.id).is_some() || matches!(
-                window.kind,
-                nt61_desktop::shell::WindowKind::Explorer
-                    | nt61_desktop::shell::WindowKind::Computer
-            );
+            let explorer_glass = self.model.control_browser(window.id).is_some()
+                || matches!(
+                    window.kind,
+                    nt61_desktop::shell::WindowKind::Explorer
+                        | nt61_desktop::shell::WindowKind::Computer
+                );
             self.window_glass.borrow_mut().prepare_extended(
                 frame,
                 window.id,
                 bounds,
                 if explorer_glass { 36 } else { 0 },
-                if matches!(window.kind,nt61_desktop::shell::WindowKind::Application(nt61_desktop::applications::AppId::PhotoViewer)){62}else{0},
+                if matches!(
+                    window.kind,
+                    nt61_desktop::shell::WindowKind::Application(
+                        nt61_desktop::applications::AppId::PhotoViewer
+                    )
+                ) {
+                    62
+                } else {
+                    0
+                },
                 refresh_glass,
             );
             aero::shadow(frame, bounds, 8);
@@ -1404,109 +1737,122 @@ impl Shell {
                 Some(window.id) == self.model.selected_window,
             );
             if self.model.control_browser(window.id).is_some() {
-                nt61_desktop::control_browser::paint::draw(&self.model,window.id,frame,body,|f,t,r,c|self.label(f,t,r,c));
-            } else { match window.kind {
-                nt61_desktop::shell::WindowKind::Application(_) => {
-                    if let Some(app) = self.model.application(window.id) {
-                        nt61_desktop::applications::view::draw(
-                            app,
-                            frame,
-                            body,
-                            &environment,
-                            |frame, text, b, color| {
-                                self.fonts.draw_fit(frame, text, b.x, b.y, b.width, color)
-                            },
+                nt61_desktop::control_browser::paint::draw(
+                    &self.model,
+                    window.id,
+                    frame,
+                    body,
+                    |f, t, r, c| self.label(f, t, r, c),
+                );
+            } else {
+                match window.kind {
+                    nt61_desktop::shell::WindowKind::Application(_) => {
+                        if let Some(app) = self.model.application(window.id) {
+                            nt61_desktop::applications::view::draw(
+                                app,
+                                frame,
+                                body,
+                                &environment,
+                                |frame, text, b, color| {
+                                    self.fonts.draw_fit(frame, text, b.x, b.y, b.width, color)
+                                },
+                            );
+                        }
+                    }
+                    nt61_desktop::shell::WindowKind::Notepad => {
+                        let client = nt61_desktop::graphics::Rect::new(
+                            body.x + 12,
+                            body.y + 12,
+                            body.width.saturating_sub(24),
+                            body.height.saturating_sub(24),
                         );
+                        if let Some(textbox) = self.model.textbox(window.id) {
+                            self.draw_notepad_content(frame, client, textbox);
+                        }
                     }
-                }
-                nt61_desktop::shell::WindowKind::Notepad => {
-                    let client = nt61_desktop::graphics::Rect::new(
-                        body.x + 12,
-                        body.y + 12,
-                        body.width.saturating_sub(24),
-                        body.height.saturating_sub(24),
-                    );
-                    if let Some(textbox) = self.model.textbox(window.id) {
-                        self.draw_notepad_content(frame, client, textbox);
+                    nt61_desktop::shell::WindowKind::Explorer
+                    | nt61_desktop::shell::WindowKind::Computer => {
+                        if let Some(state) = self
+                            .model
+                            .explorers
+                            .iter()
+                            .find(|e| e.window_id == window.id)
+                        {
+                            nt61_desktop::applications::explorer::draw_on_glass(
+                                state,
+                                &self.model.files,
+                                frame,
+                                body,
+                                |frame, text, b, color| {
+                                    self.fonts.draw_fit(frame, text, b.x, b.y, b.width, color)
+                                },
+                            );
+                        }
                     }
-                }
-                nt61_desktop::shell::WindowKind::Explorer
-                | nt61_desktop::shell::WindowKind::Computer => {
-                    if let Some(state) = self
-                        .model
-                        .explorers
-                        .iter()
-                        .find(|e| e.window_id == window.id)
-                    {
-                        nt61_desktop::applications::explorer::draw_on_glass(
-                            state,
-                            &self.model.files,
-                            frame,
-                            body,
-                            |frame, text, b, color| {
-                                self.fonts.draw_fit(frame, text, b.x, b.y, b.width, color)
-                            },
+                    nt61_desktop::shell::WindowKind::CommandPrompt => {
+                        if let Some(app) = self.model.application(window.id) {
+                            nt61_desktop::applications::view::draw(
+                                app,
+                                frame,
+                                body,
+                                &environment,
+                                |frame, text, b, color| {
+                                    self.fonts.draw_fit(frame, text, b.x, b.y, b.width, color)
+                                },
+                            );
+                        } else {
+                            self.draw_command_prompt(frame, body);
+                        }
+                    }
+                    nt61_desktop::shell::WindowKind::ShellSettings(kind) => {
+                        self.draw_shell_settings(frame, body, kind);
+                    }
+                    nt61_desktop::shell::WindowKind::ControlPanel
+                    | nt61_desktop::shell::WindowKind::ControlCategory(_)
+                    | nt61_desktop::shell::WindowKind::ControlPage(_)
+                    | nt61_desktop::shell::WindowKind::UserAccounts
+                    | nt61_desktop::shell::WindowKind::SoundSettings
+                    | nt61_desktop::shell::WindowKind::RecycleBin
+                    | nt61_desktop::shell::WindowKind::System
+                    | nt61_desktop::shell::WindowKind::ComputerManagement
+                    | nt61_desktop::shell::WindowKind::RecycleBinProperties
+                    | nt61_desktop::shell::WindowKind::ConfirmEmptyRecycleBin
+                    | nt61_desktop::shell::WindowKind::DisplaySettings
+                    | nt61_desktop::shell::WindowKind::Personalization => {
+                        self.draw_namespace_window(frame, body, window.kind);
+                    }
+                    nt61_desktop::shell::WindowKind::MemoryDiagnostic => {
+                        if let Some(result) = self.model.memory_result {
+                            let mut y = body.y + 22;
+                            for line in [
+                                alloc::string::String::from(result.summary()),
+                                alloc::format!("Completed passes: {}", result.passes),
+                                alloc::format!(
+                                    "Memory tested: {} MiB   Errors: {}",
+                                    result.tested / 1048576,
+                                    result.errors
+                                ),
+                                alloc::string::String::from(
+                                    "A detailed report is saved in C:\\Windows\\MemoryDiagnosticResults.txt",
+                                ),
+                            ] {
+                                self.draw_wrapped_line(frame, &line, body, y);
+                                y += 46;
+                            }
+                        }
+                    }
+                    nt61_desktop::shell::WindowKind::Generic => {
+                        let client = nt61_desktop::graphics::Rect::new(
+                            body.x + 12,
+                            body.y + 12,
+                            body.width.saturating_sub(24),
+                            28,
                         );
-                    }
-                }
-                nt61_desktop::shell::WindowKind::CommandPrompt => {
-                    if let Some(app) = self.model.application(window.id) {
-                        nt61_desktop::applications::view::draw(
-                            app,
-                            frame,
-                            body,
-                            &environment,
-                            |frame, text, b, color| {
-                                self.fonts.draw_fit(frame, text, b.x, b.y, b.width, color)
-                            },
-                        );
-                    } else {
-                        self.draw_command_prompt(frame, body);
-                    }
-                }
-                nt61_desktop::shell::WindowKind::ShellSettings(kind) => {
-                    self.draw_shell_settings(frame, body, kind);
-                }
-                nt61_desktop::shell::WindowKind::ControlPanel
-                | nt61_desktop::shell::WindowKind::ControlCategory(_)
-                | nt61_desktop::shell::WindowKind::ControlPage(_)
-                | nt61_desktop::shell::WindowKind::UserAccounts
-                | nt61_desktop::shell::WindowKind::SoundSettings
-                | nt61_desktop::shell::WindowKind::RecycleBin
-                | nt61_desktop::shell::WindowKind::System
-                | nt61_desktop::shell::WindowKind::ComputerManagement
-                | nt61_desktop::shell::WindowKind::RecycleBinProperties
-                | nt61_desktop::shell::WindowKind::ConfirmEmptyRecycleBin
-                | nt61_desktop::shell::WindowKind::DisplaySettings
-                | nt61_desktop::shell::WindowKind::Personalization => {
-                    self.draw_namespace_window(frame, body, window.kind);
-                }
-                nt61_desktop::shell::WindowKind::MemoryDiagnostic => {
-                    if let Some(result) = self.model.memory_result {
-                        let mut y = body.y + 22;
-                        for line in [
-                            alloc::string::String::from(result.summary()),
-                            alloc::format!("Completed passes: {}", result.passes),
-                            alloc::format!("Memory tested: {} MiB   Errors: {}", result.tested / 1048576, result.errors),
-                            alloc::string::String::from("A detailed report is saved in C:\\Windows\\MemoryDiagnosticResults.txt"),
-                        ] {
-                            self.draw_wrapped_line(frame, &line, body, y);
-                            y += 46;
+                        if let Some(textbox) = self.model.textbox(window.id) {
+                            self.draw_textbox(frame, client, textbox);
                         }
                     }
                 }
-                nt61_desktop::shell::WindowKind::Generic => {
-                    let client = nt61_desktop::graphics::Rect::new(
-                        body.x + 12,
-                        body.y + 12,
-                        body.width.saturating_sub(24),
-                        28,
-                    );
-                    if let Some(textbox) = self.model.textbox(window.id) {
-                        self.draw_textbox(frame, client, textbox);
-                    }
-                }
-            }
             }
             aero::blend_rect(
                 frame,
@@ -1537,31 +1883,47 @@ impl Shell {
             }
             let title_x = window.x + if dialog_caption { 8 } else { 30 };
             let title_y = window.y + 7;
-            let title_width = width.saturating_sub(if dialog_caption { 62 } else if application.is_some() { 140 } else { 120 });
+            let title_width = width.saturating_sub(if dialog_caption {
+                62
+            } else if application.is_some() {
+                140
+            } else {
+                120
+            });
             if self.model.control_browser(window.id).is_some() {
-                if let Ok(font)=self.model.fonts.get(nt61_desktop::control_browser::paint::FONT) {
-                    nt61_desktop::control_browser::paint::label(&font,frame,&window.title,
-                        nt61_desktop::graphics::Rect::new(title_x,title_y,title_width,20),0xFF102030,12);
+                if let Ok(font) = self
+                    .model
+                    .fonts
+                    .get(nt61_desktop::control_browser::paint::FONT)
+                {
+                    nt61_desktop::control_browser::paint::label(
+                        &font,
+                        frame,
+                        &window.title,
+                        nt61_desktop::graphics::Rect::new(title_x, title_y, title_width, 20),
+                        0xFF102030,
+                        12,
+                    );
                 }
             } else {
-            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    self.fonts.draw_fit(
+                        frame,
+                        &window.title,
+                        title_x + dx,
+                        title_y + dy,
+                        title_width,
+                        0x90FFFFFF,
+                    );
+                }
                 self.fonts.draw_fit(
                     frame,
                     &window.title,
-                    title_x + dx,
-                    title_y + dy,
+                    title_x,
+                    title_y,
                     title_width,
-                    0x90FFFFFF,
+                    0xFF102030,
                 );
-            }
-            self.fonts.draw_fit(
-                frame,
-                &window.title,
-                title_x,
-                title_y,
-                title_width,
-                0xFF102030,
-            );
             }
             aero::window_control_group(
                 frame,
@@ -1596,7 +1958,11 @@ impl Shell {
                     self.hovered_caption == Some((window.id, index as u8)),
                 );
             }
-            if window.folder_picker && window.resize_edge_at(window.x + window.width - 2, window.y + window.height - 2).is_some() {
+            if window.folder_picker
+                && window
+                    .resize_edge_at(window.x + window.width - 2, window.y + window.height - 2)
+                    .is_some()
+            {
                 for row in 0..3 {
                     for column in 0..=row {
                         let x = body.x + body.width as i32 - 4 - column * 4;

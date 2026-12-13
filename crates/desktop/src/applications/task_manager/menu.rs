@@ -145,12 +145,17 @@ fn child_bounds(m: &Manager, b: Rect) -> Rect {
         r.x - 241
     };
     let height = items(m, true).len() as u32 * 26 + 6;
-    Rect::new(x.max(0), (r.y + 3 + row as i32 * 26)
-        .min(m.menu_viewport.1.saturating_sub(height) as i32), 244, height)
+    Rect::new(
+        x.max(0),
+        (r.y + 3 + row as i32 * 26).min(m.menu_viewport.1.saturating_sub(height) as i32),
+        244,
+        height,
+    )
 }
 pub(super) fn contains(m: &Manager, b: Rect, x: i32, y: i32) -> bool {
-    m.menu.is_some() && (menu_bounds(m, b).contains(x, y)
-        || m.submenu.is_some() && child_bounds(m, b).contains(x, y))
+    m.menu.is_some()
+        && (menu_bounds(m, b).contains(x, y)
+            || m.submenu.is_some() && child_bounds(m, b).contains(x, y))
 }
 pub(super) fn buttons(m: &Manager, b: Rect, out: &mut Vec<Button>) {
     for child in [false, true] {
@@ -464,6 +469,9 @@ mod tests {
         app.manager.selected = Some(8);
         app.manager.menu_focus = 1;
         key(&mut app, input::DOWN);
-        assert_eq!(key(&mut app, 13), Some(AppAction::Manage(Action::Arrange(2))));
+        assert_eq!(
+            key(&mut app, 13),
+            Some(AppAction::Manage(Action::Arrange(2)))
+        );
     }
 }

@@ -17,14 +17,26 @@ impl ShellModel {
             processes: self.process_snapshot.clone(),
             monitor: self.monitor_sample.clone(),
             services: self.service_snapshot.clone(),
-            users: core::iter::once((self.session.identity.clone(),true)).chain(self.saved_desktops.iter().map(|d|(d.user.clone(),false))).collect(),
+            users: core::iter::once((self.session.identity.clone(), true))
+                .chain(self.saved_desktops.iter().map(|d| (d.user.clone(), false)))
+                .collect(),
             tasks: self
                 .taskbar
                 .windows
                 .iter()
                 .map(|w| Task {
                     id: w.id,
-                    icon: self.applications.iter().find(|app| app.window_id==w.id).map(|app|app.id).or_else(||self.explorers.iter().any(|ex|ex.window_id==w.id).then_some(AppId::Explorer)),
+                    icon: self
+                        .applications
+                        .iter()
+                        .find(|app| app.window_id == w.id)
+                        .map(|app| app.id)
+                        .or_else(|| {
+                            self.explorers
+                                .iter()
+                                .any(|ex| ex.window_id == w.id)
+                                .then_some(AppId::Explorer)
+                        }),
                     title: w.title.clone(),
                     minimized: w.minimized,
                 })
@@ -35,7 +47,23 @@ impl ShellModel {
         self.applications.iter().find(|a| a.window_id == id)
     }
     pub fn launch_application(&mut self, id: AppId) -> u32 {
-        if matches!(id,AppId::TaskManager|AppId::MediaPlayer|AppId::DeviceManager|AppId::SoundRecorder) {if let Some(window)=self.applications.iter().find(|a|a.id==id).map(|a|a.window_id){if let Some(w)=self.taskbar.windows.iter_mut().find(|w|w.id==window){w.minimized=false;}self.select_window(window);return window;}}
+        if matches!(
+            id,
+            AppId::TaskManager | AppId::MediaPlayer | AppId::DeviceManager | AppId::SoundRecorder
+        ) {
+            if let Some(window) = self
+                .applications
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| a.window_id)
+            {
+                if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == window) {
+                    w.minimized = false;
+                }
+                self.select_window(window);
+                return window;
+            }
+        }
         if id == AppId::Explorer {
             return self.open_window_with_kind(
                 "Windows Explorer",
@@ -59,8 +87,12 @@ impl ShellModel {
             AppId::Run => (540, 240),
             AppId::TaskManager => (480, 440),
             AppId::Minesweeper => (510, 420),
-            AppId::Solitaire | AppId::SpiderSolitaire | AppId::FreeCell | AppId::Hearts
-            | AppId::Chess | AppId::Mahjong => (790, 570),
+            AppId::Solitaire
+            | AppId::SpiderSolitaire
+            | AppId::FreeCell
+            | AppId::Hearts
+            | AppId::Chess
+            | AppId::Mahjong => (790, 570),
             AppId::OnScreenKeyboard => (520, 340),
             _ => (640, 460),
         };
@@ -79,10 +111,16 @@ impl ShellModel {
         );
         let mut app = ApplicationSession::new(window, id, window as u64 * 7919);
         app.notepad.fonts = self.fonts.clone();
-        if let AppState::DeviceManager(m)=&mut app.state {m.refresh();}
+        if let AppState::DeviceManager(m) = &mut app.state {
+            m.refresh();
+        }
         self.applications.push(app);
-        if id == AppId::MobilityCenter { self.refresh_audio(); }
-        if id==AppId::MediaPlayer {self.media_action(window,super::media_player::Request::Refresh);}
+        if id == AppId::MobilityCenter {
+            self.refresh_audio();
+        }
+        if id == AppId::MediaPlayer {
+            self.media_action(window, super::media_player::Request::Refresh);
+        }
         if id == AppId::Notepad {
             self.update_application_title(window);
         }
@@ -90,7 +128,12 @@ impl ShellModel {
     }
     pub fn application_body(&self, id: u32) -> Option<Rect> {
         use crate::shell::chrome::{CAPTION_HEIGHT, FRAME_BORDER, FRAME_HEIGHT, FRAME_WIDTH};
-        if self.application(id).is_some_and(|a|matches!(&a.state,AppState::PhotoViewer(v) if v.slideshow)){return Some(Rect::new(0,0,self.viewport.0,self.viewport.1));}
+        if self
+            .application(id)
+            .is_some_and(|a| matches!(&a.state,AppState::PhotoViewer(v) if v.slideshow))
+        {
+            return Some(Rect::new(0, 0, self.viewport.0, self.viewport.1));
+        }
         self.taskbar.windows.iter().find(|w| w.id == id).map(|w| {
             let b = Rect::new(
                 w.x + FRAME_BORDER,
@@ -98,12 +141,26 @@ impl ShellModel {
                 w.width.saturating_sub(FRAME_WIDTH).max(0) as u32,
                 w.height.saturating_sub(FRAME_HEIGHT).max(0) as u32,
             );
-            if self.control_browser(id).is_some(){crate::control_browser::content(b)}else{b}
+            if self.control_browser(id).is_some() {
+                crate::control_browser::content(b)
+            } else {
+                b
+            }
         })
     }
     pub fn application_key(&mut self, id: u32, key: u8) -> bool {
-        if self.taskbar.windows.iter().any(|w|w.id==id&&w.kind==WindowKind::UserAccounts){return self.account_settings.key(key); }
-        if let Some(modal) = self.guest_modal_for(id) { self.select_window(modal); return true; }
+        if self
+            .taskbar
+            .windows
+            .iter()
+            .any(|w| w.id == id && w.kind == WindowKind::UserAccounts)
+        {
+            return self.account_settings.key(key);
+        }
+        if let Some(modal) = self.guest_modal_for(id) {
+            self.select_window(modal);
+            return true;
+        }
         if let Some(explorer) = self.explorers.iter_mut().find(|e| e.window_id == id) {
             let changed = explorer.stream_key(&mut self.files, key);
             let open = explorer.pending_open.take();
@@ -135,10 +192,13 @@ impl ShellModel {
             return;
         };
         if key == 3 && self.guest_clipboard_lock.is_none() {
-            let text = self.applications[index].guest_window.as_ref().and_then(|scene| {
-                let window = self.taskbar.windows.iter().find(|window| window.id == id)?;
-                scene.message_box_copy(&window.title)
-            });
+            let text = self.applications[index]
+                .guest_window
+                .as_ref()
+                .and_then(|scene| {
+                    let window = self.taskbar.windows.iter().find(|window| window.id == id)?;
+                    scene.message_box_copy(&window.title)
+                });
             if let Some(text) = text {
                 self.files.set_clipboard_text(&text);
                 return;
@@ -199,8 +259,12 @@ impl ShellModel {
             }
         }
         if let Some(body) = self.application_body(id) {
-            if let AppState::PhotoViewer(v) = &mut self.applications[index].state { v.viewport = body; }
-            if let AppState::DeviceManager(m) = &mut self.applications[index].state { m.viewport = body; }
+            if let AppState::PhotoViewer(v) = &mut self.applications[index].state {
+                v.viewport = body;
+            }
+            if let AppState::DeviceManager(m) = &mut self.applications[index].state {
+                m.viewport = body;
+            }
         }
         let action = self.applications[index].key(key);
         self.apply_application_action(id, action);
@@ -215,10 +279,14 @@ impl ShellModel {
             }
         }
         let mut changed = !expired.is_empty();
-        let mut closed=alloc::vec::Vec::new();
+        let mut closed = alloc::vec::Vec::new();
         for app in &mut self.applications {
-            if let AppState::Minesweeper(game) = &mut app.state { changed |= game.tick(now); }
-            if let AppState::Game(game) = &mut app.state { changed |= game.tick(now); }
+            if let AppState::Minesweeper(game) = &mut app.state {
+                changed |= game.tick(now);
+            }
+            if let AppState::Game(game) = &mut app.state {
+                changed |= game.tick(now);
+            }
             if let AppState::SoundRecorder(recorder) = &mut app.state {
                 if let Some(result) = recorder.poll(now) {
                     match result {
@@ -235,21 +303,53 @@ impl ShellModel {
                     }
                 }
             }
-            if let AppState::MediaPlayer(p)=&mut app.state {changed|=p.poll(now);}
-            if let AppState::CommandPrompt(console)=&mut app.state {
-                let (updated,exit)=console.poll_command();changed|=updated;
-                if exit {closed.push(app.window_id);}
+            if let AppState::MediaPlayer(p) = &mut app.state {
+                changed |= p.poll(now);
+            }
+            if let AppState::CommandPrompt(console) = &mut app.state {
+                let (updated, exit) = console.poll_command();
+                changed |= updated;
+                if exit {
+                    closed.push(app.window_id);
+                }
             }
         }
-        let media:alloc::vec::Vec<_>=self.applications.iter_mut().filter_map(|a|if let AppState::MediaPlayer(p)=&mut a.state {p.pending.take().map(|r|(a.window_id,r))}else{None}).collect();
-        for (id,request) in media {self.media_action(id,request);changed=true;}
-        let mut advance=alloc::vec::Vec::new();
-        for app in &mut self.applications {
-            if let AppState::DeviceManager(m)=&mut app.state {if m.refresh {m.refresh();changed=true;}}
-            if let AppState::PhotoViewer(v)=&mut app.state {if v.tick(now) {advance.push(app.window_id);}}
+        let media: alloc::vec::Vec<_> = self
+            .applications
+            .iter_mut()
+            .filter_map(|a| {
+                if let AppState::MediaPlayer(p) = &mut a.state {
+                    p.pending.take().map(|r| (a.window_id, r))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (id, request) in media {
+            self.media_action(id, request);
+            changed = true;
         }
-        for id in advance {self.photo_action(id,super::photo_viewer::Request::Navigate(1));changed=true;}
-        for id in closed {self.close_window(id);}
+        let mut advance = alloc::vec::Vec::new();
+        for app in &mut self.applications {
+            if let AppState::DeviceManager(m) = &mut app.state {
+                if m.refresh {
+                    m.refresh();
+                    changed = true;
+                }
+            }
+            if let AppState::PhotoViewer(v) = &mut app.state {
+                if v.tick(now) {
+                    advance.push(app.window_id);
+                }
+            }
+        }
+        for id in advance {
+            self.photo_action(id, super::photo_viewer::Request::Navigate(1));
+            changed = true;
+        }
+        for id in closed {
+            self.close_window(id);
+        }
 
         for (id, key) in expired {
             self.application_decoded_key(id, key);
@@ -322,8 +422,22 @@ impl ShellModel {
             return;
         };
         let app = &self.applications[index];
-        let current = if let AppState::MediaPlayer(p)=&app.state {if mode==super::file_dialog::Mode::SaveAs {p.playlist_file}else{p.current}}else{app.current_file()};
-        let name = if let AppState::MediaPlayer(p)=&app.state {if mode==super::file_dialog::Mode::SaveAs {p.playlist_name.clone()}else{String::new()}}else if mode == super::file_dialog::Mode::Open {
+        let current = if let AppState::MediaPlayer(p) = &app.state {
+            if mode == super::file_dialog::Mode::SaveAs {
+                p.playlist_file
+            } else {
+                p.current
+            }
+        } else {
+            app.current_file()
+        };
+        let name = if let AppState::MediaPlayer(p) = &app.state {
+            if mode == super::file_dialog::Mode::SaveAs {
+                p.playlist_name.clone()
+            } else {
+                String::new()
+            }
+        } else if mode == super::file_dialog::Mode::Open {
             String::new()
         } else {
             app.file_name().into()
@@ -350,7 +464,13 @@ impl ShellModel {
             AppState::PhotoViewer(_) => super::file_dialog::Filter::Images,
             AppState::Paint(_) | AppState::Snipping { .. } => super::file_dialog::Filter::Bitmap,
             AppState::SoundRecorder(_) => super::file_dialog::Filter::Wave,
-            AppState::MediaPlayer(_) => if mode==super::file_dialog::Mode::SaveAs {super::file_dialog::Filter::Playlist}else{super::file_dialog::Filter::Media},
+            AppState::MediaPlayer(_) => {
+                if mode == super::file_dialog::Mode::SaveAs {
+                    super::file_dialog::Filter::Playlist
+                } else {
+                    super::file_dialog::Filter::Media
+                }
+            }
             _ if app.id == AppId::WordPad => super::file_dialog::Filter::Documents,
             _ => super::file_dialog::Filter::Text,
         };
@@ -376,7 +496,9 @@ impl ShellModel {
         result: super::file_dialog::Result,
     ) {
         use super::file_dialog::Result as R;
-        if self.finish_guest_file(id, &dialog, &result) { return; }
+        if self.finish_guest_file(id, &dialog, &result) {
+            return;
+        }
         let outcome: Result<(), String> = match result {
             R::None => {
                 if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
@@ -396,25 +518,67 @@ impl ShellModel {
                 name,
                 existing,
             } => {
-                let playlist_bytes=self.application(id).and_then(|a|if let AppState::MediaPlayer(p)=&a.state {Some(super::media_player::playlist::encode(&name,p.playlist.iter().filter_map(|t|self.files.path(t.id)).collect::<alloc::vec::Vec<_>>().iter().map(String::as_str)))}else{None});
+                let playlist_bytes = self.application(id).and_then(|a| {
+                    if let AppState::MediaPlayer(p) = &a.state {
+                        Some(super::media_player::playlist::encode(
+                            &name,
+                            p.playlist
+                                .iter()
+                                .filter_map(|t| self.files.path(t.id))
+                                .collect::<alloc::vec::Vec<_>>()
+                                .iter()
+                                .map(String::as_str),
+                        ))
+                    } else {
+                        None
+                    }
+                });
                 // "Make a copy" must preserve the original container, metadata,
                 // animation and TIFF pages when the destination format is unchanged.
-                let original_photo=self.application(id).and_then(|a|if let AppState::PhotoViewer(v)=&a.state {
-                    super::photo_viewer::codec::same_format(&v.name,&name).then_some(v.current).flatten()
-                }else{None});
-                let photo_copy=original_photo.map(|file|self.files.read_media(file)
-                    .map_err(|s|format!("Cannot copy the picture (0x{s:08X}).")));
+                let original_photo = self.application(id).and_then(|a| {
+                    if let AppState::PhotoViewer(v) = &a.state {
+                        super::photo_viewer::codec::same_format(&v.name, &name)
+                            .then_some(v.current)
+                            .flatten()
+                    } else {
+                        None
+                    }
+                });
+                let photo_copy = original_photo.map(|file| {
+                    self.files
+                        .read_media(file)
+                        .map_err(|s| format!("Cannot copy the picture (0x{s:08X})."))
+                });
                 let action = self
                     .applications
                     .iter_mut()
                     .find(|a| a.window_id == id)
                     .map(|a| {
-                        if let Some(bytes)=playlist_bytes {return AppAction::Save(name.clone(),bytes);}
-                        if let AppState::PhotoViewer(v)=&a.state {
-                            if let Some(result)=photo_copy {
-                                return match result {Ok(bytes)=>AppAction::Save(name.clone(),bytes),Err(error)=>{a.status=error;AppAction::None}};
+                        if let Some(bytes) = playlist_bytes {
+                            return AppAction::Save(name.clone(), bytes);
+                        }
+                        if let AppState::PhotoViewer(v) = &a.state {
+                            if let Some(result) = photo_copy {
+                                return match result {
+                                    Ok(bytes) => AppAction::Save(name.clone(), bytes),
+                                    Err(error) => {
+                                        a.status = error;
+                                        AppAction::None
+                                    }
+                                };
                             }
-                            return match v.image.as_ref().ok_or("No picture is loaded.").and_then(|s|super::photo_viewer::codec::encode(&name,s)) {Ok(bytes)=>AppAction::Save(name.clone(),bytes),Err(e)=>{a.status=e.into();AppAction::None}};
+                            return match v
+                                .image
+                                .as_ref()
+                                .ok_or("No picture is loaded.")
+                                .and_then(|s| super::photo_viewer::codec::encode(&name, s))
+                            {
+                                Ok(bytes) => AppAction::Save(name.clone(), bytes),
+                                Err(e) => {
+                                    a.status = e.into();
+                                    AppAction::None
+                                }
+                            };
                         }
                         if a.id == AppId::WordPad {
                             if let AppState::Document(d) = &a.state {
@@ -472,7 +636,14 @@ impl ShellModel {
                                 app.status =
                                     format!("Saved {}", self.files.path(file).unwrap_or_default());
                             }
-                            if self.application(id).is_some_and(|a|a.id==AppId::PhotoViewer){if let Err(error)=self.load_photo(id,file,0){self.photo_error(id,error);}}
+                            if self
+                                .application(id)
+                                .is_some_and(|a| a.id == AppId::PhotoViewer)
+                            {
+                                if let Err(error) = self.load_photo(id, file, 0) {
+                                    self.photo_error(id, error);
+                                }
+                            }
                             self.update_application_title(id);
                             self.finish_pending(id);
                             Ok(())
@@ -502,8 +673,18 @@ impl ShellModel {
         file: u32,
         encoding: Option<super::document::Encoding>,
     ) -> Result<(), String> {
-        if self.application(id).is_some_and(|a|a.id==AppId::PhotoViewer){return self.load_photo(id,file,0);}
-        if self.application(id).is_some_and(|a|a.id==AppId::MediaPlayer){return self.load_media(id,file);}
+        if self
+            .application(id)
+            .is_some_and(|a| a.id == AppId::PhotoViewer)
+        {
+            return self.load_photo(id, file, 0);
+        }
+        if self
+            .application(id)
+            .is_some_and(|a| a.id == AppId::MediaPlayer)
+        {
+            return self.load_media(id, file);
+        }
         self.files
             .load_file(file)
             .map_err(|s| format!("Open failed (0x{s:08X})"))?;
@@ -577,7 +758,11 @@ impl ShellModel {
     }
     /// A dragged thumb keeps receiving motion outside its window until release.
     pub fn captured_pointer_window(&self) -> Option<u32> {
-        if let Some(app) = self.applications.iter().find(|a| matches!(&a.state, AppState::MathInput(panel) if panel.active)) {
+        if let Some(app) = self
+            .applications
+            .iter()
+            .find(|a| matches!(&a.state, AppState::MathInput(panel) if panel.active))
+        {
             return Some(app.window_id);
         }
         self.explorers.iter().find(|e| e.captures_pointer()).map(|e| e.window_id)
@@ -586,13 +771,30 @@ impl ShellModel {
     }
 
     pub fn application_wheel(&mut self, id: u32, x: i32, y: i32, delta: i32) -> bool {
-        if let Some(modal) = self.guest_modal_for(id) { self.select_window(modal); return true; }
-        let Some(body) = self.application_body(id) else { return false; };
-        if !body.contains(x, y) { return false; }
+        if let Some(modal) = self.guest_modal_for(id) {
+            self.select_window(modal);
+            return true;
+        }
+        let Some(body) = self.application_body(id) else {
+            return false;
+        };
+        if !body.contains(x, y) {
+            return false;
+        }
         if self.control_browser(id).is_some() && self.application(id).is_none() {
-            if self.taskbar.windows.iter().any(|w| w.id == id && w.kind == WindowKind::DisplaySettings) && self.display.open {
-                let rows=crate::display_settings::list_rows(body);
-                self.display.first_visible=self.display.first_visible.saturating_add_signed(-(delta as isize)).min(self.display.modes.len().saturating_sub(rows));
+            if self
+                .taskbar
+                .windows
+                .iter()
+                .any(|w| w.id == id && w.kind == WindowKind::DisplaySettings)
+                && self.display.open
+            {
+                let rows = crate::display_settings::list_rows(body);
+                self.display.first_visible = self
+                    .display
+                    .first_visible
+                    .saturating_add_signed(-(delta as isize))
+                    .min(self.display.modes.len().saturating_sub(rows));
                 return true;
             }
             return self.control_scroll(id, -delta.saturating_mul(48));
@@ -602,12 +804,29 @@ impl ShellModel {
         }
         let env = self.application_environment();
         if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
-            if let Some(scene) = &mut app.guest_window { return scene.wheel(body, x, y, delta); }
-            if app.id == AppId::TaskManager { return super::task_manager::wheel(app,body,&env,delta); }
-            if let Some(dialog) = &mut app.dialog { return dialog.wheel(body, delta); }
-            if app.common_dialog.is_some() { return super::common_dialogs::wheel(app, body, delta); }
-            if let AppState::PhotoViewer(v)=&mut app.state {if !v.message.is_empty()||v.delete_confirm||v.print.is_some(){return false;}v.zoom_by(delta,super::photo_viewer::image_bounds(body,v.slideshow));return true;}
-            if let AppState::DeviceManager(m)=&mut app.state {m.scroll(delta,body);return true;}
+            if let Some(scene) = &mut app.guest_window {
+                return scene.wheel(body, x, y, delta);
+            }
+            if app.id == AppId::TaskManager {
+                return super::task_manager::wheel(app, body, &env, delta);
+            }
+            if let Some(dialog) = &mut app.dialog {
+                return dialog.wheel(body, delta);
+            }
+            if app.common_dialog.is_some() {
+                return super::common_dialogs::wheel(app, body, delta);
+            }
+            if let AppState::PhotoViewer(v) = &mut app.state {
+                if !v.message.is_empty() || v.delete_confirm || v.print.is_some() {
+                    return false;
+                }
+                v.zoom_by(delta, super::photo_viewer::image_bounds(body, v.slideshow));
+                return true;
+            }
+            if let AppState::DeviceManager(m) = &mut app.state {
+                m.scroll(delta, body);
+                return true;
+            }
         }
         false
     }
@@ -621,7 +840,10 @@ impl ShellModel {
         held: bool,
         right: bool,
     ) -> bool {
-        if let Some(modal) = self.guest_modal_for(id) { self.select_window(modal); return true; }
+        if let Some(modal) = self.guest_modal_for(id) {
+            self.select_window(modal);
+            return true;
+        }
         let Some(body) = self.application_body(id) else {
             return false;
         };
@@ -649,10 +871,26 @@ impl ShellModel {
                 return super::games::pointer(game, body, x, y, down, held, right);
             }
         }
-        let dialog_capture = self.applications.iter().find(|app| app.window_id == id)
-            .is_some_and(|app| (matches!(&app.state,AppState::PhotoViewer(v) if v.captures_pointer()) || matches!(&app.state,AppState::DeviceManager(m) if m.captures_pointer())) || app.manager.scroll_grab.is_some() || app.dialog.as_ref().is_some_and(|d| d.captures_pointer()) || super::common_dialogs::captures_pointer(app) || app.guest_window.as_ref().is_some_and(|s|s.captures_pointer()));
-        let menu_capture = self.applications.iter().find(|a|a.window_id==id && a.id==AppId::TaskManager)
-            .is_some_and(|a|super::task_manager::popup_contains(a,body,x,y));
+        let dialog_capture = self
+            .applications
+            .iter()
+            .find(|app| app.window_id == id)
+            .is_some_and(|app| {
+                (matches!(&app.state,AppState::PhotoViewer(v) if v.captures_pointer())
+                    || matches!(&app.state,AppState::DeviceManager(m) if m.captures_pointer()))
+                    || app.manager.scroll_grab.is_some()
+                    || app.dialog.as_ref().is_some_and(|d| d.captures_pointer())
+                    || super::common_dialogs::captures_pointer(app)
+                    || app
+                        .guest_window
+                        .as_ref()
+                        .is_some_and(|s| s.captures_pointer())
+            });
+        let menu_capture = self
+            .applications
+            .iter()
+            .find(|a| a.window_id == id && a.id == AppId::TaskManager)
+            .is_some_and(|a| super::task_manager::popup_contains(a, body, x, y));
         if !right {
             if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
                 if let AppState::MathInput(panel) = &mut app.state {
@@ -678,8 +916,14 @@ impl ShellModel {
             return self.clear_application_hover(id);
         }
         if !down && !held && !right {
-            if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id && a.id == AppId::TaskManager) {
-                if let Some(changed) = super::task_manager::quiet_pointer(app, body, x, y) { return changed; }
+            if let Some(app) = self
+                .applications
+                .iter_mut()
+                .find(|a| a.window_id == id && a.id == AppId::TaskManager)
+            {
+                if let Some(changed) = super::task_manager::quiet_pointer(app, body, x, y) {
+                    return changed;
+                }
             }
         }
         let clipboard = !self.files.clipboard_text().is_empty();
@@ -688,7 +932,11 @@ impl ShellModel {
             return false;
         };
         app.manager.menu_viewport = self.viewport;
-        if app.id == AppId::TaskManager && super::task_manager::scroll_pointer(app,body,&env,x,y,down,held) { return true; }
+        if app.id == AppId::TaskManager
+            && super::task_manager::scroll_pointer(app, body, &env, x, y, down, held)
+        {
+            return true;
+        }
         app.notepad.clipboard = clipboard;
         if app.confirm {
             if down {
@@ -721,13 +969,17 @@ impl ShellModel {
         if app.common_dialog.is_some() {
             return !right && super::common_dialogs::pointer_event(app, body, x, y, down, held);
         }
-        if app.id==AppId::DeviceManager {
-            let (changed,action)=super::device_manager::pointer(app,body,x,y,down,held,right);
-            self.apply_application_action(id,action);return changed;
+        if app.id == AppId::DeviceManager {
+            let (changed, action) =
+                super::device_manager::pointer(app, body, x, y, down, held, right);
+            self.apply_application_action(id, action);
+            return changed;
         }
-        if app.id==AppId::PhotoViewer {
-            let (changed,action)=super::photo_viewer::pointer(app,body,x,y,down,held,right);
-            self.apply_application_action(id,action);return changed;
+        if app.id == AppId::PhotoViewer {
+            let (changed, action) =
+                super::photo_viewer::pointer(app, body, x, y, down, held, right);
+            self.apply_application_action(id, action);
+            return changed;
         }
         if app.id == AppId::Notepad {
             let (changed, action) = super::notepad::pointer(app, body, x, y, down, held, right);
@@ -744,8 +996,11 @@ impl ShellModel {
             }
             return down;
         }
-        let menu_changed = app.id == AppId::TaskManager && !down && !held && !right
-            && super::task_manager::menu_hover(app,body,x,y);
+        let menu_changed = app.id == AppId::TaskManager
+            && !down
+            && !held
+            && !right
+            && super::task_manager::menu_hover(app, body, x, y);
         let hot = super::view::buttons(app, body, &env)
             .into_iter()
             .rev()
@@ -791,17 +1046,23 @@ impl ShellModel {
     }
     pub fn apply_application_action(&mut self, id: u32, action: AppAction) {
         match action {
-            AppAction::Photo(request)=>self.photo_action(id,request),
+            AppAction::Photo(request) => self.photo_action(id, request),
             AppAction::None | AppAction::Capture => {}
             AppAction::Recording(command) => {
                 use super::sound_recorder::Command;
-                let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) else { return; };
-                let AppState::SoundRecorder(recorder) = &mut app.state else { return; };
+                let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) else {
+                    return;
+                };
+                let AppState::SoundRecorder(recorder) = &mut app.state else {
+                    return;
+                };
                 match command {
                     Command::Start if !recorder.running && !recorder.has_audio() => {
                         app.status = match recorder.start(app.input_time) {
                             Ok(()) => "Recording".into(),
-                            Err(nt61_abi::desktop_bridge::STATUS_NOT_SUPPORTED) => "No supported recording device.".into(),
+                            Err(nt61_abi::desktop_bridge::STATUS_NOT_SUPPORTED) => {
+                                "No supported recording device.".into()
+                            }
                             Err(_) => "Unable to start audio input.".into(),
                         };
                     }
@@ -819,21 +1080,26 @@ impl ShellModel {
                     Command::Start | Command::Stop => {}
                 }
             }
-            AppAction::Mobility(command) => {
-                match command {
-                    0 => {
-                        self.muted = !self.muted;
-                        self.sound_settings.muted = self.muted;
-                    }
-                    1 => {
-                        self.open_window_with_kind("Screen Resolution", 150, 70, 700, 500, WindowKind::DisplaySettings);
-                    }
-                    delta => {
-                        self.volume = (i16::from(self.volume) + i16::from(delta)).clamp(0, 100) as u8;
-                        self.sound_settings.volume = self.volume;
-                    }
+            AppAction::Mobility(command) => match command {
+                0 => {
+                    self.muted = !self.muted;
+                    self.sound_settings.muted = self.muted;
                 }
-            }
+                1 => {
+                    self.open_window_with_kind(
+                        "Screen Resolution",
+                        150,
+                        70,
+                        700,
+                        500,
+                        WindowKind::DisplaySettings,
+                    );
+                }
+                delta => {
+                    self.volume = (i16::from(self.volume) + i16::from(delta)).clamp(0, 100) as u8;
+                    self.sound_settings.volume = self.volume;
+                }
+            },
             AppAction::InsertTime => {
                 let value = if let Some(date) = self.taskbar.date {
                     format!(
@@ -910,8 +1176,14 @@ impl ShellModel {
                 }
             }
             AppAction::Activate(target) => {
-                let minimize=self.application(id).is_some_and(|a|a.id==AppId::TaskManager&&a.manager.minimize_on_use);
-                if minimize {if let Some(w)=self.taskbar.windows.iter_mut().find(|w|w.id==id){w.minimized=true;}}
+                let minimize = self
+                    .application(id)
+                    .is_some_and(|a| a.id == AppId::TaskManager && a.manager.minimize_on_use);
+                if minimize {
+                    if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == id) {
+                        w.minimized = true;
+                    }
+                }
                 if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == target) {
                     w.minimized = false;
                 }
@@ -919,7 +1191,7 @@ impl ShellModel {
             }
             AppAction::EndTask(target) => self.request_application_close(target),
             AppAction::Manage(action) => self.task_manager_action(id, action),
-            AppAction::Media(request) => self.media_action(id,request),
+            AppAction::Media(request) => self.media_action(id, request),
             AppAction::Type(key) => {
                 if let Some(target) = self.text_target.filter(|target| *target != id) {
                     if self.applications.iter().any(|a| a.window_id == target) {
@@ -934,96 +1206,343 @@ impl ShellModel {
             }
         }
     }
-    fn photo_error(&mut self,id:u32,error:String) {
-        if let Some(app)=self.applications.iter_mut().find(|a|a.window_id==id){if let AppState::PhotoViewer(v)=&mut app.state {v.message=error;v.delete_confirm=false;}}
+    fn photo_error(&mut self, id: u32, error: String) {
+        if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+            if let AppState::PhotoViewer(v) = &mut app.state {
+                v.message = error;
+                v.delete_confirm = false;
+            }
+        }
     }
-    fn load_photo(&mut self,id:u32,file:u32,page:usize)->Result<(),String>{
-        let bytes=self.files.read_media(file).map_err(|s|format!("Open failed (0x{s:08X}); the picture must be at most 32 MiB."))?;
-        let parent=self.files.node(file).map(|n|n.parent);
-        if let Some(parent)=parent {self.files.load_directory(parent).map_err(|s|format!("Cannot enumerate pictures (0x{s:08X})"))?;}
-        let siblings=parent.map(|p|{let mut children=self.files.children(p).into_iter().filter(|n|n.kind!=crate::file::NodeKind::Directory&&super::associations::resolve(&n.name)==Some(AppId::PhotoViewer)).collect::<alloc::vec::Vec<_>>();children.sort_by_cached_key(|n|n.name.to_ascii_lowercase());children.into_iter().take(10000).map(|n|n.id).collect()}).unwrap_or_else(||alloc::vec![file]);
-        let node=self.files.node(file).ok_or("Picture not found.")?;
-        let app=self.applications.iter_mut().find(|a|a.window_id==id).ok_or("Window closed.")?;
-        let AppState::PhotoViewer(v)=&mut app.state else{return Err("Invalid picture window.".into());};
-        v.load(file,node.name.clone(),&bytes,siblings,page).map_err(String::from)?;
-        self.update_application_title(id);Ok(())
+    fn load_photo(&mut self, id: u32, file: u32, page: usize) -> Result<(), String> {
+        let bytes = self
+            .files
+            .read_media(file)
+            .map_err(|s| format!("Open failed (0x{s:08X}); the picture must be at most 32 MiB."))?;
+        let parent = self.files.node(file).map(|n| n.parent);
+        if let Some(parent) = parent {
+            self.files
+                .load_directory(parent)
+                .map_err(|s| format!("Cannot enumerate pictures (0x{s:08X})"))?;
+        }
+        let siblings = parent
+            .map(|p| {
+                let mut children = self
+                    .files
+                    .children(p)
+                    .into_iter()
+                    .filter(|n| {
+                        n.kind != crate::file::NodeKind::Directory
+                            && super::associations::resolve(&n.name) == Some(AppId::PhotoViewer)
+                    })
+                    .collect::<alloc::vec::Vec<_>>();
+                children.sort_by_cached_key(|n| n.name.to_ascii_lowercase());
+                children.into_iter().take(10000).map(|n| n.id).collect()
+            })
+            .unwrap_or_else(|| alloc::vec![file]);
+        let node = self.files.node(file).ok_or("Picture not found.")?;
+        let app = self
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == id)
+            .ok_or("Window closed.")?;
+        let AppState::PhotoViewer(v) = &mut app.state else {
+            return Err("Invalid picture window.".into());
+        };
+        v.load(file, node.name.clone(), &bytes, siblings, page)
+            .map_err(String::from)?;
+        self.update_application_title(id);
+        Ok(())
     }
-    fn photo_action(&mut self,id:u32,request:super::photo_viewer::Request){
+    fn photo_action(&mut self, id: u32, request: super::photo_viewer::Request) {
         use super::photo_viewer::Request;
-        let result:Result<(),String>=(||{
-            let app=self.application(id).ok_or("Window closed.")?;
-            let AppState::PhotoViewer(v)=&app.state else{return Err("Invalid picture window.".into());};
+        let result: Result<(), String> = (|| {
+            let app = self.application(id).ok_or("Window closed.")?;
+            let AppState::PhotoViewer(v) = &app.state else {
+                return Err("Invalid picture window.".into());
+            };
             match request {
-                Request::Print=>{
-                    let options=v.print.as_ref().ok_or("The Print Pictures window is closed.")?;
-                    let data=super::photo_viewer::printing::document(v.image.as_ref().ok_or("No picture is loaded.")?,options)?;
-                    let reply=crate::platform::services::transfer(nt61_abi::dialog_bridge::PRINT_WRITE,"",&data).map_err(|s|format!("Printing failed (0x{s:08X})."))?;
-                    let bytes: [u8;4]=reply.as_slice().try_into().map_err(|_|"Invalid print backend response.")?;
-                    if let Some(app)=self.applications.iter_mut().find(|a|a.window_id==id){if let AppState::PhotoViewer(v)=&mut app.state {v.print=None;v.message=format!("Your picture was sent to NT61 PostScript Document Writer.\nPrint job: {}",u32::from_le_bytes(bytes));}}
+                Request::Print => {
+                    let options = v
+                        .print
+                        .as_ref()
+                        .ok_or("The Print Pictures window is closed.")?;
+                    let data = super::photo_viewer::printing::document(
+                        v.image.as_ref().ok_or("No picture is loaded.")?,
+                        options,
+                    )?;
+                    let reply = crate::platform::services::transfer(
+                        nt61_abi::dialog_bridge::PRINT_WRITE,
+                        "",
+                        &data,
+                    )
+                    .map_err(|s| format!("Printing failed (0x{s:08X})."))?;
+                    let bytes: [u8; 4] = reply
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| "Invalid print backend response.")?;
+                    if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+                        if let AppState::PhotoViewer(v) = &mut app.state {
+                            v.print = None;
+                            v.message=format!("Your picture was sent to NT61 PostScript Document Writer.\nPrint job: {}",u32::from_le_bytes(bytes));
+                        }
+                    }
                     Ok(())
-                },
-                Request::Navigate(delta)=>{let next=v.neighbor(delta).ok_or("There are no pictures in this folder.")?;self.load_photo(id,next,0)},
-                Request::Page(delta)=>{let file=v.current.ok_or("No picture is loaded.")?;let page=v.page as i64+delta as i64;if page<0||page>=v.pages as i64{return Ok(());}self.load_photo(id,file,page as usize)},
-                Request::Rotate(right)=>{
-                    let file=v.current.ok_or("No picture is loaded.")?;
-                    let rotated=super::photo_viewer::codec::rotate(v.image.as_ref().ok_or("No picture is loaded.")?,right).map_err(String::from)?;
-                    let name=v.name.clone();let page=v.page;
-                    let original=if super::photo_viewer::codec::same_format(&name,"picture.tif") {self.files.read_media(file).map_err(|s|format!("The original TIFF could not be read (0x{s:08X})."))?}else{alloc::vec::Vec::new()};
-                    let bytes=super::photo_viewer::codec::encode_rotated(&name,&original,page,&rotated).map_err(String::from)?;
-                    self.files.save(file,&bytes).map_err(|s|format!("The picture could not be saved (0x{s:08X})."))?;
-                    if let Some(app)=self.applications.iter_mut().find(|a|a.window_id==id){if let AppState::PhotoViewer(v)=&mut app.state {v.image=Some(rotated);v.reset_view();}}
+                }
+                Request::Navigate(delta) => {
+                    let next = v
+                        .neighbor(delta)
+                        .ok_or("There are no pictures in this folder.")?;
+                    self.load_photo(id, next, 0)
+                }
+                Request::Page(delta) => {
+                    let file = v.current.ok_or("No picture is loaded.")?;
+                    let page = v.page as i64 + delta as i64;
+                    if page < 0 || page >= v.pages as i64 {
+                        return Ok(());
+                    }
+                    self.load_photo(id, file, page as usize)
+                }
+                Request::Rotate(right) => {
+                    let file = v.current.ok_or("No picture is loaded.")?;
+                    let rotated = super::photo_viewer::codec::rotate(
+                        v.image.as_ref().ok_or("No picture is loaded.")?,
+                        right,
+                    )
+                    .map_err(String::from)?;
+                    let name = v.name.clone();
+                    let page = v.page;
+                    let original = if super::photo_viewer::codec::same_format(&name, "picture.tif")
+                    {
+                        self.files.read_media(file).map_err(|s| {
+                            format!("The original TIFF could not be read (0x{s:08X}).")
+                        })?
+                    } else {
+                        alloc::vec::Vec::new()
+                    };
+                    let bytes = super::photo_viewer::codec::encode_rotated(
+                        &name, &original, page, &rotated,
+                    )
+                    .map_err(String::from)?;
+                    self.files
+                        .save(file, &bytes)
+                        .map_err(|s| format!("The picture could not be saved (0x{s:08X})."))?;
+                    if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+                        if let AppState::PhotoViewer(v) = &mut app.state {
+                            v.image = Some(rotated);
+                            v.reset_view();
+                        }
+                    }
                     Ok(())
-                },
-                Request::Delete=>{
-                    let file=v.current.ok_or("No picture is loaded.")?;let next=v.neighbor(1).filter(|n|*n!=file);
-                    if !self.files.recycle(file,self.applications.iter().find(|a|a.window_id==id).map_or(0,|a|a.input_time)){return Err(format!("The picture could not be moved to the Recycle Bin (0x{:08X}).",self.files.last_error.unwrap_or(nt61_abi::desktop_bridge::STATUS_NOT_SUPPORTED)));}
-                    if let Some(next)=next {self.load_photo(id,next,0)}else{if let Some(app)=self.applications.iter_mut().find(|a|a.window_id==id){if let AppState::PhotoViewer(v)=&mut app.state {**v=super::photo_viewer::Viewer::default();}}Ok(())}
-                },
-                Request::Edit=>{let file=v.current.ok_or("No picture is loaded.")?;let source=v.image.as_ref().ok_or("No picture is loaded.")?;if source.width().checked_mul(source.height()).is_none_or(|n| n>super::paint::MAX_PIXELS){return Err("This picture is too large for Paint. Save a smaller copy before editing.".into());}let image=source.clone();let name=v.name.clone();let bitmap=name.to_ascii_lowercase().ends_with(".bmp");let edit=self.launch_application(AppId::Paint);if let Some(app)=self.applications.iter_mut().find(|a|a.window_id==edit){if let AppState::Paint(p)=&mut app.state{p.canvas=image;p.filename=if bitmap{name}else{format!("{name}.bmp")};p.file_id=bitmap.then_some(file);p.mark_saved();}}self.update_application_title(edit);Ok(())},
-                Request::Wallpaper=>{let file=v.current.ok_or("No picture is loaded.")?;let path=self.files.path(file).ok_or("Picture path not found.")?;let mut data=alloc::vec![0];data.extend_from_slice(path.as_bytes());crate::platform::services::session("wallpaper-set",&data).map_err(|s|format!("Desktop background could not be changed (0x{s:08X})."))?;let preference=crate::personalization::Preference{path,position:0};self.personalization.current=preference.clone();self.personalization.saved=preference;self.personalization.revision+=1;Ok(())},
-                Request::Properties=>{let file=v.current.ok_or("No picture is loaded.")?;let node=self.files.node(file).ok_or("Picture not found.")?;let image=v.image.as_ref().ok_or("No picture is loaded.")?;let message=format!("{}\nLocation: {}\nSize: {} bytes\nDimensions: {} x {} pixels\nPage: {} / {}",v.name,self.files.path(file).unwrap_or_default(),node.size.unwrap_or(node.contents.len() as u64),image.width(),image.height(),v.page+1,v.pages);self.photo_error(id,message);Ok(())}
+                }
+                Request::Delete => {
+                    let file = v.current.ok_or("No picture is loaded.")?;
+                    let next = v.neighbor(1).filter(|n| *n != file);
+                    if !self.files.recycle(
+                        file,
+                        self.applications
+                            .iter()
+                            .find(|a| a.window_id == id)
+                            .map_or(0, |a| a.input_time),
+                    ) {
+                        return Err(format!(
+                            "The picture could not be moved to the Recycle Bin (0x{:08X}).",
+                            self.files
+                                .last_error
+                                .unwrap_or(nt61_abi::desktop_bridge::STATUS_NOT_SUPPORTED)
+                        ));
+                    }
+                    if let Some(next) = next {
+                        self.load_photo(id, next, 0)
+                    } else {
+                        if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id)
+                        {
+                            if let AppState::PhotoViewer(v) = &mut app.state {
+                                **v = super::photo_viewer::Viewer::default();
+                            }
+                        }
+                        Ok(())
+                    }
+                }
+                Request::Edit => {
+                    let file = v.current.ok_or("No picture is loaded.")?;
+                    let source = v.image.as_ref().ok_or("No picture is loaded.")?;
+                    if source
+                        .width()
+                        .checked_mul(source.height())
+                        .is_none_or(|n| n > super::paint::MAX_PIXELS)
+                    {
+                        return Err("This picture is too large for Paint. Save a smaller copy before editing.".into());
+                    }
+                    let image = source.clone();
+                    let name = v.name.clone();
+                    let bitmap = name.to_ascii_lowercase().ends_with(".bmp");
+                    let edit = self.launch_application(AppId::Paint);
+                    if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == edit) {
+                        if let AppState::Paint(p) = &mut app.state {
+                            p.canvas = image;
+                            p.filename = if bitmap { name } else { format!("{name}.bmp") };
+                            p.file_id = bitmap.then_some(file);
+                            p.mark_saved();
+                        }
+                    }
+                    self.update_application_title(edit);
+                    Ok(())
+                }
+                Request::Wallpaper => {
+                    let file = v.current.ok_or("No picture is loaded.")?;
+                    let path = self.files.path(file).ok_or("Picture path not found.")?;
+                    let mut data = alloc::vec![0];
+                    data.extend_from_slice(path.as_bytes());
+                    crate::platform::services::session("wallpaper-set", &data).map_err(|s| {
+                        format!("Desktop background could not be changed (0x{s:08X}).")
+                    })?;
+                    let preference = crate::personalization::Preference { path, position: 0 };
+                    self.personalization.current = preference.clone();
+                    self.personalization.saved = preference;
+                    self.personalization.revision += 1;
+                    Ok(())
+                }
+                Request::Properties => {
+                    let file = v.current.ok_or("No picture is loaded.")?;
+                    let node = self.files.node(file).ok_or("Picture not found.")?;
+                    let image = v.image.as_ref().ok_or("No picture is loaded.")?;
+                    let message=format!("{}\nLocation: {}\nSize: {} bytes\nDimensions: {} x {} pixels\nPage: {} / {}",v.name,self.files.path(file).unwrap_or_default(),node.size.unwrap_or(node.contents.len() as u64),image.width(),image.height(),v.page+1,v.pages);
+                    self.photo_error(id, message);
+                    Ok(())
+                }
             }
         })();
-        if let Err(error)=result {self.photo_error(id,error);}
-    }
-    fn load_media(&mut self,id:u32,file:u32)->Result<(),String>{
-        let name=self.files.node(file).ok_or("File not found.")?.name.clone();
-        let bytes=self.files.read_media(file).map_err(|s|format!("Cannot open media (0x{s:08X}); maximum file size is 32 MiB."))?;
-        if name.to_ascii_lowercase().ends_with(".wpl") {
-            let paths=super::media_player::playlist::decode(&bytes).map_err(String::from)?;
-            let location=self.files.path(file).ok_or("Invalid playlist path.")?.replace('\\',"/");
-            let directory=location.rsplit_once('/').map(|(p,_)|p).ok_or("Invalid playlist path.")?;
-            let mut tracks=alloc::vec::Vec::new();
-            for path in paths {
-                let path=path.replace('\\',"/");let path=if path.as_bytes().get(1)==Some(&b':'){path}else{format!("{directory}/{path}")};
-                let target=self.files.resolve(&path).ok_or_else(||format!("Playlist item not found: {path}"))?;
-                let node=self.files.node(target).ok_or("Playlist item not found.")?;
-                if node.name.to_ascii_lowercase().ends_with(".wpl"){return Err("Nested playlists are not supported.".into());}
-                tracks.push(super::media_player::Track{id:target,name:node.name.clone()});
-            }
-            let first=tracks.first().map(|t|t.id);
-            if let Some(app)=self.applications.iter_mut().find(|a|a.window_id==id){if let AppState::MediaPlayer(p)=&mut app.state {p.playlist=tracks;p.playlist_file=Some(file);p.playlist_name=name;}}
-            return if let Some(first)=first {self.load_media(id,first)}else{Ok(())};
+        if let Err(error) = result {
+            self.photo_error(id, error);
         }
-        let stream=super::media_player::audio::Stream::open(bytes).map_err(String::from)?;
-        let app=self.applications.iter_mut().find(|a|a.window_id==id).ok_or("Window closed.")?;
-        let AppState::MediaPlayer(p)=&mut app.state else{return Err("Invalid media window.".into());};
-        if !p.library.iter().any(|t|t.id==file){p.library.push(super::media_player::Track{id:file,name});}
-        p.load(file,stream);p.start_output();Ok(())
     }
-    fn media_action(&mut self,id:u32,request:super::media_player::Request){
-        match request {
-            super::media_player::Request::Load(file)=>{if let Err(error)=self.load_media(id,file){if let Some(app)=self.applications.iter_mut().find(|a|a.window_id==id){if let AppState::MediaPlayer(p)=&mut app.state{p.error=error;}}}},
-            super::media_player::Request::Refresh=>{
-                let mut dirs=alloc::vec::Vec::new();
-                for path in [format!("C:/Users/{}/Music",self.session.identity),"C:/Users/Public/Music".into(),"C:/Music".into()] {if let Some(dir)=self.files.resolve(&path){dirs.push(dir);}}let mut library=alloc::vec::Vec::new();let mut visited=0;
-                while let Some(dir)=dirs.pop(){if visited>=128||library.len()>=2048{break;}visited+=1;
-                    if self.files.load_directory(dir).is_err(){continue;}
-                    for n in self.files.children(dir){if n.kind==crate::file::NodeKind::Directory {dirs.push(n.id);}else if super::associations::resolve(&n.name)==Some(AppId::MediaPlayer)&&!n.name.to_ascii_lowercase().ends_with(".wpl"){library.push(super::media_player::Track{id:n.id,name:n.name.clone()});}}
+    fn load_media(&mut self, id: u32, file: u32) -> Result<(), String> {
+        let name = self.files.node(file).ok_or("File not found.")?.name.clone();
+        let bytes = self
+            .files
+            .read_media(file)
+            .map_err(|s| format!("Cannot open media (0x{s:08X}); maximum file size is 32 MiB."))?;
+        if name.to_ascii_lowercase().ends_with(".wpl") {
+            let paths = super::media_player::playlist::decode(&bytes).map_err(String::from)?;
+            let location = self
+                .files
+                .path(file)
+                .ok_or("Invalid playlist path.")?
+                .replace('\\', "/");
+            let directory = location
+                .rsplit_once('/')
+                .map(|(p, _)| p)
+                .ok_or("Invalid playlist path.")?;
+            let mut tracks = alloc::vec::Vec::new();
+            for path in paths {
+                let path = path.replace('\\', "/");
+                let path = if path.as_bytes().get(1) == Some(&b':') {
+                    path
+                } else {
+                    format!("{directory}/{path}")
+                };
+                let target = self
+                    .files
+                    .resolve(&path)
+                    .ok_or_else(|| format!("Playlist item not found: {path}"))?;
+                let node = self.files.node(target).ok_or("Playlist item not found.")?;
+                if node.name.to_ascii_lowercase().ends_with(".wpl") {
+                    return Err("Nested playlists are not supported.".into());
                 }
-                library.sort_by(|a,b|a.name.cmp(&b.name));
-                if let Some(app)=self.applications.iter_mut().find(|a|a.window_id==id){if let AppState::MediaPlayer(p)=&mut app.state{for old in &p.playlist {if !library.iter().any(|t|t.id==old.id){library.push(old.clone());}}p.library=library;}}
-            },
+                tracks.push(super::media_player::Track {
+                    id: target,
+                    name: node.name.clone(),
+                });
+            }
+            let first = tracks.first().map(|t| t.id);
+            if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+                if let AppState::MediaPlayer(p) = &mut app.state {
+                    p.playlist = tracks;
+                    p.playlist_file = Some(file);
+                    p.playlist_name = name;
+                }
+            }
+            return if let Some(first) = first {
+                self.load_media(id, first)
+            } else {
+                Ok(())
+            };
+        }
+        let stream = super::media_player::audio::Stream::open(bytes).map_err(String::from)?;
+        let app = self
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == id)
+            .ok_or("Window closed.")?;
+        let AppState::MediaPlayer(p) = &mut app.state else {
+            return Err("Invalid media window.".into());
+        };
+        if !p.library.iter().any(|t| t.id == file) {
+            p.library
+                .push(super::media_player::Track { id: file, name });
+        }
+        p.load(file, stream);
+        p.start_output();
+        Ok(())
+    }
+    fn media_action(&mut self, id: u32, request: super::media_player::Request) {
+        match request {
+            super::media_player::Request::Load(file) => {
+                if let Err(error) = self.load_media(id, file) {
+                    if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+                        if let AppState::MediaPlayer(p) = &mut app.state {
+                            p.error = error;
+                        }
+                    }
+                }
+            }
+            super::media_player::Request::Refresh => {
+                let mut dirs = alloc::vec::Vec::new();
+                for path in [
+                    format!("C:/Users/{}/Music", self.session.identity),
+                    "C:/Users/Public/Music".into(),
+                    "C:/Music".into(),
+                ] {
+                    if let Some(dir) = self.files.resolve(&path) {
+                        dirs.push(dir);
+                    }
+                }
+                let mut library = alloc::vec::Vec::new();
+                let mut visited = 0;
+                while let Some(dir) = dirs.pop() {
+                    if visited >= 128 || library.len() >= 2048 {
+                        break;
+                    }
+                    visited += 1;
+                    if self.files.load_directory(dir).is_err() {
+                        continue;
+                    }
+                    for n in self.files.children(dir) {
+                        if n.kind == crate::file::NodeKind::Directory {
+                            dirs.push(n.id);
+                        } else if super::associations::resolve(&n.name) == Some(AppId::MediaPlayer)
+                            && !n.name.to_ascii_lowercase().ends_with(".wpl")
+                        {
+                            library.push(super::media_player::Track {
+                                id: n.id,
+                                name: n.name.clone(),
+                            });
+                        }
+                    }
+                }
+                library.sort_by(|a, b| a.name.cmp(&b.name));
+                if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
+                    if let AppState::MediaPlayer(p) = &mut app.state {
+                        for old in &p.playlist {
+                            if !library.iter().any(|t| t.id == old.id) {
+                                library.push(old.clone());
+                            }
+                        }
+                        p.library = library;
+                    }
+                }
+            }
         }
     }
     fn save_application_file(&mut self, id: u32, _name: &str, bytes: &[u8]) -> Result<String, u32> {
@@ -1037,14 +1556,26 @@ impl ShellModel {
             .ok_or(nt61_abi::desktop_bridge::STATUS_NOT_FOUND)
     }
     pub fn open_application_file(&mut self, file_id: u32) -> Option<u32> {
-        if self.files.node(file_id).is_some_and(|n|super::associations::resolve(&n.name)==Some(AppId::PhotoViewer)) {
-            let id=self.launch_application(AppId::PhotoViewer);
-            let result=self.load_photo(id,file_id,0);
-            if let Err(error)=result {self.photo_error(id,error);}
+        if self
+            .files
+            .node(file_id)
+            .is_some_and(|n| super::associations::resolve(&n.name) == Some(AppId::PhotoViewer))
+        {
+            let id = self.launch_application(AppId::PhotoViewer);
+            let result = self.load_photo(id, file_id, 0);
+            if let Err(error) = result {
+                self.photo_error(id, error);
+            }
             return Some(id);
         }
-        if self.files.node(file_id).is_some_and(|n|super::associations::resolve(&n.name)==Some(AppId::MediaPlayer)) {
-            let id=self.launch_application(AppId::MediaPlayer);self.media_action(id,super::media_player::Request::Load(file_id));return Some(id);
+        if self
+            .files
+            .node(file_id)
+            .is_some_and(|n| super::associations::resolve(&n.name) == Some(AppId::MediaPlayer))
+        {
+            let id = self.launch_application(AppId::MediaPlayer);
+            self.media_action(id, super::media_player::Request::Load(file_id));
+            return Some(id);
         }
         if let Err(status) = self.files.load_file(file_id) {
             self.report_file_open(file_id, &format!("Open failed (0x{status:08X})"));
@@ -1160,77 +1691,158 @@ mod tests {
     use crate::theme::Theme;
     #[test]
     fn device_horizontal_thumb_retains_shell_capture_outside_the_window() {
-        let mut shell=ShellModel::new(Theme::aero());
-        let id=shell.launch_application(AppId::DeviceManager);
-        let AppState::DeviceManager(m)=&mut shell.applications.iter_mut().find(|a|a.window_id==id).unwrap().state else {panic!()};
-        m.horizontal_grab=Some(3);
-        assert_eq!(shell.captured_pointer_window(),Some(id));
-        let body=shell.application_body(id).unwrap();
-        shell.application_pointer(id,body.x-50,body.y-50,false,false,false);
-        assert_eq!(shell.captured_pointer_window(),None);
+        let mut shell = ShellModel::new(Theme::aero());
+        let id = shell.launch_application(AppId::DeviceManager);
+        let AppState::DeviceManager(m) = &mut shell
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == id)
+            .unwrap()
+            .state
+        else {
+            panic!()
+        };
+        m.horizontal_grab = Some(3);
+        assert_eq!(shell.captured_pointer_window(), Some(id));
+        let body = shell.application_body(id).unwrap();
+        shell.application_pointer(id, body.x - 50, body.y - 50, false, false, false);
+        assert_eq!(shell.captured_pointer_window(), None);
     }
     #[test]
     fn making_a_photo_copy_preserves_original_container_bytes() {
-        use super::super::{file_dialog::{Mode,Result as DialogResult},photo_viewer::codec};
-        let mut shell=ShellModel::new(Theme::aero());
-        let source=crate::graphics::Surface::new(2,3);
-        let mut bytes=codec::encode("a.jpg",&source).unwrap();
+        use super::super::{
+            file_dialog::{Mode, Result as DialogResult},
+            photo_viewer::codec,
+        };
+        let mut shell = ShellModel::new(Theme::aero());
+        let source = crate::graphics::Surface::new(2, 3);
+        let mut bytes = codec::encode("a.jpg", &source).unwrap();
         // JPEG allows application metadata that must survive a same-format copy.
-        bytes.splice(2..2,[0xff,0xe2,0,8,b'N',b'T',b'6',b'1',b'!',b'!']);
-        let file=shell.files.touch(1,"a.jpg",&bytes);
-        let id=shell.open_application_file(file).unwrap();
-        shell.begin_file_dialog(id,Mode::SaveAs);
-        let dialog=shell.applications.iter_mut().find(|a|a.window_id==id).unwrap().dialog.take().unwrap();
-        shell.finish_file_dialog(id,dialog,DialogResult::Save{parent:1,name:"copy.jpeg".into(),existing:None});
-        let copy=shell.files.children(1).into_iter().find(|n|n.name=="copy.jpeg").unwrap();
-        assert_eq!(copy.contents,bytes);
-        let AppState::PhotoViewer(v)=&shell.application(id).unwrap().state else {panic!()};
-        assert_eq!(v.current,Some(copy.id));
+        bytes.splice(2..2, [0xff, 0xe2, 0, 8, b'N', b'T', b'6', b'1', b'!', b'!']);
+        let file = shell.files.touch(1, "a.jpg", &bytes);
+        let id = shell.open_application_file(file).unwrap();
+        shell.begin_file_dialog(id, Mode::SaveAs);
+        let dialog = shell
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == id)
+            .unwrap()
+            .dialog
+            .take()
+            .unwrap();
+        shell.finish_file_dialog(
+            id,
+            dialog,
+            DialogResult::Save {
+                parent: 1,
+                name: "copy.jpeg".into(),
+                existing: None,
+            },
+        );
+        let copy = shell
+            .files
+            .children(1)
+            .into_iter()
+            .find(|n| n.name == "copy.jpeg")
+            .unwrap();
+        assert_eq!(copy.contents, bytes);
+        let AppState::PhotoViewer(v) = &shell.application(id).unwrap().state else {
+            panic!()
+        };
+        assert_eq!(v.current, Some(copy.id));
     }
     #[test]
     fn photo_browsing_rotation_and_recycling_update_real_file_contents() {
-        use super::super::photo_viewer::{codec,Request};
-        let mut shell=ShellModel::new(Theme::aero());
-        let mut source=crate::graphics::Surface::new(2,3);
-        for y in 0..3 {for x in 0..2 {source.set_pixel(x,y,0xff102030+x*0x100000+y*0x001000);}}
-        let a=shell.files.touch(1,"a.png",&codec::encode("a.png",&source).unwrap());
-        let b=shell.files.touch(1,"b.bmp",&codec::encode("b.bmp",&source).unwrap());
-        shell.files.touch(1,"skip.txt",b"not a picture");
-        let id=shell.open_application_file(a).unwrap();
-        shell.photo_action(id,Request::Rotate(true));
-        assert_eq!(codec::decode(&shell.files.node(a).unwrap().contents,0).unwrap().0,codec::rotate(&source,true).unwrap());
-        shell.photo_action(id,Request::Navigate(1));
-        let AppState::PhotoViewer(v)=&shell.application(id).unwrap().state else {panic!()};
-        assert_eq!(v.current,Some(b));assert_eq!(v.siblings,alloc::vec![a,b]);
-        shell.photo_action(id,Request::Delete);
+        use super::super::photo_viewer::{codec, Request};
+        let mut shell = ShellModel::new(Theme::aero());
+        let mut source = crate::graphics::Surface::new(2, 3);
+        for y in 0..3 {
+            for x in 0..2 {
+                source.set_pixel(x, y, 0xff102030 + x * 0x100000 + y * 0x001000);
+            }
+        }
+        let a = shell
+            .files
+            .touch(1, "a.png", &codec::encode("a.png", &source).unwrap());
+        let b = shell
+            .files
+            .touch(1, "b.bmp", &codec::encode("b.bmp", &source).unwrap());
+        shell.files.touch(1, "skip.txt", b"not a picture");
+        let id = shell.open_application_file(a).unwrap();
+        shell.photo_action(id, Request::Rotate(true));
+        assert_eq!(
+            codec::decode(&shell.files.node(a).unwrap().contents, 0)
+                .unwrap()
+                .0,
+            codec::rotate(&source, true).unwrap()
+        );
+        shell.photo_action(id, Request::Navigate(1));
+        let AppState::PhotoViewer(v) = &shell.application(id).unwrap().state else {
+            panic!()
+        };
+        assert_eq!(v.current, Some(b));
+        assert_eq!(v.siblings, alloc::vec![a, b]);
+        shell.photo_action(id, Request::Delete);
         assert!(shell.files.node(b).unwrap().deleted);
-        let AppState::PhotoViewer(v)=&shell.application(id).unwrap().state else {panic!()};
-        assert_eq!(v.current,Some(a));assert_eq!(v.siblings,alloc::vec![a]);
+        let AppState::PhotoViewer(v) = &shell.application(id).unwrap().state else {
+            panic!()
+        };
+        assert_eq!(v.current, Some(a));
+        assert_eq!(v.siblings, alloc::vec![a]);
     }
     #[test]
     fn unsupported_rotation_leaves_both_picture_and_file_intact() {
         use super::super::photo_viewer::Request;
-        let mut shell=ShellModel::new(Theme::aero());
+        let mut shell = ShellModel::new(Theme::aero());
         let bytes=b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b";
-        let file=shell.files.touch(1,"a.gif",bytes);let id=shell.open_application_file(file).unwrap();
-        shell.photo_action(id,Request::Rotate(true));
-        let AppState::PhotoViewer(v)=&shell.application(id).unwrap().state else {panic!()};
-        assert!(!v.message.is_empty());assert_eq!(v.image.as_ref().unwrap().pixel(0,0),Some(0xffff0000));
-        assert_eq!(&shell.files.node(file).unwrap().contents,bytes);
+        let file = shell.files.touch(1, "a.gif", bytes);
+        let id = shell.open_application_file(file).unwrap();
+        shell.photo_action(id, Request::Rotate(true));
+        let AppState::PhotoViewer(v) = &shell.application(id).unwrap().state else {
+            panic!()
+        };
+        assert!(!v.message.is_empty());
+        assert_eq!(v.image.as_ref().unwrap().pixel(0, 0), Some(0xffff0000));
+        assert_eq!(&shell.files.node(file).unwrap().contents, bytes);
     }
     #[test]
     fn full_screen_slideshow_owns_pointer_without_invisible_caption_controls() {
-        let mut shell=ShellModel::new(Theme::aero());shell.viewport=(1024,768);
-        let id=shell.launch_application(AppId::PhotoViewer);
-        let bounds=shell.taskbar.windows.iter().find(|w|w.id==id).unwrap().bounds();
-        let AppState::PhotoViewer(v)=&mut shell.applications.iter_mut().find(|a|a.window_id==id).unwrap().state else {panic!()};
-        v.slideshow=true;v.image=Some(crate::graphics::Surface::new(1,1));
-        assert_eq!(shell.window_hit_test(1023,767),Some(id));
-        assert_eq!(shell.application_body(id),Some(Rect::new(0,0,1024,768)));
-        assert_eq!(shell.window_cursor_at(bounds.x,bounds.y),crate::shell::WindowCursor::Arrow);
-        assert!(!shell.begin_window_drag(id,bounds.x,bounds.y));
-        assert!(!shell.handle_window_control_click(id,bounds.x+bounds.width as i32-20,bounds.y+10,1024,728));
-        assert!(shell.taskbar.windows.iter().any(|w|w.id==id));
+        let mut shell = ShellModel::new(Theme::aero());
+        shell.viewport = (1024, 768);
+        let id = shell.launch_application(AppId::PhotoViewer);
+        let bounds = shell
+            .taskbar
+            .windows
+            .iter()
+            .find(|w| w.id == id)
+            .unwrap()
+            .bounds();
+        let AppState::PhotoViewer(v) = &mut shell
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == id)
+            .unwrap()
+            .state
+        else {
+            panic!()
+        };
+        v.slideshow = true;
+        v.image = Some(crate::graphics::Surface::new(1, 1));
+        assert_eq!(shell.window_hit_test(1023, 767), Some(id));
+        assert_eq!(shell.application_body(id), Some(Rect::new(0, 0, 1024, 768)));
+        assert_eq!(
+            shell.window_cursor_at(bounds.x, bounds.y),
+            crate::shell::WindowCursor::Arrow
+        );
+        assert!(!shell.begin_window_drag(id, bounds.x, bounds.y));
+        assert!(!shell.handle_window_control_click(
+            id,
+            bounds.x + bounds.width as i32 - 20,
+            bounds.y + 10,
+            1024,
+            728
+        ));
+        assert!(shell.taskbar.windows.iter().any(|w| w.id == id));
     }
     #[test]
     fn task_manager_file_and_window_menu_actions_reach_shell_windows() {
@@ -1241,10 +1853,22 @@ mod tests {
         shell.application_decoded_key(manager, input::ALT_FILE);
         shell.application_decoded_key(manager, 13);
         assert!(shell.applications.iter().any(|a| a.id == AppId::Run));
-        shell.applications.iter_mut().find(|a| a.window_id == manager).unwrap().manager.selected = Some(u64::from(note));
+        shell
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == manager)
+            .unwrap()
+            .manager
+            .selected = Some(u64::from(note));
         for (item, minimized, maximized) in [(2, true, false), (3, false, true), (5, false, true)] {
             shell.application_decoded_key(manager, 0xa5); // Alt+W
-            shell.applications.iter_mut().find(|a| a.window_id == manager).unwrap().manager.menu_focus = item;
+            shell
+                .applications
+                .iter_mut()
+                .find(|a| a.window_id == manager)
+                .unwrap()
+                .manager
+                .menu_focus = item;
             shell.application_decoded_key(manager, 13);
             let window = shell.taskbar.windows.iter().find(|w| w.id == note).unwrap();
             assert_eq!((window.minimized, window.maximized), (minimized, maximized));
@@ -1252,7 +1876,13 @@ mod tests {
         assert_eq!(shell.selected_window, Some(note));
         for item in [0, 1, 4] {
             shell.application_decoded_key(manager, 0xa5);
-            shell.applications.iter_mut().find(|a| a.window_id == manager).unwrap().manager.menu_focus = item;
+            shell
+                .applications
+                .iter_mut()
+                .find(|a| a.window_id == manager)
+                .unwrap()
+                .manager
+                .menu_focus = item;
             shell.application_decoded_key(manager, 13);
             let window = shell.taskbar.windows.iter().find(|w| w.id == note).unwrap();
             assert!(!window.minimized && !window.maximized);
@@ -1275,16 +1905,22 @@ mod tests {
         shell.application_decoded_key(id, input::RIGHT);
         let body = shell.application_body(id).unwrap();
         let env = shell.application_environment();
-        let paused = task_manager::buttons(shell.application(id).unwrap(),body,&env)
-            .into_iter().find(|b|b.command == super::super::view::Command::TaskManager(task_manager::Command::Item(14))).unwrap().bounds;
+        let paused = task_manager::buttons(shell.application(id).unwrap(), body, &env)
+            .into_iter()
+            .find(|b| {
+                b.command
+                    == super::super::view::Command::TaskManager(task_manager::Command::Item(14))
+            })
+            .unwrap()
+            .bounds;
         let point = (paused.x + paused.width as i32 - 8, paused.y + 8);
         assert!(!body.contains(point.0, point.1));
-        assert_eq!(shell.window_hit_test(point.0,point.1),Some(id));
-        shell.application_pointer(id,point.0,point.1,true,true,false);
+        assert_eq!(shell.window_hit_test(point.0, point.1), Some(id));
+        shell.application_pointer(id, point.0, point.1, true, true, false);
         assert!(shell.application(id).unwrap().manager.paused);
         assert!(shell.application(id).unwrap().manager.menu.is_none());
-        shell.application_decoded_key(id,input::ALT_VIEW);
-        let other=shell.launch_application(AppId::Calculator);
+        shell.application_decoded_key(id, input::ALT_VIEW);
+        let other = shell.launch_application(AppId::Calculator);
         shell.select_window(other);
         assert!(shell.application(id).unwrap().manager.menu.is_none());
     }
@@ -1293,11 +1929,23 @@ mod tests {
         use super::super::common_dialogs::{self, ColorTarget, Dialog};
         let mut shell = ShellModel::new(Theme::aero());
         let id = shell.launch_application(AppId::Paint);
-        let app = shell.applications.iter_mut().find(|app| app.window_id == id).unwrap();
+        let app = shell
+            .applications
+            .iter_mut()
+            .find(|app| app.window_id == id)
+            .unwrap();
         common_dialogs::open_color(app, ColorTarget::Paint);
         let original = app.state.clone();
         let body = shell.application_body(id).unwrap();
-        let r = common_dialogs::bounds(shell.application(id).unwrap().common_dialog.as_ref().unwrap(), body);
+        let r = common_dialogs::bounds(
+            shell
+                .application(id)
+                .unwrap()
+                .common_dialog
+                .as_ref()
+                .unwrap(),
+            body,
+        );
         shell.application_pointer(id, r.x + 286, r.y + 58, true, true, false);
         assert_eq!(shell.captured_pointer_window(), Some(id));
         shell.application_pointer(id, r.x + 360, r.y + 58, false, true, false);
@@ -1310,15 +1958,26 @@ mod tests {
         assert!(shell.application(id).unwrap().common_dialog.is_none());
         let editor = shell.launch_application(AppId::Notepad);
         shell.application_key(editor, b'a');
-        let app = shell.applications.iter_mut().find(|app| app.window_id == editor).unwrap();
+        let app = shell
+            .applications
+            .iter_mut()
+            .find(|app| app.window_id == editor)
+            .unwrap();
         common_dialogs::open_font(app);
         shell.application_key(editor, b'z');
-        let AppState::Document(doc) = &shell.application(editor).unwrap().state else { panic!("doc"); };
+        let AppState::Document(doc) = &shell.application(editor).unwrap().state else {
+            panic!("doc");
+        };
         assert_eq!(doc.editor.text, "a");
-        assert!(matches!(shell.application(editor).unwrap().common_dialog, Some(Dialog::Font(_))));
+        assert!(matches!(
+            shell.application(editor).unwrap().common_dialog,
+            Some(Dialog::Font(_))
+        ));
         shell.application_decoded_key(editor, 27);
         shell.application_key(editor, b'b');
-        let AppState::Document(doc) = &shell.application(editor).unwrap().state else { panic!("doc"); };
+        let AppState::Document(doc) = &shell.application(editor).unwrap().state else {
+            panic!("doc");
+        };
         assert_eq!(doc.editor.text, "ab");
     }
     #[test]
@@ -1389,13 +2048,16 @@ mod file_open_tests {
     #[test]
     fn unsupported_binary_is_rejected_and_bad_picture_reports_an_error() {
         let mut shell = ShellModel::new(Theme::aero());
-        let file = shell.files.touch(1,"ntdll.dll",b"MZ\0binary");
-        assert_eq!(shell.open_application_file(file),None);
+        let file = shell.files.touch(1, "ntdll.dll", b"MZ\0binary");
+        assert_eq!(shell.open_application_file(file), None);
         assert!(shell.applications.is_empty());
-        let file = shell.files.touch(1,"wrong.bmp",b"invalid");
-        let id=shell.open_application_file(file).unwrap();
-        let AppState::PhotoViewer(v)=&shell.application(id).unwrap().state else {panic!()};
-        assert!(v.image.is_none());assert!(!v.message.is_empty());
+        let file = shell.files.touch(1, "wrong.bmp", b"invalid");
+        let id = shell.open_application_file(file).unwrap();
+        let AppState::PhotoViewer(v) = &shell.application(id).unwrap().state else {
+            panic!()
+        };
+        assert!(v.image.is_none());
+        assert!(!v.message.is_empty());
     }
     #[test]
     fn leaving_a_window_clears_button_and_explorer_hover() {
@@ -1567,7 +2229,7 @@ mod document_workflow_tests {
             .files
             .touch(1, "large.bmp", &super::super::paint::encode_bmp(&p.canvas));
         let id = s.launch_application(AppId::Paint);
-        s.load_into_application_encoding(id,file,None).unwrap();
+        s.load_into_application_encoding(id, file, None).unwrap();
         let AppState::Paint(p) = &s.application(id).unwrap().state else {
             panic!()
         };
@@ -1695,9 +2357,13 @@ mod media_workflow_tests {
         let absolute = shell.files.path(track).unwrap();
         for (index, source) in [absolute.as_str(), "A & B.wav"].into_iter().enumerate() {
             let bytes = super::super::media_player::playlist::encode("Test", [source].into_iter());
-            let playlist = shell.files.touch(directory, &format!("saved{index}.wpl"), &bytes);
+            let playlist = shell
+                .files
+                .touch(directory, &format!("saved{index}.wpl"), &bytes);
             shell.load_media(id, playlist).unwrap();
-            let AppState::MediaPlayer(player) = &shell.application(id).unwrap().state else { panic!() };
+            let AppState::MediaPlayer(player) = &shell.application(id).unwrap().state else {
+                panic!()
+            };
             assert_eq!(player.current, Some(track));
             assert_eq!(player.playlist_file, Some(playlist));
             assert_eq!(player.playlist.len(), 1);

@@ -1,12 +1,12 @@
-use crate::applications::{AppId,ApplicationSession,explorer::Explorer};
+use crate::applications::{explorer::Explorer, AppId, ApplicationSession};
 use crate::controls::{ControlEvent, ControlKind, ControlTree};
 use crate::graphics::Rect;
 use crate::resources::ImageResource;
 use crate::theme::Theme;
 use crate::widgets::textbox::TextBox;
 
-pub mod layout;
 pub mod chrome;
+pub mod layout;
 mod placement;
 pub use placement::WindowShortcut;
 #[cfg(test)]
@@ -68,7 +68,9 @@ pub struct DesktopItem {
 }
 
 impl DesktopItem {
-    pub fn bounds(&self) -> Rect { Rect::new(self.x, self.y, 96, 88) }
+    pub fn bounds(&self) -> Rect {
+        Rect::new(self.x, self.y, 96, 88)
+    }
 }
 
 pub fn taskbar_program_x(index: u32) -> u32 {
@@ -189,7 +191,10 @@ impl DesktopState {
 
     pub fn sort(&mut self) {
         let slots: Vec<_> = self.items.iter().map(|item| (item.x, item.y)).collect();
-        let mut indexed: Vec<_> = core::mem::take(&mut self.items).into_iter().enumerate().collect();
+        let mut indexed: Vec<_> = core::mem::take(&mut self.items)
+            .into_iter()
+            .enumerate()
+            .collect();
         indexed.sort_by(|(_, left), (_, right)| match self.sort_mode {
             SortMode::Name => left.name.cmp(&right.name),
             SortMode::Type => left.icon.cmp(&right.icon).then(left.name.cmp(&right.name)),
@@ -206,7 +211,9 @@ impl DesktopState {
     }
 
     pub fn hit_test(&self, x: i32, y: i32) -> Option<usize> {
-        self.items.iter().position(|item| item.bounds().contains(x, y))
+        self.items
+            .iter()
+            .position(|item| item.bounds().contains(x, y))
     }
 
     pub fn select(&mut self, index: usize) {
@@ -261,7 +268,10 @@ mod desktop_integration_regressions {
     #[test]
     fn desktop_new_entries_are_actionable() {
         for index in 0..ShellModel::submenu_items(MenuGroup::DesktopNew).len() {
-            assert!(ShellModel::submenu_item_enabled(MenuGroup::DesktopNew, index));
+            assert!(ShellModel::submenu_item_enabled(
+                MenuGroup::DesktopNew,
+                index
+            ));
         }
     }
 
@@ -271,11 +281,21 @@ mod desktop_integration_regressions {
         let users = shell.files.mkdir(shell.files.root_id(), "Users");
         let user = shell.files.mkdir(users, "Administrator");
         let directory = shell.files.mkdir(user, "Desktop");
-        shell.files.touch(directory, "from-explorer.txt", b"shared volume");
-        shell.context_menu = Some(ContextMenuState { target: ContextMenuTarget::Desktop,
-            x: 200, y: 200, submenu: None });
+        shell
+            .files
+            .touch(directory, "from-explorer.txt", b"shared volume");
+        shell.context_menu = Some(ContextMenuState {
+            target: ContextMenuTarget::Desktop,
+            x: 200,
+            y: 200,
+            submenu: None,
+        });
         shell.activate_context_menu_command(2);
-        assert!(shell.desktop.items.iter().any(|item| item.name == "from-explorer.txt"));
+        assert!(shell
+            .desktop
+            .items
+            .iter()
+            .any(|item| item.name == "from-explorer.txt"));
     }
 }
 
@@ -541,13 +561,29 @@ impl CalendarDate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProgramCategory {Accessories,SystemTools,EaseOfAccess,Games,Maintenance,Startup}
+pub enum ProgramCategory {
+    Accessories,
+    SystemTools,
+    EaseOfAccess,
+    Games,
+    Maintenance,
+    Startup,
+}
 impl ProgramCategory {
-    pub fn title(self)->&'static str {match self {Self::Accessories=>"Accessories",Self::SystemTools=>"System Tools",Self::EaseOfAccess=>"Ease of Access",Self::Games=>"Games",Self::Maintenance=>"Maintenance",Self::Startup=>"Startup"}}
-    pub fn parent(self)->Option<Self> {
+    pub fn title(self) -> &'static str {
         match self {
-            Self::SystemTools|Self::EaseOfAccess=>Some(Self::Accessories),
-            _=>None,
+            Self::Accessories => "Accessories",
+            Self::SystemTools => "System Tools",
+            Self::EaseOfAccess => "Ease of Access",
+            Self::Games => "Games",
+            Self::Maintenance => "Maintenance",
+            Self::Startup => "Startup",
+        }
+    }
+    pub fn parent(self) -> Option<Self> {
+        match self {
+            Self::SystemTools | Self::EaseOfAccess => Some(Self::Accessories),
+            _ => None,
         }
     }
 }
@@ -611,7 +647,17 @@ impl StartMenu {
             StartProgram::Computer,
             StartProgram::Explorer,
         ];
-        programs.extend(crate::applications::APPLICATIONS.iter().filter(|a|!matches!(a.id,AppId::Notepad|AppId::Explorer|AppId::CommandPrompt)).map(|a|StartProgram::Application(a.id)));
+        programs.extend(
+            crate::applications::APPLICATIONS
+                .iter()
+                .filter(|a| {
+                    !matches!(
+                        a.id,
+                        AppId::Notepad | AppId::Explorer | AppId::CommandPrompt
+                    )
+                })
+                .map(|a| StartProgram::Application(a.id)),
+        );
         programs
     }
 
@@ -623,29 +669,73 @@ impl StartMenu {
         let resolved = crate::applications::catalog::resolve(&query);
         self.all_programs()
             .into_iter()
-            .filter(|program| program.title().to_ascii_lowercase().contains(&query) || match program {StartProgram::Application(id)=>resolved == Some(*id) || (id.application().install_path().is_some() && id.application().executable.to_ascii_lowercase().contains(&query)) || id.application().chinese.contains(&query),StartProgram::Notepad=>"notepad.exe 记事本".contains(&query),StartProgram::Explorer=>"explorer.exe 资源管理器".contains(&query),StartProgram::CommandPrompt=>"cmd.exe 命令提示符".contains(&query),_=>false})
+            .filter(|program| {
+                program.title().to_ascii_lowercase().contains(&query)
+                    || match program {
+                        StartProgram::Application(id) => {
+                            resolved == Some(*id)
+                                || (id.application().install_path().is_some()
+                                    && id
+                                        .application()
+                                        .executable
+                                        .to_ascii_lowercase()
+                                        .contains(&query))
+                                || id.application().chinese.contains(&query)
+                        }
+                        StartProgram::Notepad => "notepad.exe 记事本".contains(&query),
+                        StartProgram::Explorer => "explorer.exe 资源管理器".contains(&query),
+                        StartProgram::CommandPrompt => "cmd.exe 命令提示符".contains(&query),
+                        _ => false,
+                    }
+            })
             .collect()
     }
 
     pub fn visible_programs(&self) -> Vec<StartProgram> {
-        if !self.query.is_empty() {return self.search();}
-        if !self.all_programs_view {return self.all_programs().into_iter().take(4).collect();}
-        if let Some(category)=self.category {
-            let mut programs:Vec<_>=self.all_programs().into_iter().filter(|program|match program {
-                StartProgram::Application(id)=>id.application().category==category.title(),
-                StartProgram::Computer=>category==ProgramCategory::SystemTools,
-                StartProgram::Notepad|StartProgram::Explorer|StartProgram::CommandPrompt=>category==ProgramCategory::Accessories,
-                _=>false,
-            }).collect();
-            if category==ProgramCategory::Accessories {
-                programs.extend([StartProgram::Folder(ProgramCategory::EaseOfAccess),StartProgram::Folder(ProgramCategory::SystemTools)]);
+        if !self.query.is_empty() {
+            return self.search();
+        }
+        if !self.all_programs_view {
+            return self.all_programs().into_iter().take(4).collect();
+        }
+        if let Some(category) = self.category {
+            let mut programs: Vec<_> = self
+                .all_programs()
+                .into_iter()
+                .filter(|program| match program {
+                    StartProgram::Application(id) => id.application().category == category.title(),
+                    StartProgram::Computer => category == ProgramCategory::SystemTools,
+                    StartProgram::Notepad
+                    | StartProgram::Explorer
+                    | StartProgram::CommandPrompt => category == ProgramCategory::Accessories,
+                    _ => false,
+                })
+                .collect();
+            if category == ProgramCategory::Accessories {
+                programs.extend([
+                    StartProgram::Folder(ProgramCategory::EaseOfAccess),
+                    StartProgram::Folder(ProgramCategory::SystemTools),
+                ]);
             }
-            programs.sort_by_key(|p|p.title());programs
-        }else{alloc::vec![StartProgram::Application(AppId::DefaultPrograms),StartProgram::Folder(ProgramCategory::Accessories),StartProgram::Folder(ProgramCategory::Games),StartProgram::Folder(ProgramCategory::Maintenance),StartProgram::Folder(ProgramCategory::Startup)]}
+            programs.sort_by_key(|p| p.title());
+            programs
+        } else {
+            alloc::vec![
+                StartProgram::Application(AppId::DefaultPrograms),
+                StartProgram::Folder(ProgramCategory::Accessories),
+                StartProgram::Folder(ProgramCategory::Games),
+                StartProgram::Folder(ProgramCategory::Maintenance),
+                StartProgram::Folder(ProgramCategory::Startup)
+            ]
+        }
     }
 
     pub fn program_offset(&self) -> usize {
-        if self.query.is_empty() && !self.all_programs_view {0} else {self.highlighted.saturating_sub(6)}
+        if self.query.is_empty() && !self.all_programs_view {
+            0
+        } else {
+            self.highlighted.saturating_sub(6)
+        }
     }
 
     pub fn set_query(&mut self, query: &str) {
@@ -676,7 +766,7 @@ impl StartMenu {
 impl StartProgram {
     pub fn title(self) -> &'static str {
         match self {
-            StartProgram::Folder(category)=>category.title(),
+            StartProgram::Folder(category) => category.title(),
             StartProgram::Application(id) => id.application().title,
             StartProgram::Notepad => "Notepad",
             StartProgram::CommandPrompt => "Command Prompt",
@@ -711,9 +801,13 @@ mod program_catalog_tests {
         assert!(accessories.contains(&StartProgram::Folder(ProgramCategory::EaseOfAccess)));
         assert!(accessories.contains(&StartProgram::CommandPrompt));
         menu.category = Some(ProgramCategory::SystemTools);
-        assert!(menu.visible_programs().contains(&StartProgram::Application(AppId::ResourceMonitor)));
+        assert!(menu
+            .visible_programs()
+            .contains(&StartProgram::Application(AppId::ResourceMonitor)));
         menu.category = Some(ProgramCategory::EaseOfAccess);
-        assert!(menu.visible_programs().contains(&StartProgram::Application(AppId::EaseOfAccessCenter)));
+        assert!(menu
+            .visible_programs()
+            .contains(&StartProgram::Application(AppId::EaseOfAccessCenter)));
         menu.category = Some(ProgramCategory::Startup);
         assert!(menu.visible_programs().is_empty());
     }
@@ -725,7 +819,10 @@ mod program_catalog_tests {
         shell.start_menu.all_programs_view = true;
         shell.start_menu.category = Some(ProgramCategory::SystemTools);
         shell.activate_control(CONTROL_ALL_PROGRAMS);
-        assert_eq!(shell.start_menu.category, Some(ProgramCategory::Accessories));
+        assert_eq!(
+            shell.start_menu.category,
+            Some(ProgramCategory::Accessories)
+        );
         shell.activate_control(CONTROL_ALL_PROGRAMS);
         assert_eq!(shell.start_menu.category, None);
         assert!(shell.start_menu.all_programs_view);
@@ -776,8 +873,8 @@ pub struct ShellModel {
     pub session: crate::session::Session,
     pub account_settings: crate::control_panel::Accounts,
     pub personalization: crate::personalization::Settings,
-    pub sound_settings:crate::sound_settings::Settings,
-    pub network_settings:crate::network_settings::Settings,
+    pub sound_settings: crate::sound_settings::Settings,
+    pub network_settings: crate::network_settings::Settings,
     pub saved_desktops: Vec<crate::session::SavedDesktop>,
     pub desktop_editor: Option<crate::desktop_files::Editor>,
     pub desktop_error: String,
@@ -794,12 +891,19 @@ impl ShellModel {
     /// Keep original window indices for control IDs while hiding opted-in minimized Task Manager.
     pub fn taskbar_windows(&self) -> impl Iterator<Item = (usize, &WindowState)> {
         self.taskbar.windows.iter().enumerate().filter(|(_, w)| {
-            !(w.minimized && self.applications.iter().any(|app|
-                app.window_id == w.id && app.id == AppId::TaskManager && app.manager.hide_minimized))
+            !(w.minimized
+                && self.applications.iter().any(|app| {
+                    app.window_id == w.id
+                        && app.id == AppId::TaskManager
+                        && app.manager.hide_minimized
+                }))
         })
     }
     pub fn task_manager_tray(&self) -> Option<u32> {
-        self.applications.iter().find(|app| app.id == AppId::TaskManager).map(|app| app.window_id)
+        self.applications
+            .iter()
+            .find(|app| app.id == AppId::TaskManager)
+            .map(|app| app.window_id)
     }
 
     pub fn window_z_order(&self, id: u32) -> (bool, bool, u32) {
@@ -854,8 +958,8 @@ impl ShellModel {
             session: crate::session::Session::default(),
             account_settings: Default::default(),
             personalization: Default::default(),
-            sound_settings:Default::default(),
-            network_settings:Default::default(),
+            sound_settings: Default::default(),
+            network_settings: Default::default(),
             saved_desktops: Vec::new(),
             desktop_editor: None,
             desktop_error: String::new(),
@@ -871,7 +975,11 @@ impl ShellModel {
 
     pub fn set_pointer_position(&mut self, x: i32, y: i32) {
         self.pointer_position = (x, y);
-        for scene in self.applications.iter_mut().filter_map(|app| app.guest_window.as_mut()) {
+        for scene in self
+            .applications
+            .iter_mut()
+            .filter_map(|app| app.guest_window.as_mut())
+        {
             scene.pointer_position = (x, y);
         }
     }
@@ -880,8 +988,8 @@ impl ShellModel {
     pub fn refresh_audio(&mut self) {
         self.sound_settings.refresh();
         if self.sound_settings.message.is_empty() {
-            self.volume=self.sound_settings.volume;
-            self.muted=self.sound_settings.muted;
+            self.volume = self.sound_settings.volume;
+            self.muted = self.sound_settings.muted;
         }
     }
 
@@ -940,8 +1048,11 @@ impl ShellModel {
         c.add(CONTROL_PIN_EXPLORER, ControlKind::Button, l.pinned());
         let visible_count = self.taskbar_windows().count();
         for (display, (index, _)) in self.taskbar_windows().enumerate() {
-            c.add(CONTROL_TASKBAR_BASE + index as u32, ControlKind::Button,
-                l.window_button(display, visible_count));
+            c.add(
+                CONTROL_TASKBAR_BASE + index as u32,
+                ControlKind::Button,
+                l.window_button(display, visible_count),
+            );
         }
         for (index, id) in [
             CONTROL_OVERFLOW,
@@ -958,11 +1069,17 @@ impl ShellModel {
         c.add(CONTROL_SHOW_DESKTOP, ControlKind::Button, l.peek());
         if self.start_menu.open {
             c.add(CONTROL_POPUP_BACKGROUND, ControlKind::Panel, l.start());
-            for index in self.start_menu.program_offset()..self.start_menu.visible_programs().len().min(self.start_menu.program_offset()+7) {
+            for index in self.start_menu.program_offset()
+                ..self
+                    .start_menu
+                    .visible_programs()
+                    .len()
+                    .min(self.start_menu.program_offset() + 7)
+            {
                 c.add(
                     CONTROL_MENU_BASE + index as u32,
                     ControlKind::Button,
-                    l.program(index-self.start_menu.program_offset()),
+                    l.program(index - self.start_menu.program_offset()),
                 );
             }
             for index in 0..7 {
@@ -972,9 +1089,17 @@ impl ShellModel {
                     l.link(index),
                 );
             }
-            if self.start_menu.visible_programs().len()>7 {
-                c.add(CONTROL_PROGRAM_PREV,ControlKind::Button,l.program_page(false));
-                c.add(CONTROL_PROGRAM_NEXT,ControlKind::Button,l.program_page(true));
+            if self.start_menu.visible_programs().len() > 7 {
+                c.add(
+                    CONTROL_PROGRAM_PREV,
+                    ControlKind::Button,
+                    l.program_page(false),
+                );
+                c.add(
+                    CONTROL_PROGRAM_NEXT,
+                    ControlKind::Button,
+                    l.program_page(true),
+                );
             }
             c.add(CONTROL_ALL_PROGRAMS, ControlKind::Button, l.all_programs());
             c.add(CONTROL_SEARCH, ControlKind::Edit, l.search());
@@ -986,7 +1111,11 @@ impl ShellModel {
             for index in 0..self.context_menu_items().len() {
                 if self.context_item_enabled(index) {
                     if let Some(row) = self.context_item_bounds(index, width, height) {
-                        c.add(CONTROL_CONTEXT_MENU_BASE + index as u32, ControlKind::Button, row);
+                        c.add(
+                            CONTROL_CONTEXT_MENU_BASE + index as u32,
+                            ControlKind::Button,
+                            row,
+                        );
                     }
                 }
             }
@@ -995,7 +1124,9 @@ impl ShellModel {
             let state = self.context_submenu.or(self.start_menu.submenu).unwrap();
             c.add(CONTROL_POPUP_BACKGROUND, ControlKind::Panel, bounds);
             for index in 0..Self::submenu_items(state.group).len() {
-                if !Self::submenu_item_enabled(state.group, index) { continue; }
+                if !Self::submenu_item_enabled(state.group, index) {
+                    continue;
+                }
                 c.add(
                     CONTROL_SUBMENU_BASE + index as u32,
                     ControlKind::Button,
@@ -1020,8 +1151,11 @@ impl ShellModel {
             }
             match kind {
                 Flyout::Overflow if self.task_manager_tray().is_some() => {
-                    c.add(CONTROL_TASK_MANAGER_TRAY, ControlKind::Button,
-                        Rect::new(b.x + 12, b.y + 40, b.width - 24, 48));
+                    c.add(
+                        CONTROL_TASK_MANAGER_TRAY,
+                        ControlKind::Button,
+                        Rect::new(b.x + 12, b.y + 40, b.width - 24, 48),
+                    );
                 }
                 Flyout::Volume => {
                     c.add(
@@ -1110,7 +1244,9 @@ impl ShellModel {
             }
             CONTROL_TASK_MANAGER_TRAY => {
                 if let Some(id) = self.task_manager_tray() {
-                    if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == id) { w.minimized = false; }
+                    if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == id) {
+                        w.minimized = false;
+                    }
                     self.select_window(id);
                 }
                 self.flyout = None;
@@ -1122,16 +1258,22 @@ impl ShellModel {
             CONTROL_TRAY_ACTION_CENTER => self.toggle_flyout(Flyout::ActionCenter),
             CONTROL_CLOCK => self.toggle_flyout(Flyout::Clock),
             CONTROL_POWER_ARROW => self.toggle_flyout(Flyout::Power),
-            CONTROL_PROGRAM_PREV|CONTROL_PROGRAM_NEXT => {
-                let count=self.start_menu.visible_programs().len();
-                let offset=self.start_menu.program_offset();
-                self.start_menu.highlighted=if id==CONTROL_PROGRAM_NEXT {(offset+13).min(count.saturating_sub(1))}else{offset.saturating_sub(7)};
+            CONTROL_PROGRAM_PREV | CONTROL_PROGRAM_NEXT => {
+                let count = self.start_menu.visible_programs().len();
+                let offset = self.start_menu.program_offset();
+                self.start_menu.highlighted = if id == CONTROL_PROGRAM_NEXT {
+                    (offset + 13).min(count.saturating_sub(1))
+                } else {
+                    offset.saturating_sub(7)
+                };
                 true
             }
             CONTROL_ALL_PROGRAMS => {
-                if let Some(category)=self.start_menu.category {
-                    self.start_menu.category=category.parent();
-                }else{self.start_menu.all_programs_view = !self.start_menu.all_programs_view;}
+                if let Some(category) = self.start_menu.category {
+                    self.start_menu.category = category.parent();
+                } else {
+                    self.start_menu.all_programs_view = !self.start_menu.all_programs_view;
+                }
                 self.start_menu.set_query("");
                 true
             }
@@ -1302,8 +1444,12 @@ impl ShellModel {
             Some(kind)
         };
         if self.flyout.is_some() {
-            if kind==Flyout::Volume {self.refresh_audio();}
-            if kind==Flyout::Network {self.network_settings.refresh();}
+            if kind == Flyout::Volume {
+                self.refresh_audio();
+            }
+            if kind == Flyout::Network {
+                self.network_settings.refresh();
+            }
         }
         if kind == Flyout::Clock {
             self.calendar_month = self.taskbar.date.map(|d| CalendarDate { day: 1, ..d });
@@ -1351,7 +1497,8 @@ impl ShellModel {
                 return self.open_context_submenu(
                     index,
                     b.x + b.width as i32 - 6,
-                    self.context_item_bounds(index, width, height).map_or(b.y, |row| row.y),
+                    self.context_item_bounds(index, width, height)
+                        .map_or(b.y, |row| row.y),
                 );
             }
             return self.context_submenu.take().is_some();
@@ -1380,10 +1527,16 @@ impl ShellModel {
         let target = if y >= top {
             if self.controls.hit_test(x, y) == CONTROL_START {
                 ContextMenuTarget::StartButton
-            } else if let Some(index) = self.taskbar_windows().enumerate().find_map(|(display, (index, _))| {
-                ShellLayout::new(width, height).window_button(display, self.taskbar_windows().count())
-                    .contains(x, y).then_some(index)
-            }) {
+            } else if let Some(index) =
+                self.taskbar_windows()
+                    .enumerate()
+                    .find_map(|(display, (index, _))| {
+                        ShellLayout::new(width, height)
+                            .window_button(display, self.taskbar_windows().count())
+                            .contains(x, y)
+                            .then_some(index)
+                    })
+            {
                 ContextMenuTarget::TaskbarTask(index)
             } else if x >= notification_area_left(width) as i32 {
                 match self.controls.hit_test(x, y) {
@@ -1435,9 +1588,12 @@ impl ShellModel {
             .max()
             .unwrap_or(100)
             .min(framebuffer_width as usize) as u32;
-        let height =
-            (items.iter().map(|item| if item.0.is_empty() { 7 } else { 24 }).sum::<u32>() + 6)
-                .min(framebuffer_height.saturating_sub(TASKBAR_HEIGHT));
+        let height = (items
+            .iter()
+            .map(|item| if item.0.is_empty() { 7 } else { 24 })
+            .sum::<u32>()
+            + 6)
+        .min(framebuffer_height.saturating_sub(TASKBAR_HEIGHT));
         Some(Rect::new(
             (menu.x.max(0) as u32).min(framebuffer_width.saturating_sub(width)) as i32,
             (menu.y.max(0) as u32).min(framebuffer_height.saturating_sub(TASKBAR_HEIGHT + height))
@@ -1449,8 +1605,10 @@ impl ShellModel {
 
     pub fn context_item_enabled(&self, index: usize) -> bool {
         self.context_menu_items().get(index).is_some_and(|item| {
-            !item.0.is_empty() && (item.1.is_some() || self.context_submenu_group(index).is_some())
-                && (item.1 != Some(ContextMenuCommand::EmptyRecycleBin) || !self.files.recycle_bin().is_empty())
+            !item.0.is_empty()
+                && (item.1.is_some() || self.context_submenu_group(index).is_some())
+                && (item.1 != Some(ContextMenuCommand::EmptyRecycleBin)
+                    || !self.files.recycle_bin().is_empty())
         })
     }
 
@@ -1458,8 +1616,16 @@ impl ShellModel {
         let b = self.context_menu_bounds(width, height)?;
         let items = self.context_menu_items();
         let item = items.get(index)?;
-        let offset: u32 = items[..index].iter().map(|item| if item.0.is_empty() { 7 } else { 24 }).sum();
-        Some(Rect::new(b.x + 3, b.y + 3 + offset as i32, b.width.saturating_sub(6), if item.0.is_empty() { 7 } else { 24 }))
+        let offset: u32 = items[..index]
+            .iter()
+            .map(|item| if item.0.is_empty() { 7 } else { 24 })
+            .sum();
+        Some(Rect::new(
+            b.x + 3,
+            b.y + 3 + offset as i32,
+            b.width.saturating_sub(6),
+            if item.0.is_empty() { 7 } else { 24 },
+        ))
     }
 
     pub fn context_submenu_bounds(
@@ -1479,8 +1645,7 @@ impl ShellModel {
             .unwrap_or(100)
             .min(framebuffer_width as usize) as u32;
         let height =
-            (items.len() as u32 * 28 + 8)
-                .min(framebuffer_height.saturating_sub(TASKBAR_HEIGHT));
+            (items.len() as u32 * 28 + 8).min(framebuffer_height.saturating_sub(TASKBAR_HEIGHT));
         let mut x = submenu.x.max(0) as u32;
         if x.saturating_add(width) > framebuffer_width {
             if let Some(parent) = self.context_menu_bounds(framebuffer_width, framebuffer_height) {
@@ -1568,7 +1733,15 @@ impl ShellModel {
     pub fn submenu_items(group: MenuGroup) -> &'static [&'static str] {
         const VIEW: &[&str] = &["Large icons", "Medium icons", "Small icons", "Auto arrange"];
         const SORT: &[&str] = &["Name", "Size", "Item type", "Date modified"];
-        const NEW: &[&str] = &["Folder", "Shortcut", "Text Document", "Bitmap image", "Rich Text Document", "Compressed (zipped) Folder", "Contact"];
+        const NEW: &[&str] = &[
+            "Folder",
+            "Shortcut",
+            "Text Document",
+            "Bitmap image",
+            "Rich Text Document",
+            "Compressed (zipped) Folder",
+            "Contact",
+        ];
         const PROGRAMS: &[&str] = &["Windows Explorer", "Command Prompt", "Notepad"];
         const DOCUMENTS: &[&str] = &["readme.txt", "Recent documents"];
         const PICTURES: &[&str] = &["Pictures library", "Sample Pictures"];
@@ -1598,7 +1771,9 @@ impl ShellModel {
             return false;
         };
         let group = submenu.group;
-        if !Self::submenu_item_enabled(group, index) { return false; }
+        if !Self::submenu_item_enabled(group, index) {
+            return false;
+        }
         self.context_menu = None;
         self.context_submenu = None;
         match group {
@@ -1623,7 +1798,9 @@ impl ShellModel {
     }
 
     pub fn submenu_item_enabled(group: MenuGroup, index: usize) -> bool {
-        if index >= Self::submenu_items(group).len() { return false; }
+        if index >= Self::submenu_items(group).len() {
+            return false;
+        }
         match group {
             MenuGroup::DesktopView => matches!(index, 1 | 3),
             MenuGroup::DesktopSortBy => matches!(index, 0 | 2),
@@ -1662,8 +1839,15 @@ impl ShellModel {
             return true;
         }
         self.start_menu.close();
-        if submenu.group==MenuGroup::StartDevices&&index==1 {self.launch_application(AppId::DeviceManager);return true;}
-        if submenu.group==MenuGroup::StartControlPanel&&index==0{self.open_window_with_kind(title,80,80,800,600,WindowKind::ControlPanel);}else{self.open_window(title,80,80,480,320);}
+        if submenu.group == MenuGroup::StartDevices && index == 1 {
+            self.launch_application(AppId::DeviceManager);
+            return true;
+        }
+        if submenu.group == MenuGroup::StartControlPanel && index == 0 {
+            self.open_window_with_kind(title, 80, 80, 800, 600, WindowKind::ControlPanel);
+        } else {
+            self.open_window(title, 80, 80, 480, 320);
+        }
         true
     }
 
@@ -1721,7 +1905,11 @@ impl ShellModel {
         } else if kind == WindowKind::Computer {
             self.files.navigate(self.files.root_id());
         }
-        let (width, height) = if kind == WindowKind::ControlPanel { (800, 600) } else { (720, 500) };
+        let (width, height) = if kind == WindowKind::ControlPanel {
+            (800, 600)
+        } else {
+            (720, 500)
+        };
         let opened = self.open_window_with_kind(title, 80, 80, width, height, kind) > 0;
         self.start_menu.close();
         self.context_menu = None;
@@ -1740,7 +1928,10 @@ impl ShellModel {
             ("", None),
             ("New", None),
             ("", None),
-            ("Screen resolution", Some(ContextMenuCommand::ScreenResolution)),
+            (
+                "Screen resolution",
+                Some(ContextMenuCommand::ScreenResolution),
+            ),
             ("Personalize", Some(ContextMenuCommand::Personalize)),
         ];
         const COMPUTER: &[(&str, Option<ContextMenuCommand>)] = &[
@@ -1751,13 +1942,18 @@ impl ShellModel {
             ("Properties", Some(ContextMenuCommand::Properties)),
         ];
         const ITEM: &[(&str, Option<ContextMenuCommand>)] = &[
-            ("Open", Some(ContextMenuCommand::Open)), ("", None),
+            ("Open", Some(ContextMenuCommand::Open)),
+            ("", None),
             ("Properties", Some(ContextMenuCommand::Properties)),
         ];
         const RECYCLE: &[(&str, Option<ContextMenuCommand>)] = &[
             ("Open", Some(ContextMenuCommand::Open)),
-            ("Empty Recycle Bin", Some(ContextMenuCommand::EmptyRecycleBin)),
-            ("", None), ("Properties", Some(ContextMenuCommand::Properties)),
+            (
+                "Empty Recycle Bin",
+                Some(ContextMenuCommand::EmptyRecycleBin),
+            ),
+            ("", None),
+            ("Properties", Some(ContextMenuCommand::Properties)),
         ];
         const TASK: &[(&str, Option<ContextMenuCommand>)] = &[
             ("Open", Some(ContextMenuCommand::Open)),
@@ -1817,11 +2013,13 @@ impl ShellModel {
         ];
         let items = match self.context_menu.as_ref().map(|menu| menu.target) {
             Some(ContextMenuTarget::Desktop) => &DESKTOP,
-            Some(ContextMenuTarget::DesktopItem(index)) => match self.desktop.items.get(index).map(|item| item.icon) {
-                Some(ImageResource::Computer) => &COMPUTER,
-                Some(ImageResource::RecycleBin) => &RECYCLE,
-                _ => &ITEM,
-            },
+            Some(ContextMenuTarget::DesktopItem(index)) => {
+                match self.desktop.items.get(index).map(|item| item.icon) {
+                    Some(ImageResource::Computer) => &COMPUTER,
+                    Some(ImageResource::RecycleBin) => &RECYCLE,
+                    _ => &ITEM,
+                }
+            }
             Some(ContextMenuTarget::TaskbarTask(_)) => &TASK,
             Some(ContextMenuTarget::Taskbar) => &TASKBAR,
             Some(ContextMenuTarget::StartButton) => &START,
@@ -1836,7 +2034,9 @@ impl ShellModel {
     }
 
     pub fn activate_context_menu_command(&mut self, index: usize) -> bool {
-        if !self.context_item_enabled(index) { return false; }
+        if !self.context_item_enabled(index) {
+            return false;
+        }
         let menu_target = self.context_menu.as_ref().map(|menu| menu.target);
         let Some(command) = self.context_menu_items().get(index).and_then(|item| item.1) else {
             return false;
@@ -1855,9 +2055,7 @@ impl ShellModel {
             }
             ContextMenuCommand::Open => {
                 let opened = match menu_target {
-                    Some(ContextMenuTarget::DesktopItem(index)) => {
-                        self.open_desktop_item(index)
-                    }
+                    Some(ContextMenuTarget::DesktopItem(index)) => self.open_desktop_item(index),
                     Some(ContextMenuTarget::TaskbarTask(index)) => {
                         if let Some(window) = self.taskbar.windows.get_mut(index) {
                             window.minimized = false;
@@ -1872,36 +2070,83 @@ impl ShellModel {
                 opened
             }
             ContextMenuCommand::Properties => {
-                let Some(ContextMenuTarget::DesktopItem(index)) = menu_target else { return false; };
-                let Some(icon) = self.desktop.items.get(index).map(|item| item.icon) else { return false; };
+                let Some(ContextMenuTarget::DesktopItem(index)) = menu_target else {
+                    return false;
+                };
+                let Some(icon) = self.desktop.items.get(index).map(|item| item.icon) else {
+                    return false;
+                };
                 let (title, kind) = match icon {
                     ImageResource::Computer => ("System", WindowKind::System),
-                    ImageResource::Network => ("Network and Sharing Center", WindowKind::ShellSettings(Flyout::Network)),
-                    ImageResource::RecycleBin => ("Recycle Bin Properties", WindowKind::RecycleBinProperties),
+                    ImageResource::Network => (
+                        "Network and Sharing Center",
+                        WindowKind::ShellSettings(Flyout::Network),
+                    ),
+                    ImageResource::RecycleBin => {
+                        ("Recycle Bin Properties", WindowKind::RecycleBinProperties)
+                    }
                     _ => ("Control Panel", WindowKind::ControlPanel),
                 };
-                let (width, height) = if kind == WindowKind::System { (800, 580) } else { (560, 390) };
+                let (width, height) = if kind == WindowKind::System {
+                    (800, 580)
+                } else {
+                    (560, 390)
+                };
                 self.open_window_with_kind(title, 80, 60, width, height, kind);
                 true
             }
-            ContextMenuCommand::DeviceManager => {self.launch_application(AppId::DeviceManager);true}
+            ContextMenuCommand::DeviceManager => {
+                self.launch_application(AppId::DeviceManager);
+                true
+            }
             ContextMenuCommand::Manage => {
-                self.open_window_with_kind("Computer Management", 170, 100, 580, 400, WindowKind::ComputerManagement);
+                self.open_window_with_kind(
+                    "Computer Management",
+                    170,
+                    100,
+                    580,
+                    400,
+                    WindowKind::ComputerManagement,
+                );
                 true
             }
             ContextMenuCommand::EmptyRecycleBin => {
-                self.open_window_with_kind("Delete Items", 260, 220, 460, 180, WindowKind::ConfirmEmptyRecycleBin);
+                self.open_window_with_kind(
+                    "Delete Items",
+                    260,
+                    220,
+                    460,
+                    180,
+                    WindowKind::ConfirmEmptyRecycleBin,
+                );
                 true
             }
             ContextMenuCommand::ScreenResolution => {
-                self.open_window_with_kind("Screen Resolution", 150, 70, 700, 500, WindowKind::DisplaySettings);
+                self.open_window_with_kind(
+                    "Screen Resolution",
+                    150,
+                    70,
+                    700,
+                    500,
+                    WindowKind::DisplaySettings,
+                );
                 true
             }
             ContextMenuCommand::Personalize => {
-                self.open_window_with_kind("Personalization", 140, 80, 660, 520, WindowKind::Personalization);
+                self.open_window_with_kind(
+                    "Personalization",
+                    140,
+                    80,
+                    660,
+                    520,
+                    WindowKind::Personalization,
+                );
                 true
             }
-            ContextMenuCommand::Refresh => { self.refresh_desktop_files(); true },
+            ContextMenuCommand::Refresh => {
+                self.refresh_desktop_files();
+                true
+            }
             ContextMenuCommand::SortByName => {
                 self.desktop.sort_mode = SortMode::Name;
                 self.desktop.sort();
@@ -1985,11 +2230,24 @@ impl ShellModel {
 
     /// Shared by category painting and hit testing. The Windows category order
     /// runs down the left column before continuing down the right.
-    pub fn namespace_link_rect(&self,body:Rect,kind:WindowKind,index:usize)->Rect {
+    pub fn namespace_link_rect(&self, body: Rect, kind: WindowKind, index: usize) -> Rect {
         let page = crate::control_browser::content(body);
-        if kind == WindowKind::ControlPanel { self.fonts.get(crate::control_browser::paint::FONT).map_or(page, |font| crate::control_browser::category_rect(page,index,&font)) }
-        else if matches!(kind,WindowKind::ControlCategory(_)) { crate::control_browser::category_item_rect(page,index) }
-        else { Rect::new(body.x+12,body.y+56+index as i32*36,body.width.saturating_sub(24),32) }
+        if kind == WindowKind::ControlPanel {
+            self.fonts
+                .get(crate::control_browser::paint::FONT)
+                .map_or(page, |font| {
+                    crate::control_browser::category_rect(page, index, &font)
+                })
+        } else if matches!(kind, WindowKind::ControlCategory(_)) {
+            crate::control_browser::category_item_rect(page, index)
+        } else {
+            Rect::new(
+                body.x + 12,
+                body.y + 56 + index as i32 * 36,
+                body.width.saturating_sub(24),
+                32,
+            )
+        }
     }
     pub fn namespace_links(kind: WindowKind) -> &'static [(&'static str, WindowKind)] {
         const CONTROL: &[(&str, WindowKind)] = &[
@@ -1997,32 +2255,92 @@ impl ShellModel {
             ("Network and Internet", WindowKind::ControlCategory(1)),
             ("Hardware and Sound", WindowKind::ControlCategory(2)),
             ("Programs", WindowKind::ControlCategory(3)),
-            ("User Accounts and Family Safety", WindowKind::ControlCategory(4)),
-            ("Appearance and Personalization", WindowKind::ControlCategory(5)),
-            ("Clock, Language, and Region", WindowKind::ControlCategory(6)),
+            (
+                "User Accounts and Family Safety",
+                WindowKind::ControlCategory(4),
+            ),
+            (
+                "Appearance and Personalization",
+                WindowKind::ControlCategory(5),
+            ),
+            (
+                "Clock, Language, and Region",
+                WindowKind::ControlCategory(6),
+            ),
             ("Ease of Access", WindowKind::ControlCategory(7)),
         ];
-        const SYSTEM: &[(&str,WindowKind)]=&[("System",WindowKind::System),("Administrative Tools",WindowKind::ComputerManagement)];
-        const NETWORK: &[(&str,WindowKind)]=&[("Network and Sharing Center",WindowKind::ShellSettings(Flyout::Network))];
-        const HARDWARE: &[(&str,WindowKind)]=&[("Device Manager",WindowKind::Application(AppId::DeviceManager)),("Sound",WindowKind::SoundSettings),("Display",WindowKind::DisplaySettings)];
-        const ACCOUNTS: &[(&str,WindowKind)]=&[("User Accounts",WindowKind::UserAccounts),("Manage another account",WindowKind::UserAccounts)];
-        const APPEARANCE: &[(&str,WindowKind)]=&[("Personalization",WindowKind::Personalization),("Screen Resolution",WindowKind::DisplaySettings)];
-        const CLOCK: &[(&str,WindowKind)]=&[("Date and Time",WindowKind::ShellSettings(Flyout::Clock))];
-        const PROGRAMS: &[(&str,WindowKind)]=&[("Default Programs",WindowKind::Application(AppId::DefaultPrograms))];
-        const ACCESS: &[(&str,WindowKind)]=&[("On-Screen Keyboard",WindowKind::Application(AppId::OnScreenKeyboard)),("Magnifier",WindowKind::Application(AppId::Magnifier))];
+        const SYSTEM: &[(&str, WindowKind)] = &[
+            ("System", WindowKind::System),
+            ("Administrative Tools", WindowKind::ComputerManagement),
+        ];
+        const NETWORK: &[(&str, WindowKind)] = &[(
+            "Network and Sharing Center",
+            WindowKind::ShellSettings(Flyout::Network),
+        )];
+        const HARDWARE: &[(&str, WindowKind)] = &[
+            (
+                "Device Manager",
+                WindowKind::Application(AppId::DeviceManager),
+            ),
+            ("Sound", WindowKind::SoundSettings),
+            ("Display", WindowKind::DisplaySettings),
+        ];
+        const ACCOUNTS: &[(&str, WindowKind)] = &[
+            ("User Accounts", WindowKind::UserAccounts),
+            ("Manage another account", WindowKind::UserAccounts),
+        ];
+        const APPEARANCE: &[(&str, WindowKind)] = &[
+            ("Personalization", WindowKind::Personalization),
+            ("Screen Resolution", WindowKind::DisplaySettings),
+        ];
+        const CLOCK: &[(&str, WindowKind)] =
+            &[("Date and Time", WindowKind::ShellSettings(Flyout::Clock))];
+        const PROGRAMS: &[(&str, WindowKind)] = &[(
+            "Default Programs",
+            WindowKind::Application(AppId::DefaultPrograms),
+        )];
+        const ACCESS: &[(&str, WindowKind)] = &[
+            (
+                "On-Screen Keyboard",
+                WindowKind::Application(AppId::OnScreenKeyboard),
+            ),
+            ("Magnifier", WindowKind::Application(AppId::Magnifier)),
+        ];
         const MANAGE: &[(&str, WindowKind)] = &[
-            ("Device Manager", WindowKind::Application(AppId::DeviceManager)),
+            (
+                "Device Manager",
+                WindowKind::Application(AppId::DeviceManager),
+            ),
             ("System information", WindowKind::System),
             ("Display adapter", WindowKind::DisplaySettings),
-            ("Network adapters", WindowKind::ShellSettings(Flyout::Network)),
+            (
+                "Network adapters",
+                WindowKind::ShellSettings(Flyout::Network),
+            ),
             ("Sound devices", WindowKind::SoundSettings),
         ];
-        match kind { WindowKind::ControlCategory(0)=>SYSTEM,WindowKind::ControlCategory(1)=>NETWORK,WindowKind::ControlCategory(2)=>HARDWARE,WindowKind::ControlCategory(3)=>PROGRAMS,WindowKind::ControlCategory(4)=>ACCOUNTS,WindowKind::ControlCategory(5)=>APPEARANCE,WindowKind::ControlCategory(6)=>CLOCK,WindowKind::ControlCategory(7)=>ACCESS,WindowKind::ControlPanel => CONTROL, WindowKind::ComputerManagement => MANAGE, _ => &[] }
+        match kind {
+            WindowKind::ControlCategory(0) => SYSTEM,
+            WindowKind::ControlCategory(1) => NETWORK,
+            WindowKind::ControlCategory(2) => HARDWARE,
+            WindowKind::ControlCategory(3) => PROGRAMS,
+            WindowKind::ControlCategory(4) => ACCOUNTS,
+            WindowKind::ControlCategory(5) => APPEARANCE,
+            WindowKind::ControlCategory(6) => CLOCK,
+            WindowKind::ControlCategory(7) => ACCESS,
+            WindowKind::ControlPanel => CONTROL,
+            WindowKind::ComputerManagement => MANAGE,
+            _ => &[],
+        }
     }
 
     pub fn open_desktop_item(&mut self, index: usize) -> bool {
-        let Some(item) = self.desktop.items.get(index) else { return false; };
-        if let Some(id) = item.file_id { return self.open_desktop_file(id); }
+        let Some(item) = self.desktop.items.get(index) else {
+            return false;
+        };
+        if let Some(id) = item.file_id {
+            return self.open_desktop_file(id);
+        }
         let name = item.name.clone();
         let kind = match item.icon {
             ImageResource::Computer => WindowKind::Computer,
@@ -2031,8 +2349,14 @@ impl ShellModel {
             ImageResource::ControlPanel => WindowKind::ControlPanel,
             _ => WindowKind::Explorer,
         };
-        if kind == WindowKind::Computer { self.files.navigate(self.files.root_id()); }
-        let (width, height) = if kind == WindowKind::ControlPanel { (800, 600) } else { (600, 420) };
+        if kind == WindowKind::Computer {
+            self.files.navigate(self.files.root_id());
+        }
+        let (width, height) = if kind == WindowKind::ControlPanel {
+            (800, 600)
+        } else {
+            (600, 420)
+        };
         self.open_window_with_kind(&name, 130, 90, width, height, kind);
         true
     }
@@ -2040,14 +2364,39 @@ impl ShellModel {
     /// Display the boot diagnostic result once, after the desktop has logged on.
     /// The text report remains on disk after this pending notification is consumed.
     pub fn show_boot_memory_result(&mut self) -> bool {
-        if self.memory_result.is_some() { return false; }
-        let Some(id) = self.files.resolve("C:\\Windows\\MemoryDiagnosticResults.bin") else { return false; };
-        if self.files.load_file(id).is_err() { return false; }
-        let Some(record) = self.files.node(id).and_then(|n| crate::memory_result::ResultRecord::decode(&n.contents)) else { return false; };
+        if self.memory_result.is_some() {
+            return false;
+        }
+        let Some(id) = self
+            .files
+            .resolve("C:\\Windows\\MemoryDiagnosticResults.bin")
+        else {
+            return false;
+        };
+        if self.files.load_file(id).is_err() {
+            return false;
+        }
+        let Some(record) = self
+            .files
+            .node(id)
+            .and_then(|n| crate::memory_result::ResultRecord::decode(&n.contents))
+        else {
+            return false;
+        };
         self.memory_result = Some(record);
-        self.open_window_with_kind("Windows Memory Diagnostic", 180, 140, 620, 300, WindowKind::MemoryDiagnostic);
-        self.taskbar.add_notification(0x4d544553, "Windows Memory Diagnostic results");
-        if self.files.remove(id).is_ok() { let _ = self.files.flush(); }
+        self.open_window_with_kind(
+            "Windows Memory Diagnostic",
+            180,
+            140,
+            620,
+            300,
+            WindowKind::MemoryDiagnostic,
+        );
+        self.taskbar
+            .add_notification(0x4d544553, "Windows Memory Diagnostic results");
+        if self.files.remove(id).is_ok() {
+            let _ = self.files.flush();
+        }
         true
     }
 
@@ -2065,33 +2414,60 @@ impl ShellModel {
         kind: WindowKind,
     ) -> u32 {
         if kind == WindowKind::Personalization {
-            if let Some(id) = self.taskbar.windows.iter().find(|w| w.kind == kind).map(|w| w.id) {
+            if let Some(id) = self
+                .taskbar
+                .windows
+                .iter()
+                .find(|w| w.kind == kind)
+                .map(|w| w.id)
+            {
                 self.select_window(id);
                 return id;
             }
         }
-        let (width,height)=if kind==WindowKind::Personalization {(width.max(660),height.max(520))}else{(width,height)};
-        if kind==WindowKind::Personalization {self.personalization.open(&mut self.files);}
-        if kind==WindowKind::ShellSettings(Flyout::Network){self.network_settings.refresh();}
+        let (width, height) = if kind == WindowKind::Personalization {
+            (width.max(660), height.max(520))
+        } else {
+            (width, height)
+        };
+        if kind == WindowKind::Personalization {
+            self.personalization.open(&mut self.files);
+        }
+        if kind == WindowKind::ShellSettings(Flyout::Network) {
+            self.network_settings.refresh();
+        }
         let id = self.next_window_id;
         self.next_window_id += 1;
         self.taskbar
             .add_window_with_kind(id, title, x, y, width, height, kind);
         if crate::control_browser::is_page(kind) {
-            self.control_browsers.push(crate::control_browser::Browser::new(id, crate::control_browser::title(kind), kind));
+            self.control_browsers
+                .push(crate::control_browser::Browser::new(
+                    id,
+                    crate::control_browser::title(kind),
+                    kind,
+                ));
         }
-        if kind == WindowKind::System { self.refresh_control_system(); }
+        if kind == WindowKind::System {
+            self.refresh_control_system();
+        }
         if matches!(kind, WindowKind::Explorer | WindowKind::Computer) {
             let directory = if kind == WindowKind::Computer {
                 crate::applications::explorer::COMPUTER
             } else {
                 self.files.current_directory()
             };
-            let result = if directory == crate::applications::explorer::COMPUTER { Ok(()) } else { self.files.refresh_directory(directory) };
-            let mut explorer=Explorer::new(id,directory);
-            explorer.profile=self.session.identity.clone();
+            let result = if directory == crate::applications::explorer::COMPUTER {
+                Ok(())
+            } else {
+                self.files.refresh_directory(directory)
+            };
+            let mut explorer = Explorer::new(id, directory);
+            explorer.profile = self.session.identity.clone();
             explorer.prepare(&mut self.files);
-            if let Err(status)=result{explorer.status=alloc::format!("Cannot open folder (0x{status:08X})");}
+            if let Err(status) = result {
+                explorer.status = alloc::format!("Cannot open folder (0x{status:08X})");
+            }
             self.explorers.push(explorer);
         }
         self.selected_window = Some(id);
@@ -2100,20 +2476,48 @@ impl ShellModel {
     }
 
     pub fn close_window(&mut self, id: u32) {
-        if self.taskbar.windows.iter().any(|w|w.id==id&&w.kind==WindowKind::Personalization){self.personalization.cancel();}
-        if self.taskbar.windows.iter().any(|w| w.id == id && w.kind == WindowKind::MemoryDiagnostic) {
+        if self
+            .taskbar
+            .windows
+            .iter()
+            .any(|w| w.id == id && w.kind == WindowKind::Personalization)
+        {
+            self.personalization.cancel();
+        }
+        if self
+            .taskbar
+            .windows
+            .iter()
+            .any(|w| w.id == id && w.kind == WindowKind::MemoryDiagnostic)
+        {
             self.taskbar.remove_notification(0x4d544553);
         }
-        if self.taskbar.windows.iter().any(|w| w.id==id && w.kind==WindowKind::DisplaySettings) {
-            self.display.open=false;
+        if self
+            .taskbar
+            .windows
+            .iter()
+            .any(|w| w.id == id && w.kind == WindowKind::DisplaySettings)
+        {
+            self.display.open = false;
             self.revert_display();
-            if self.display.previous.is_some() { return; }
+            if self.display.previous.is_some() {
+                return;
+            }
         }
-        if let Some(modal) = self.guest_modal_for(id) { self.select_window(modal); return; }
-        if let Some(scene)=self.applications.iter_mut().find(|a|a.window_id==id).and_then(|a|a.guest_window.as_mut()) {
-            scene.close_request();return;
+        if let Some(modal) = self.guest_modal_for(id) {
+            self.select_window(modal);
+            return;
         }
-        if let Some(app) = self.applications.iter_mut().find(|a|a.window_id==id) {
+        if let Some(scene) = self
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == id)
+            .and_then(|a| a.guest_window.as_mut())
+        {
+            scene.close_request();
+            return;
+        }
+        if let Some(app) = self.applications.iter_mut().find(|a| a.window_id == id) {
             if let crate::applications::AppState::SoundRecorder(recorder) = &mut app.state {
                 recorder.clear();
             }
@@ -2121,16 +2525,28 @@ impl ShellModel {
                 if request.packet.values[1] == nt61_abi::dialog_bridge::PENDING {
                     request.packet.values[1] = nt61_abi::dialog_bridge::CANCELLED;
                 }
-                if crate::applications::guest_dialog::complete(request).is_err() { return; }
+                if crate::applications::guest_dialog::complete(request).is_err() {
+                    return;
+                }
                 app.guest_dialog = None;
             }
         }
-        if self.application(id).is_some_and(|a|a.id==AppId::MediaPlayer){let _=crate::platform::services::media("reset",&[]);}
-        self.control_browsers.retain(|browser| browser.window_id != id);
-        if self.drag_window == Some(id) { self.cancel_window_drag(); }
-        self.applications.retain(|app|app.window_id!=id);
-        self.explorers.retain(|app|app.window_id!=id);
-        if self.text_target==Some(id) {self.text_target=None;}
+        if self
+            .application(id)
+            .is_some_and(|a| a.id == AppId::MediaPlayer)
+        {
+            let _ = crate::platform::services::media("reset", &[]);
+        }
+        self.control_browsers
+            .retain(|browser| browser.window_id != id);
+        if self.drag_window == Some(id) {
+            self.cancel_window_drag();
+        }
+        self.applications.retain(|app| app.window_id != id);
+        self.explorers.retain(|app| app.window_id != id);
+        if self.text_target == Some(id) {
+            self.text_target = None;
+        }
         self.taskbar.windows.retain(|window| window.id != id);
         self.textboxes.retain(|textbox| textbox.id != id);
         if self.selected_window == Some(id) {
@@ -2157,7 +2573,18 @@ impl ShellModel {
     }
 
     fn focus_window(&mut self, id: u32) {
-        if self.taskbar.windows.iter().any(|w|w.id==id && matches!(w.kind,WindowKind::Notepad | WindowKind::Application(AppId::Notepad|AppId::WordPad|AppId::StickyNotes))) {self.text_target=Some(id);}
+        if self.taskbar.windows.iter().any(|w| {
+            w.id == id
+                && matches!(
+                    w.kind,
+                    WindowKind::Notepad
+                        | WindowKind::Application(
+                            AppId::Notepad | AppId::WordPad | AppId::StickyNotes
+                        )
+                )
+        }) {
+            self.text_target = Some(id);
+        }
         for textbox in &mut self.textboxes {
             textbox.focused = textbox.id == id;
         }
@@ -2227,7 +2654,9 @@ impl ShellModel {
     }
 
     pub fn begin_window_drag(&mut self, window_id: u32, cursor_x: i32, cursor_y: i32) -> bool {
-        if self.fullscreen_photo()==Some(window_id) {return false;}
+        if self.fullscreen_photo() == Some(window_id) {
+            return false;
+        }
         let Some(window) = self
             .taskbar
             .windows
@@ -2240,8 +2669,10 @@ impl ShellModel {
             return false;
         }
         let edge = window.resize_edge_at(cursor_x, cursor_y);
-        if edge.is_none() && (cursor_y >= window.y + CAPTION_HEIGHT
-            || window.caption_control_at(cursor_x, cursor_y).is_some()) {
+        if edge.is_none()
+            && (cursor_y >= window.y + CAPTION_HEIGHT
+                || window.caption_control_at(cursor_x, cursor_y).is_some())
+        {
             return false;
         }
         self.resize_drag = edge.map(|edge| ResizeDrag {
@@ -2254,8 +2685,12 @@ impl ShellModel {
         self.drag_origin = (cursor_x, cursor_y);
         self.drag_moved = false;
         self.drag_snap = None;
-        self.drag_normal_geometry = Some(window.restore_geometry.unwrap_or(
-            (window.x, window.y, window.width, window.height)));
+        self.drag_normal_geometry = Some(window.restore_geometry.unwrap_or((
+            window.x,
+            window.y,
+            window.width,
+            window.height,
+        )));
         true
     }
 
@@ -2275,11 +2710,24 @@ impl ShellModel {
         };
         let previous = (window.x, window.y, window.width, window.height);
         if let Some(drag) = self.resize_drag {
-            let mut next = drag.edge.resize(drag.geometry,
-                cursor_x.saturating_sub(drag.origin.0), cursor_y.saturating_sub(drag.origin.1));
-            if window.kind==WindowKind::Personalization {
-                if next.2<660 {if next.0!=drag.geometry.0 {next.0=drag.geometry.0+drag.geometry.2-660;} next.2=660;}
-                if next.3<520 {if next.1!=drag.geometry.1 {next.1=drag.geometry.1+drag.geometry.3-520;} next.3=520;}
+            let mut next = drag.edge.resize(
+                drag.geometry,
+                cursor_x.saturating_sub(drag.origin.0),
+                cursor_y.saturating_sub(drag.origin.1),
+            );
+            if window.kind == WindowKind::Personalization {
+                if next.2 < 660 {
+                    if next.0 != drag.geometry.0 {
+                        next.0 = drag.geometry.0 + drag.geometry.2 - 660;
+                    }
+                    next.2 = 660;
+                }
+                if next.3 < 520 {
+                    if next.1 != drag.geometry.1 {
+                        next.1 = drag.geometry.1 + drag.geometry.3 - 520;
+                    }
+                    next.3 = 520;
+                }
             }
             if let Some((width, height)) = window.folder_picker_minimum {
                 if next.2 < width && next.0 != drag.geometry.0 {
@@ -2290,7 +2738,10 @@ impl ShellModel {
                 }
                 next.2 = next.2.max(width);
                 next.3 = next.3.max(height);
-                if let Some(scene) = self.applications.iter_mut().find(|app| app.window_id == window_id)
+                if let Some(scene) = self
+                    .applications
+                    .iter_mut()
+                    .find(|app| app.window_id == window_id)
                     .and_then(|app| app.guest_window.as_mut())
                 {
                     scene.resize_folder_picker(next.2 - previous.2, next.3 - previous.3);
@@ -2302,7 +2753,8 @@ impl ShellModel {
         } else {
             if !self.drag_moved {
                 if cursor_x.abs_diff(self.drag_origin.0) < 4
-                    && cursor_y.abs_diff(self.drag_origin.1) < 4 {
+                    && cursor_y.abs_diff(self.drag_origin.1) < 4
+                {
                     return false;
                 }
                 self.drag_moved = true;
@@ -2341,7 +2793,10 @@ impl ShellModel {
             match target {
                 placement::DragSnap::Side(side) => self.snap_window(id, self.viewport.0, side),
                 placement::DragSnap::Maximize => self.toggle_window_maximize(
-                    id, self.viewport.0, self.viewport.1.saturating_sub(TASKBAR_HEIGHT)),
+                    id,
+                    self.viewport.0,
+                    self.viewport.1.saturating_sub(TASKBAR_HEIGHT),
+                ),
             }
         }
         self.cancel_window_drag();
@@ -2357,8 +2812,12 @@ impl ShellModel {
     }
 
     pub fn window_cursor_at(&self, x: i32, y: i32) -> WindowCursor {
-        if self.fullscreen_photo().is_some() { return WindowCursor::Arrow; }
-        if let Some(drag) = self.resize_drag { return drag.edge.cursor(); }
+        if self.fullscreen_photo().is_some() {
+            return WindowCursor::Arrow;
+        }
+        if let Some(drag) = self.resize_drag {
+            return drag.edge.cursor();
+        }
         self.window_hit_test(x, y)
             .and_then(|id| self.taskbar.windows.iter().find(|w| w.id == id))
             .and_then(|w| w.resize_edge_at(x, y))
@@ -2373,7 +2832,9 @@ impl ShellModel {
         screen_width: u32,
         work_area_height: u32,
     ) -> bool {
-        if self.fullscreen_photo()==Some(window_id) {return false;}
+        if self.fullscreen_photo() == Some(window_id) {
+            return false;
+        }
         let Some(window) = self
             .taskbar
             .windows
@@ -2387,77 +2848,218 @@ impl ShellModel {
         }
         let kind = window.kind;
         let window_body = crate::control_browser::body(window);
-        if window.caption_control_at(cursor_x,cursor_y).is_none() && self.control_browser(window_id).is_some() {
-            if self.control_click(window_id,window_body,cursor_x,cursor_y) { return true; }
-        }
-        let Some(window) = self.taskbar.windows.iter().find(|w|w.id==window_id) else {return true;};
-        if kind==WindowKind::Personalization && window.caption_control_at(cursor_x,cursor_y).is_none() {
-            let b=Rect::new(window.x+6,window.y+30,window.width.saturating_sub(12)as u32,window.height.saturating_sub(36)as u32);
-            let b=if self.control_browser(window_id).is_some(){crate::control_browser::content(b)}else{b};
-            if b.contains(cursor_x,cursor_y) {
-                if self.personalization.click(b,cursor_x,cursor_y){self.close_window(window_id);}
+        if window.caption_control_at(cursor_x, cursor_y).is_none()
+            && self.control_browser(window_id).is_some()
+        {
+            if self.control_click(window_id, window_body, cursor_x, cursor_y) {
                 return true;
             }
         }
-        if kind==WindowKind::ShellSettings(Flyout::Network) && window.caption_control_at(cursor_x,cursor_y).is_none(){
-            let b=Rect::new(window.x+6,window.y+30,window.width.saturating_sub(12)as u32,window.height.saturating_sub(36)as u32);
-            let b=if self.control_browser(window_id).is_some(){crate::control_browser::content(b)}else{b};
-            return self.network_settings.click(b,cursor_x,cursor_y);
+        let Some(window) = self.taskbar.windows.iter().find(|w| w.id == window_id) else {
+            return true;
+        };
+        if kind == WindowKind::Personalization
+            && window.caption_control_at(cursor_x, cursor_y).is_none()
+        {
+            let b = Rect::new(
+                window.x + 6,
+                window.y + 30,
+                window.width.saturating_sub(12) as u32,
+                window.height.saturating_sub(36) as u32,
+            );
+            let b = if self.control_browser(window_id).is_some() {
+                crate::control_browser::content(b)
+            } else {
+                b
+            };
+            if b.contains(cursor_x, cursor_y) {
+                if self.personalization.click(b, cursor_x, cursor_y) {
+                    self.close_window(window_id);
+                }
+                return true;
+            }
         }
-        if kind==WindowKind::SoundSettings && window.caption_control_at(cursor_x,cursor_y).is_none(){
-            let b=Rect::new(window.x+6,window.y+30,window.width.saturating_sub(12)as u32,window.height.saturating_sub(36)as u32);
-            let b=if self.control_browser(window_id).is_some(){crate::control_browser::content(b)}else{b};
-            let handled=self.sound_settings.click(b,cursor_x,cursor_y);
-            if self.sound_settings.message.is_empty(){self.volume=self.sound_settings.volume;self.muted=self.sound_settings.muted;}
+        if kind == WindowKind::ShellSettings(Flyout::Network)
+            && window.caption_control_at(cursor_x, cursor_y).is_none()
+        {
+            let b = Rect::new(
+                window.x + 6,
+                window.y + 30,
+                window.width.saturating_sub(12) as u32,
+                window.height.saturating_sub(36) as u32,
+            );
+            let b = if self.control_browser(window_id).is_some() {
+                crate::control_browser::content(b)
+            } else {
+                b
+            };
+            return self.network_settings.click(b, cursor_x, cursor_y);
+        }
+        if kind == WindowKind::SoundSettings
+            && window.caption_control_at(cursor_x, cursor_y).is_none()
+        {
+            let b = Rect::new(
+                window.x + 6,
+                window.y + 30,
+                window.width.saturating_sub(12) as u32,
+                window.height.saturating_sub(36) as u32,
+            );
+            let b = if self.control_browser(window_id).is_some() {
+                crate::control_browser::content(b)
+            } else {
+                b
+            };
+            let handled = self.sound_settings.click(b, cursor_x, cursor_y);
+            if self.sound_settings.message.is_empty() {
+                self.volume = self.sound_settings.volume;
+                self.muted = self.sound_settings.muted;
+            }
             return handled;
         }
-        if kind==WindowKind::UserAccounts && window.caption_control_at(cursor_x,cursor_y).is_none() {
-            let b=if self.control_browser(window_id).is_some(){crate::control_browser::content(window_body)}else{window_body};
+        if kind == WindowKind::UserAccounts
+            && window.caption_control_at(cursor_x, cursor_y).is_none()
+        {
+            let b = if self.control_browser(window_id).is_some() {
+                crate::control_browser::content(window_body)
+            } else {
+                window_body
+            };
             if let Ok(font) = self.fonts.get(crate::control_browser::paint::FONT) {
                 return self.account_settings.click(b, cursor_x, cursor_y, &font);
             }
         }
-        if kind == WindowKind::DisplaySettings && window.caption_control_at(cursor_x,cursor_y).is_none() {
-            let b=Rect::new(window.x+6,window.y+30,window.width.saturating_sub(12)as u32,window.height.saturating_sub(36)as u32);
-            let ticks=self.display.now;
-            return self.display_click(b,cursor_x,cursor_y,ticks);
+        if kind == WindowKind::DisplaySettings
+            && window.caption_control_at(cursor_x, cursor_y).is_none()
+        {
+            let b = Rect::new(
+                window.x + 6,
+                window.y + 30,
+                window.width.saturating_sub(12) as u32,
+                window.height.saturating_sub(36) as u32,
+            );
+            let ticks = self.display.now;
+            return self.display_click(b, cursor_x, cursor_y, ticks);
         }
         if kind == WindowKind::System {
-            let body = Rect::new(window.x + 6, window.y + 30, window.width.saturating_sub(12) as u32, window.height.saturating_sub(36) as u32);
-            if crate::applications::explorer::system::device_manager_link(body).contains(cursor_x,cursor_y){self.launch_application(AppId::DeviceManager);return true;}
+            let body = Rect::new(
+                window.x + 6,
+                window.y + 30,
+                window.width.saturating_sub(12) as u32,
+                window.height.saturating_sub(36) as u32,
+            );
+            if crate::applications::explorer::system::device_manager_link(body)
+                .contains(cursor_x, cursor_y)
+            {
+                self.launch_application(AppId::DeviceManager);
+                return true;
+            }
             if crate::applications::explorer::system::home_link(body).contains(cursor_x, cursor_y) {
-                self.open_window_with_kind("Control Panel", 110, 80, 720, 500, WindowKind::ControlPanel);
+                self.open_window_with_kind(
+                    "Control Panel",
+                    110,
+                    80,
+                    720,
+                    500,
+                    WindowKind::ControlPanel,
+                );
                 return true;
             }
         }
-        let links = if self.control_browser(window_id).is_some(){&[][..]}else{Self::namespace_links(kind)};
-        let body=Rect::new(window.x+6,window.y+30,window.width.saturating_sub(12)as u32,window.height.saturating_sub(36)as u32);
-        if let Some((title,destination))=links.iter().enumerate().find_map(|(index,entry)|self.namespace_link_rect(body,kind,index).contains(cursor_x,cursor_y).then_some(entry)) {
-                let title=*title;let destination=*destination;
-                if let WindowKind::Application(app)=destination {self.launch_application(app);return true;}
-                if destination==WindowKind::SoundSettings {self.refresh_audio();}
-                if destination==WindowKind::UserAccounts {self.account_settings.open(crate::control_panel::Page::Accounts);self.account_settings.refresh();}
-                self.open_window_with_kind(title, 150, 70, if destination==WindowKind::UserAccounts {660}else{600}, if matches!(destination,WindowKind::DisplaySettings|WindowKind::UserAccounts|WindowKind::SoundSettings|WindowKind::ControlPanel) { 500 } else { 420 }, destination);
+        let links = if self.control_browser(window_id).is_some() {
+            &[][..]
+        } else {
+            Self::namespace_links(kind)
+        };
+        let body = Rect::new(
+            window.x + 6,
+            window.y + 30,
+            window.width.saturating_sub(12) as u32,
+            window.height.saturating_sub(36) as u32,
+        );
+        if let Some((title, destination)) = links.iter().enumerate().find_map(|(index, entry)| {
+            self.namespace_link_rect(body, kind, index)
+                .contains(cursor_x, cursor_y)
+                .then_some(entry)
+        }) {
+            let title = *title;
+            let destination = *destination;
+            if let WindowKind::Application(app) = destination {
+                self.launch_application(app);
                 return true;
+            }
+            if destination == WindowKind::SoundSettings {
+                self.refresh_audio();
+            }
+            if destination == WindowKind::UserAccounts {
+                self.account_settings
+                    .open(crate::control_panel::Page::Accounts);
+                self.account_settings.refresh();
+            }
+            self.open_window_with_kind(
+                title,
+                150,
+                70,
+                if destination == WindowKind::UserAccounts {
+                    660
+                } else {
+                    600
+                },
+                if matches!(
+                    destination,
+                    WindowKind::DisplaySettings
+                        | WindowKind::UserAccounts
+                        | WindowKind::SoundSettings
+                        | WindowKind::ControlPanel
+                ) {
+                    500
+                } else {
+                    420
+                },
+                destination,
+            );
+            return true;
         }
         if kind == WindowKind::ConfirmEmptyRecycleBin {
-            let yes = Rect::new(window.x+window.width-200,window.y+window.height-42,80,26);
-            let no = Rect::new(window.x+window.width-108,window.y+window.height-42,80,26);
-            if yes.contains(cursor_x,cursor_y) {
+            let yes = Rect::new(
+                window.x + window.width - 200,
+                window.y + window.height - 42,
+                80,
+                26,
+            );
+            let no = Rect::new(
+                window.x + window.width - 108,
+                window.y + window.height - 42,
+                80,
+                26,
+            );
+            if yes.contains(cursor_x, cursor_y) {
                 let ids: Vec<u32> = self.files.recycle_bin().iter().map(|n| n.id).collect();
-                for id in ids { self.files.recycle_permanently(id); }
-                if self.files.recycle_bin().is_empty(){let _=crate::platform::services::play_sound("recycle");}
+                for id in ids {
+                    self.files.recycle_permanently(id);
+                }
+                if self.files.recycle_bin().is_empty() {
+                    let _ = crate::platform::services::play_sound("recycle");
+                }
                 self.request_application_close(window_id);
                 return true;
             }
-            if no.contains(cursor_x,cursor_y) { self.close_window(window_id); return true; }
+            if no.contains(cursor_x, cursor_y) {
+                self.close_window(window_id);
+                return true;
+            }
         }
-        if kind == WindowKind::RecycleBin && Rect::new(window.x+18,window.y+70,140,26).contains(cursor_x,cursor_y) {
+        if kind == WindowKind::RecycleBin
+            && Rect::new(window.x + 18, window.y + 70, 140, 26).contains(cursor_x, cursor_y)
+        {
             let ids: Vec<u32> = self.files.recycle_bin().iter().map(|n| n.id).collect();
-            for id in ids { self.files.restore(id); }
+            for id in ids {
+                self.files.restore(id);
+            }
             return true;
         }
-        let Some(button) = window.caption_control_at(cursor_x, cursor_y) else { return false; };
+        let Some(button) = window.caption_control_at(cursor_x, cursor_y) else {
+            return false;
+        };
         if button == 0 {
             if let Some(window) = self
                 .taskbar
@@ -2485,11 +3087,20 @@ impl ShellModel {
         let Some(window_id) = self.selected_window else {
             return false;
         };
-        if self.control_key(window_id,key) {return true;}
-        if self.taskbar.windows.iter().any(|w|w.id==window_id && w.kind==WindowKind::DisplaySettings) {
+        if self.control_key(window_id, key) {
+            return true;
+        }
+        if self
+            .taskbar
+            .windows
+            .iter()
+            .any(|w| w.id == window_id && w.kind == WindowKind::DisplaySettings)
+        {
             return self.display_key(key);
         }
-        if self.application_key(window_id,key) {return true;}
+        if self.application_key(window_id, key) {
+            return true;
+        }
         let Some(textbox) = self
             .textboxes
             .iter_mut()
@@ -2515,7 +3126,9 @@ impl ShellModel {
     }
 
     pub fn handle_shell_key(&mut self, key: u8) -> bool {
-        if self.desktop_editor.is_some() { return self.desktop_editor_key(key); }
+        if self.desktop_editor.is_some() {
+            return self.desktop_editor_key(key);
+        }
         match key {
             27 => {
                 if self.context_menu.is_some() || self.start_menu.open || self.flyout.is_some() {
@@ -2557,9 +3170,12 @@ impl ShellModel {
                 .focus()
                 .saturating_sub(CONTROL_CONTEXT_MENU_BASE) as i32;
             let direction = if key == 0x26 { -1 } else { 1 };
-            let next = (1..=count).map(|step| (current + direction * step).rem_euclid(count))
-                .find(|index| self.context_item_enabled(*index as usize)).unwrap_or(current);
-            self.controls.set_focus(CONTROL_CONTEXT_MENU_BASE + next as u32);
+            let next = (1..=count)
+                .map(|step| (current + direction * step).rem_euclid(count))
+                .find(|index| self.context_item_enabled(*index as usize))
+                .unwrap_or(current);
+            self.controls
+                .set_focus(CONTROL_CONTEXT_MENU_BASE + next as u32);
             return true;
         }
         if key == 9 {
@@ -2744,11 +3360,23 @@ impl ShellModel {
             && self.application(*id).is_some_and(|a| matches!(&a.state,crate::applications::AppState::PhotoViewer(v) if v.slideshow)))
     }
     pub fn window_hit_test(&self, x: i32, y: i32) -> Option<u32> {
-        if let Some(id) = self.fullscreen_photo().filter(|_| Rect::new(0,0,self.viewport.0,self.viewport.1).contains(x,y)) {return Some(id);}
+        if let Some(id) = self
+            .fullscreen_photo()
+            .filter(|_| Rect::new(0, 0, self.viewport.0, self.viewport.1).contains(x, y))
+        {
+            return Some(id);
+        }
         if let Some(id) = self.selected_window {
-            if self.taskbar.windows.iter().any(|w|w.id==id && !w.minimized) {
-                if let (Some(app),Some(body))=(self.application(id),self.application_body(id)) {
-                    if app.id==AppId::TaskManager && crate::applications::task_manager::popup_contains(app,body,x,y) {
+            if self
+                .taskbar
+                .windows
+                .iter()
+                .any(|w| w.id == id && !w.minimized)
+            {
+                if let (Some(app), Some(body)) = (self.application(id), self.application_body(id)) {
+                    if app.id == AppId::TaskManager
+                        && crate::applications::task_manager::popup_contains(app, body, x, y)
+                    {
                         return Some(id);
                     }
                 }
@@ -2768,11 +3396,29 @@ impl ShellModel {
 
     pub fn launch_selected_start_program(&mut self) -> Option<u32> {
         let program = self.start_menu.selected?;
-        if let StartProgram::Folder(category)=program {self.start_menu.category=Some(category);self.start_menu.highlighted=0;self.start_menu.selected=None;return None;}
+        if let StartProgram::Folder(category) = program {
+            self.start_menu.category = Some(category);
+            self.start_menu.highlighted = 0;
+            self.start_menu.selected = None;
+            return None;
+        }
         self.start_menu.close();
-        if let StartProgram::Application(id) = program { return Some(self.launch_application(id)); }
-        if program==StartProgram::Notepad {return Some(self.launch_application(AppId::Notepad));}
-        if program==StartProgram::CommandPrompt {let id=self.launch_application(AppId::CommandPrompt);if let Some(w)=self.taskbar.windows.iter_mut().find(|w|w.id==id){w.x=60;w.y=60;w.width=480;w.height=320;}return Some(id);}
+        if let StartProgram::Application(id) = program {
+            return Some(self.launch_application(id));
+        }
+        if program == StartProgram::Notepad {
+            return Some(self.launch_application(AppId::Notepad));
+        }
+        if program == StartProgram::CommandPrompt {
+            let id = self.launch_application(AppId::CommandPrompt);
+            if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == id) {
+                w.x = 60;
+                w.y = 60;
+                w.width = 480;
+                w.height = 320;
+            }
+            return Some(id);
+        }
         let (title, kind) = match program {
             StartProgram::Application(_) | StartProgram::Folder(_) => unreachable!(),
             StartProgram::Notepad => (StartProgram::Notepad.title(), WindowKind::Notepad),
@@ -2783,7 +3429,11 @@ impl ShellModel {
             StartProgram::Computer => (StartProgram::Computer.title(), WindowKind::Computer),
             StartProgram::Explorer => (StartProgram::Explorer.title(), WindowKind::Explorer),
         };
-        let (width,height)=if matches!(kind,WindowKind::Explorer|WindowKind::Computer){(720,500)}else{(480,320)};
+        let (width, height) = if matches!(kind, WindowKind::Explorer | WindowKind::Computer) {
+            (720, 500)
+        } else {
+            (480, 320)
+        };
         Some(self.open_window_with_kind(title, 60, 60, width, height, kind))
     }
 }
@@ -2811,8 +3461,8 @@ pub const CONTROL_CALENDAR_PREV: u32 = 2910;
 pub const CONTROL_CALENDAR_NEXT: u32 = 2911;
 pub const CONTROL_TASK_MANAGER_TRAY: u32 = 2912;
 pub const CONTROL_POWER_BASE: u32 = 2920;
-pub const CONTROL_PROGRAM_PREV:u32=2930;
-pub const CONTROL_PROGRAM_NEXT:u32=2931;
+pub const CONTROL_PROGRAM_PREV: u32 = 2930;
+pub const CONTROL_PROGRAM_NEXT: u32 = 2931;
 pub const CONTROL_START: u32 = 2001;
 pub const CONTROL_TASKBAR_BASE: u32 = 2100;
 pub const CONTROL_DESKTOP_BASE: u32 = 2200;
@@ -2841,49 +3491,100 @@ mod tests {
 
     #[test]
     fn minimized_task_manager_can_hide_and_recover_from_notification_area() {
-        let mut shell=ShellModel::new(Theme::aero());
-        let manager=shell.launch_application(AppId::TaskManager);
-        let other=shell.launch_application(AppId::Calculator);
-        shell.applications.iter_mut().find(|a|a.window_id==manager).unwrap().manager.hide_minimized=true;
-        shell.taskbar.windows.iter_mut().find(|w|w.id==manager).unwrap().minimized=true;
-        let ids:Vec<_>=shell.taskbar_windows().map(|(_,w)|w.id).collect();
-        assert!(!ids.contains(&manager));assert!(ids.contains(&other));
-        assert_eq!(shell.task_manager_tray(),Some(manager));
+        let mut shell = ShellModel::new(Theme::aero());
+        let manager = shell.launch_application(AppId::TaskManager);
+        let other = shell.launch_application(AppId::Calculator);
+        shell
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == manager)
+            .unwrap()
+            .manager
+            .hide_minimized = true;
+        shell
+            .taskbar
+            .windows
+            .iter_mut()
+            .find(|w| w.id == manager)
+            .unwrap()
+            .minimized = true;
+        let ids: Vec<_> = shell.taskbar_windows().map(|(_, w)| w.id).collect();
+        assert!(!ids.contains(&manager));
+        assert!(ids.contains(&other));
+        assert_eq!(shell.task_manager_tray(), Some(manager));
         shell.activate_control(CONTROL_TASK_MANAGER_TRAY);
-        assert!(!shell.taskbar.windows.iter().find(|w|w.id==manager).unwrap().minimized);
-        assert_eq!(shell.selected_window,Some(manager));
-        assert!(shell.taskbar_windows().any(|(_,w)|w.id==manager));
+        assert!(
+            !shell
+                .taskbar
+                .windows
+                .iter()
+                .find(|w| w.id == manager)
+                .unwrap()
+                .minimized
+        );
+        assert_eq!(shell.selected_window, Some(manager));
+        assert!(shell.taskbar_windows().any(|(_, w)| w.id == manager));
     }
     #[test]
     fn boot_memory_result_is_validated_displayed_once_and_report_retained() {
         use crate::memory_result::{ResultRecord, PASSED};
         let mut shell = ShellModel::new(Theme::aero());
         let windows = shell.files.mkdir(shell.files.root_id(), "Windows");
-        let report = shell.files.touch(windows, "MemoryDiagnosticResults.txt", b"retained report");
+        let report = shell
+            .files
+            .touch(windows, "MemoryDiagnosticResults.txt", b"retained report");
         let record = ResultRecord {
-            status: PASSED, passes: 2, tested: 1024, available: 2048, excluded: 1024,
+            status: PASSED,
+            passes: 2,
+            tested: 1024,
+            available: 2048,
+            excluded: 1024,
             ..ResultRecord::default()
         };
-        let pending = shell.files.touch(windows, "MemoryDiagnosticResults.bin", &record.encode());
+        let pending = shell
+            .files
+            .touch(windows, "MemoryDiagnosticResults.bin", &record.encode());
         assert!(shell.show_boot_memory_result());
         assert_eq!(shell.memory_result, Some(record));
         assert!(shell.files.node(pending).unwrap().deleted);
         assert!(!shell.files.node(report).unwrap().deleted);
         assert!(!shell.show_boot_memory_result());
-        let window = shell.taskbar.windows.iter().find(|w| w.kind == WindowKind::MemoryDiagnostic).unwrap().id;
-        assert!(shell.taskbar.notifications.iter().any(|n| n.id == 0x4d544553));
+        let window = shell
+            .taskbar
+            .windows
+            .iter()
+            .find(|w| w.kind == WindowKind::MemoryDiagnostic)
+            .unwrap()
+            .id;
+        assert!(shell
+            .taskbar
+            .notifications
+            .iter()
+            .any(|n| n.id == 0x4d544553));
         shell.close_window(window);
-        assert!(!shell.taskbar.notifications.iter().any(|n| n.id == 0x4d544553));
+        assert!(!shell
+            .taskbar
+            .notifications
+            .iter()
+            .any(|n| n.id == 0x4d544553));
     }
 
     #[test]
     fn corrupt_boot_memory_result_cannot_display_a_passing_notice() {
         let mut shell = ShellModel::new(Theme::aero());
         let windows = shell.files.mkdir(shell.files.root_id(), "Windows");
-        shell.files.touch(windows, "MemoryDiagnosticResults.bin", &[0; crate::memory_result::SIZE]);
+        shell.files.touch(
+            windows,
+            "MemoryDiagnosticResults.bin",
+            &[0; crate::memory_result::SIZE],
+        );
         assert!(!shell.show_boot_memory_result());
         assert!(shell.memory_result.is_none());
-        assert!(!shell.taskbar.windows.iter().any(|w| w.kind == WindowKind::MemoryDiagnostic));
+        assert!(!shell
+            .taskbar
+            .windows
+            .iter()
+            .any(|w| w.kind == WindowKind::MemoryDiagnostic));
     }
 
     #[test]
@@ -2892,11 +3593,22 @@ mod tests {
         let manager = shell.launch_application(AppId::TaskManager);
         let other = shell.launch_application(AppId::Notepad);
         let point = {
-            let window = shell.taskbar.windows.iter().find(|w| w.id == other).unwrap();
+            let window = shell
+                .taskbar
+                .windows
+                .iter()
+                .find(|w| w.id == other)
+                .unwrap();
             (window.x + 20, window.y + 40)
         };
         assert_eq!(shell.window_hit_test(point.0, point.1), Some(other));
-        shell.applications.iter_mut().find(|a| a.window_id == manager).unwrap().manager.always_on_top = true;
+        shell
+            .applications
+            .iter_mut()
+            .find(|a| a.window_id == manager)
+            .unwrap()
+            .manager
+            .always_on_top = true;
         assert!(shell.window_z_order(manager) > shell.window_z_order(other));
         assert_eq!(shell.window_hit_test(point.0, point.1), Some(manager));
     }
@@ -2904,16 +3616,23 @@ mod tests {
     #[test]
     fn desktop_namespace_context_open_uses_the_real_application() {
         let mut shell = ShellModel::new(Theme::aero());
-        shell.desktop.add("Computer", ImageResource::Computer, 12, 12);
+        shell
+            .desktop
+            .add("Computer", ImageResource::Computer, 12, 12);
         shell.open_context_menu(30, 30, 1024, 768);
         assert!(shell.activate_context_menu_command(0));
-        assert_eq!(shell.taskbar.windows.last().unwrap().kind, WindowKind::Computer);
+        assert_eq!(
+            shell.taskbar.windows.last().unwrap().kind,
+            WindowKind::Computer
+        );
     }
 
     #[test]
     fn desktop_pointer_and_context_hit_regions_agree() {
         let mut shell = ShellModel::new(Theme::aero());
-        shell.desktop.add("Computer", ImageResource::Computer, 12, 12);
+        shell
+            .desktop
+            .add("Computer", ImageResource::Computer, 12, 12);
         shell.refresh_controls(1024, 768);
         for (x, y) in [(20, 20), (100, 80), (108, 80), (80, 108)] {
             let desktop = shell.desktop.hit_test(x, y).is_some();
@@ -3040,7 +3759,13 @@ mod tests {
     fn start_menu_searches_and_keyboard_selects_programs() {
         let mut start = StartMenu::new();
         start.set_query("expl");
-        assert_eq!(start.search(), vec![StartProgram::Explorer,StartProgram::Application(AppId::GamesExplorer)]);
+        assert_eq!(
+            start.search(),
+            vec![
+                StartProgram::Explorer,
+                StartProgram::Application(AppId::GamesExplorer)
+            ]
+        );
         assert_eq!(start.selected, Some(StartProgram::Explorer));
         start.set_query("");
         start.move_highlight(-1);
@@ -3053,7 +3778,11 @@ mod tests {
         let mut start = StartMenu::new();
         for command in ["devmgmt.msc", "mmc devmgmt.msc", "control hdwwiz.cpl"] {
             start.set_query(command);
-            assert_eq!(start.confirm(), Some(StartProgram::Application(AppId::DeviceManager)), "{command}");
+            assert_eq!(
+                start.confirm(),
+                Some(StartProgram::Application(AppId::DeviceManager)),
+                "{command}"
+            );
         }
     }
 
@@ -3105,7 +3834,10 @@ mod tests {
         ] {
             let mut shell = ShellModel::new(Theme::aero());
             let id = shell.open_window("Resize", 100, 100, 400, 300);
-            assert!(shell.begin_window_drag(id, point.0, point.1), "border {point:?}");
+            assert!(
+                shell.begin_window_drag(id, point.0, point.1),
+                "border {point:?}"
+            );
             assert!(shell.drag_window_to(point.0 + delta.0, point.1 + delta.1));
             let w = &shell.taskbar.windows[0];
             assert_eq!((w.x, w.y, w.width, w.height), expected, "border {point:?}");
@@ -3120,7 +3852,14 @@ mod tests {
         let id = shell.open_window("Controls", 100, 100, 400, 300);
         assert!(!shell.handle_window_control_click(id, 499, 110, 1024, 728));
         assert_eq!(shell.taskbar.windows.len(), 1);
-        let id = shell.open_window_with_kind("Control Panel", 100, 100, 400, 120, WindowKind::ControlPanel);
+        let id = shell.open_window_with_kind(
+            "Control Panel",
+            100,
+            100,
+            400,
+            120,
+            WindowKind::ControlPanel,
+        );
         assert!(!shell.handle_window_control_click(id, 250, 219, 1024, 728));
         assert!(shell.begin_window_drag(id, 250, 219));
         assert!(shell.drag_window_to(250, 260));
@@ -3135,7 +3874,10 @@ mod tests {
         assert!(shell.drag_window_to(900, 700));
         let w = &shell.taskbar.windows[0];
         assert_eq!((w.x, w.y, w.width, w.height), (260, 280, 240, 120));
-        assert_eq!(shell.window_cursor_at(900, 700), WindowCursor::NorthWestSouthEast);
+        assert_eq!(
+            shell.window_cursor_at(900, 700),
+            WindowCursor::NorthWestSouthEast
+        );
         assert!(shell.drag_window_to(60, 60));
         let w = &shell.taskbar.windows[0];
         assert_eq!((w.x, w.y, w.width, w.height), (60, 60, 440, 340));
@@ -3159,13 +3901,28 @@ mod tests {
         assert_eq!(shell.window_hit_test(279, 50), Some(overlay));
         assert_eq!(shell.window_cursor_at(279, 50), WindowCursor::Arrow);
         let button = shell.taskbar.windows[1].caption_controls()[1];
-        assert!(shell.handle_window_control_click(overlay, button.x + 10, button.y + 10, 1024, 728));
+        assert!(shell.handle_window_control_click(
+            overlay,
+            button.x + 10,
+            button.y + 10,
+            1024,
+            728
+        ));
         assert!(shell.begin_window_drag(overlay, 0, 0));
         shell.release_window_drag();
         assert_eq!(shell.window_cursor_at(0, 0), WindowCursor::Arrow);
         let button = shell.taskbar.windows[1].caption_controls()[1];
-        assert!(shell.handle_window_control_click(overlay, button.x + 10, button.y + 10, 1024, 728));
-        assert_eq!(shell.taskbar.windows[1].bounds(), Rect::new(200, 0, 400, 300));
+        assert!(shell.handle_window_control_click(
+            overlay,
+            button.x + 10,
+            button.y + 10,
+            1024,
+            728
+        ));
+        assert_eq!(
+            shell.taskbar.windows[1].bounds(),
+            Rect::new(200, 0, 400, 300)
+        );
     }
 
     #[test]
@@ -3535,7 +4292,10 @@ mod shell_popup_tests {
         assert!(b.contains(c.x, c.y));
         assert!(!shell.close_popups_if_outside(c.x + 10, c.y + 10, 1024, 768));
         click(&mut shell, CONTROL_SUBMENU_BASE + 2);
-        assert_eq!(shell.taskbar.windows[0].kind, WindowKind::Application(AppId::Notepad));
+        assert_eq!(
+            shell.taskbar.windows[0].kind,
+            WindowKind::Application(AppId::Notepad)
+        );
         shell.open_context_menu(1020, 760, 1024, 768);
         shell.refresh_controls(1024, 768);
         let b = shell.context_menu_bounds(1024, 768).unwrap();
@@ -3627,12 +4387,26 @@ mod control_panel_navigation_regressions {
     #[test]
     fn control_panel_links_reuse_the_original_window() {
         let mut shell = ShellModel::new(Theme::aero());
-        let id = shell.open_window_with_kind("Control Panel", 80, 60, 800, 580, WindowKind::ControlPanel);
+        let id = shell.open_window_with_kind(
+            "Control Panel",
+            80,
+            60,
+            800,
+            580,
+            WindowKind::ControlPanel,
+        );
         let body = Rect::new(86, 90, 788, 544);
         let link = shell.namespace_link_rect(body, WindowKind::ControlPanel, 0);
         assert!(shell.handle_window_control_click(id, link.x + 66, link.y + 8, 1024, 728));
-        assert_eq!(shell.taskbar.windows.len(), 1, "a Control Panel hyperlink must navigate inside its window");
+        assert_eq!(
+            shell.taskbar.windows.len(),
+            1,
+            "a Control Panel hyperlink must navigate inside its window"
+        );
         assert_eq!(shell.taskbar.windows[0].id, id);
-        assert_eq!(shell.taskbar.windows[0].kind, WindowKind::ControlCategory(0));
+        assert_eq!(
+            shell.taskbar.windows[0].kind,
+            WindowKind::ControlCategory(0)
+        );
     }
 }

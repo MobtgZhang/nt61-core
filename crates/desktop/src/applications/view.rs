@@ -103,10 +103,18 @@ fn button(
 }
 pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Button> {
     let mut out = Vec::new();
-    if app.id==AppId::PhotoViewer {return super::photo_viewer::buttons(app,b);}
-    if app.id==AppId::DeviceManager {return super::device_manager::buttons(app,b);}
-    if app.id==AppId::MediaPlayer {return super::media_player::buttons(app,b);}
-    if app.id==AppId::TaskManager {return super::task_manager::buttons(app,b,env);}
+    if app.id == AppId::PhotoViewer {
+        return super::photo_viewer::buttons(app, b);
+    }
+    if app.id == AppId::DeviceManager {
+        return super::device_manager::buttons(app, b);
+    }
+    if app.id == AppId::MediaPlayer {
+        return super::media_player::buttons(app, b);
+    }
+    if app.id == AppId::TaskManager {
+        return super::task_manager::buttons(app, b, env);
+    }
     if app.id == AppId::WordPad {
         return super::wordpad::buttons(app, b);
     }
@@ -135,50 +143,134 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
         return out;
     }
     match &app.state {
-        AppState::CommandPrompt(_) | AppState::MediaPlayer(_) | AppState::PhotoViewer(_) | AppState::DeviceManager(_) => {}
+        AppState::CommandPrompt(_)
+        | AppState::MediaPlayer(_)
+        | AppState::PhotoViewer(_)
+        | AppState::DeviceManager(_) => {}
         AppState::MathInput(panel) => {
             button(&mut out, b, 12, 8, 84, 26, "Erase Ink", Command::EraseInk);
-            button(&mut out, b, 100, 8, 84, 26, "Backspace", Command::BackspaceExpression);
+            button(
+                &mut out,
+                b,
+                100,
+                8,
+                84,
+                26,
+                "Backspace",
+                Command::BackspaceExpression,
+            );
             if !panel.expression.is_empty() {
                 button(&mut out, b, 188, 8, 108, 26, "Copy Equation", Command::Copy);
             }
             let candidate_width = b.width.saturating_sub(36) / 3;
             for (i, candidate) in panel.candidates.iter().enumerate() {
-                button(&mut out, b, 12 + (candidate_width + 6) as i32 * i as i32,
-                    b.height.saturating_sub(62) as i32, candidate_width, 28,
-                    candidate, Command::Recognize(i));
+                button(
+                    &mut out,
+                    b,
+                    12 + (candidate_width + 6) as i32 * i as i32,
+                    b.height.saturating_sub(62) as i32,
+                    candidate_width,
+                    28,
+                    candidate,
+                    Command::Recognize(i),
+                );
             }
         }
         AppState::SoundRecorder(recorder) => {
             use super::sound_recorder::Command as Recording;
             if recorder.running {
-                button(&mut out, b, 12, 20, 132, 30, "Stop Recording", Command::Recording(Recording::Stop));
+                button(
+                    &mut out,
+                    b,
+                    12,
+                    20,
+                    132,
+                    30,
+                    "Stop Recording",
+                    Command::Recording(Recording::Stop),
+                );
             } else if recorder.has_audio() {
                 button(&mut out, b, 12, 20, 132, 30, "Save As", Command::SaveAs);
-                button(&mut out, b, 12, 58, 132, 28, "Discard Recording", Command::DiscardRecording);
+                button(
+                    &mut out,
+                    b,
+                    12,
+                    58,
+                    132,
+                    28,
+                    "Discard Recording",
+                    Command::DiscardRecording,
+                );
             } else {
-                button(&mut out, b, 12, 20, 132, 30, "Start Recording", Command::Recording(Recording::Start));
+                button(
+                    &mut out,
+                    b,
+                    12,
+                    20,
+                    132,
+                    30,
+                    "Start Recording",
+                    Command::Recording(Recording::Start),
+                );
             }
         }
         AppState::Mobility => {
             let mute = if env.muted { "Unmute" } else { "Mute" };
             if env.audio {
-                for (i, (label, value)) in [("−", -5), ("+", 5), (mute, 0)].into_iter().enumerate() {
-                    button(&mut out, b, 18 + i as i32 * 54, 72, 50, 28, label, Command::Mobility(value));
+                for (i, (label, value)) in [("−", -5), ("+", 5), (mute, 0)].into_iter().enumerate()
+                {
+                    button(
+                        &mut out,
+                        b,
+                        18 + i as i32 * 54,
+                        72,
+                        50,
+                        28,
+                        label,
+                        Command::Mobility(value),
+                    );
                 }
             }
-            button(&mut out, b, 226, 72, 136, 28, "Screen Resolution", Command::Mobility(1));
+            button(
+                &mut out,
+                b,
+                226,
+                72,
+                136,
+                28,
+                "Screen Resolution",
+                Command::Mobility(1),
+            );
         }
         AppState::Calculator(calc) => {
             use super::calculator::{Function as Calc, Mode, MODES};
             for (i, (mode, label)) in MODES.into_iter().enumerate() {
-                button(&mut out, b, 12 + 75 * i as i32, 8, 73, 24, label,
-                    Command::Calculator(Calc::Mode(mode)));
+                button(
+                    &mut out,
+                    b,
+                    12 + 75 * i as i32,
+                    8,
+                    73,
+                    24,
+                    label,
+                    Command::Calculator(Calc::Mode(mode)),
+                );
             }
             let rows: [&[(&str, u8)]; 6] = [
                 &[("MC", b'x'), ("MR", b'p'), ("MS", b'm'), ("M+", b'a')],
-                &[("Back", 8), ("CE", if calc.mode == Mode::Programmer { b'k' } else { b'e' }),
-                    ("C", b'c'), ("+/-", b'n')],
+                &[
+                    ("Back", 8),
+                    (
+                        "CE",
+                        if calc.mode == Mode::Programmer {
+                            b'k'
+                        } else {
+                            b'e'
+                        },
+                    ),
+                    ("C", b'c'),
+                    ("+/-", b'n'),
+                ],
                 &[("7", b'7'), ("8", b'8'), ("9", b'9'), ("/", b'/')],
                 &[("4", b'4'), ("5", b'5'), ("6", b'6'), ("*", b'*')],
                 &[("1", b'1'), ("2", b'2'), ("3", b'3'), ("-", b'-')],
@@ -186,8 +278,10 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
             ];
             for (y, row) in rows.iter().enumerate() {
                 for (x, (label, key)) in row.iter().enumerate() {
-                    if calc.mode == Mode::Programmer && (*key == b'.'
-                        || key.is_ascii_digit() && u32::from(*key - b'0') >= calc.base) {
+                    if calc.mode == Mode::Programmer
+                        && (*key == b'.'
+                            || key.is_ascii_digit() && u32::from(*key - b'0') >= calc.base)
+                    {
                         continue;
                     }
                     button(
@@ -205,29 +299,66 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
             let mut controls = Vec::new();
             match calc.mode {
                 Mode::Standard => controls.extend([
-                    ("%", Command::Key(b'%')), ("√", Command::Key(b's')),
+                    ("%", Command::Key(b'%')),
+                    ("√", Command::Key(b's')),
                     ("1/x", Command::Key(b'r')),
                 ]),
                 Mode::Scientific => {
-                    controls.push((if calc.radians { "Radians" } else { "Degrees" },
-                        Command::Calculator(Calc::Radians)));
-                    controls.extend([("sin", b's'), ("cos", b'c'), ("tan", b't'),
-                        ("log", b'l'), ("ln", b'n'), ("x²", b'q'), ("n!", b'!'), ("π", b'p')]
-                        .map(|(name, op)| (name, Command::Calculator(Calc::Scientific(op)))));
+                    controls.push((
+                        if calc.radians { "Radians" } else { "Degrees" },
+                        Command::Calculator(Calc::Radians),
+                    ));
+                    controls.extend(
+                        [
+                            ("sin", b's'),
+                            ("cos", b'c'),
+                            ("tan", b't'),
+                            ("log", b'l'),
+                            ("ln", b'n'),
+                            ("x²", b'q'),
+                            ("n!", b'!'),
+                            ("π", b'p'),
+                        ]
+                        .map(|(name, op)| (name, Command::Calculator(Calc::Scientific(op)))),
+                    );
                     controls.extend([("xʸ", Command::Key(b'^')), ("√", Command::Key(b's'))]);
                 }
                 Mode::Programmer => {
                     for (label, base) in [("Hex", 16), ("Dec", 10), ("Oct", 8), ("Bin", 2)] {
                         controls.push((label, Command::Calculator(Calc::Base(base))));
                     }
-                    controls.push((match calc.bits { 8 => "Byte", 16 => "Word", 32 => "DWORD", _ => "QWORD" },
-                        Command::Calculator(Calc::WordSize)));
-                    controls.extend([("And", b'&'), ("Or", b'|'), ("Xor", b'^'), ("Not", b'~'),
-                        ("<<", b'<'), (">>", b'>')].map(|(name, key)| (name, Command::Key(key))));
+                    controls.push((
+                        match calc.bits {
+                            8 => "Byte",
+                            16 => "Word",
+                            32 => "DWORD",
+                            _ => "QWORD",
+                        },
+                        Command::Calculator(Calc::WordSize),
+                    ));
+                    controls.extend(
+                        [
+                            ("And", b'&'),
+                            ("Or", b'|'),
+                            ("Xor", b'^'),
+                            ("Not", b'~'),
+                            ("<<", b'<'),
+                            (">>", b'>'),
+                        ]
+                        .map(|(name, key)| (name, Command::Key(key))),
+                    );
                     if calc.base == 16 {
-                        controls.extend([("A", b'A'), ("B", b'B'), ("C", b'C'),
-                            ("D", b'D'), ("E", b'E'), ("F", b'F')]
-                            .map(|(name, key)| (name, Command::Key(key))));
+                        controls.extend(
+                            [
+                                ("A", b'A'),
+                                ("B", b'B'),
+                                ("C", b'C'),
+                                ("D", b'D'),
+                                ("E", b'E'),
+                                ("F", b'F'),
+                            ]
+                            .map(|(name, key)| (name, Command::Key(key))),
+                        );
                     }
                 }
                 Mode::Statistics => controls.extend([
@@ -241,8 +372,16 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
                 ]),
             }
             for (i, (label, command)) in controls.into_iter().enumerate() {
-                button(&mut out, b, 16 + i as i32 % 6 * 50, 354 + i as i32 / 6 * 29,
-                    48, 26, label, command);
+                button(
+                    &mut out,
+                    b,
+                    16 + i as i32 % 6 * 50,
+                    354 + i as i32 / 6 * 29,
+                    48,
+                    26,
+                    label,
+                    command,
+                );
             }
         }
         AppState::Paint(_) => out = super::paint::ui::buttons(app, b),
@@ -487,8 +626,26 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
             );
         }
         AppState::Snipping { image } => {
-            button(&mut out, b, 10, 8, 100, 28, "Rectangular", Command::CaptureRectangle);
-            button(&mut out, b, 116, 8, 100, 28, "Full-screen", Command::Capture);
+            button(
+                &mut out,
+                b,
+                10,
+                8,
+                100,
+                28,
+                "Rectangular",
+                Command::CaptureRectangle,
+            );
+            button(
+                &mut out,
+                b,
+                116,
+                8,
+                100,
+                28,
+                "Full-screen",
+                Command::Capture,
+            );
             if image.is_some() {
                 button(&mut out, b, 222, 8, 90, 28, "Save As", Command::SaveAs);
             }
@@ -497,11 +654,20 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
         AppState::Minesweeper(game) => {
             button(&mut out, b, 12, 8, 100, 28, "New game", Command::New);
             for (i, difficulty) in Difficulty::ALL.into_iter().enumerate() {
-                button(&mut out, b, 117 + 112 * i as i32, 8, 108, 28, difficulty.label(),
-                    Command::Difficulty(difficulty));
+                button(
+                    &mut out,
+                    b,
+                    117 + 112 * i as i32,
+                    8,
+                    108,
+                    28,
+                    difficulty.label(),
+                    Command::Difficulty(difficulty),
+                );
             }
             let cell = (b.width.saturating_sub(36) / game.width as u32)
-                .min(b.height.saturating_sub(89) / game.height as u32).min(29);
+                .min(b.height.saturating_sub(89) / game.height as u32)
+                .min(29);
             for i in 0..game.mines.len() {
                 button(
                     &mut out,
@@ -519,9 +685,14 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
             AppId::GamesExplorer => {
                 for (index, id) in AppId::GAMES.into_iter().enumerate() {
                     button(
-                        &mut out, b, 20 + 174 * (index % 3) as i32,
-                        57 + 44 * (index / 3) as i32, 166, 36,
-                        id.application().title, Command::Launch(id),
+                        &mut out,
+                        b,
+                        20 + 174 * (index % 3) as i32,
+                        57 + 44 * (index / 3) as i32,
+                        166,
+                        36,
+                        id.application().title,
+                        Command::Launch(id),
                     );
                 }
             }
@@ -650,12 +821,22 @@ pub fn click(
         super::games::click(game, body, x, y, right);
         return AppAction::None;
     }
-    if app.id==AppId::PhotoViewer {return super::photo_viewer::pointer(app,body,x,y,true,true,right).1;}
-    if app.id==AppId::DeviceManager {return super::device_manager::click(app,body,x,y,right);}
-    if app.id==AppId::MediaPlayer {return super::media_player::click(app,body,x,y);}
-    if app.id==AppId::TaskManager {return super::task_manager::click(app,body,env,x,y,right);}
+    if app.id == AppId::PhotoViewer {
+        return super::photo_viewer::pointer(app, body, x, y, true, true, right).1;
+    }
+    if app.id == AppId::DeviceManager {
+        return super::device_manager::click(app, body, x, y, right);
+    }
+    if app.id == AppId::MediaPlayer {
+        return super::media_player::click(app, body, x, y);
+    }
+    if app.id == AppId::TaskManager {
+        return super::task_manager::click(app, body, env, x, y, right);
+    }
     if app.common_dialog.is_some() {
-        if !right { super::common_dialogs::pointer(app, body, x, y); }
+        if !right {
+            super::common_dialogs::pointer(app, body, x, y);
+        }
         return AppAction::None;
     }
     let Some(button) = buttons(app, body, env)
@@ -682,7 +863,7 @@ pub fn click(
         app.menu = false;
     }
     match button.command {
-        Command::TaskManager(_) | Command::Media(_) | Command::Photo(_) | Command::Device(_) => {},
+        Command::TaskManager(_) | Command::Media(_) | Command::Photo(_) | Command::Device(_) => {}
         Command::WordPad(command) => return super::wordpad::execute(app, command),
         Command::Notepad(command) => return super::notepad::execute(app, command),
         Command::File => {
@@ -787,13 +968,19 @@ pub fn click(
             }
         }
         Command::Recognize(index) => {
-            if let AppState::MathInput(panel) = &mut app.state { panel.accept(index); }
+            if let AppState::MathInput(panel) = &mut app.state {
+                panel.accept(index);
+            }
         }
         Command::EraseInk => {
-            if let AppState::MathInput(panel) = &mut app.state { panel.clear_ink(); }
+            if let AppState::MathInput(panel) = &mut app.state {
+                panel.clear_ink();
+            }
         }
         Command::BackspaceExpression => {
-            if let AppState::MathInput(panel) = &mut app.state { panel.expression.pop(); }
+            if let AppState::MathInput(panel) = &mut app.state {
+                panel.expression.pop();
+            }
         }
         Command::Mobility(command) => return AppAction::Mobility(command),
         Command::Save => return app.save(),
@@ -831,7 +1018,9 @@ pub fn click(
                 d.dirty = true;
             }
         }
-        Command::EditColors => super::common_dialogs::open_color(app, super::common_dialogs::ColorTarget::Paint),
+        Command::EditColors => {
+            super::common_dialogs::open_color(app, super::common_dialogs::ColorTarget::Paint)
+        }
         Command::Print => super::common_dialogs::open_print(app),
         Command::PageSetup => super::common_dialogs::open_page(app),
         Command::Color(i) => {
@@ -910,7 +1099,9 @@ pub fn click(
         }
         Command::Difficulty(difficulty) => {
             if let AppState::Minesweeper(g) = &mut app.state {
-                if difficulty != g.difficulty { g.reset(difficulty); }
+                if difficulty != g.difficulty {
+                    g.reset(difficulty);
+                }
             }
         }
         Command::Topic(value) => {
@@ -959,15 +1150,39 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         super::games::draw(game, frame, b, &text);
         return;
     }
-    if app.id==AppId::PhotoViewer {super::photo_viewer::draw(app,frame,b,&text);if let Some(dialog)=&app.dialog {super::file_dialog::draw(dialog,frame,b,&text);}super::common_dialogs::draw(app,frame,b,&text);return;}
-    if app.id==AppId::DeviceManager {super::device_manager::draw(app,frame,b,&text);return;}
-    if app.id==AppId::MediaPlayer {super::media_player::draw(app,frame,b,&text);if let Some(dialog)=&app.dialog {super::file_dialog::draw(dialog,frame,b,&text);}return;}
-    if app.id==AppId::TaskManager {super::task_manager::draw(app,frame,b,env,text);return;}
-    if let Some(scene)=&app.guest_window {scene.draw(frame,b,&text);return;}
+    if app.id == AppId::PhotoViewer {
+        super::photo_viewer::draw(app, frame, b, &text);
+        if let Some(dialog) = &app.dialog {
+            super::file_dialog::draw(dialog, frame, b, &text);
+        }
+        super::common_dialogs::draw(app, frame, b, &text);
+        return;
+    }
+    if app.id == AppId::DeviceManager {
+        super::device_manager::draw(app, frame, b, &text);
+        return;
+    }
+    if app.id == AppId::MediaPlayer {
+        super::media_player::draw(app, frame, b, &text);
+        if let Some(dialog) = &app.dialog {
+            super::file_dialog::draw(dialog, frame, b, &text);
+        }
+        return;
+    }
+    if app.id == AppId::TaskManager {
+        super::task_manager::draw(app, frame, b, env, text);
+        return;
+    }
+    if let Some(scene) = &app.guest_window {
+        scene.draw(frame, b, &text);
+        return;
+    }
     if app.guest_dialog.is_some() {
-        frame.fill_rect(b.x,b.y,b.width,b.height,0xfff0f0f0);
-        if let Some(dialog)=&app.dialog {super::file_dialog::draw(dialog,frame,b,&text);}
-        super::common_dialogs::draw(app,frame,b,&text);
+        frame.fill_rect(b.x, b.y, b.width, b.height, 0xfff0f0f0);
+        if let Some(dialog) = &app.dialog {
+            super::file_dialog::draw(dialog, frame, b, &text);
+        }
+        super::common_dialogs::draw(app, frame, b, &text);
         return;
     }
     if app.id == AppId::WordPad {
@@ -1015,33 +1230,65 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
                 0xFFF4F4F4,
             );
         }
-        AppState::MediaPlayer(_) | AppState::PhotoViewer(_) | AppState::DeviceManager(_) => {},
+        AppState::MediaPlayer(_) | AppState::PhotoViewer(_) | AppState::DeviceManager(_) => {}
         AppState::MathInput(panel) => {
             let field = Rect::new(b.x + 12, b.y + 44, b.width.saturating_sub(24), 32);
             frame.fill_rect(field.x, field.y, field.width, field.height, 0xFFF4F7FC);
-            text(frame, &panel.expression, Rect::new(field.x + 5, field.y + 6,
-                field.width.saturating_sub(10), 20), 0xFF16263B);
+            text(
+                frame,
+                &panel.expression,
+                Rect::new(field.x + 5, field.y + 6, field.width.saturating_sub(10), 20),
+                0xFF16263B,
+            );
             panel.draw_ink(frame, super::math_input::pad(b));
         }
         AppState::Mobility => {
-            let volume = if env.audio { format!("{}%", env.volume) } else { "No audio device".into() };
+            let volume = if env.audio {
+                format!("{}%", env.volume)
+            } else {
+                "No audio device".into()
+            };
             for (x, y, label) in [
-                (18, 16, "Volume"), (226, 16, "Display"),
+                (18, 16, "Volume"),
+                (226, 16, "Display"),
                 (18, 44, volume.as_str()),
             ] {
-                text(frame, label, Rect::new(b.x + x, b.y + y, 180, 20), 0xFF16263B);
+                text(
+                    frame,
+                    label,
+                    Rect::new(b.x + x, b.y + y, 180, 20),
+                    0xFF16263B,
+                );
             }
-            text(frame, &format!("{} × {}", env.width, env.height),
-                Rect::new(b.x + 226, b.y + 44, 180, 20), 0xFF16263B);
+            text(
+                frame,
+                &format!("{} × {}", env.width, env.height),
+                Rect::new(b.x + 226, b.y + 44, 180, 20),
+                0xFF16263B,
+            );
         }
         AppState::SoundRecorder(recorder) => {
             let seconds = recorder.duration();
-            text(frame, &format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60),
-                Rect::new(b.x + 160, b.y + 26, 108, 24), 0xFF16263B);
+            text(
+                frame,
+                &format!(
+                    "{:02}:{:02}:{:02}",
+                    seconds / 3600,
+                    seconds / 60 % 60,
+                    seconds % 60
+                ),
+                Rect::new(b.x + 160, b.y + 26, 108, 24),
+                0xFF16263B,
+            );
             let width = b.width.saturating_sub(180);
             frame.fill_rect(b.x + 160, b.y + 62, width, 10, 0xFFC8D0D8);
-            frame.fill_rect(b.x + 160, b.y + 62, width * u32::from(recorder.level) / 32,
-                10, 0xFF3C9C40);
+            frame.fill_rect(
+                b.x + 160,
+                b.y + 62,
+                width * u32::from(recorder.level) / 32,
+                10,
+                0xFF3C9C40,
+            );
         }
         AppState::Calculator(c) => {
             let r = Rect::new(b.x + 14, b.y + 37, 300, 48);
@@ -1049,13 +1296,21 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             if c.mode == super::calculator::Mode::Programmer && c.display.len() > 32 {
                 for (row, part) in c.display.as_bytes().chunks(32).enumerate() {
                     if let Ok(bits) = core::str::from_utf8(part) {
-                        text(frame, bits, Rect::new(r.x + 8, r.y + 5 + row as i32 * 18,
-                            r.width - 16, 18), 0xFF132A42);
+                        text(
+                            frame,
+                            bits,
+                            Rect::new(r.x + 8, r.y + 5 + row as i32 * 18, r.width - 16, 18),
+                            0xFF132A42,
+                        );
                     }
                 }
             } else {
-                text(frame, &c.display, Rect::new(r.x + 8, r.y + 18, r.width - 16, 24),
-                    0xFF132A42);
+                text(
+                    frame,
+                    &c.display,
+                    Rect::new(r.x + 8, r.y + 18, r.width - 16, 24),
+                    0xFF132A42,
+                );
             }
             if c.has_memory() {
                 text(frame, "M", Rect::new(r.x + 8, r.y + 1, 18, 16), 0xFF243A52);
@@ -1297,7 +1552,11 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
                     "Mines: {}    Time: {}    {}",
                     g.mine_count as isize - g.flags.iter().filter(|f| **f).count() as isize,
                     g.elapsed,
-                    match g.outcome { Outcome::Playing => "", Outcome::Won => "You won!", Outcome::Lost => "Game over" },
+                    match g.outcome {
+                        Outcome::Playing => "",
+                        Outcome::Won => "You won!",
+                        Outcome::Lost => "Game over",
+                    },
                 ),
                 Rect::new(b.x + 18, b.y + 39, b.width.saturating_sub(36), 20),
                 0xFF182534,
@@ -1398,8 +1657,14 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             continue;
         }
         let selected = match (&app.state, &button.command) {
-            (AppState::Calculator(calc), Command::Calculator(super::calculator::Function::Mode(mode))) => calc.mode == *mode,
-            (AppState::Calculator(calc), Command::Calculator(super::calculator::Function::Base(base))) => calc.base == *base,
+            (
+                AppState::Calculator(calc),
+                Command::Calculator(super::calculator::Function::Mode(mode)),
+            ) => calc.mode == *mode,
+            (
+                AppState::Calculator(calc),
+                Command::Calculator(super::calculator::Function::Base(base)),
+            ) => calc.base == *base,
             (AppState::CharacterMap { selected, .. }, Command::Character(c)) => selected == c,
             (AppState::TaskManager { selected, .. }, Command::SelectTask(id)) => {
                 *selected == Some(*id)
@@ -1475,13 +1740,18 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     if !matches!(app.state, AppState::Document(_) | AppState::Paint(_)) || !app.status.is_empty() {
         // A transient message replaces the document's own status text.
         // Clear that row first so both strings are never painted together.
-        if !app.status.is_empty() && matches!(app.state, AppState::Document(_) | AppState::Paint(_)) {
+        if !app.status.is_empty() && matches!(app.state, AppState::Document(_) | AppState::Paint(_))
+        {
             frame.fill_rect(
                 b.x,
                 b.y + b.height.saturating_sub(30) as i32,
                 b.width,
                 30.min(b.height),
-                if app.id == AppId::StickyNotes { 0xFFFFF3A6 } else { 0xFFF3F5F7 },
+                if app.id == AppId::StickyNotes {
+                    0xFFFFF3A6
+                } else {
+                    0xFFF3F5F7
+                },
             );
         }
         text(
@@ -1554,24 +1824,43 @@ mod tests {
         let mut app = ApplicationSession::new(1, AppId::Paint, 1);
         app.status = "Saved C:\\Users\\Administrator\\Documents\\Untitled.bmp".into();
         let env = Environment {
-            width: 1024, height: 768, network_adapters: 0, audio: false, volume: 0, muted: false,
-            tasks: Vec::new(), processes: None, monitor: None,
-            services: Vec::new(), users: Vec::new(),
+            width: 1024,
+            height: 768,
+            network_adapters: 0,
+            audio: false,
+            volume: 0,
+            muted: false,
+            tasks: Vec::new(),
+            processes: None,
+            monitor: None,
+            services: Vec::new(),
+            users: Vec::new(),
         };
         let body = Rect::new(0, 0, 640, 424);
         let mut frame = Surface::new(body.width, body.height);
         let font = FontLib::ui().expect("bundled UI font");
         let size = crate::shell::layout::UI_FONT_SIZE;
-        draw(&app, &mut frame, body, &env, |frame, text, bounds, color| {
-            font.draw_text(frame, text, bounds.x, bounds.y, size, color).unwrap();
-        });
+        draw(
+            &app,
+            &mut frame,
+            body,
+            &env,
+            |frame, text, bounds, color| {
+                font.draw_text(frame, text, bounds.x, bounds.y, size, color)
+                    .unwrap();
+            },
+        );
         let mut expected = Surface::new(body.width, 30);
         expected.fill_rect(0, 0, body.width, 30, 0xFFF3F5F7);
-        font.draw_text(&mut expected, &app.status, 12, 3, size, 0xFF526578).unwrap();
+        font.draw_text(&mut expected, &app.status, 12, 3, size, 0xFF526578)
+            .unwrap();
         for y in 0..30 {
             for x in 0..body.width {
-                assert_eq!(frame.pixel(x, body.height - 30 + y), expected.pixel(x, y),
-                    "status pixel at ({x}, {y})");
+                assert_eq!(
+                    frame.pixel(x, body.height - 30 + y),
+                    expected.pixel(x, y),
+                    "status pixel at ({x}, {y})"
+                );
             }
         }
     }

@@ -28,7 +28,9 @@ pub fn rgba(id: AppId) -> &'static [u8] {
         AppId::SystemInformation => include_bytes!("system_information/resources/icon.rgba"),
         AppId::TaskManager => include_bytes!("task_manager/resources/icon.rgba"),
         AppId::Run => include_bytes!("run/resources/icon.rgba"),
-        AppId::OnScreenKeyboard | AppId::MathInputPanel => include_bytes!("on_screen_keyboard/resources/icon.rgba"),
+        AppId::OnScreenKeyboard | AppId::MathInputPanel => {
+            include_bytes!("on_screen_keyboard/resources/icon.rgba")
+        }
         AppId::Magnifier => include_bytes!("magnifier/resources/icon.rgba"),
         AppId::SnippingTool => include_bytes!("snipping_tool/resources/icon.rgba"),
         AppId::Minesweeper => include_bytes!("minesweeper/resources/icon.rgba"),
@@ -89,7 +91,16 @@ macro_rules! game_icon {
     ($directory:literal, $size:expr) => {{
         macro_rules! at_size {
             ($pixels:literal) => {
-                (&include_bytes!(concat!("games/", $directory, "/resources/icon-", stringify!($pixels), ".rgba"))[..], $pixels)
+                (
+                    &include_bytes!(concat!(
+                        "games/",
+                        $directory,
+                        "/resources/icon-",
+                        stringify!($pixels),
+                        ".rgba"
+                    ))[..],
+                    $pixels,
+                )
             };
         }
         match $size {
@@ -104,9 +115,17 @@ macro_rules! game_icon {
 
 fn sized(id: AppId, size: u32) -> (&'static [u8], u32) {
     match id {
-        AppId::PhotoViewer => match size {0..=16 => (&super::system_icons::PHOTO_16,16),17..=32 => (&super::system_icons::PHOTO_32,32),_ => (&super::system_icons::PHOTO_RGBA,64)},
-        AppId::DeviceManager => match size {0..=16 => (&super::system_icons::DEVICE_16,16),17..=32 => (&super::system_icons::DEVICE_32,32),_ => (&super::system_icons::DEVICE_RGBA,64)},
-        AppId::MediaPlayer | AppId::SoundRecorder => (&super::media_player::icon::RGBA,64),
+        AppId::PhotoViewer => match size {
+            0..=16 => (&super::system_icons::PHOTO_16, 16),
+            17..=32 => (&super::system_icons::PHOTO_32, 32),
+            _ => (&super::system_icons::PHOTO_RGBA, 64),
+        },
+        AppId::DeviceManager => match size {
+            0..=16 => (&super::system_icons::DEVICE_16, 16),
+            17..=32 => (&super::system_icons::DEVICE_32, 32),
+            _ => (&super::system_icons::DEVICE_RGBA, 64),
+        },
+        AppId::MediaPlayer | AppId::SoundRecorder => (&super::media_player::icon::RGBA, 64),
         AppId::Calculator => native_icon!("calculator", size),
         AppId::Paint => native_icon!("paint", size),
         AppId::StickyNotes => native_icon!("sticky_notes", size),

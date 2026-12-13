@@ -408,8 +408,12 @@ fn menu_origin(m: &Manager, b: Rect) -> (i32, i32) {
 fn menu_bounds(m: &Manager, b: Rect) -> Rect {
     let (x, y) = menu_origin(m, b);
     let height = menu_items(m).len() as u32 * 26 + 6;
-    Rect::new(x.clamp(0, m.menu_viewport.0.saturating_sub(244) as i32),
-        y.clamp(0, m.menu_viewport.1.saturating_sub(height) as i32), 244, height)
+    Rect::new(
+        x.clamp(0, m.menu_viewport.0.saturating_sub(244) as i32),
+        y.clamp(0, m.menu_viewport.1.saturating_sub(height) as i32),
+        244,
+        height,
+    )
 }
 pub fn buttons(app: &ApplicationSession, b: Rect, e: &Environment) -> Vec<Button> {
     let m = &app.manager;
@@ -595,12 +599,19 @@ fn notice_rect(app: &ApplicationSession, b: Rect) -> Rect {
     r.height = (88 + notice_lines(&app.status).len() as u32 * 20).max(176);
     // Keep short operation notices at their existing position. Longer help
     // text grows upward as well as downward so the OK button remains visible.
-    r.y = r.y.min(b.y + b.height as i32 - r.height as i32 - 8).max(b.y + 4);
+    r.y =
+        r.y.min(b.y + b.height as i32 - r.height as i32 - 8)
+            .max(b.y + 4);
     r
 }
 fn notice_button(app: &ApplicationSession, b: Rect) -> Rect {
     let r = notice_rect(app, b);
-    Rect::new(r.x + r.width as i32 - 98, r.y + r.height as i32 - 39, 80, 24)
+    Rect::new(
+        r.x + r.width as i32 - 98,
+        r.y + r.height as i32 - 39,
+        80,
+        24,
+    )
 }
 pub fn click(
     app: &mut ApplicationSession,
@@ -1594,7 +1605,12 @@ pub fn draw(
         );
         let mut y = r.y + 42;
         for line in notice_lines(&app.status) {
-            text(f, &line, Rect::new(r.x + 16, y, r.width - 32, 20), 0xFF111111);
+            text(
+                f,
+                &line,
+                Rect::new(r.x + 16, y, r.width - 32, 20),
+                0xFF111111,
+            );
             y += 20;
         }
         let button = notice_button(app, b);
@@ -1982,7 +1998,14 @@ mod table_tests {
         assert!(r.y >= b.y && r.y + r.height as i32 <= b.y + b.height as i32);
         assert!(r.y + 42 + lines.len() as i32 * 20 <= button.y);
         assert!(b.contains(button.x + 40, button.y + 12));
-        click(&mut app, b, &environment(), button.x + 40, button.y + 12, false);
+        click(
+            &mut app,
+            b,
+            &environment(),
+            button.x + 40,
+            button.y + 12,
+            false,
+        );
         assert!(app.status.is_empty());
     }
     #[test]

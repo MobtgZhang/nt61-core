@@ -9,13 +9,22 @@ pub struct Selection {
 
 impl Selection {
     pub fn new(window: u32, desktop: Surface) -> Self {
-        Self { window, desktop, start: None, end: (0, 0) }
+        Self {
+            window,
+            desktop,
+            start: None,
+            end: (0, 0),
+        }
     }
 
     pub fn pointer(&mut self, point: (i32, i32), pressed: bool) {
         let point = (
-            point.0.clamp(0, self.desktop.width().saturating_sub(1) as i32),
-            point.1.clamp(0, self.desktop.height().saturating_sub(1) as i32),
+            point
+                .0
+                .clamp(0, self.desktop.width().saturating_sub(1) as i32),
+            point
+                .1
+                .clamp(0, self.desktop.height().saturating_sub(1) as i32),
         );
         if pressed {
             self.start = Some(point);
@@ -30,8 +39,12 @@ impl Selection {
     fn bounds(&self) -> Option<Rect> {
         let (x, y) = self.start?;
         let (target_x, target_y) = self.end;
-        Some(Rect::new(x.min(target_x), y.min(target_y),
-            1 + x.abs_diff(target_x), 1 + y.abs_diff(target_y)))
+        Some(Rect::new(
+            x.min(target_x),
+            y.min(target_y),
+            1 + x.abs_diff(target_x),
+            1 + y.abs_diff(target_y),
+        ))
     }
 
     pub fn capture(self) -> Option<Surface> {

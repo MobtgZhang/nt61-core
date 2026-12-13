@@ -40,10 +40,12 @@ impl Filter {
                 .iter()
                 .any(|e| name.ends_with(e)),
             Self::Docx => name.ends_with(".docx"),
-            Self::Images => super::associations::resolve(&name)==Some(super::AppId::PhotoViewer),
+            Self::Images => super::associations::resolve(&name) == Some(super::AppId::PhotoViewer),
             Self::Bitmap => name.ends_with(".bmp"),
             Self::Wave => name.ends_with(".wav"),
-            Self::Media => name.ends_with(".wav") || name.ends_with(".mp3") || name.ends_with(".wpl"),
+            Self::Media => {
+                name.ends_with(".wav") || name.ends_with(".mp3") || name.ends_with(".wpl")
+            }
             Self::Playlist => name.ends_with(".wpl"),
             Self::All => true,
         }
@@ -234,9 +236,14 @@ impl FileDialog {
             .filter(|n| {
                 n.kind == NodeKind::Directory
                     || if self.pattern.is_empty() {
-                        if let Some((_, pattern)) = self.guest_filters.get(self.guest_filter_index) {
-                            pattern.split(';').any(|p|p=="*.*" || wildcard_matches(p, &n.name))
-                        } else { self.filter.accepts(&n.name) }
+                        if let Some((_, pattern)) = self.guest_filters.get(self.guest_filter_index)
+                        {
+                            pattern
+                                .split(';')
+                                .any(|p| p == "*.*" || wildcard_matches(p, &n.name))
+                        } else {
+                            self.filter.accepts(&n.name)
+                        }
                     } else {
                         wildcard_matches(&self.pattern, &n.name)
                     }
@@ -446,8 +453,12 @@ impl FileDialog {
                 .unwrap_or(name)
                 .contains('.')
         {
-            if self.guest_extension.is_empty() { path.push_str(self.filter.extension()); }
-            else { path.push('.'); path.push_str(&self.guest_extension); }
+            if self.guest_extension.is_empty() {
+                path.push_str(self.filter.extension());
+            } else {
+                path.push('.');
+                path.push_str(&self.guest_extension);
+            }
         }
         let existing = files.resolve(&path);
         if let Some(id) = existing {
@@ -501,9 +512,14 @@ impl FileDialog {
         }
     }
     pub fn filter_label(&self) -> &str {
-        self.guest_filters.get(self.guest_filter_index).map(|v|v.0.as_str()).unwrap_or(self.filter.label())
+        self.guest_filters
+            .get(self.guest_filter_index)
+            .map(|v| v.0.as_str())
+            .unwrap_or(self.filter.label())
     }
-    pub fn guest_directory(&mut self, files: &mut FileSystem, directory: u32) { self.navigate(files, directory); }
+    pub fn guest_directory(&mut self, files: &mut FileSystem, directory: u32) {
+        self.navigate(files, directory);
+    }
     fn filters(&self) -> Vec<Filter> {
         match self.default_filter {
             Filter::Documents if self.mode == Mode::SaveAs => {
@@ -537,8 +553,13 @@ impl FileDialog {
         let layout = layout::Layout::new(body);
         let (items, selected, anchor) = match kind {
             PopupKind::Filter if !self.guest_filters.is_empty() => (
-                self.guest_filters.iter().enumerate().map(|(i,v)|PopupItem::new(i as u32,&v.0)).collect(),
-                self.guest_filter_index as u32, layout.filter,
+                self.guest_filters
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| PopupItem::new(i as u32, &v.0))
+                    .collect(),
+                self.guest_filter_index as u32,
+                layout.filter,
             ),
             PopupKind::Filter => {
                 let values = self.filters();
@@ -554,8 +575,11 @@ impl FileDialog {
                 )
             }
             PopupKind::Encoding if !self.guest_encodings.is_empty() => (
-                self.guest_encodings.iter().enumerate()
-                    .map(|(index, label)| PopupItem::new(index as u32, label)).collect(),
+                self.guest_encodings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| PopupItem::new(index as u32, label))
+                    .collect(),
                 self.guest_encoding_index as u32,
                 layout.encoding,
             ),
@@ -583,7 +607,9 @@ impl FileDialog {
                 match self.popup_kind {
                     Some(PopupKind::Filter) if !self.guest_filters.is_empty() => {
                         if (id as usize) < self.guest_filters.len() {
-                            self.guest_filter_index=id as usize;self.pattern.clear();self.refresh(files);
+                            self.guest_filter_index = id as usize;
+                            self.pattern.clear();
+                            self.refresh(files);
                         }
                     }
                     Some(PopupKind::Filter) => {
@@ -642,7 +668,8 @@ impl FileDialog {
     }
     pub fn cycle_encoding(&mut self) {
         if !self.guest_encodings.is_empty() {
-            self.guest_encoding_index = (self.guest_encoding_index + 1) % self.guest_encodings.len();
+            self.guest_encoding_index =
+                (self.guest_encoding_index + 1) % self.guest_encodings.len();
             return;
         }
         self.encoding = match self.encoding {
@@ -1019,7 +1046,11 @@ mod tests {
 
     #[test]
     fn action_labels_are_centered_on_both_axes() {
-        for (mode, overwrite) in [(Mode::Open, false), (Mode::SaveAs, false), (Mode::SaveAs, true)] {
+        for (mode, overwrite) in [
+            (Mode::Open, false),
+            (Mode::SaveAs, false),
+            (Mode::SaveAs, true),
+        ] {
             let mut fs = FileSystem::new();
             let mut dialog = FileDialog::new(&mut fs, mode, None, "", Filter::Text);
             dialog.overwrite = overwrite.then_some(1);
@@ -1031,17 +1062,33 @@ mod tests {
                 let mut ink = None::<(u32, u32, u32, u32)>;
                 for row in 2..button.height - 2 {
                     for column in 2..button.width - 2 {
-                        let pixel = surface.pixel(button.x as u32 + column, button.y as u32 + row).unwrap();
+                        let pixel = surface
+                            .pixel(button.x as u32 + column, button.y as u32 + row)
+                            .unwrap();
                         if pixel & 0x00ff_ffff < 0x0080_8080 {
-                            ink = Some(ink.map_or((column, row, column, row), |(left, top, right, bottom)| {
-                                (left.min(column), top.min(row), right.max(column), bottom.max(row))
-                            }));
+                            ink = Some(ink.map_or(
+                                (column, row, column, row),
+                                |(left, top, right, bottom)| {
+                                    (
+                                        left.min(column),
+                                        top.min(row),
+                                        right.max(column),
+                                        bottom.max(row),
+                                    )
+                                },
+                            ));
                         }
                     }
                 }
                 let (left, top, right, bottom) = ink.expect("button label must be visible");
-                assert!(left.abs_diff(button.width - 1 - right) <= 2, "horizontal margins: {ink:?}");
-                assert!(top.abs_diff(button.height - 1 - bottom) <= 2, "vertical margins: {ink:?}");
+                assert!(
+                    left.abs_diff(button.width - 1 - right) <= 2,
+                    "horizontal margins: {ink:?}"
+                );
+                assert!(
+                    top.abs_diff(button.height - 1 - bottom) <= 2,
+                    "vertical margins: {ink:?}"
+                );
             }
         }
     }

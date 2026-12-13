@@ -37,7 +37,9 @@ fn main() {
             &args[2],
             10,
             10,
-            args.get(4).and_then(|size| size.parse().ok()).unwrap_or(nt61_desktop::shell::layout::UI_FONT_SIZE),
+            args.get(4)
+                .and_then(|size| size.parse().ok())
+                .unwrap_or(nt61_desktop::shell::layout::UI_FONT_SIZE),
             if label {
                 0xFF182534
             } else if status {
@@ -56,8 +58,13 @@ fn main() {
     }
     let width = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(640);
     let height = args.get(6).and_then(|v| v.parse().ok()).unwrap_or(460);
-    let framed=std::env::var_os("NT61_PREVIEW_FRAME").is_some() && !args.get(4).is_some_and(|s|s=="slideshow");
-    let body = if framed {Rect::new(6,30,width-12,height-36)} else {Rect::new(0, 0, width, height)};
+    let framed = std::env::var_os("NT61_PREVIEW_FRAME").is_some()
+        && !args.get(4).is_some_and(|s| s == "slideshow");
+    let body = if framed {
+        Rect::new(6, 30, width - 12, height - 36)
+    } else {
+        Rect::new(0, 0, width, height)
+    };
     let id = AppId::from_raw(args[1].parse().unwrap()).unwrap();
     let mut app = ApplicationSession::new(1, id, 7919);
     if args.get(4).is_none_or(|s| s != "import") {
@@ -214,7 +221,11 @@ fn main() {
                     file::FileSystem,
                 };
                 app.dialog = Some(FileDialog::new(
-                    &mut FileSystem::new(), Mode::SaveAs, None, "", Filter::All,
+                    &mut FileSystem::new(),
+                    Mode::SaveAs,
+                    None,
+                    "",
+                    Filter::All,
                 ));
             }
             "common-color" => common_dialogs::open_color(
@@ -297,30 +308,63 @@ fn main() {
         }
     }
     if id == AppId::PhotoViewer {
-        if let nt61_desktop::applications::AppState::PhotoViewer(v)=&mut app.state {
-            if let Some(path)=std::env::var_os("NT61_PREVIEW_PICTURE") {
-                let bytes=std::fs::read(&path).unwrap();
-                let name=std::path::Path::new(&path).file_name().unwrap().to_string_lossy().into_owned();
-                v.load(1,name,&bytes,vec![1],0).unwrap();
+        if let nt61_desktop::applications::AppState::PhotoViewer(v) = &mut app.state {
+            if let Some(path) = std::env::var_os("NT61_PREVIEW_PICTURE") {
+                let bytes = std::fs::read(&path).unwrap();
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                v.load(1, name, &bytes, vec![1], 0).unwrap();
             }
             match args.get(4).map(String::as_str) {
-                Some("slideshow")=>v.slideshow=true,
-                Some("zoom")=>v.menu=Some(6),
-                Some("file")=>v.menu=Some(0),
-                Some("print")=>v.print=Some(Default::default()),
-                _=>{},
+                Some("slideshow") => v.slideshow = true,
+                Some("zoom") => v.menu = Some(6),
+                Some("file") => v.menu = Some(0),
+                Some("print") => v.print = Some(Default::default()),
+                _ => {}
             }
         }
     }
-    if id == AppId::DeviceManager && args.get(4).is_some_and(|s|s=="sample"||s.starts_with("properties")) {
-        use nt61_desktop::applications::{AppState,device_manager::{Device,Row}};
-        if let AppState::DeviceManager(m)=&mut app.state {
+    if id == AppId::DeviceManager
+        && args
+            .get(4)
+            .is_some_and(|s| s == "sample" || s.starts_with("properties"))
+    {
+        use nt61_desktop::applications::{
+            device_manager::{Device, Row},
+            AppState,
+        };
+        if let AppState::DeviceManager(m) = &mut app.state {
             // Host-only fixture: the production manager always reads the kernel snapshot.
-            for (address,hardware,compatible) in [(2,"PCI\\VEN_1234&DEV_1111","PCI\\CC_030000"),(3,"PCI\\VEN_8086&DEV_100E","PCI\\CC_020000"),(4,"PCI\\VEN_8086&DEV_2415","PCI\\CC_040100"),(5,"PCI\\VEN_8086&DEV_2922","PCI\\CC_010601")] {
-                m.devices.push(Device{bus:1,address,function:0,state:4,bound:true,hardware:hardware.into(),compatible:compatible.into()});
+            for (address, hardware, compatible) in [
+                (2, "PCI\\VEN_1234&DEV_1111", "PCI\\CC_030000"),
+                (3, "PCI\\VEN_8086&DEV_100E", "PCI\\CC_020000"),
+                (4, "PCI\\VEN_8086&DEV_2415", "PCI\\CC_040100"),
+                (5, "PCI\\VEN_8086&DEV_2922", "PCI\\CC_010601"),
+            ] {
+                m.devices.push(Device {
+                    bus: 1,
+                    address,
+                    function: 0,
+                    state: 4,
+                    bound: true,
+                    hardware: hardware.into(),
+                    compatible: compatible.into(),
+                });
             }
-            m.refresh=false;m.selected=Row::Root;
-            if args[4].starts_with("properties") {m.expanded[1]=true;m.properties=Some(0);m.tab=match args[4].as_str(){"properties-driver"=>1,"properties-details"=>2,_=>0};}
+            m.refresh = false;
+            m.selected = Row::Root;
+            if args[4].starts_with("properties") {
+                m.expanded[1] = true;
+                m.properties = Some(0);
+                m.tab = match args[4].as_str() {
+                    "properties-driver" => 1,
+                    "properties-details" => 2,
+                    _ => 0,
+                };
+            }
         }
     }
     let mut env = Environment {
@@ -337,55 +381,172 @@ fn main() {
         tasks: vec![],
     };
     if id == AppId::TaskManager {
-        use nt61_desktop::applications::{Task, processes::{Snapshot, Process},system_monitor::{Sample,Service}};
-        env.users=vec![("Administrator".into(),true)];
-        env.tasks=vec![Task{id:10,title:"Documents".into(),icon:Some(AppId::Explorer),minimized:false},Task{id:11,title:"Untitled - Notepad".into(),icon:Some(AppId::Notepad),minimized:true},Task{id:12,title:"Windows Task Manager".into(),icon:Some(AppId::TaskManager),minimized:false}];
-        env.processes=Some(Snapshot{cpu_count:4,processes:["System","smss.exe","winlogon.exe","explorer.exe","notepad.exe"].iter().enumerate().map(|(i,name)|Process{pid:4+i as u64*32,working_set:(i as u64+1)*1024*1024,cpu_ticks:i as u64*12,session:1,name:String::from(*name),user:if i<3{"SYSTEM"}else{"Administrator"}.into()}).collect()});
-        env.services=vec![Service{name:"Dnscache".into(),description:"DNS Client".into(),group:"NetworkService".into(),state:4,pid:0,start_type:2,accepted:1,exit_code:0},Service{name:"EventLog".into(),description:"Windows Event Log".into(),group:"LocalServiceNetworkRestricted".into(),state:4,pid:0,start_type:2,accepted:0,exit_code:0}];
-        app.manager.last=Some(Sample{ticks:100,idle:25,uptime:543000,total:1024*1024*1024,available:600*1024*1024,threads:27,pool:12*1024*1024,..Sample::default()});
-        app.manager.cpu=Some(12);app.manager.show_all=true;
-        app.manager.page=match args.get(4).map(String::as_str){Some("processes")=>1,Some("services")=>2,Some("performance")=>3,_=>0};
-        if args.get(4).is_some_and(|v|v=="menu"){app.manager.menu=Some(0);}
+        use nt61_desktop::applications::{
+            processes::{Process, Snapshot},
+            system_monitor::{Sample, Service},
+            Task,
+        };
+        env.users = vec![("Administrator".into(), true)];
+        env.tasks = vec![
+            Task {
+                id: 10,
+                title: "Documents".into(),
+                icon: Some(AppId::Explorer),
+                minimized: false,
+            },
+            Task {
+                id: 11,
+                title: "Untitled - Notepad".into(),
+                icon: Some(AppId::Notepad),
+                minimized: true,
+            },
+            Task {
+                id: 12,
+                title: "Windows Task Manager".into(),
+                icon: Some(AppId::TaskManager),
+                minimized: false,
+            },
+        ];
+        env.processes = Some(Snapshot {
+            cpu_count: 4,
+            processes: [
+                "System",
+                "smss.exe",
+                "winlogon.exe",
+                "explorer.exe",
+                "notepad.exe",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Process {
+                pid: 4 + i as u64 * 32,
+                working_set: (i as u64 + 1) * 1024 * 1024,
+                cpu_ticks: i as u64 * 12,
+                session: 1,
+                name: String::from(*name),
+                user: if i < 3 { "SYSTEM" } else { "Administrator" }.into(),
+            })
+            .collect(),
+        });
+        env.services = vec![
+            Service {
+                name: "Dnscache".into(),
+                description: "DNS Client".into(),
+                group: "NetworkService".into(),
+                state: 4,
+                pid: 0,
+                start_type: 2,
+                accepted: 1,
+                exit_code: 0,
+            },
+            Service {
+                name: "EventLog".into(),
+                description: "Windows Event Log".into(),
+                group: "LocalServiceNetworkRestricted".into(),
+                state: 4,
+                pid: 0,
+                start_type: 2,
+                accepted: 0,
+                exit_code: 0,
+            },
+        ];
+        app.manager.last = Some(Sample {
+            ticks: 100,
+            idle: 25,
+            uptime: 543000,
+            total: 1024 * 1024 * 1024,
+            available: 600 * 1024 * 1024,
+            threads: 27,
+            pool: 12 * 1024 * 1024,
+            ..Sample::default()
+        });
+        app.manager.cpu = Some(12);
+        app.manager.show_all = true;
+        app.manager.page = match args.get(4).map(String::as_str) {
+            Some("processes") => 1,
+            Some("services") => 2,
+            Some("performance") => 3,
+            _ => 0,
+        };
+        if args.get(4).is_some_and(|v| v == "menu") {
+            app.manager.menu = Some(0);
+        }
     }
     let mut frame = Surface::new(width, height);
     if framed {
-        use nt61_desktop::compositor::aero::{self,WindowGlassCache};
-        for y in 0..height {for x in 0..width {frame.set_pixel(x,y,0xff000000|((20+x*35/width)<<16)|((90+y*70/height)<<8)|(155+x*70/width));}}
-        let mut glass=WindowGlassCache::default();
-        let r=Rect::new(0,0,width,height);
-        glass.prepare_extended(&frame,1,r,0,if id==AppId::PhotoViewer{62}else{0},true);
-        aero::window_body(&mut frame,body);glass.paint(&mut frame,1,true);
-        aero::window_border(&mut frame,r,6);
+        use nt61_desktop::compositor::aero::{self, WindowGlassCache};
+        for y in 0..height {
+            for x in 0..width {
+                frame.set_pixel(
+                    x,
+                    y,
+                    0xff000000
+                        | ((20 + x * 35 / width) << 16)
+                        | ((90 + y * 70 / height) << 8)
+                        | (155 + x * 70 / width),
+                );
+            }
+        }
+        let mut glass = WindowGlassCache::default();
+        let r = Rect::new(0, 0, width, height);
+        glass.prepare_extended(
+            &frame,
+            1,
+            r,
+            0,
+            if id == AppId::PhotoViewer { 62 } else { 0 },
+            true,
+        );
+        aero::window_body(&mut frame, body);
+        glass.paint(&mut frame, 1, true);
+        aero::window_border(&mut frame, r, 6);
     }
     let font = FontLib::ui().unwrap();
     if framed {
-        use nt61_desktop::{compositor::aero,applications::icons};
-        icons::draw(&mut frame,id,Rect::new(8,8,16,16));
-        let title=if matches!(id,AppId::Notepad|AppId::WordPad|AppId::Paint|AppId::PhotoViewer) && !app.file_name().is_empty(){format!("{} - {}",app.file_name(),id.application().title)}else{id.application().title.to_owned()};
-        font.draw_text(&mut frame,&title,29,8,12,0xff000000).unwrap();
-        for (i,kind) in [aero::WindowControlButtonKind::Minimize,aero::WindowControlButtonKind::Maximize,aero::WindowControlButtonKind::Close].into_iter().enumerate(){aero::window_control_button(&mut frame,Rect::new(width as i32-105+i as i32*32,1,32,20),kind,false);}
+        use nt61_desktop::{applications::icons, compositor::aero};
+        icons::draw(&mut frame, id, Rect::new(8, 8, 16, 16));
+        let title = if matches!(
+            id,
+            AppId::Notepad | AppId::WordPad | AppId::Paint | AppId::PhotoViewer
+        ) && !app.file_name().is_empty()
+        {
+            format!("{} - {}", app.file_name(), id.application().title)
+        } else {
+            id.application().title.to_owned()
+        };
+        font.draw_text(&mut frame, &title, 29, 8, 12, 0xff000000)
+            .unwrap();
+        for (i, kind) in [
+            aero::WindowControlButtonKind::Minimize,
+            aero::WindowControlButtonKind::Maximize,
+            aero::WindowControlButtonKind::Close,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            aero::window_control_button(
+                &mut frame,
+                Rect::new(width as i32 - 105 + i as i32 * 32, 1, 32, 20),
+                kind,
+                false,
+            );
+        }
     }
     let size = nt61_desktop::shell::layout::UI_FONT_SIZE;
-    view::draw(
-        &app,
-        &mut frame,
-        body,
-        &env,
-        |frame, text, b, color| {
-            let mut short = String::new();
-            for c in text.chars() {
-                short.push(c);
-                if font
-                    .measure(&short, size)
-                    .is_some_and(|m| m.width > b.width)
-                {
-                    short.pop();
-                    break;
-                }
+    view::draw(&app, &mut frame, body, &env, |frame, text, b, color| {
+        let mut short = String::new();
+        for c in text.chars() {
+            short.push(c);
+            if font
+                .measure(&short, size)
+                .is_some_and(|m| m.width > b.width)
+            {
+                short.pop();
+                break;
             }
-            let _ = font.draw_text(frame, &short, b.x, b.y, size, color);
-        },
-    );
+        }
+        let _ = font.draw_text(frame, &short, b.x, b.y, size, color);
+    });
     let mut bytes = format!("P6\n{} {}\n255\n", frame.width(), frame.height()).into_bytes();
     for pixel in frame.pixels() {
         bytes.extend([(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]);

@@ -1,6 +1,6 @@
 //! Calculator modes and arithmetic.
-use alloc::{format, string::String};
 use alloc::vec::Vec;
+use alloc::{format, string::String};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -219,7 +219,11 @@ impl Calculator {
             }
             Function::Scientific(op) if !self.error => {
                 let value = self.value();
-                let angle = if self.radians { value } else { value.to_radians() };
+                let angle = if self.radians {
+                    value
+                } else {
+                    value.to_radians()
+                };
                 let result = match op {
                     b's' => libm::sin(angle),
                     b'c' => libm::cos(angle),
@@ -227,8 +231,9 @@ impl Calculator {
                     b'l' => libm::log10(value),
                     b'n' => libm::log(value),
                     b'q' => value * value,
-                    b'!' if (0.0..=170.0).contains(&value) && libm::floor(value) == value =>
-                        (1..=value as u32).fold(1.0, |product, n| product * f64::from(n)),
+                    b'!' if (0.0..=170.0).contains(&value) && libm::floor(value) == value => {
+                        (1..=value as u32).fold(1.0, |product, n| product * f64::from(n))
+                    }
                     b'!' => f64::NAN,
                     b'p' => core::f64::consts::PI,
                     _ => return,
@@ -242,7 +247,9 @@ impl Calculator {
                 self.fresh = true;
             }
             Function::AddSample => {}
-            Function::RemoveSample => { self.samples.pop(); }
+            Function::RemoveSample => {
+                self.samples.pop();
+            }
             Function::ClearSamples => self.samples.clear(),
             Function::Statistic(op) if !self.samples.is_empty() => {
                 let count = self.samples.len() as f64;
@@ -253,7 +260,10 @@ impl Calculator {
                     b'a' => average,
                     b'q' => self.samples.iter().map(|&n| n * n).sum(),
                     b'd' if count > 1.0 => libm::sqrt(
-                        self.samples.iter().map(|&n| (n - average) * (n - average)).sum::<f64>()
+                        self.samples
+                            .iter()
+                            .map(|&n| (n - average) * (n - average))
+                            .sum::<f64>()
                             / (count - 1.0),
                     ),
                     b'd' => f64::NAN,
@@ -266,14 +276,18 @@ impl Calculator {
         }
     }
 
-    fn mask(&self) -> u64 { u64::MAX >> (64 - self.bits) }
+    fn mask(&self) -> u64 {
+        u64::MAX >> (64 - self.bits)
+    }
 
     fn signed(&self, value: u64) -> i64 {
         ((value << (64 - self.bits)) as i64) >> (64 - self.bits)
     }
 
     fn render_integer(&mut self) {
-        if self.error { return; }
+        if self.error {
+            return;
+        }
         let value = self.integer;
         self.display = match self.base {
             2 => format!("{value:b}"),
@@ -292,7 +306,9 @@ impl Calculator {
     }
 
     fn integer_operation(&mut self) {
-        let Some((left, op)) = self.operand.take() else { return; };
+        let Some((left, op)) = self.operand.take() else {
+            return;
+        };
         let right = self.integer;
         self.integer = match op {
             b'+' => left.wrapping_add(right),
@@ -317,11 +333,15 @@ impl Calculator {
             self.clear();
             return;
         }
-        if self.error { return; }
+        if self.error {
+            return;
+        }
         if let Some(digit) = char::from(key).to_digit(self.base) {
             let current = if self.fresh { 0 } else { self.integer };
-            if let Some(next) = current.checked_mul(u64::from(self.base))
-                .and_then(|n| n.checked_add(u64::from(digit))).filter(|&n| n <= self.mask())
+            if let Some(next) = current
+                .checked_mul(u64::from(self.base))
+                .and_then(|n| n.checked_add(u64::from(digit)))
+                .filter(|&n| n <= self.mask())
             {
                 self.integer = next;
                 self.fresh = false;
@@ -329,19 +349,39 @@ impl Calculator {
         } else {
             match key {
                 8 if !self.fresh => self.integer /= u64::from(self.base),
-                b'k' => { self.integer = 0; self.fresh = false; }
-                b'~' => { self.integer = !self.integer & self.mask(); self.fresh = false; }
-                b'n' => { self.integer = self.integer.wrapping_neg() & self.mask(); self.fresh = false; }
+                b'k' => {
+                    self.integer = 0;
+                    self.fresh = false;
+                }
+                b'~' => {
+                    self.integer = !self.integer & self.mask();
+                    self.fresh = false;
+                }
+                b'n' => {
+                    self.integer = self.integer.wrapping_neg() & self.mask();
+                    self.fresh = false;
+                }
                 b'm' => self.integer_memory = self.integer,
-                b'a' => self.integer_memory = self.integer_memory.wrapping_add(self.integer) & self.mask(),
-                b'p' => { self.integer = self.integer_memory & self.mask(); self.fresh = false; }
+                b'a' => {
+                    self.integer_memory =
+                        self.integer_memory.wrapping_add(self.integer) & self.mask()
+                }
+                b'p' => {
+                    self.integer = self.integer_memory & self.mask();
+                    self.fresh = false;
+                }
                 b'x' => self.integer_memory = 0,
                 b'+' | b'-' | b'*' | b'/' | b'&' | b'|' | b'^' | b'<' | b'>' => {
-                    if !self.fresh { self.integer_operation(); }
+                    if !self.fresh {
+                        self.integer_operation();
+                    }
                     self.operand = Some((self.integer, key));
                     self.fresh = true;
                 }
-                b'=' | 13 | 10 => { self.integer_operation(); self.fresh = true; }
+                b'=' | 13 | 10 => {
+                    self.integer_operation();
+                    self.fresh = true;
+                }
                 _ => {}
             }
         }
@@ -386,7 +426,9 @@ mod tests {
     fn scientific_statistics_and_programmer_modes_keep_their_arithmetic() {
         let mut calc = Calculator::default();
         calc.function(Function::Mode(Mode::Scientific));
-        for key in b"30" { calc.press(*key); }
+        for key in b"30" {
+            calc.press(*key);
+        }
         calc.function(Function::Scientific(b's'));
         assert_eq!(calc.display, "0.5");
 
@@ -402,8 +444,12 @@ mod tests {
 
         calc.function(Function::Mode(Mode::Programmer));
         calc.function(Function::Base(16));
-        for _ in 0..3 { calc.function(Function::WordSize); }
-        for key in b"FF&7F=" { calc.press(*key); }
+        for _ in 0..3 {
+            calc.function(Function::WordSize);
+        }
+        for key in b"FF&7F=" {
+            calc.press(*key);
+        }
         assert_eq!(calc.display, "7F");
         calc.function(Function::Base(2));
         assert_eq!(calc.display, "1111111");
