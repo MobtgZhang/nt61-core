@@ -363,10 +363,11 @@ unsafe extern "C" fn nt_create_process_thunk(args: *const u32) -> ULONG32 {
         return status as u32;
     }
     crate::libs::ntdll::process::create_process_with_output(
-        "\\SystemRoot\\System32\\newproc.exe", access, |handle| {
-            write_user_object(u64::from(output), &(handle as usize as u32))
-        },
-    ).map_or_else(|status| status as u32, |_| STATUS_SUCCESS_32)
+        "\\SystemRoot\\System32\\newproc.exe",
+        access,
+        |handle| write_user_object(u64::from(output), &(handle as usize as u32)),
+    )
+    .map_or_else(|status| status as u32, |_| STATUS_SUCCESS_32)
 }
 
 unsafe extern "C" fn nt_open_process_thunk(args: *const u32) -> ULONG32 {
@@ -388,7 +389,11 @@ unsafe extern "C" fn nt_open_process_thunk(args: *const u32) -> ULONG32 {
     if let Err(status) = probe_user_write(u64::from(output), 4) {
         return status as u32;
     }
-    let handle = match crate::libs::ntdll::process::open_current_process_handle(u64::from(pid), access, false) {
+    let handle = match crate::libs::ntdll::process::open_current_process_handle(
+        u64::from(pid),
+        access,
+        false,
+    ) {
         Ok(handle) => handle,
         Err(status) => return status as u32,
     };

@@ -9,7 +9,10 @@
 //! References: MSDN Library "Windows 7" — `ntdll.dll` thread
 //! APIs.
 
-use super::file::{alloc_thread_handle, exited_thread_information, free_handle, reference_thread_with_access, signal_thread_exit};
+use super::file::{
+    alloc_thread_handle, exited_thread_information, free_handle, reference_thread_with_access,
+    signal_thread_exit,
+};
 use super::status::{
     STATUS_ACCESS_DENIED, STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_PENDING,
@@ -175,7 +178,10 @@ fn current_thread() -> Result<*mut Ethread, NTSTATUS> {
     }
 }
 
-pub(crate) fn current_thread_from_handle(handle: HANDLE, access: u32) -> Result<*mut Ethread, NTSTATUS> {
+pub(crate) fn current_thread_from_handle(
+    handle: HANDLE,
+    access: u32,
+) -> Result<*mut Ethread, NTSTATUS> {
     let current = current_thread()?;
     if handle == unsafe { nt_current_thread() } {
         return Ok(current);
@@ -192,7 +198,10 @@ fn unavailable_thread_operation(handle: HANDLE, access: u32) -> NTSTATUS {
         .map_or_else(|status| status, |_| STATUS_NOT_IMPLEMENTED)
 }
 
-fn unavailable_thread_creation(thread_handle: *mut HANDLE, entry: *const core::ffi::c_void) -> NTSTATUS {
+fn unavailable_thread_creation(
+    thread_handle: *mut HANDLE,
+    entry: *const core::ffi::c_void,
+) -> NTSTATUS {
     if thread_handle.is_null() || entry.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
@@ -332,7 +341,11 @@ pub unsafe extern "C" fn nt_query_information_thread(
     let output = match retained {
         Some(info) => info,
         None => match current_thread_from_handle(thread_handle, THREAD_QUERY_LIMITED_INFORMATION) {
-            Ok(thread) => basic_information_bytes(unsafe { &*thread }, STATUS_PENDING, nt_current_teb() as u64),
+            Ok(thread) => basic_information_bytes(
+                unsafe { &*thread },
+                STATUS_PENDING,
+                nt_current_teb() as u64,
+            ),
             Err(status) => return status,
         },
     };
@@ -375,7 +388,10 @@ fn basic_information_bytes(thread: &Ethread, status: NTSTATUS, teb: u64) -> [u8;
 }
 
 pub(crate) fn publish_thread_exit(thread: &Ethread, status: u32, teb: u64) {
-    signal_thread_exit(thread.client_id.unique_thread, basic_information_bytes(thread, status as NTSTATUS, teb));
+    signal_thread_exit(
+        thread.client_id.unique_thread,
+        basic_information_bytes(thread, status as NTSTATUS, teb),
+    );
 }
 
 /// `nt_yield_execution` — yield the timeslice of the current
