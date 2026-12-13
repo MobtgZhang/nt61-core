@@ -247,11 +247,7 @@ pub fn socket_auto(socket_type: SocketType) -> Option<u32> {
     socket(socket_type, Protocol::from_socket_type(socket_type))
 }
 
-/// Remove a socket without closing any attached transport endpoint.
-///
-/// TCP uses this to roll back a child socket allocation if the bounded
-/// TCB table fills between the capacity probe and the reservation.
-pub(crate) fn remove(socket_id: u32) -> bool {
+fn remove(socket_id: u32) -> bool {
     let mut sockets = SOCKETS.lock();
     let before = sockets.len();
     sockets.retain(|socket| socket.id != socket_id);
@@ -284,47 +280,23 @@ pub fn bind(socket_id: u32, addr: &SockAddr) -> Result<(), SocketError> {
 }
 
 pub fn listen(socket_id: u32, backlog: u32) -> Result<(), SocketError> {
-    // Compute everything we need before taking the SOCKETS lock
-    // so we don't deadlock when calling tcp::listen below (which
-    // takes its own TCP_CONNECTIONS lock).
-    let (local_ip, local_port) = {
-        let sockets = SOCKETS.lock();
-        let socket = sockets
-            .iter()
-            .find(|s| s.id == socket_id)
-            .ok_or(SocketError::InvalidSocket)?;
-        if socket.socket_type != SocketType::Stream {
-            return Err(SocketError::InvalidArgument);
-        }
-        if socket.state != SocketState::Bound {
-            return Err(SocketError::NotConnected);
-        }
-        let port = socket.bind_port;
-        let ip = socket
-            .local_addr
-            .map(|a| a.ip())
-            .unwrap_or_else(|| ipif::get_our_ip_addresses().first().copied().unwrap_or(0));
-        (ip, port)
-    };
-
-    // create the underlying TCP listen TCB so incoming SYNs are
-    // matched and child TCBs carry our socket id through
-    // listen_socket_id.
-    if tcp::listen(local_ip, local_port).is_none() {
-        return Err(SocketError::AddressInUse);
-    }
-
     let mut sockets = SOCKETS.lock();
     let socket = sockets
         .iter_mut()
         .find(|s| s.id == socket_id)
         .ok_or(SocketError::InvalidSocket)?;
+    if socket.socket_type != SocketType::Stream {
+        return Err(SocketError::InvalidArgument);
+    }
+    if socket.state != SocketState::Bound {
+        return Err(SocketError::NotConnected);
+    }
+    let local_ip = socket.local_addr.map_or(0, |address| address.ip());
+    if tcp::listen_for_socket(local_ip, socket.bind_port, socket_id).is_none() {
+        return Err(SocketError::AddressInUse);
+    }
 
-    // Reserve capacity for the accept queue up front so the 3-way
-    // handshake path can push without reallocating.
-    let cap = if backlog == 0 { 8 } else { backlog as usize };
-    socket.accept_queue = Vec::with_capacity(cap);
-    socket.listen_backlog = backlog;
+    socket.listen_backlog = backlog.min(tcp::MAX_TCP_CONNECTIONS as u32);
     socket.state = SocketState::Listening;
     Ok(())
 }
@@ -356,18 +328,13 @@ pub fn accept(socket_id: u32) -> Result<u32, SocketError> {
     }
 }
 
-pub fn mark_connected(socket_id: u32, tcp_socket_id: u32) {
-    let mut sockets = SOCKETS.lock();
-    if let Some(socket) = sockets.iter_mut().find(|s| s.id == socket_id) {
-        socket.tcp_socket_id = Some(tcp_socket_id);
-        socket.state = SocketState::Connected;
-    }
-}
-
-/// Enqueue a freshly accepted TCP connection onto the listening
-/// socket's accept queue. Returns false if the queue is full (the
-/// caller should drop the connection per RFC 793 §3.7 backlog).
-pub fn enqueue_accept(listen_socket_id: u32, peer_tcp_id: u32) -> bool {
+/// Allocate and queue the socket for a completed passive handshake.
+pub(super) fn enqueue_accept(
+    listen_socket_id: u32,
+    peer_tcp_id: u32,
+    local: SockAddr,
+    remote: SockAddr,
+) -> bool {
     let mut sockets = SOCKETS.lock();
     let Some(socket) = sockets.iter_mut().find(|s| s.id == listen_socket_id) else {
         return false;
@@ -383,7 +350,14 @@ pub fn enqueue_accept(listen_socket_id: u32, peer_tcp_id: u32) -> bool {
     if socket.accept_queue.len() >= cap {
         return false;
     }
-    socket.accept_queue.push(peer_tcp_id);
+    let mut peer = Socket::new(SocketType::Stream);
+    peer.id = NEXT_SOCKET_ID.fetch_add(1, Ordering::Relaxed);
+    peer.tcp_socket_id = Some(peer_tcp_id);
+    peer.local_addr = Some(local);
+    peer.remote_addr = Some(remote);
+    peer.state = SocketState::Connected;
+    socket.accept_queue.push(peer.id);
+    sockets.push(peer);
     drop(sockets);
     signal_readiness();
     true
@@ -539,6 +513,24 @@ pub fn recv(socket_id: u32, buffer: &mut [u8]) -> Result<usize, SocketError> {
     }
 }
 
+fn connected_tcp_id(socket_id: u32) -> Option<u32> {
+    SOCKETS
+        .lock()
+        .iter()
+        .find(|socket| socket.id == socket_id && socket.state == SocketState::Connected)?
+        .tcp_socket_id
+}
+
+pub fn send_windowed(socket_id: u32, data: &[u8]) -> Result<usize, SocketError> {
+    let tcp_id = connected_tcp_id(socket_id).ok_or(SocketError::NotConnected)?;
+    tcp::send_windowed(tcp_id, data).ok_or(SocketError::ConnectionReset)
+}
+
+pub fn send_pending(socket_id: u32) -> Result<bool, SocketError> {
+    let tcp_id = connected_tcp_id(socket_id).ok_or(SocketError::NotConnected)?;
+    tcp::send_pending(tcp_id).ok_or(SocketError::ConnectionReset)
+}
+
 /// `sendto`: send a datagram to an explicit peer.
 ///
 /// Winsock semantics: on a connection-oriented (stream) socket the
@@ -595,22 +587,7 @@ pub fn recvfrom(socket_id: u32, buffer: &mut [u8]) -> Result<(usize, SockAddr), 
 }
 
 pub fn close(socket_id: u32) -> Result<(), SocketError> {
-    // Compute bind info up front so we can release the TCP listen
-    // TCB outside of the SOCKETS critical section (tcp::close_listen
-    // acquires its own TCP_CONNECTIONS lock).
-    let (was_listening, local_ip, local_port) = {
-        let sockets = SOCKETS.lock();
-        let Some(socket) = sockets.iter().find(|s| s.id == socket_id) else {
-            return Err(SocketError::InvalidSocket);
-        };
-        (
-            matches!(socket.state, SocketState::Listening),
-            socket.local_addr.map(|a| a.ip()).unwrap_or(0),
-            socket.bind_port,
-        )
-    };
-
-    {
+    let queued = {
         let mut sockets = SOCKETS.lock();
         let socket = sockets
             .iter_mut()
@@ -623,16 +600,21 @@ pub fn close(socket_id: u32) -> Result<(), SocketError> {
         if let Some(udp_idx) = socket.udp_socket_idx.take() {
             udp::close_socket(udp_idx);
         }
+        if socket.state == SocketState::Listening {
+            tcp::close_listen(
+                socket.local_addr.map_or(0, |address| address.ip()),
+                socket.bind_port,
+            );
+        }
 
         socket.state = SocketState::Closed;
         socket.bind_port = 0;
         socket.rx_buf.clear();
         socket.tx_buf.clear();
-        socket.accept_queue.clear();
-    }
-
-    if was_listening && local_port != 0 {
-        tcp::close_listen(local_ip, local_port);
+        core::mem::take(&mut socket.accept_queue)
+    };
+    for peer in queued {
+        let _ = close_owned(peer);
     }
 
     Ok(())

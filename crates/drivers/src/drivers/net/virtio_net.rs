@@ -227,12 +227,26 @@ unsafe fn alloc_dma_buffer(size: usize) -> *mut u8 {
     let Some(mem_phys) = crate::mm::allocate_pages(page_count) else {
         return core::ptr::null_mut();
     };
-    let map_base = mem_phys & !0x1F_FFFF;
-    if !crate::arch::identity_map_region(map_base, 0x20_0000) {
-        crate::mm::free_pages(mem_phys, page_count);
-        return core::ptr::null_mut();
-    }
-    let mem = mem_phys as *mut u8;
+    // A user image can replace low identity mappings while the receive buffers
+    // are still owned by the device. Map them in system space like the rings.
+    #[cfg(target_arch = "x86_64")]
+    let mem = {
+        let Some(mapped) = crate::mm::syspte::map_io_space(mem_phys, page_count) else {
+            crate::mm::free_pages(mem_phys, page_count);
+            return core::ptr::null_mut();
+        };
+        crate::mm::vas::refresh_kernel_mappings(crate::arch::read_current_page_root());
+        mapped as *mut u8
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let mem = {
+        let map_base = mem_phys & !0x1F_FFFF;
+        if !crate::arch::identity_map_region(map_base, 0x20_0000) {
+            crate::mm::free_pages(mem_phys, page_count);
+            return core::ptr::null_mut();
+        }
+        mem_phys as *mut u8
+    };
     unsafe { core::ptr::write_bytes(mem, 0, size) };
     mem
 }

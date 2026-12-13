@@ -442,7 +442,7 @@ static TCP_CONNECTIONS: Spinlock<Vec<TcpControlBlock>> = Spinlock::new(Vec::new(
 /// Hard upper bound on simultaneous TCP control blocks. This keeps passive
 /// opens, active opens, and listeners from growing the global table without
 /// limit under load.
-const MAX_TCP_CONNECTIONS: usize = 256;
+pub(super) const MAX_TCP_CONNECTIONS: usize = 256;
 
 /// Next socket ID
 static NEXT_SOCKET_ID: AtomicU32 = AtomicU32::new(1);
@@ -558,35 +558,6 @@ pub(crate) fn calculate_tcp_checksum(src_ip: u32, dst_ip: u32, tcp_data: &[u8]) 
     !sum as u16
 }
 
-/// Find a TCB by port
-fn find_tcb(local_ip: u32, local_port: Port, remote_ip: u32, remote_port: Port) -> Option<usize> {
-    let connections = TCP_CONNECTIONS.lock();
-    connections
-        .iter()
-        .enumerate()
-        .find(|(_, tcb)| {
-            tcb.local_ip == local_ip
-                && tcb.local_port == local_port
-                && tcb.remote_ip == remote_ip
-                && tcb.remote_port == remote_port
-        })
-        .map(|(i, _)| i)
-}
-
-/// Find a listening TCB by local port
-fn find_listener(local_ip: u32, local_port: Port) -> Option<usize> {
-    let connections = TCP_CONNECTIONS.lock();
-    connections
-        .iter()
-        .enumerate()
-        .find(|(_, tcb)| {
-            tcb.state == TcpState::Listen
-                && (tcb.local_ip == local_ip || tcb.local_ip == 0)
-                && tcb.local_port == local_port
-        })
-        .map(|(i, _)| i)
-}
-
 /// Send a TCP segment
 fn send_segment(tcb: &mut TcpControlBlock, flags: u8, seq: u32, ack: u32, data: Option<&[u8]>) {
     let data_len = data.map(|d| d.len()).unwrap_or(0);
@@ -635,14 +606,20 @@ fn send_reset(header: &TcpHeader, src_ip: u32, dst_ip: u32, payload_len: usize) 
         return;
     }
 
-    let (seq, ack) = if flags & tcp_flags::ACK != 0 {
-        (header.ack, 0)
+    let (seq, ack, reset_flags) = if flags & tcp_flags::ACK != 0 {
+        (header.ack, 0, tcp_flags::RST)
     } else {
-        (0, header.seq.saturating_add(payload_len as u32))
+        let control_len =
+            u32::from(flags & tcp_flags::SYN != 0) + u32::from(flags & tcp_flags::FIN != 0);
+        (
+            0,
+            header.seq.wrapping_add(payload_len as u32 + control_len),
+            tcp_flags::RST | tcp_flags::ACK,
+        )
     };
 
     let mut packet = Vec::with_capacity(TCP_HDR_SIZE);
-    let offset_flags = ((TCP_HDR_SIZE / 4) as u16) << 12 | tcp_flags::RST as u16;
+    let offset_flags = ((TCP_HDR_SIZE / 4) as u16) << 12 | u16::from(reset_flags);
 
     packet.extend_from_slice(&header.dst_port.to_be_bytes());
     packet.extend_from_slice(&header.src_port.to_be_bytes());
@@ -685,105 +662,68 @@ pub fn tcp_input(src_ip: u32, dst_ip: u32, data: &[u8]) {
     stats.segs_received += 1;
     drop(stats);
 
-    // Find connection
-    let conn_idx = find_tcb(dst_ip, header.dst_port, src_ip, header.src_port);
+    let mut connections = TCP_CONNECTIONS.lock();
+    if let Some(tcb) = connections.iter_mut().find(|tcb| {
+        tcb.state != TcpState::Listen
+            && tcb.local_ip == dst_ip
+            && tcb.local_port == header.dst_port
+            && tcb.remote_ip == src_ip
+            && tcb.remote_port == header.src_port
+    }) {
+        let established = handle_tcp_segment(tcb, &header, flags, payload);
+        let listener = tcb.listen_socket_id;
+        let peer_tcp_id = tcb.socket_id;
+        drop(connections);
+        if established && listener != 0 {
+            use crate::netstack::socket::{self, SockAddr};
 
-    match conn_idx {
-        Some(idx) => {
-            // Capture bookkeeping fields before acquiring the
-            // mutable borrow so we can enqueue onto the parent
-            // listen socket's accept queue after the handshake
-            // completes (without holding TCP_CONNECTIONS).
-            let listen_socket_id;
-            let new_tcb_id;
-            let established_now = {
-                let mut connections = TCP_CONNECTIONS.lock();
-                let tcb = &mut connections[idx];
-                listen_socket_id = tcb.listen_socket_id;
-                new_tcb_id = tcb.socket_id;
-                handle_tcp_segment(tcb, header, flags, payload)
-            };
-            if established_now && listen_socket_id != 0 {
-                crate::netstack::socket::mark_connected(new_tcb_id, new_tcb_id);
-                // Push onto the parent listening socket's accept
-                // queue. If the queue is full, the child TCB is
-                // dropped per RFC 793 §3.7 backlog semantics — but
-                // we leave it in TCP_CONNECTIONS so the kernel can
-                // still send RST/FIN cleanup via the standard path.
-                let _ = crate::netstack::socket::enqueue_accept(listen_socket_id, new_tcb_id);
-            }
-        }
-        None => {
-            // No matching connection
-            // Check if it's a SYN for a listening socket
-            if flags & tcp_flags::SYN != 0 {
-                // Check capacity before allocating the child socket. Re-check
-                // after allocation: multiple CPUs can receive SYNs at the same
-                // time, so the probe alone is not sufficient for a hard bound.
-                {
-                    let connections = TCP_CONNECTIONS.lock();
-                    if connections.len() >= MAX_TCP_CONNECTIONS {
-                        return;
-                    }
-                }
-                if let Some(idx) = find_listener(dst_ip, header.dst_port) {
-                    // create new connection for listening socket
-                    let Some(new_child_socket_id) = crate::netstack::socket::socket(
-                        crate::netstack::socket::SocketType::Stream,
-                        crate::netstack::socket::Protocol::Tcp,
-                    ) else {
-                        return;
-                    };
-                    let mut connections = TCP_CONNECTIONS.lock();
-                    if connections.len() >= MAX_TCP_CONNECTIONS {
-                        drop(connections);
-                        crate::netstack::socket::remove(new_child_socket_id);
-                        return;
-                    }
-                    // Capture the listening socket id while we still
-                    // hold a borrow on the listener TCB so the new
-                    // child can be enqueued onto the parent's accept
-                    // queue after the 3-way handshake completes.
-                    let listen_socket_id = connections[idx].socket_id;
-                    let mut new_tcb = TcpControlBlock::new();
-                    new_tcb.local_ip = dst_ip;
-                    new_tcb.local_port = header.dst_port;
-                    new_tcb.remote_ip = src_ip;
-                    new_tcb.remote_port = header.src_port;
-                    new_tcb.state = TcpState::SynReceived;
-                    new_tcb.listen_socket_id = listen_socket_id;
-                    new_tcb.snd_iss = generate_isn();
-                    new_tcb.rcv_irs = header.seq;
-                    new_tcb.rcv_nxt = header.seq + 1;
-                    new_tcb.snd_una = new_tcb.snd_iss;
-                    new_tcb.snd_nxt = new_tcb.snd_iss + 1;
-                    new_tcb.socket_id = new_child_socket_id;
-
-                    connections.push(new_tcb);
-                    let new_idx = connections.len() - 1;
-
-                    // Send SYN-ACK
-                    {
-                        let tcb = &mut connections[new_idx];
-                        send_segment(
-                            tcb,
-                            tcp_flags::SYN | tcp_flags::ACK,
-                            tcb.snd_iss,
-                            tcb.rcv_nxt,
-                            None,
-                        );
-                    }
-
-                    let mut stats = TCP_STATS.lock();
-                    stats.passive_opens += 1;
-                }
-            } else {
-                // No matching connection and no listening socket: the
-                // segment is for a closed port, so RFC 793 requires a RST.
+            let local = SockAddr::new(2, header.dst_port, dst_ip);
+            let remote = SockAddr::new(2, header.src_port, src_ip);
+            if !socket::enqueue_accept(listener, peer_tcp_id, local, remote) {
+                TCP_CONNECTIONS
+                    .lock()
+                    .retain(|tcb| tcb.socket_id != peer_tcp_id);
                 send_reset(&header, src_ip, dst_ip, payload.len());
             }
         }
+        return;
     }
+
+    let listener = connections.iter().find(|tcb| {
+        tcb.state == TcpState::Listen
+            && tcb.local_port == header.dst_port
+            && (tcb.local_ip == dst_ip || tcb.local_ip == 0)
+    });
+    let Some(listener) = listener
+        .filter(|_| flags & (tcp_flags::SYN | tcp_flags::ACK | tcp_flags::RST) == tcp_flags::SYN)
+    else {
+        drop(connections);
+        send_reset(&header, src_ip, dst_ip, payload.len());
+        return;
+    };
+    if connections.len() >= MAX_TCP_CONNECTIONS {
+        return;
+    }
+
+    let mut tcb = TcpControlBlock::new();
+    tcb.local_ip = dst_ip;
+    tcb.local_port = header.dst_port;
+    tcb.remote_ip = src_ip;
+    tcb.remote_port = header.src_port;
+    tcb.state = TcpState::SynReceived;
+    tcb.listen_socket_id = listener.listen_socket_id;
+    tcb.snd_iss = generate_isn();
+    tcb.rcv_irs = header.seq;
+    tcb.rcv_nxt = header.seq.wrapping_add(1);
+    tcb.snd_una = tcb.snd_iss;
+    tcb.snd_nxt = tcb.snd_iss.wrapping_add(1);
+    tcb.snd_wnd = header.window;
+    tcb.socket_id = NEXT_SOCKET_ID.fetch_add(1, Ordering::Relaxed);
+    let seq = tcb.snd_iss;
+    let ack = tcb.rcv_nxt;
+    send_segment(&mut tcb, tcp_flags::SYN | tcp_flags::ACK, seq, ack, None);
+    connections.push(tcb);
+    TCP_STATS.lock().passive_opens += 1;
 }
 
 /// handle TCP segment based on state. Returns true iff this segment
@@ -793,7 +733,7 @@ pub fn tcp_input(src_ip: u32, dst_ip: u32, data: &[u8]) {
 /// socket's accept queue in that case.
 fn handle_tcp_segment(
     tcb: &mut TcpControlBlock,
-    header: TcpHeader,
+    header: &TcpHeader,
     flags: u8,
     payload: &[u8],
 ) -> bool {
@@ -819,19 +759,30 @@ fn handle_tcp_segment(
                     // Simultaneous open - enter SynReceived
                     tcb.rcv_nxt = header.seq + 1;
                     tcb.snd_una = header.ack;
+                    tcb.snd_wnd = header.window;
                     tcb.state = TcpState::Established;
                     send_segment(tcb, tcp_flags::ACK, tcb.snd_nxt, tcb.rcv_nxt, None);
                 } else if header.ack == tcb.snd_nxt {
                     // ACK of our SYN
                     tcb.snd_una = header.ack;
+                    tcb.snd_wnd = header.window;
                     tcb.state = TcpState::Established;
                 }
             }
         }
         TcpState::SynReceived => {
-            if flags & tcp_flags::ACK != 0 && header.ack == tcb.snd_nxt {
+            if flags & tcp_flags::RST != 0 && header.seq == tcb.rcv_nxt {
+                tcb.state = TcpState::Closed;
+            } else if flags & tcp_flags::ACK != 0
+                && header.ack == tcb.snd_nxt
+                && header.seq == tcb.rcv_nxt
+            {
                 tcb.snd_una = header.ack;
+                tcb.snd_wnd = header.window;
                 tcb.state = TcpState::Established;
+                if !payload.is_empty() || flags & tcp_flags::FIN != 0 {
+                    handle_tcp_segment(tcb, header, flags, payload);
+                }
                 established_now = true;
             }
         }
@@ -859,10 +810,11 @@ fn handle_tcp_segment(
             if flags & tcp_flags::ACK != 0 {
                 // Use new congestion control ACK handler
                 let acked = header.ack.wrapping_sub(tcb.snd_una);
-                tcb.on_ack(header.ack);
-                let acked = core::cmp::min(acked as usize, tcb.tx_buf.len());
-                if acked > 0 {
-                    tcb.tx_buf.drain(0..acked);
+                if acked <= tcb.snd_nxt.wrapping_sub(tcb.snd_una) {
+                    tcb.snd_wnd = header.window;
+                    tcb.on_ack(header.ack);
+                    let acked = (acked as usize).min(tcb.tx_buf.len());
+                    tcb.tx_buf.drain(..acked);
                 }
             }
 
@@ -950,11 +902,16 @@ fn generate_isn() -> u32 {
     (z ^ (z >> 31)) as u32
 }
 
-/// create a TCP listening endpoint. The returned socket_id is
-/// referenced by incoming child TCBs through their
-/// `listen_socket_id` field; `socket::listen` callers use the same
-/// id when invoking `socket::enqueue_accept`.
+/// Create a transport-level TCP listening endpoint.
 pub fn listen(local_ip: u32, local_port: Port) -> Option<u32> {
+    listen_for_socket(local_ip, local_port, 0)
+}
+
+pub(super) fn listen_for_socket(
+    local_ip: u32,
+    local_port: Port,
+    listen_socket_id: u32,
+) -> Option<u32> {
     let mut connections = TCP_CONNECTIONS.lock();
 
     if connections.len() >= MAX_TCP_CONNECTIONS {
@@ -973,6 +930,7 @@ pub fn listen(local_ip: u32, local_port: Port) -> Option<u32> {
     tcb.local_ip = local_ip;
     tcb.local_port = local_port;
     tcb.state = TcpState::Listen;
+    tcb.listen_socket_id = listen_socket_id;
 
     let socket_id = NEXT_SOCKET_ID.fetch_add(1, Ordering::Relaxed);
     tcb.socket_id = socket_id;
@@ -986,11 +944,19 @@ pub fn listen(local_ip: u32, local_port: Port) -> Option<u32> {
 /// bind port so a subsequent `listen()` can re-arm it.
 pub fn close_listen(local_ip: u32, local_port: Port) -> bool {
     let mut connections = TCP_CONNECTIONS.lock();
-    let before = connections.len();
+    let Some(index) = connections.iter().position(|tcb| {
+        tcb.local_ip == local_ip && tcb.local_port == local_port && tcb.state == TcpState::Listen
+    }) else {
+        return false;
+    };
+    let listener = connections.swap_remove(index);
     connections.retain(|tcb| {
-        !(tcb.local_ip == local_ip && tcb.local_port == local_port && tcb.state == TcpState::Listen)
+        !(tcb.state == TcpState::SynReceived
+            && tcb.listen_socket_id == listener.listen_socket_id
+            && tcb.local_port == local_port
+            && (local_ip == 0 || tcb.local_ip == local_ip))
     });
-    connections.len() != before
+    true
 }
 
 /// Begin TCP connection
@@ -1073,6 +1039,7 @@ pub fn close(socket_id: u32) -> bool {
         match tcb.state {
             TcpState::Established => {
                 tcb.state = TcpState::FinWait1;
+                tcb.last_state_change_time = pit::get_system_time_ms();
                 tcb.snd_fin_seq = Some(tcb.snd_nxt);
                 send_segment(
                     tcb,
@@ -1110,6 +1077,14 @@ pub fn close(socket_id: u32) -> bool {
 
 /// Send data on a connection
 pub fn send(socket_id: u32, data: &[u8]) -> Option<usize> {
+    send_with_window(socket_id, data, false)
+}
+
+pub(super) fn send_windowed(socket_id: u32, data: &[u8]) -> Option<usize> {
+    send_with_window(socket_id, data, true)
+}
+
+fn send_with_window(socket_id: u32, data: &[u8], windowed: bool) -> Option<usize> {
     let mut connections = TCP_CONNECTIONS.lock();
 
     let idx = connections
@@ -1119,6 +1094,17 @@ pub fn send(socket_id: u32, data: &[u8]) -> Option<usize> {
 
     if !matches!(tcb.state, TcpState::Established | TcpState::CloseWait) {
         return None;
+    }
+    let data = if windowed {
+        &data[..data
+            .len()
+            .min(tcb.mss as usize)
+            .min(tcb.send_window() as usize)]
+    } else {
+        data
+    };
+    if data.is_empty() {
+        return Some(0);
     }
 
     // Queue the data into the retransmit buffer BEFORE we transmit,
@@ -1150,6 +1136,14 @@ pub fn send(socket_id: u32, data: &[u8]) -> Option<usize> {
     Some(data.len())
 }
 
+pub(super) fn send_pending(socket_id: u32) -> Option<bool> {
+    TCP_CONNECTIONS
+        .lock()
+        .iter()
+        .find(|tcb| tcb.socket_id == socket_id)
+        .map(|tcb| !tcb.tx_buf.is_empty())
+}
+
 /// Receive data from a connection
 pub fn receive(socket_id: u32, buffer: &mut [u8]) -> Option<usize> {
     receive_stream(socket_id, buffer).ok()
@@ -1160,18 +1154,26 @@ pub(super) enum StreamReceiveError {
     Reset,
 }
 
-pub(super) fn receive_stream(socket_id: u32, buffer: &mut [u8]) -> Result<usize, StreamReceiveError> {
+pub(super) fn receive_stream(
+    socket_id: u32,
+    buffer: &mut [u8],
+) -> Result<usize, StreamReceiveError> {
     let mut connections = TCP_CONNECTIONS.lock();
     let tcb = connections
         .iter_mut()
-        .find(|tcb| tcb.socket_id == socket_id).ok_or(StreamReceiveError::Reset)?;
+        .find(|tcb| tcb.socket_id == socket_id)
+        .ok_or(StreamReceiveError::Reset)?;
 
     if tcb.state != TcpState::Established && tcb.state != TcpState::CloseWait {
         return Err(StreamReceiveError::Reset);
     }
 
     if tcb.rx_buf.is_empty() {
-        return if tcb.state == TcpState::CloseWait { Ok(0) } else { Err(StreamReceiveError::Pending) };
+        return if tcb.state == TcpState::CloseWait {
+            Ok(0)
+        } else {
+            Err(StreamReceiveError::Pending)
+        };
     }
 
     let copy_len = buffer.len().min(tcb.rx_buf.len());
@@ -1200,38 +1202,27 @@ pub fn check_retransmit_timers() {
 
     let mut connections = TCP_CONNECTIONS.lock();
 
-    for i in 0..connections.len() {
-        // Retire terminal states. TIME_WAIT is 2*MSL; LAST_ACK is
-        // removed after a conservative ACK retransmission interval.
-        let remove_socket_id = {
-            let tcb = &connections[i];
-            if tcb.state == TcpState::TimeWait
-                && now.saturating_sub(tcb.last_state_change_time) >= 2 * TCP_MSL_MS
-            {
-                Some(tcb.socket_id)
-            } else if tcb.state == TcpState::LastAck
-                && now.saturating_sub(tcb.last_state_change_time) >= u64::from(tcb.rto)
-            {
-                Some(tcb.socket_id)
-            } else {
-                None
-            }
+    connections.retain(|tcb| {
+        let timeout = match tcb.state {
+            TcpState::SynReceived | TcpState::FinWait1 | TcpState::FinWait2 => TCP_MSL_MS,
+            TcpState::TimeWait => 2 * TCP_MSL_MS,
+            TcpState::LastAck => u64::from(tcb.rto),
+            TcpState::Closed => 0,
+            _ => return true,
         };
-        if let Some(socket_id) = remove_socket_id {
-            connections.retain(|tcb| tcb.socket_id != socket_id);
-            continue;
-        }
+        now.saturating_sub(tcb.last_state_change_time) < timeout
+    });
 
+    for tcb in connections.iter_mut() {
         // Check if this connection needs retransmission
         let needs_retransmit = {
-            let tcb = &connections[i];
             // Only check established connections
             if tcb.state != TcpState::Established
                 && tcb.state != TcpState::SynSent
                 && tcb.state != TcpState::SynReceived
             {
                 false
-            } else if tcb.snd_nxt > tcb.snd_una {
+            } else if tcb.snd_nxt != tcb.snd_una {
                 // Calculate time since last send
                 let elapsed = now.saturating_sub(tcb.last_send_time);
                 elapsed > tcb.rto as u64
@@ -1241,10 +1232,6 @@ pub fn check_retransmit_timers() {
         };
 
         if needs_retransmit {
-            // Get mutable reference for retransmission
-            let tcb = &mut connections[i];
-            // kprintln!("  [TCP] Retransmission timeout for socket {}", tcb.socket_id);
-
             TCP_SEGMENTS_RETRANSMITTED.fetch_add(1, Ordering::Relaxed);
 
             // Retransmit the segment. We resend the bytes from the
@@ -1267,10 +1254,10 @@ pub fn check_retransmit_timers() {
             } else {
                 Some(&retransmit_payload)
             };
-            let flags = if tcb.state == TcpState::SynSent {
-                tcp_flags::SYN
-            } else {
-                tcp_flags::ACK
+            let flags = match tcb.state {
+                TcpState::SynSent => tcp_flags::SYN,
+                TcpState::SynReceived => tcp_flags::SYN | tcp_flags::ACK,
+                _ => tcp_flags::ACK,
             };
             send_segment(tcb, flags, tcb.snd_una, tcb.rcv_nxt, payload_opt);
 

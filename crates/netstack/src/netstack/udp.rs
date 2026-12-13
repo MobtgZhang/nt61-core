@@ -83,7 +83,7 @@ pub struct UdpPacket {
 pub const UDP_RX_QUEUE_MAX: usize = 64;
 
 /// Global UDP socket table
-static UDP_SOCKETS: Spinlock<Vec<UdpSocket>> = Spinlock::new(Vec::new());
+static UDP_SOCKETS: Spinlock<Vec<Option<UdpSocket>>> = Spinlock::new(Vec::new());
 
 /// UDP statistics
 pub struct UdpStats {
@@ -193,12 +193,13 @@ pub fn create_socket(mut local_port: Port, local_ip: u32) -> Option<usize> {
     // zero and receive a port that no other UDP socket owns.
     if local_port == 0 {
         local_port = (49152..=u16::MAX)
-            .find(|candidate| !sockets.iter().any(|socket| socket.local_port == *candidate))?;
+            .find(|candidate| !sockets.iter().flatten().any(|socket| socket.local_port == *candidate))?;
     }
 
     // Check if port is already in use
     if sockets
         .iter()
+        .flatten()
         .any(|s| s.local_port == local_port && s.local_ip == local_ip)
     {
         return None;
@@ -212,7 +213,11 @@ pub fn create_socket(mut local_port: Port, local_ip: u32) -> Option<usize> {
         rx_buf: VecDeque::new(),
     };
 
-    sockets.push(socket);
+    if let Some(index) = sockets.iter().position(Option::is_none) {
+        sockets[index] = Some(socket);
+        return Some(index);
+    }
+    sockets.push(Some(socket));
     Some(sockets.len() - 1)
 }
 
@@ -220,12 +225,11 @@ pub fn create_socket(mut local_port: Port, local_ip: u32) -> Option<usize> {
 pub fn connect(socket_idx: usize, remote_ip: u32, remote_port: Port) -> bool {
     let mut sockets = UDP_SOCKETS.lock();
 
-    if socket_idx >= sockets.len() {
+    let Some(socket) = sockets.get_mut(socket_idx).and_then(Option::as_mut) else {
         return false;
-    }
-
-    sockets[socket_idx].remote_ip = remote_ip;
-    sockets[socket_idx].remote_port = remote_port;
+    };
+    socket.remote_ip = remote_ip;
+    socket.remote_port = remote_port;
     true
 }
 
@@ -234,10 +238,7 @@ pub fn send(socket_idx: usize, dst_ip: u32, dst_port: Port, data: &[u8]) -> Opti
     // Extract socket info first to avoid borrow issues
     let (src_ip, local_port) = {
         let sockets = UDP_SOCKETS.lock();
-        if socket_idx >= sockets.len() {
-            return None;
-        }
-        let socket = &sockets[socket_idx];
+        let socket = sockets.get(socket_idx)?.as_ref()?;
         let src_ip = if dst_ip == 0xFFFF_FFFF && socket.local_ip == 0 {
             0
         } else if socket.local_ip != 0 {
@@ -289,11 +290,7 @@ pub fn send(socket_idx: usize, dst_ip: u32, dst_port: Port, data: &[u8]) -> Opti
 pub fn send_connected(socket_idx: usize, data: &[u8]) -> Option<usize> {
     let sockets = UDP_SOCKETS.lock();
 
-    if socket_idx >= sockets.len() {
-        return None;
-    }
-
-    let socket = &sockets[socket_idx];
+    let socket = sockets.get(socket_idx)?.as_ref()?;
     if socket.remote_port == 0 || socket.remote_ip == 0 {
         return None; // Not connected
     }
@@ -335,7 +332,7 @@ pub fn udp_input(src_ip: u32, dst_ip: u32, data: &[u8]) -> bool {
     // datagram folds to 0; anything else is corrupt and must not be
     // delivered as if it came from the claimed source.
     if header.checksum != 0 {
-        let expected = calculate_checksum(src_ip, dst_ip, data);
+        let expected = calculate_checksum(src_ip, dst_ip, &data[..datagram_len]);
         if expected != 0 {
             let mut stats = UDP_STATS.lock();
             stats.checksum_errors += 1;
@@ -352,9 +349,9 @@ pub fn udp_input(src_ip: u32, dst_ip: u32, data: &[u8]) -> bool {
     let mut sockets_mut = UDP_SOCKETS.lock();
 
     // Look for exact match and deliver
-    if let Some(idx) = sockets_mut
-        .iter()
-        .position(|s| s.local_port == header.dst_port && (s.local_ip == 0 || s.local_ip == dst_ip))
+    if let Some(socket) = sockets_mut.iter_mut().flatten().find(|socket| {
+        socket.local_port == header.dst_port && (socket.local_ip == 0 || socket.local_ip == dst_ip)
+    })
     {
         // Deliver to socket
         let packet = UdpPacket {
@@ -362,7 +359,7 @@ pub fn udp_input(src_ip: u32, dst_ip: u32, data: &[u8]) -> bool {
             src_port: header.src_port,
             data: payload.to_vec(),
         };
-        let queue = &mut sockets_mut[idx].rx_buf;
+        let queue = &mut socket.rx_buf;
         if queue.len() >= UDP_RX_QUEUE_MAX {
             // Make room for the newest datagram; the dropped packet is
             // accounted as a drop rather than silently overwriting.
@@ -384,15 +381,7 @@ pub fn udp_input(src_ip: u32, dst_ip: u32, data: &[u8]) -> bool {
 pub fn receive(socket_idx: usize, buffer: &mut [u8]) -> Option<(u32, Port, usize)> {
     let mut sockets = UDP_SOCKETS.lock();
 
-    if socket_idx >= sockets.len() {
-        return None;
-    }
-
-    let socket = &mut sockets[socket_idx];
-
-    if socket.rx_buf.is_empty() {
-        return None;
-    }
+    let socket = sockets.get_mut(socket_idx)?.as_mut()?;
 
     let packet = socket.rx_buf.pop_front()?;
     let copy_len = buffer.len().min(packet.data.len());
@@ -405,11 +394,7 @@ pub fn receive(socket_idx: usize, buffer: &mut [u8]) -> Option<(u32, Port, usize
 pub fn peek(socket_idx: usize) -> Option<UdpPacket> {
     let sockets = UDP_SOCKETS.lock();
 
-    if socket_idx >= sockets.len() {
-        return None;
-    }
-
-    let socket = &sockets[socket_idx];
+    let socket = sockets.get(socket_idx)?.as_ref()?;
     let first = socket.rx_buf.front()?;
     Some(UdpPacket {
         src_ip: first.src_ip,
@@ -420,14 +405,14 @@ pub fn peek(socket_idx: usize) -> Option<UdpPacket> {
 
 /// Get socket count
 pub fn socket_count() -> usize {
-    UDP_SOCKETS.lock().len()
+    UDP_SOCKETS.lock().iter().flatten().count()
 }
 
 /// close a socket
 pub fn close_socket(socket_idx: usize) {
     let mut sockets = UDP_SOCKETS.lock();
-    if socket_idx < sockets.len() {
-        sockets.remove(socket_idx);
+    if let Some(slot) = sockets.get_mut(socket_idx) {
+        *slot = None;
     }
 }
 
@@ -468,7 +453,7 @@ mod tests {
         // Serialised in one test because the socket table is a global.
 
         // -- valid checksum is delivered --
-        let socket_idx = create_socket(0x5B01, 0).expect("bind");
+        let first = create_socket(0x5B01, 0).expect("bind");
         let packet = datagram(
             u32::from_be_bytes([10, 0, 0, 2]),
             u32::from_be_bytes([10, 0, 0, 1]),
@@ -482,13 +467,13 @@ mod tests {
             &packet
         ));
         let mut buf = [0u8; 64];
-        let (_, src_port, len) = receive(socket_idx, &mut buf).expect("datagram");
+        let (_, src_port, len) = receive(first, &mut buf).expect("datagram");
         assert_eq!(src_port, 1234);
         assert_eq!(len, 9);
         assert_eq!(&buf[..len], b"hello udp");
 
         // -- corrupt checksum is rejected and counted --
-        create_socket(0x5B02, 0).expect("bind");
+        let second = create_socket(0x5B02, 0).expect("bind");
         let mut bad = datagram(
             u32::from_be_bytes([10, 0, 0, 2]),
             u32::from_be_bytes([10, 0, 0, 1]),
@@ -508,6 +493,8 @@ mod tests {
 
         // -- rx queue is bounded and FIFO --
         let socket_idx = create_socket(0x5B03, 0).expect("bind");
+        close_socket(first);
+        assert_eq!(create_socket(0x5B04, 0), Some(first));
         for i in 0..(UDP_RX_QUEUE_MAX + 8) {
             let packet = datagram(
                 u32::from_be_bytes([10, 0, 0, 2]),
@@ -523,10 +510,13 @@ mod tests {
             ));
         }
         let sockets = UDP_SOCKETS.lock();
-        assert_eq!(sockets[socket_idx].rx_buf.len(), UDP_RX_QUEUE_MAX);
+        assert_eq!(sockets[socket_idx].as_ref().unwrap().rx_buf.len(), UDP_RX_QUEUE_MAX);
         // FIFO: the newest datagram must be at the back.
-        let back = sockets[socket_idx].rx_buf.back().unwrap();
+        let back = sockets[socket_idx].as_ref().unwrap().rx_buf.back().unwrap();
         assert_eq!(back.data, [((UDP_RX_QUEUE_MAX + 7) as u8); 4]);
         drop(sockets);
+        for index in [first, second, socket_idx] {
+            close_socket(index);
+        }
     }
 }
