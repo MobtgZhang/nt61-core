@@ -22,6 +22,23 @@ pub const EVENTS: &[(&str, &str)] = &[
     ("uac", "Windows User Account Control.wav"),
 ];
 
+pub const SCHEMES: &[&str] = &[
+    "",
+    "Characters",
+    "Calligraphy",
+    "Festival",
+    "Landscape",
+    "Heritage",
+    "Quirky",
+    "Cityscape",
+    "Delta",
+    "Sonata",
+    "Savanna",
+    "Garden",
+    "Raga",
+    "Afternoon",
+];
+
 /// Strict, bounded RIFF PCM reader. Unknown padded chunks are skipped.
 /// Output is always interleaved 48 kHz stereo signed PCM16.
 pub fn decode(data: &[u8]) -> Option<Vec<i16>> {
@@ -123,7 +140,13 @@ pub fn play(event: &str) -> Result<u64, u32> {
     if (event == "startup" && !config.startup) || (event != "startup" && !config.enabled) {
         return Ok(0);
     }
-    let data = crate::fs::system_volume::read(&alloc::format!("C:\\Windows\\Media\\{file}"))?;
+    let scheme_path = alloc::format!(
+        "C:\\Windows\\Media\\{}\\{file}",
+        SCHEMES.get(config.scheme as usize).ok_or(0xC000000Du32)?
+    );
+    let data = crate::fs::system_volume::read(&scheme_path).or_else(|_| {
+        crate::fs::system_volume::read(&alloc::format!("C:\\Windows\\Media\\{file}"))
+    })?;
     let pcm = decode(&data).ok_or(0xC000000Du32)?;
     if !super::hda_pcm::ready() {
         return Err(0xC00000BB);
@@ -146,7 +169,9 @@ pub fn message_beep(kind: u32) -> bool {
     if !configuration().enabled {
         return true;
     }
-    if event.is_some_and(|event| play(event).is_ok() || (event != "default" && play("default").is_ok())) {
+    if event
+        .is_some_and(|event| play(event).is_ok() || (event != "default" && play("default").is_ok()))
+    {
         return true;
     }
     if !super::hda_pcm::ready() {
@@ -155,7 +180,11 @@ pub fn message_beep(kind: u32) -> bool {
     let mut tone = Vec::with_capacity(4800 * 2);
     for frame in 0..4800 {
         let amplitude = ((4800 - frame) * 2048 / 4800) as i16;
-        let sample = if frame * 800 % 48000 < 24000 { amplitude } else { -amplitude };
+        let sample = if frame * 800 % 48000 < 24000 {
+            amplitude
+        } else {
+            -amplitude
+        };
         tone.extend_from_slice(&[sample, sample]);
     }
     super::hda_pcm::submit(&tone) == tone.len()
@@ -207,6 +236,7 @@ mod tests {
                     muted: flags & 1 != 0,
                     enabled: flags & 2 != 0,
                     startup: flags & 4 != 0,
+                    scheme: 0,
                 };
                 assert_eq!(
                     Configuration::from_bytes(&config.bytes()).unwrap().bytes(),
@@ -232,6 +262,7 @@ pub struct Configuration {
     pub muted: bool,
     pub enabled: bool,
     pub startup: bool,
+    pub scheme: u8,
 }
 impl Configuration {
     pub const DEFAULT: Self = Self {
@@ -239,28 +270,43 @@ impl Configuration {
         muted: false,
         enabled: true,
         startup: true,
+        scheme: 0,
     };
-    pub fn bytes(self) -> [u8; 8] {
+    pub fn bytes(self) -> [u8; 9] {
         [
             b'S',
             b'N',
             b'D',
-            b'1',
+            b'2',
             self.volume,
             u8::from(self.muted),
             u8::from(self.enabled),
             u8::from(self.startup),
+            self.scheme,
         ]
     }
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
-        if b.len() != 8 || &b[..4] != b"SND1" || b[4] > 100 || b[5..].iter().any(|v| *v > 1) {
-            return None;
-        }
+        let (startup, scheme) = match b {
+            [b'S', b'N', b'D', b'1', volume, muted, enabled, startup]
+                if *volume <= 100 && [muted, enabled, startup].iter().all(|v| **v <= 1) =>
+            {
+                (*startup, 0)
+            }
+            [b'S', b'N', b'D', b'2', volume, muted, enabled, startup, scheme]
+                if *volume <= 100
+                    && [muted, enabled, startup].iter().all(|v| **v <= 1)
+                    && usize::from(*scheme) < SCHEMES.len() =>
+            {
+                (*startup, *scheme)
+            }
+            _ => return None,
+        };
         Some(Self {
             volume: b[4],
             muted: b[5] != 0,
             enabled: b[6] != 0,
-            startup: b[7] != 0,
+            startup: startup != 0,
+            scheme,
         })
     }
 }

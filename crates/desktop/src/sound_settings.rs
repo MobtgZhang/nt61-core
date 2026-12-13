@@ -22,6 +22,22 @@ pub const EVENTS: &[(&str, &str)] = &[
     ("print", "Print Complete"),
     ("uac", "Windows User Account Control"),
 ];
+const SCHEMES: &[&str] = &[
+    "Windows Default",
+    "Characters",
+    "Calligraphy",
+    "Festival",
+    "Landscape",
+    "Heritage",
+    "Quirky",
+    "Cityscape",
+    "Delta",
+    "Sonata",
+    "Savanna",
+    "Garden",
+    "Raga",
+    "Afternoon",
+];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub tab: usize,
@@ -31,6 +47,7 @@ pub struct Settings {
     pub muted: bool,
     pub enabled: bool,
     pub startup: bool,
+    pub scheme: u8,
     pub ready: bool,
     pub message: String,
 }
@@ -44,6 +61,7 @@ impl Default for Settings {
             muted: false,
             enabled: true,
             startup: true,
+            scheme: 0,
             ready: false,
             message: String::new(),
         }
@@ -53,16 +71,19 @@ impl Settings {
     pub fn refresh(&mut self) {
         match services::sound_settings() {
             Ok(b)
-                if b.len() == 9
-                    && &b[..4] == b"SND1"
+                if b.len() == 10
+                    && &b[..4] == b"SND2"
                     && b[4] <= 100
-                    && b[5..].iter().all(|v| *v <= 1) =>
+                    && b[5..8].iter().all(|v| *v <= 1)
+                    && usize::from(b[8]) < SCHEMES.len()
+                    && b[9] <= 1 =>
             {
                 self.volume = b[4];
                 self.muted = b[5] != 0;
                 self.enabled = b[6] != 0;
                 self.startup = b[7] != 0;
-                self.ready = b[8] != 0;
+                self.scheme = b[8];
+                self.ready = b[9] != 0;
                 self.message.clear();
             }
             Ok(_) => self.message = "Invalid audio settings response.".into(),
@@ -102,11 +123,20 @@ impl Settings {
             }
         }
         if self.tab == 2 {
-            for i in 0..2 {
-                if scheme(b, i).contains(x, y) {
-                    self.change("scheme", i as u8);
-                    return true;
-                }
+            if scheme_previous(b).contains(x, y) {
+                self.change("scheme", self.scheme.saturating_sub(1));
+                return true;
+            }
+            if scheme_next(b).contains(x, y) {
+                self.change(
+                    "scheme",
+                    (usize::from(self.scheme) + 1).min(SCHEMES.len() - 1) as u8,
+                );
+                return true;
+            }
+            if sounds_enabled(b).contains(x, y) {
+                self.change("enabled", u8::from(!self.enabled));
+                return true;
             }
             let list = list(b);
             let capacity = capacity(b);
@@ -140,8 +170,14 @@ impl Settings {
 fn tab(b: Rect, i: usize) -> Rect {
     Rect::new(b.x + 12 + i as i32 * 130, b.y + 12, 130, 28)
 }
-fn scheme(b: Rect, i: usize) -> Rect {
-    Rect::new(b.x + 24 + i as i32 * 230, b.y + 78, 220, 28)
+fn scheme_previous(b: Rect) -> Rect {
+    Rect::new(b.x + 24, b.y + 78, 34, 28)
+}
+fn scheme_next(b: Rect) -> Rect {
+    Rect::new(b.x + 366, b.y + 78, 34, 28)
+}
+fn sounds_enabled(b: Rect) -> Rect {
+    Rect::new(b.x + 420, b.y + 78, 190, 28)
 }
 fn list(b: Rect) -> Rect {
     Rect::new(
@@ -263,20 +299,38 @@ pub fn draw(s: &Settings, f: &mut Surface, b: Rect, text: impl Fn(&mut Surface, 
                 Rect::new(b.x + 24, b.y + 53, 400, 24),
                 ink,
             );
-            for (i, label) in ["No Sounds", "Windows Default"].iter().enumerate() {
-                let r = scheme(b, i);
-                aero::blend_rounded_rect(
-                    f,
-                    r,
-                    3,
-                    if s.enabled == (i == 1) {
-                        0xFFD5ECFC
+            let previous = scheme_previous(b);
+            let next = scheme_next(b);
+            let enabled = sounds_enabled(b);
+            for (r, label) in [
+                (previous, "<"),
+                (next, ">"),
+                (
+                    enabled,
+                    if s.enabled {
+                        "No Sounds"
                     } else {
-                        0xFFFFFFFF
+                        "Play sounds"
                     },
-                );
-                text(f, label, Rect::new(r.x + 8, r.y + 6, 210, 23), ink);
+                ),
+            ] {
+                aero::blend_rounded_rect(f, r, 3, 0xFFE4EAF0);
+                text(f, label, Rect::new(r.x + 8, r.y + 6, r.width - 16, 23), ink);
             }
+            text(
+                f,
+                SCHEMES
+                    .get(usize::from(s.scheme))
+                    .copied()
+                    .unwrap_or("Windows Default"),
+                Rect::new(
+                    previous.x + previous.width as i32 + 8,
+                    previous.y + 6,
+                    260,
+                    23,
+                ),
+                ink,
+            );
             text(
                 f,
                 "Program Events:",

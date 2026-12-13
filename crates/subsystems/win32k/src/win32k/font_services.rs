@@ -10,12 +10,14 @@ use nt61_fonts::{FontDescription, SfntFont};
 
 #[path = "font_services/resources.rs"]
 pub(crate) mod resources;
-pub use resources::{nt_gdi_add_font_mem_resource_ex, nt_gdi_remove_font_mem_resource_ex};
 use resources::FontSource;
+pub use resources::{nt_gdi_add_font_mem_resource_ex, nt_gdi_remove_font_mem_resource_ex};
 
 #[path = "font_services/files.rs"]
 mod files;
-pub use files::{nt_gdi_get_font_file_data, nt_gdi_get_font_file_info, nt_gdi_get_realization_info};
+pub use files::{
+    nt_gdi_get_font_file_data, nt_gdi_get_font_file_info, nt_gdi_get_realization_info,
+};
 
 #[path = "font_services/outline.rs"]
 mod outline;
@@ -26,7 +28,9 @@ mod string_bitmap;
 
 #[path = "font_services/drawing.rs"]
 mod drawing;
-pub use drawing::{draw_text_layout, nt_gdi_ext_text_out, nt_gdi_poly_text_out, nt_gdi_set_text_justification};
+pub use drawing::{
+    draw_text_layout, nt_gdi_ext_text_out, nt_gdi_poly_text_out, nt_gdi_set_text_justification,
+};
 
 const GDI_ERROR: u64 = u32::MAX as u64;
 const MAX_CHARACTERS: usize = 65_536;
@@ -40,7 +44,9 @@ pub extern "C" fn nt_gdi_hfont_create(frame: &SyscallFrame) -> u64 {
     const ENUMLOGFONTEXDVW_SIZE: usize = 420;
     let supplied = frame.args[1] as u32 as usize;
     if !(1..=ENUMLOGFONTEXDVW_SIZE).contains(&supplied)
-        || frame.args[0] == 0 || frame.args[2] as u32 != 0 || frame.args[3] as u32 != 0
+        || frame.args[0] == 0
+        || frame.args[2] as u32 != 0
+        || frame.args[3] as u32 != 0
         || frame.args[4] != 0
     {
         return 0;
@@ -62,9 +68,14 @@ pub fn create_logfont_w(logfont: &[u8; 92]) -> u64 {
 }
 
 fn create_captured_font(bytes: &[u8; 420]) -> u64 {
-    let integer = |offset| i32::from_le_bytes([
-        bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
-    ]);
+    let integer = |offset| {
+        i32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ])
+    };
     let mut font = objects::GdiFont::new();
     font.height = integer(0);
     font.width = integer(4);
@@ -111,25 +122,35 @@ struct RealizedFont<'a> {
 
 fn round_ratio(value: i64, numerator: i64, denominator: i64) -> Option<i32> {
     let product = value.checked_mul(numerator)?;
-    let adjustment = if product < 0 { -(denominator / 2) } else { denominator / 2 };
+    let adjustment = if product < 0 {
+        -(denominator / 2)
+    } else {
+        denominator / 2
+    };
     i32::try_from(product.checked_add(adjustment)? / denominator).ok()
 }
 
 pub(super) fn bind_logical_font(handle: u64) -> bool {
     objects::with_handle_table(|table| {
         let entry = table.get(handle)?;
-        if entry.get_type()? != objects::GdiObjectType::Font || entry.obj_ptr == 0 { return None; }
+        if entry.get_type()? != objects::GdiObjectType::Font || entry.obj_ptr == 0 {
+            return None;
+        }
         // SAFETY: the object table guard protects the logical font allocation.
         let requested = unsafe { &*(entry.obj_ptr as *const objects::GdiFont) };
         resources::select(requested, handle)
-    }).is_some()
+    })
+    .is_some()
 }
 
 impl FontSelection {
     fn from_dc(dc: &dc::DcObject) -> Option<Self> {
         if dc.font == 0 {
             let requested = objects::GdiFont::new();
-            Some(Self { source: resources::select(&requested, 0)?, requested })
+            Some(Self {
+                source: resources::select(&requested, 0)?,
+                requested,
+            })
         } else {
             objects::with_handle_table(|table| {
                 let entry = table.get(dc.font)?;
@@ -139,13 +160,18 @@ impl FontSelection {
                 // SAFETY: selected objects are pinned by the DC and the object
                 // table guard serializes access while we copy the LOGFONT.
                 let requested = unsafe { *(entry.obj_ptr as *const objects::GdiFont) };
-                Some(Self { source: resources::select(&requested, dc.font)?, requested })
+                Some(Self {
+                    source: resources::select(&requested, dc.font)?,
+                    requested,
+                })
             })
         }
     }
 
     fn realize(&self) -> Option<RealizedFont<'_>> {
-        if !self.source.accessible() { return None; }
+        if !self.source.accessible() {
+            return None;
+        }
         let requested = self.requested;
         let font = SfntFont::parse(self.source.data())?;
         let description = font.description()?;
@@ -157,30 +183,58 @@ impl FontSelection {
         let em_height = if requested.height > 0 {
             let cell = i64::from(description.ascent) + i64::from(description.descent);
             (requested_height * units + cell / 2) / cell
-        } else if requested.height < 0 { requested_height } else { 16 };
+        } else if requested.height < 0 {
+            requested_height
+        } else {
+            16
+        };
         let (horizontal_numerator, horizontal_denominator) = if requested.width == 0 {
             (em_height.max(1), units)
         } else {
-            (i64::from(requested.width).abs(), i64::from(description.average_width).max(1))
+            (
+                i64::from(requested.width).abs(),
+                i64::from(description.average_width).max(1),
+            )
         };
-        Some(RealizedFont { font, source: &self.source, requested, description,
-            em_height: em_height.max(1), horizontal_numerator, horizontal_denominator })
+        Some(RealizedFont {
+            font,
+            source: &self.source,
+            requested,
+            description,
+            em_height: em_height.max(1),
+            horizontal_numerator,
+            horizontal_denominator,
+        })
     }
 }
 
 impl RealizedFont<'_> {
     fn horizontal(&self, value: i64) -> Option<i32> {
-        round_ratio(value, self.horizontal_numerator, self.horizontal_denominator)
+        round_ratio(
+            value,
+            self.horizontal_numerator,
+            self.horizontal_denominator,
+        )
     }
 
     fn vertical(&self, value: i64) -> Option<i32> {
-        round_ratio(value, self.em_height, i64::from(self.description.units_per_em))
+        round_ratio(
+            value,
+            self.em_height,
+            i64::from(self.description.units_per_em),
+        )
     }
 
     fn glyph(&self, unit: u16, indices: bool) -> u16 {
         if indices {
-            if unit < self.font.glyph_count() { unit } else { 0 }
-        } else { self.font.glyph_index(unit).unwrap_or(0) }
+            if unit < self.font.glyph_count() {
+                unit
+            } else {
+                0
+            }
+        } else {
+            self.font.glyph_index(unit).unwrap_or(0)
+        }
     }
 
     fn abc(&self, glyph: u16) -> Option<[i32; 3]> {
@@ -205,12 +259,21 @@ fn with_font<T>(handle: u64, operation: impl FnOnce(&RealizedFont) -> Option<T>)
 }
 
 fn capture_units(address: u64, count: usize) -> Option<Vec<u16>> {
-    if count > MAX_CHARACTERS { return None; }
+    if count > MAX_CHARACTERS {
+        return None;
+    }
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(count.checked_mul(2)?).ok()?;
     bytes.resize(count * 2, 0);
-    if count != 0 { copy_from_user(&mut bytes, address).ok()?; }
-    Some(bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect())
+    if count != 0 {
+        copy_from_user(&mut bytes, address).ok()?;
+    }
+    Some(
+        bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect(),
+    )
 }
 
 fn output_bytes(size: usize) -> Option<Vec<u8>> {
@@ -222,19 +285,30 @@ fn output_bytes(size: usize) -> Option<Vec<u8>> {
 pub extern "C" fn nt_gdi_get_font_data(frame: &SyscallFrame) -> u64 {
     with_font(frame.args[0], |font| {
         let table = frame.args[1] as u32;
-        let data = if table == 0 { font.font.data() } else { font.font.table(table.to_le_bytes())? };
+        let data = if table == 0 {
+            font.font.data()
+        } else {
+            font.font.table(table.to_le_bytes())?
+        };
         let remaining = data.get(frame.args[2] as u32 as usize..)?;
-        if frame.args[3] == 0 { return Some(remaining.len() as u64); }
+        if frame.args[3] == 0 {
+            return Some(remaining.len() as u64);
+        }
         let count = remaining.len().min(frame.args[4] as u32 as usize);
         copy_to_user(frame.args[3], &remaining[..count]).ok()?;
         Some(count as u64)
-    }).unwrap_or(GDI_ERROR)
+    })
+    .unwrap_or(GDI_ERROR)
 }
 
 fn glyph_indices(frame: &SyscallFrame, subset: bool) -> u64 {
-    if subset || frame.args[4] as u32 & !1 != 0 { return GDI_ERROR; }
+    if subset || frame.args[4] as u32 & !1 != 0 {
+        return GDI_ERROR;
+    }
     let count = frame.args[2] as i32;
-    if count < 0 { return GDI_ERROR; }
+    if count < 0 {
+        return GDI_ERROR;
+    }
     with_font(frame.args[0], |font| {
         if count == 0 {
             return (frame.args[1] == 0 && frame.args[3] == 0 && frame.args[4] == 0)
@@ -242,14 +316,20 @@ fn glyph_indices(frame: &SyscallFrame, subset: bool) -> u64 {
         }
         let units = capture_units(frame.args[1], count as usize)?;
         let mut bytes = output_bytes(units.len() * 2)?;
-        let default = if frame.args[4] & 1 != 0 { 0xffff }
-            else { font.font.glyph_index(font.description.default_char).unwrap_or(0) };
+        let default = if frame.args[4] & 1 != 0 {
+            0xffff
+        } else {
+            font.font
+                .glyph_index(font.description.default_char)
+                .unwrap_or(0)
+        };
         for unit in units {
             bytes.extend_from_slice(&font.font.glyph_index(unit).unwrap_or(default).to_le_bytes());
         }
         copy_to_user(frame.args[3], &bytes).ok()?;
         Some(count as u64)
-    }).unwrap_or(GDI_ERROR)
+    })
+    .unwrap_or(GDI_ERROR)
 }
 
 pub extern "C" fn nt_gdi_get_glyph_indices_w(frame: &SyscallFrame) -> u64 {
@@ -262,15 +342,23 @@ pub extern "C" fn nt_gdi_get_glyph_indices_w_internal(frame: &SyscallFrame) -> u
 
 fn character_widths(frame: &SyscallFrame, abc: bool) -> Option<()> {
     let count = frame.args[2] as u32 as usize;
-    if count == 0 || count > MAX_CHARACTERS { return None; }
+    if count == 0 || count > MAX_CHARACTERS {
+        return None;
+    }
     let flags = frame.args[4] as u32;
-    if flags & !(if abc { 3 } else { 0xb }) != 0 { return None; }
+    if flags & !(if abc { 3 } else { 0xb }) != 0 {
+        return None;
+    }
     let units = if frame.args[3] != 0 {
         capture_units(frame.args[3], count)?
     } else {
         let first = frame.args[1] as u32;
-        if first.checked_add(count as u32)? > 0x10000 { return None; }
-        (first..first + count as u32).map(|unit| unit as u16).collect()
+        if first.checked_add(count as u32)? > 0x10000 {
+            return None;
+        }
+        (first..first + count as u32)
+            .map(|unit| unit as u16)
+            .collect()
     };
     with_font(frame.args[0], |font| {
         let mut bytes = output_bytes(count * if abc { 12 } else { 4 })?;
@@ -281,11 +369,20 @@ fn character_widths(frame: &SyscallFrame, abc: bool) -> Option<()> {
             let integer = flags != 0;
             if abc {
                 for value in widths {
-                    bytes.extend_from_slice(&if integer { value.to_le_bytes() } else { (value as f32).to_le_bytes() });
+                    bytes.extend_from_slice(&if integer {
+                        value.to_le_bytes()
+                    } else {
+                        (value as f32).to_le_bytes()
+                    });
                 }
             } else {
-                let advance = font.horizontal(i64::from(font.font.glyph_metrics(glyph)?.advance))?;
-                bytes.extend_from_slice(&if integer { advance.to_le_bytes() } else { (advance as f32).to_le_bytes() });
+                let advance =
+                    font.horizontal(i64::from(font.font.glyph_metrics(glyph)?.advance))?;
+                bytes.extend_from_slice(&if integer {
+                    advance.to_le_bytes()
+                } else {
+                    (advance as f32).to_le_bytes()
+                });
             }
         }
         copy_to_user(frame.args[5], &bytes).ok()
@@ -305,7 +402,9 @@ pub extern "C" fn nt_gdi_get_font_unicode_ranges(frame: &SyscallFrame) -> u64 {
         let mut ranges: Vec<(u16, u16)> = Vec::new();
         let mut supported = 0u32;
         for code in 0..=u16::MAX {
-            if font.font.glyph_index(code).is_none() { continue; }
+            if font.font.glyph_index(code).is_none() {
+                continue;
+            }
             supported += 1;
             if let Some((start, count)) = ranges.last_mut() {
                 if u32::from(*start) + u32::from(*count) == u32::from(code) && *count != u16::MAX {
@@ -317,7 +416,9 @@ pub extern "C" fn nt_gdi_get_font_unicode_ranges(frame: &SyscallFrame) -> u64 {
             ranges.push((code, 1));
         }
         let size = 16 + ranges.len() * 4;
-        if frame.args[1] == 0 { return Some(size as u64); }
+        if frame.args[1] == 0 {
+            return Some(size as u64);
+        }
         let mut bytes = output_bytes(size)?;
         for value in [size as u32, 0, supported, ranges.len() as u32] {
             bytes.extend_from_slice(&value.to_le_bytes());
@@ -328,11 +429,19 @@ pub extern "C" fn nt_gdi_get_font_unicode_ranges(frame: &SyscallFrame) -> u64 {
         }
         copy_to_user(frame.args[1], &bytes).ok()?;
         Some(size as u64)
-    }).unwrap_or(0)
+    })
+    .unwrap_or(0)
 }
 
-fn measure_text(dc: u64, units: &[u16], glyph_indices: bool, mut distance: impl FnMut(i32)) -> Option<[i32; 2]> {
-    if units.len() > MAX_CHARACTERS { return None; }
+fn measure_text(
+    dc: u64,
+    units: &[u16],
+    glyph_indices: bool,
+    mut distance: impl FnMut(i32),
+) -> Option<[i32; 2]> {
+    if units.len() > MAX_CHARACTERS {
+        return None;
+    }
     with_font(dc, |font| {
         let mut advance = 0i64;
         let mut width = 0;
@@ -342,7 +451,14 @@ fn measure_text(dc: u64, units: &[u16], glyph_indices: bool, mut distance: impl 
             width = font.horizontal(advance)?;
             distance(width);
         }
-        Some([width, if units.is_empty() { 0 } else { font.cell_height()? }])
+        Some([
+            width,
+            if units.is_empty() {
+                0
+            } else {
+                font.cell_height()?
+            },
+        ])
     })
 }
 
@@ -352,15 +468,23 @@ pub fn text_extent_w(dc: u64, units: &[u16]) -> Option<[i32; 2]> {
 
 fn extent(frame: &SyscallFrame, extended: bool) -> Option<()> {
     let count = frame.args[2] as i32;
-    if count < 0 { return None; }
+    if count < 0 {
+        return None;
+    }
     let flags = frame.args[if extended { 7 } else { 4 }] as u32;
-    if flags & !1 != 0 { return None; }
+    if flags & !1 != 0 {
+        return None;
+    }
     let units = capture_units(frame.args[1], count as usize)?;
     let size_output = frame.args[if extended { 6 } else { 3 }];
     probe_user_write(size_output, 8).ok()?;
     if extended {
-        if frame.args[4] != 0 { probe_user_write(frame.args[4], 4).ok()?; }
-        if frame.args[5] != 0 && count != 0 { probe_user_write(frame.args[5], count as usize * 4).ok()?; }
+        if frame.args[4] != 0 {
+            probe_user_write(frame.args[4], 4).ok()?;
+        }
+        if frame.args[5] != 0 && count != 0 {
+            probe_user_write(frame.args[5], count as usize * 4).ok()?;
+        }
     }
     let mut fit = 0i32;
     let mut distances = output_bytes(if extended { units.len() * 4 } else { 0 })?;
@@ -369,12 +493,18 @@ fn extent(frame: &SyscallFrame, extended: bool) -> Option<()> {
         if extended {
             distances.extend_from_slice(&width.to_le_bytes());
             fits &= width <= frame.args[3] as i32;
-            if fits { fit += 1; }
+            if fits {
+                fit += 1;
+            }
         }
     })?;
     if extended {
-        if frame.args[4] != 0 { write_user_object(frame.args[4], &fit).ok()?; }
-        if frame.args[5] != 0 && count != 0 { copy_to_user(frame.args[5], &distances).ok()?; }
+        if frame.args[4] != 0 {
+            write_user_object(frame.args[4], &fit).ok()?;
+        }
+        if frame.args[5] != 0 && count != 0 {
+            copy_to_user(frame.args[5], &distances).ok()?;
+        }
     }
     write_user_object(size_output, &size).ok()
 }
@@ -393,14 +523,22 @@ pub fn text_face_w(dc_handle: u64) -> Option<Vec<u16>> {
 
 pub extern "C" fn nt_gdi_get_text_face_w(frame: &SyscallFrame) -> u64 {
     let count = frame.args[1] as i32;
-    if count < 0 { return 0; }
+    if count < 0 {
+        return 0;
+    }
     let copy_face = || {
         let units = text_face_w(frame.args[0])?;
-        if frame.args[2] == 0 { return Some(units.len() as u64 + 1); }
-        if count == 0 { return Some(0); }
+        if frame.args[2] == 0 {
+            return Some(units.len() as u64 + 1);
+        }
+        if count == 0 {
+            return Some(0);
+        }
         let copied = (count as usize).min(units.len() + 1);
         let mut bytes = output_bytes(copied * 2)?;
-        for unit in &units[..copied - 1] { bytes.extend_from_slice(&unit.to_le_bytes()); }
+        for unit in &units[..copied - 1] {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
         bytes.extend_from_slice(&0u16.to_le_bytes());
         copy_to_user(frame.args[2], &bytes).ok()?;
         Some(copied as u64)
@@ -410,9 +548,11 @@ pub extern "C" fn nt_gdi_get_text_face_w(frame: &SyscallFrame) -> u64 {
 
 pub extern "C" fn nt_gdi_get_text_metrics_w(frame: &SyscallFrame) -> u64 {
     // Native slot two is the caller's buffer size, not Win32 flags.
-    if frame.args[2] < 60 { return 0; }
-    text_metrics_w(frame.args[0])
-        .is_some_and(|bytes| copy_to_user(frame.args[1], &bytes).is_ok()) as u64
+    if frame.args[2] < 60 {
+        return 0;
+    }
+    text_metrics_w(frame.args[0]).is_some_and(|bytes| copy_to_user(frame.args[1], &bytes).is_ok())
+        as u64
 }
 
 pub fn text_metrics_w(dc_handle: u64) -> Option<[u8; 60]> {
@@ -420,31 +560,47 @@ pub fn text_metrics_w(dc_handle: u64) -> Option<[u8; 60]> {
 }
 
 fn metrics_w(font: &RealizedFont<'_>) -> Option<[u8; 60]> {
-        let info = font.description;
-        let ascent = font.vertical(i64::from(info.ascent))?;
-        let descent = font.vertical(i64::from(info.descent))?;
-        let height = ascent.checked_add(descent)?;
-        let mut bytes = [0u8; 60];
-        let values = [height, ascent, descent, (height - font.em_height as i32).max(0),
-            font.vertical(i64::from(info.line_gap))?.max(0),
-            font.horizontal(i64::from(info.average_width))?, font.horizontal(i64::from(info.maximum_width))?,
-            i32::from(info.weight), 0, 96, 96];
-        for (destination, value) in bytes[..44].chunks_exact_mut(4).zip(values) {
-            destination.copy_from_slice(&value.to_le_bytes());
-        }
-        for (destination, value) in bytes[44..52].chunks_exact_mut(2)
-            .zip([info.first_char, info.last_char, info.default_char, 32]) {
-            destination.copy_from_slice(&value.to_le_bytes());
-        }
-        bytes[52] = u8::from(info.italic);
-        bytes[53] = font.requested.underline;
-        bytes[54] = font.requested.strike_out;
-        bytes[55] = 4 | u8::from(!info.fixed_pitch); // TMPF_TRUETYPE, variable pitch
-        bytes[56] = font.requested.charset;
-        Some(bytes)
+    let info = font.description;
+    let ascent = font.vertical(i64::from(info.ascent))?;
+    let descent = font.vertical(i64::from(info.descent))?;
+    let height = ascent.checked_add(descent)?;
+    let mut bytes = [0u8; 60];
+    let values = [
+        height,
+        ascent,
+        descent,
+        (height - font.em_height as i32).max(0),
+        font.vertical(i64::from(info.line_gap))?.max(0),
+        font.horizontal(i64::from(info.average_width))?,
+        font.horizontal(i64::from(info.maximum_width))?,
+        i32::from(info.weight),
+        0,
+        96,
+        96,
+    ];
+    for (destination, value) in bytes[..44].chunks_exact_mut(4).zip(values) {
+        destination.copy_from_slice(&value.to_le_bytes());
+    }
+    for (destination, value) in bytes[44..52].chunks_exact_mut(2).zip([
+        info.first_char,
+        info.last_char,
+        info.default_char,
+        32,
+    ]) {
+        destination.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[52] = u8::from(info.italic);
+    bytes[53] = font.requested.underline;
+    bytes[54] = font.requested.strike_out;
+    bytes[55] = 4 | u8::from(!info.fixed_pitch); // TMPF_TRUETYPE, variable pitch
+    bytes[56] = font.requested.charset;
+    Some(bytes)
 }
 
-pub fn enumerate_fonts_w(dc_handle: u64, family: Option<&str>) -> Option<Vec<([u8; 92], [u8; 60])>> {
+pub fn enumerate_fonts_w(
+    dc_handle: u64,
+    family: Option<&str>,
+) -> Option<Vec<([u8; 92], [u8; 60])>> {
     dc::get_dc(dc_handle)?;
     let filter = family.map(str::to_lowercase);
     let mut fonts = Vec::new();
@@ -456,7 +612,10 @@ pub fn enumerate_fonts_w(dc_handle: u64, family: Option<&str>) -> Option<Vec<([u
         }) {
             continue;
         }
-        let selection = FontSelection { requested: objects::GdiFont::new(), source };
+        let selection = FontSelection {
+            requested: objects::GdiFont::new(),
+            source,
+        };
         let font = selection.realize()?;
         let metrics = metrics_w(&font)?;
         let mut logical = [0; 92];
@@ -470,20 +629,50 @@ pub fn enumerate_fonts_w(dc_handle: u64, family: Option<&str>) -> Option<Vec<([u
         }
         fonts.push((logical, metrics));
     }
+    let template_selection = FontSelection {
+        requested: objects::GdiFont::new(),
+        source: FontSource::BuiltIn(false),
+    };
+    let template = template_selection.realize()?;
+    let template_metrics = metrics_w(&template)?;
+    for name in resources::system_font_families() {
+        if filter.as_ref().is_some_and(|filter| {
+            alloc::string::String::from_utf16_lossy(&name).to_lowercase() != *filter
+        }) {
+            continue;
+        }
+        let mut logical = [0; 92];
+        logical[..4].copy_from_slice(&template_metrics[..4]);
+        logical[16..20].copy_from_slice(&template_metrics[28..32]);
+        logical[20] = template_metrics[52];
+        logical[23] = template_metrics[56];
+        logical[27] = 2;
+        for (slot, unit) in logical[28..].chunks_exact_mut(2).take(31).zip(name) {
+            slot.copy_from_slice(&unit.to_le_bytes());
+        }
+        fonts.push((logical, template_metrics));
+    }
     Some(fonts)
 }
 
 pub extern "C" fn nt_gdi_get_char_width_info(frame: &SyscallFrame) -> u64 {
     with_font(frame.args[0], |font| {
         let [left, right] = font.font.minimum_bearings()?;
-        let values = [font.horizontal(i64::from(left))?, font.horizontal(i64::from(right))?, 0];
+        let values = [
+            font.horizontal(i64::from(left))?,
+            font.horizontal(i64::from(right))?,
+            0,
+        ];
         write_user_object(frame.args[1], &values).ok()
-    }).is_some() as u64
+    })
+    .is_some() as u64
 }
 
 pub extern "C" fn nt_gdi_get_rasterizer_caps(frame: &SyscallFrame) -> u64 {
     let count = (frame.args[1] as u32 as usize).min(6);
-    if count == 0 { return 0; }
+    if count == 0 {
+        return 0;
+    }
     // RASTERIZER_STATUS contains three WORDs. The local SFNT rasterizer
     // supports scalable TrueType; language-specific selection is not enabled.
     copy_to_user(frame.args[0], &[6, 0, 3, 0, 0, 0][..count]).is_ok() as u64
@@ -491,10 +680,14 @@ pub extern "C" fn nt_gdi_get_rasterizer_caps(frame: &SyscallFrame) -> u64 {
 
 pub extern "C" fn nt_gdi_get_kerning_pairs(frame: &SyscallFrame) -> u64 {
     let capacity = frame.args[1] as u32 as usize;
-    if capacity == 0 && frame.args[2] != 0 { return 0; }
+    if capacity == 0 && frame.args[2] != 0 {
+        return 0;
+    }
     with_font(frame.args[0], |font| {
         let mut characters = Vec::new();
-        characters.try_reserve_exact(usize::from(font.font.glyph_count())).ok()?;
+        characters
+            .try_reserve_exact(usize::from(font.font.glyph_count()))
+            .ok()?;
         characters.resize(usize::from(font.font.glyph_count()), None);
         for unit in 0..=u16::MAX {
             if let Some(glyph) = font.font.glyph_index(unit) {
@@ -509,12 +702,19 @@ pub extern "C" fn nt_gdi_get_kerning_pairs(frame: &SyscallFrame) -> u64 {
             if let (Some(first), Some(second), Some(amount)) =
                 (first, second, font.horizontal(i64::from(amount)))
             {
-                if pairs.try_reserve(1).is_err() { valid = false; return; }
+                if pairs.try_reserve(1).is_err() {
+                    valid = false;
+                    return;
+                }
                 pairs.push((first, second, amount));
             }
         });
-        if !valid { return None; }
-        if frame.args[2] == 0 { return Some(pairs.len() as u64); }
+        if !valid {
+            return None;
+        }
+        if frame.args[2] == 0 {
+            return Some(pairs.len() as u64);
+        }
         let copied = capacity.min(pairs.len());
         if copied != 0 {
             let mut bytes = output_bytes(copied.checked_mul(8)?)?;
@@ -526,7 +726,8 @@ pub extern "C" fn nt_gdi_get_kerning_pairs(frame: &SyscallFrame) -> u64 {
             copy_to_user(frame.args[2], &bytes).ok()?;
         }
         Some(copied as u64)
-    }).unwrap_or(0)
+    })
+    .unwrap_or(0)
 }
 
 fn charset(font: &RealizedFont) -> (u8, u16) {
@@ -556,7 +757,8 @@ pub extern "C" fn nt_gdi_get_char_set(frame: &SyscallFrame) -> u64 {
     with_font(frame.args[0], |font| {
         let (charset, page) = charset(font);
         Some((u64::from(charset) << 16) | u64::from(page))
-    }).unwrap_or(0)
+    })
+    .unwrap_or(0)
 }
 
 pub extern "C" fn nt_gdi_get_text_charset_info(frame: &SyscallFrame) -> u64 {
@@ -564,14 +766,18 @@ pub extern "C" fn nt_gdi_get_text_charset_info(frame: &SyscallFrame) -> u64 {
         if frame.args[1] != 0 {
             let mut bytes = [0u8; 24];
             for (output, value) in bytes.chunks_exact_mut(4).zip(
-                font.description.unicode_ranges.into_iter().chain(font.description.code_page_ranges)
+                font.description
+                    .unicode_ranges
+                    .into_iter()
+                    .chain(font.description.code_page_ranges),
             ) {
                 output.copy_from_slice(&value.to_le_bytes());
             }
             copy_to_user(frame.args[1], &bytes).ok()?;
         }
         Some(u64::from(charset(font).0))
-    }).unwrap_or(1)
+    })
+    .unwrap_or(1)
 }
 
 #[path = "font_services/linking.rs"]

@@ -21,7 +21,7 @@ impl FontPack {
     }
 
     pub fn with_library(size: u32, library: &FontLibrary) -> Option<Self> {
-        let font = library.get(UI_FONT).ok()?;
+        let font = library.active().or_else(|| library.get(UI_FONT).ok())?;
         Some(Self { font, size })
     }
 
@@ -86,7 +86,8 @@ impl FontPack {
     }
 
     pub fn draw_centered(&self, surface: &mut Surface, text: &str, bounds: Rect, color: u32) {
-        self.font.draw_centered_line(surface, text, bounds, self.size, color);
+        self.font
+            .draw_centered_line(surface, text, bounds, self.size, color);
     }
 
     pub fn draw_fit(
@@ -98,13 +99,26 @@ impl FontPack {
         width: u32,
         color: u32,
     ) {
-        if surface.drawing_bounds().intersection(&nt61_desktop::graphics::Rect::new(x, y, width, self.size + 4)).is_none() { return; }
+        if surface
+            .drawing_bounds()
+            .intersection(&nt61_desktop::graphics::Rect::new(
+                x,
+                y,
+                width,
+                self.size + 4,
+            ))
+            .is_none()
+        {
+            return;
+        }
         if self.measure(text) <= width {
             self.draw_color(surface, text, x, y, color);
             return;
         }
         let dots = self.measure("...");
-        if dots > width { return; }
+        if dots > width {
+            return;
+        }
         if let Some(prefix) = self.font.fitting_prefix(text, self.size, width - dots) {
             let shortened = alloc::format!("{prefix}...");
             self.draw_color(surface, &shortened, x, y, color);

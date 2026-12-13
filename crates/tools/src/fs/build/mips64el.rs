@@ -1,4 +1,6 @@
-use super::{build_boot, build_kernel, build_winload, get_build_dir, get_workspace_root, locked_cargo};
+use super::{
+    build_boot, build_kernel, build_winload, get_build_dir, get_workspace_root, locked_cargo,
+};
 use crate::error::{BuildError, Result};
 use crate::fs::{
     elf_to_pe::{elf_to_native_dll, elf_to_native_pe, elf_to_pe, machine_ids_for},
@@ -71,7 +73,11 @@ fn run(command: &mut Command, step: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn configure_kernel(command: &mut Command, check: bool, binary: &str) -> Result<PathBuf> {
+pub(super) fn configure_kernel(
+    command: &mut Command,
+    check: bool,
+    binary: &str,
+) -> Result<PathBuf> {
     let directory = cargo_dir().join("kernel");
     command
         .env("CARGO_TARGET_DIR", &directory)
@@ -194,11 +200,20 @@ fn write_pe(input: &Path, output: &Path, kernel: bool) -> Result<()> {
 }
 
 fn stage_hal(system32: &Path) -> Result<()> {
-    let elf = fs::read(super::compile_kernel_binary(KERNEL_TARGET, false, "hal_dll")?)?;
+    let elf = fs::read(super::compile_kernel_binary(
+        KERNEL_TARGET,
+        false,
+        "hal_dll",
+    )?)?;
     let mut pe = elf_to_native_dll(&elf, "mips64el")
         .ok_or_else(|| BuildError::PeError("invalid MIPS64EL HAL ELF".into()))?;
-    append_exports_from_elf(&mut pe, &elf, "hal.dll", nt61_boot_types::native_exports::HAL_EXPORTS)
-        .map_err(|error| BuildError::PeError(format!("hal.dll: {error}")))?;
+    append_exports_from_elf(
+        &mut pe,
+        &elf,
+        "hal.dll",
+        nt61_boot_types::native_exports::HAL_EXPORTS,
+    )
+    .map_err(|error| BuildError::PeError(format!("hal.dll: {error}")))?;
     fs::write(system32.join("hal.dll"), super::refresh_pe_checksum(pe))?;
     Ok(())
 }
@@ -229,7 +244,11 @@ pub(super) fn full_build(build_dir: &Path, format: &str, mut size_mb: u32) -> Re
     let filesystem = match format {
         "fat32" => image::DualPartitionFs::Fat32All,
         "ntfs" => image::DualPartitionFs::Fat32EspNtfsSystem,
-        _ => return Err(BuildError::InvalidParam("MIPS64EL supports FAT32 or NTFS system volumes".into())),
+        _ => {
+            return Err(BuildError::InvalidParam(
+                "MIPS64EL supports FAT32 or NTFS system volumes".into(),
+            ))
+        }
     };
     if !(64..=MAX_SYSTEM_SIZE_MIB).contains(&size_mb) {
         return Err(BuildError::InvalidParam(
@@ -290,6 +309,7 @@ pub(super) fn full_build(build_dir: &Path, format: &str, mut size_mb: u32) -> Re
     } else {
         let system = SystemBuilder::new(&staged.system)?;
         system.create_structure()?;
+        system.prepare_system_media()?;
         system.write_registry_hives()?;
         stage_desktop(&staged.system)?;
     }

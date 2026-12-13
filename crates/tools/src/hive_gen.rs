@@ -27,7 +27,10 @@ pub fn generate_all(root: &Path) -> std::io::Result<()> {
     fs::create_dir_all(&etc_dir)?;
 
     fs::write(config_dir.join("SYSTEM"), build_system())?;
-    fs::write(config_dir.join("SOFTWARE"), build_software())?;
+    fs::write(
+        config_dir.join("SOFTWARE"),
+        build_software_for_system(&root.join("Windows/Fonts"))?,
+    )?;
     fs::write(config_dir.join("SAM"), configured_sam()?)?;
     fs::write(config_dir.join("SECURITY"), build_security())?;
     fs::write(config_dir.join("DEFAULT"), build_default())?;
@@ -221,7 +224,10 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
                     "25000004",
                     &u64::from(timeout).to_le_bytes(),
                 ));
-                ee.subkeys.push(element_subkey_string("23000003", "{9dea862d-5cdd-4e70-acc1-f32b344d4795}"));
+                ee.subkeys.push(element_subkey_string(
+                    "23000003",
+                    "{9dea862d-5cdd-4e70-acc1-f32b344d4795}",
+                ));
                 ee.subkeys
                     .push(element_subkey_string("12000004", "Windows Boot Manager"));
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
@@ -251,8 +257,7 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
             {
                 let mut ee = node("Elements");
                 // Device = System partition (partition 2)
-                ee.subkeys
-                    .push(element_subkey_binary("11000001", device));
+                ee.subkeys.push(element_subkey_binary("11000001", device));
                 // ApplicationPath points to winload.efi on the System partition
                 // Windows 7 correct layout: winload.efi is at C:\Windows\System32\winload.efi
                 ee.subkeys.push(element_subkey_string(
@@ -263,8 +268,7 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
                     .push(element_subkey_string("12000004", "Windows 7"));
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
                 // OsDevice = System partition (partition 2)
-                ee.subkeys
-                    .push(element_subkey_binary("21000001", device));
+                ee.subkeys.push(element_subkey_binary("21000001", device));
                 ee.subkeys
                     .push(element_subkey_string("22000002", r"\Windows"));
                 e.subkeys.push(ee);
@@ -283,8 +287,7 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
             {
                 let mut ee = node("Elements");
                 // Device = System partition (partition 2)
-                ee.subkeys
-                    .push(element_subkey_binary("11000001", device));
+                ee.subkeys.push(element_subkey_binary("11000001", device));
                 // ApplicationPath points to winload.efi on the System partition
                 ee.subkeys.push(element_subkey_string(
                     "12000002",
@@ -296,8 +299,7 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
                 ));
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
                 // OsDevice = System partition (partition 2)
-                ee.subkeys
-                    .push(element_subkey_binary("21000001", device));
+                ee.subkeys.push(element_subkey_binary("21000001", device));
                 ee.subkeys
                     .push(element_subkey_string("22000002", r"\Windows"));
                 ee.subkeys.push(element_subkey_string("22000001", ""));
@@ -317,8 +319,7 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
             {
                 let mut ee = node("Elements");
                 // Device = System partition (partition 2)
-                ee.subkeys
-                    .push(element_subkey_binary("11000001", device));
+                ee.subkeys.push(element_subkey_binary("11000001", device));
                 // ApplicationPath points to winload.efi on the System partition
                 ee.subkeys.push(element_subkey_string(
                     "12000002",
@@ -328,8 +329,7 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
                     .push(element_subkey_string("12000004", "Windows 7 (Debug CMD)"));
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
                 // OsDevice = System partition (partition 2)
-                ee.subkeys
-                    .push(element_subkey_binary("21000001", device));
+                ee.subkeys.push(element_subkey_binary("21000001", device));
                 ee.subkeys
                     .push(element_subkey_string("22000002", r"\Windows"));
                 ee.subkeys.push(element_subkey_string(
@@ -351,8 +351,7 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
             }
             {
                 let mut ee = node("Elements");
-                ee.subkeys
-                    .push(element_subkey_binary("11000001", device));
+                ee.subkeys.push(element_subkey_binary("11000001", device));
                 ee.subkeys.push(element_subkey_string(
                     "12000002",
                     r"\Windows\System32\winload.efi",
@@ -360,8 +359,7 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
                 ee.subkeys
                     .push(element_subkey_string("12000004", "Windows 7 (Safe Mode)"));
                 ee.subkeys.push(element_subkey_string("12000005", "en-US"));
-                ee.subkeys
-                    .push(element_subkey_binary("21000001", device));
+                ee.subkeys.push(element_subkey_binary("21000001", device));
                 ee.subkeys
                     .push(element_subkey_string("22000002", r"\Windows"));
                 ee.subkeys
@@ -389,7 +387,9 @@ pub fn build_bcd_for_partition(timeout: u32, device: &[u8; 40]) -> Vec<u8> {
 fn create_device_path() -> [u8; 40] {
     bcd_partition_device(
         0x8b1c6a9e_4f2d_11ef_be7c_806e6f6e6963_u128.to_be_bytes(),
-        2, 0x800000, 0x40000000,
+        2,
+        0x800000,
+        0x40000000,
     )
 }
 
@@ -491,7 +491,11 @@ pub fn build_system() -> Vec<u8> {
         root.subkeys.push(good);
     }
     if let Some(select) = root.subkeys.iter_mut().find(|key| key.name == "Select") {
-        if let Some(value) = select.values.iter_mut().find(|value| value.name == "LastKnownGood") {
+        if let Some(value) = select
+            .values
+            .iter_mut()
+            .find(|value| value.name == "LastKnownGood")
+        {
             *value = Value::dword("LastKnownGood", 2);
         }
     }
@@ -504,6 +508,77 @@ pub fn build_system() -> Vec<u8> {
 // =====================================================================
 
 pub fn build_software() -> Vec<u8> {
+    HiveBuilder::new(software_root())
+        .with_name("software")
+        .finish()
+}
+
+fn build_software_for_system(font_directory: &Path) -> io::Result<Vec<u8>> {
+    let mut root = software_root();
+    let fonts = ensure_path(&mut root, "Microsoft\\Windows NT\\CurrentVersion\\Fonts");
+    let mut files = if font_directory.is_dir() {
+        fs::read_dir(font_directory)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ttf"))
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    files.sort();
+    for path in files {
+        let bytes = fs::read(&path)?;
+        let font = nt61_fonts::SfntFont::parse(&bytes).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid TrueType font {}", path.display()),
+            )
+        })?;
+        let family = font
+            .family_name()
+            .and_then(|name| String::from_utf16(&name).ok())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("font has no Unicode family name: {}", path.display()),
+                )
+            })?;
+        let description = font.description().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("font has no metrics: {}", path.display()),
+            )
+        })?;
+        let style = if description.italic { " Italic" } else { "" };
+        let weight = match description.weight {
+            0..=399 => " Light",
+            600..=699 => " SemiBold",
+            700..=899 => " Bold",
+            900..=u16::MAX => " Black",
+            _ => "",
+        };
+        let label = format!("{family}{weight}{style} (TrueType)");
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "font filename is not UTF-8")
+            })?;
+        let unique = if fonts.values.iter().any(|value| value.name == label) {
+            format!("{label} [{filename}]")
+        } else {
+            label
+        };
+        fonts.values.push(Value::sz(unique, filename));
+    }
+    Ok(HiveBuilder::new(root).with_name("software").finish())
+}
+
+fn software_root() -> Node {
     let mut root = node("$$$PROTO.Hiv").root();
 
     let cv = ensure_path(&mut root, "Microsoft\\Windows NT\\CurrentVersion");
@@ -514,7 +589,21 @@ pub fn build_software() -> Vec<u8> {
     cv.values.push(Value::sz("EditionID", "Ultimate"));
     cv.values.push(Value::dword("InstallationType", 1));
 
-    HiveBuilder::new(root).with_name("software").finish()
+    let policies = ensure_path(&mut root, r"Microsoft\Windows\CurrentVersion\Policies\System");
+    policies.values.extend([
+        Value::dword("ConsentPromptBehaviorAdmin", 5),
+        Value::dword("ConsentPromptBehaviorUser", 3),
+        Value::dword("EnableInstallerDetection", 1),
+        Value::dword("EnableSecureUIAPaths", 1),
+        Value::dword("EnableUIADesktopToggle", 0),
+        Value::dword("EnableVirtualization", 1),
+        Value::dword("FilterAdministratorToken", 0),
+        Value::dword("PromptOnSecureDesktop", 1),
+        Value::dword("EnableLUA", 1),
+        Value::dword("ValidateAdminCodeSignatures", 0),
+    ]);
+
+    root
 }
 
 // =====================================================================
@@ -525,7 +614,10 @@ fn build_sam(release: Option<([u8; 16], [u8; 32])>) -> Vec<u8> {
     let mut root = node("$$$PROTO.Hiv").root();
 
     let account = ensure_path(&mut root, "Domains\\Account");
-    account.values.push(Value::dword("AllowBlankInteractivePassword", u32::from(release.is_none())));
+    account.values.push(Value::dword(
+        "AllowBlankInteractivePassword",
+        u32::from(release.is_none()),
+    ));
     let users = ensure_path(&mut root, "Domains\\Account\\Users");
     for rid in [0x1F4u32, 0x1F5u32] {
         let u = ensure_path(users, &format!("{:08X}", rid));
@@ -550,8 +642,10 @@ fn release_profile_requested() -> io::Result<bool> {
     match std::env::var("NT61_ACCOUNT_PROFILE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("development") => Ok(false),
         Ok("release") => Ok(true),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput,
-            "NT61_ACCOUNT_PROFILE must be development or release")),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NT61_ACCOUNT_PROFILE must be development or release",
+        )),
     }
 }
 
@@ -561,24 +655,37 @@ pub fn configured_sam() -> io::Result<Vec<u8>> {
     let source = std::env::var_os("NT61_ADMIN_PASSWORD_FILE");
     if !release_profile_requested()? {
         if source.is_some() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput,
-                "NT61_ADMIN_PASSWORD_FILE requires NT61_ACCOUNT_PROFILE=release"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NT61_ADMIN_PASSWORD_FILE requires NT61_ACCOUNT_PROFILE=release",
+            ));
         }
         return Ok(build_sam(None));
     }
-    let source = source.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
-        "the release account profile requires NT61_ADMIN_PASSWORD_FILE"))?;
+    let source = source.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the release account profile requires NT61_ADMIN_PASSWORD_FILE",
+        )
+    })?;
     let mut password = Vec::new();
-    fs::File::open(source)?.take(35).read_to_end(&mut password)?;
+    fs::File::open(source)?
+        .take(35)
+        .read_to_end(&mut password)?;
     let result = (|| {
-        let value = password.strip_suffix(b"\r\n")
-            .or_else(|| password.strip_suffix(b"\n")).unwrap_or(&password);
-        if !(12..=32).contains(&value.len()) || !value.iter().all(|byte| (0x21..=0x7e).contains(byte)) {
+        let value = password
+            .strip_suffix(b"\r\n")
+            .or_else(|| password.strip_suffix(b"\n"))
+            .unwrap_or(&password);
+        if !(12..=32).contains(&value.len())
+            || !value.iter().all(|byte| (0x21..=0x7e).contains(byte))
+        {
             return Err(io::Error::new(io::ErrorKind::InvalidInput,
                 "the release Administrator password must contain 12 to 32 printable non-space ASCII bytes"));
         }
         let mut salt = [0; 16];
-        getrandom::getrandom(&mut salt).map_err(|_| io::Error::other("cannot obtain an account salt"))?;
+        getrandom::getrandom(&mut salt)
+            .map_err(|_| io::Error::other("cannot obtain an account salt"))?;
         let mut digest = Sha256::new();
         digest.update(salt);
         digest.update(value);
@@ -602,7 +709,10 @@ pub fn staged_release_sam(system: &Path) -> io::Result<Option<Vec<u8>>> {
 pub fn check_packaged_sam(expected: &[u8], actual: &[u8]) -> io::Result<()> {
     validate_release_sam(actual)?;
     if actual != expected {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "packaged SAM differs from the verified staged SAM"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "packaged SAM differs from the verified staged SAM",
+        ));
     }
     Ok(())
 }
@@ -611,22 +721,39 @@ fn validate_release_sam(bytes: &[u8]) -> io::Result<()> {
     use crate::registry_hive::reader::{Hive, ValueType};
     use sha2::{Digest, Sha256};
 
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData,
-        "SAM lacks a release account policy and non-empty Administrator credential");
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SAM lacks a release account policy and non-empty Administrator credential",
+        )
+    };
     let hive = Hive::parse(bytes).map_err(|_| invalid())?;
-    let key = |path: &[&str]| hive.open_path(path).map_err(|_| invalid())?.ok_or_else(invalid);
+    let key = |path: &[&str]| {
+        hive.open_path(path)
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)
+    };
     let account = key(&["Domains", "Account"])?;
     let admin = key(&["Domains", "Account", "Users", "500"])?;
-    let read = |key, name| hive.find_value(key, name).map_err(|_| invalid())?.ok_or_else(invalid);
+    let read = |key, name| {
+        hive.find_value(key, name)
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)
+    };
     let blank = read(&account, "AllowBlankInteractivePassword")?.as_u32();
     let enabled = read(&admin, "Enabled")?.as_u32();
     let administrator = read(&admin, "Administrator")?.as_u32();
     let name = read(&admin, "AccountName")?.as_utf16_string();
     let salt = read(&admin, "Salt")?;
     let digest = read(&admin, "PasswordHash")?;
-    if blank != Some(0) || enabled != Some(1) || administrator != Some(1)
-        || name.as_deref() != Some("Administrator") || salt.value_type != ValueType::Binary
-        || digest.value_type != ValueType::Binary || salt.data.len() != 16 || digest.data.len() != 32
+    if blank != Some(0)
+        || enabled != Some(1)
+        || administrator != Some(1)
+        || name.as_deref() != Some("Administrator")
+        || salt.value_type != ValueType::Binary
+        || digest.value_type != ValueType::Binary
+        || salt.data.len() != 16
+        || digest.data.len() != 32
         || digest.data.as_slice() == Sha256::digest(&salt.data).as_slice()
     {
         return Err(invalid());
@@ -680,8 +807,12 @@ mod tests {
         let salt = [7; 16];
         let expected = build_sam(Some((salt, [3; 32])));
         assert!(check_packaged_sam(&expected, &expected).is_ok());
-        for actual in [build_sam(None), build_sam(Some((salt, [4; 32]))),
-                       build_sam(Some((salt, Sha256::digest(salt).into()))), Vec::new()] {
+        for actual in [
+            build_sam(None),
+            build_sam(Some((salt, [4; 32]))),
+            build_sam(Some((salt, Sha256::digest(salt).into()))),
+            Vec::new(),
+        ] {
             assert!(check_packaged_sam(&expected, &actual).is_err());
         }
     }

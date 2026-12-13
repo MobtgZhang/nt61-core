@@ -43,8 +43,20 @@ pub struct FontLib {
 /// Process-local fonts shared by desktop chrome, editors and font previews.
 /// Point sizes share the parsed face and its bounded glyph cache. Eight recent
 /// faces are retained; callers can hold an Rc across an eviction safely.
-#[derive(Clone, Debug, Default)]
-pub struct FontLibrary(Rc<RefCell<Vec<(&'static [u8], Rc<FontLib>)>>>);
+#[derive(Clone, Debug)]
+pub struct FontLibrary {
+    cache: Rc<RefCell<Vec<(&'static [u8], Rc<FontLib>)>>>,
+    active: Rc<RefCell<Option<Rc<FontLib>>>>,
+}
+
+impl Default for FontLibrary {
+    fn default() -> Self {
+        Self {
+            cache: Rc::new(RefCell::new(Vec::new())),
+            active: Rc::new(RefCell::new(None)),
+        }
+    }
+}
 
 impl PartialEq for FontLibrary {
     fn eq(&self, _: &Self) -> bool {
@@ -57,7 +69,7 @@ impl Eq for FontLibrary {}
 
 impl FontLibrary {
     pub fn get(&self, data: &'static [u8]) -> Result<Rc<FontLib>, FontError> {
-        let mut faces = self.0.borrow_mut();
+        let mut faces = self.cache.borrow_mut();
         if let Some(index) = faces
             .iter()
             .position(|(bytes, _)| core::ptr::eq(*bytes, data))
@@ -73,6 +85,15 @@ impl FontLibrary {
         }
         faces.push((data, Rc::clone(&font)));
         Ok(font)
+    }
+
+    pub fn activate(&self, data: &[u8]) -> Result<(), FontError> {
+        *self.active.borrow_mut() = Some(Rc::new(FontLib::from_bytes(data)?));
+        Ok(())
+    }
+
+    pub fn active(&self) -> Option<Rc<FontLib>> {
+        self.active.borrow().clone()
     }
 }
 
@@ -228,7 +249,13 @@ impl FontLib {
                     glyph.metrics.width as u32,
                     glyph.metrics.height as u32,
                 );
-                if origin_x < target_width && top_y < target_height && target.drawing_bounds().intersection(&glyph_bounds).is_some() {
+                if origin_x < target_width
+                    && top_y < target_height
+                    && target
+                        .drawing_bounds()
+                        .intersection(&glyph_bounds)
+                        .is_some()
+                {
                     for row in 0..glyph.metrics.height {
                         for column in 0..glyph.metrics.width {
                             let coverage = match glyph.coverage_at(column, row) {
@@ -263,14 +290,22 @@ impl FontLib {
         color: u32,
     ) {
         let previous = target.drawing_bounds();
-        let Some(clip) = previous.intersection(&bounds) else { return };
-        let Some(text) = self.fitting_prefix(text, pixel_size, bounds.width) else { return };
-        let Some(vertical) = self.line_metrics(pixel_size) else { return };
+        let Some(clip) = previous.intersection(&bounds) else {
+            return;
+        };
+        let Some(text) = self.fitting_prefix(text, pixel_size, bounds.width) else {
+            return;
+        };
+        let Some(vertical) = self.line_metrics(pixel_size) else {
+            return;
+        };
         let mut ink = None::<(i32, i32, i32, i32)>;
         let mut glyph_bounds = None::<(i32, i32, i32, i32)>;
         let mut pen = 0;
         for character in text.chars() {
-            let Some(glyph) = self.cached_glyph(character, pixel_size) else { return };
+            let Some(glyph) = self.cached_glyph(character, pixel_size) else {
+                return;
+            };
             let metrics = &glyph.metrics;
             let origin_x = pen + metrics.xmin;
             let origin_y = vertical.ascent - metrics.ymin - metrics.height as i32;
@@ -279,7 +314,14 @@ impl FontLib {
                 let bottom = origin_y + metrics.height as i32;
                 glyph_bounds = Some(glyph_bounds.map_or(
                     (origin_x, origin_y, right, bottom),
-                    |(x0, y0, x1, y1)| (x0.min(origin_x), y0.min(origin_y), x1.max(right), y1.max(bottom)),
+                    |(x0, y0, x1, y1)| {
+                        (
+                            x0.min(origin_x),
+                            y0.min(origin_y),
+                            x1.max(right),
+                            y1.max(bottom),
+                        )
+                    },
                 ));
             }
             for row in 0..metrics.height {
@@ -297,7 +339,9 @@ impl FontLib {
             }
             pen += advance_pixels(metrics.advance_width) as i32;
         }
-        let Some((left, top, right, bottom)) = ink.or(glyph_bounds) else { return };
+        let Some((left, top, right, bottom)) = ink.or(glyph_bounds) else {
+            return;
+        };
         let x = bounds.x + (bounds.width as i32 - (right - left)).div_euclid(2) - left;
         let y = bounds.y + (bounds.height as i32 - (bottom - top)).div_euclid(2) - top;
         target.set_draw_clip(Some(clip));
@@ -325,7 +369,17 @@ mod tests {
         assert!(again.measure("Preview", 24).is_some());
         assert!(library.get(b"invalid font").is_err());
         assert!(Rc::ptr_eq(&first, &library.get(MONOSPACE_FONT).unwrap()));
-        assert_eq!(library.0.borrow().len(), 1);
+        assert_eq!(library.cache.borrow().len(), 1);
+    }
+
+    #[test]
+    fn installed_face_can_become_the_shared_ui_face() {
+        let library = FontLibrary::default();
+        library.activate(UI_FONT).unwrap();
+        let first = library.active().unwrap();
+        let other_window = library.clone();
+        assert!(Rc::ptr_eq(&first, &other_window.active().unwrap()));
+        assert!(first.measure("System font", 16).is_some());
     }
 
     #[test]

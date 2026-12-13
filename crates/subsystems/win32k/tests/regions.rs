@@ -2,11 +2,13 @@
 //! host. Only pool allocation, locking, framebuffer discovery, and user memory are adapted.
 extern crate alloc;
 
-#[path = "../src/win32k/window.rs"]
-pub mod window;
+pub use ntoskrnl::fs;
+
+mod menu_service_cases;
 #[path = "../src/win32k/user_state.rs"]
 pub mod user_state;
-mod menu_service_cases;
+#[path = "../src/win32k/window.rs"]
+pub mod window;
 mod window_cases;
 
 #[path = "../src/win32k/clipboard.rs"]
@@ -14,77 +16,77 @@ pub mod clipboard;
 #[path = "clipboard_cases.rs"]
 mod clipboard_cases;
 
-#[path = "../src/win32k/font_services.rs"]
-pub mod font_services;
 #[path = "font_cases.rs"]
 mod font_cases;
+#[path = "../src/win32k/font_services.rs"]
+pub mod font_services;
 mod memory_font_cases;
 mod text_drawing_cases;
 
 #[path = "../src/win32k/bitmap.rs"]
 pub mod bitmap;
 
+mod bitmap_binding_cases;
 #[path = "bitmap_cases.rs"]
 mod bitmap_cases;
-mod bitmap_binding_cases;
 
-#[path = "path_cases.rs"]
-mod path_cases;
-#[path = "../src/win32k/pen_services.rs"]
-pub mod pen_services;
-mod pen_cases;
-#[path = "../src/win32k/object_queries.rs"]
-pub mod object_queries;
-mod object_query_cases;
 #[path = "../src/win32k/object_enumeration.rs"]
 pub mod object_enumeration;
 mod object_enumeration_cases;
+#[path = "../src/win32k/object_queries.rs"]
+pub mod object_queries;
+mod object_query_cases;
+#[path = "path_cases.rs"]
+mod path_cases;
+mod pen_cases;
+#[path = "../src/win32k/pen_services.rs"]
+pub mod pen_services;
+mod system_color_cases;
 #[path = "../src/win32k/system_colors.rs"]
 pub mod system_colors;
 #[path = "../src/win32k/system_metrics.rs"]
 pub mod system_metrics;
 mod system_metrics_cases;
-mod system_color_cases;
 
+mod dc_delete_cases;
+mod dc_dimension_cases;
 #[path = "mapping_cases.rs"]
 mod mapping_cases;
-mod mirror_cases;
 mod metafile_rect_cases;
+mod mirror_cases;
+mod retired_service_cases;
+#[path = "../src/win32k/retired_services.rs"]
+pub mod retired_services;
 #[path = "../src/win32k/server_metafile.rs"]
 pub mod server_metafile;
 mod server_metafile_cases;
-mod dc_delete_cases;
-mod dc_dimension_cases;
-#[path = "../src/win32k/retired_services.rs"]
-pub mod retired_services;
-mod retired_service_cases;
 
-#[path = "dc_query_cases.rs"]
-mod dc_query_cases;
-#[path = "palette_cases.rs"]
-mod palette_cases;
-mod halftone_format_cases;
-mod halftone_mask_cases;
+mod alpha_cases;
+#[path = "bounds_cases.rs"]
+mod bounds_cases;
 #[path = "brush_cases.rs"]
 mod brush_cases;
 #[path = "curve_region_cases.rs"]
 mod curve_region_cases;
-#[path = "shape_cases.rs"]
-mod shape_cases;
-#[path = "bounds_cases.rs"]
-mod bounds_cases;
-#[path = "raster_effect_cases.rs"]
-mod raster_effect_cases;
-mod stretch_cases;
-mod alpha_cases;
-mod mask_cases;
-mod parallelogram_cases;
+#[path = "dc_query_cases.rs"]
+mod dc_query_cases;
 mod dib_cases;
-mod dib_readback_cases;
 mod dib_device_cases;
-mod pattern_cases;
+mod dib_readback_cases;
+mod halftone_format_cases;
+mod halftone_mask_cases;
+mod mask_cases;
 #[path = "../src/win32k/palette.rs"]
 pub mod palette;
+#[path = "palette_cases.rs"]
+mod palette_cases;
+mod parallelogram_cases;
+mod pattern_cases;
+#[path = "raster_effect_cases.rs"]
+mod raster_effect_cases;
+#[path = "shape_cases.rs"]
+mod shape_cases;
+mod stretch_cases;
 
 #[path = "../src/win32k/objects.rs"]
 pub mod objects;
@@ -115,11 +117,20 @@ pub mod polygon;
 
 mod libs {
     pub mod win32k {
-        pub use crate::{clipboard, dc, input_services, objects, surface, window, system_metrics, system_colors};
+        pub use crate::{
+            clipboard, dc, input_services, objects, surface, system_colors, system_metrics, window,
+        };
         pub mod message {
             pub use crate::message::{MessageQueue, Msg};
-            pub static POSTED: std::sync::Mutex<Vec<(u64, u32, u64, i64)>> = std::sync::Mutex::new(Vec::new());
-            pub fn post_thread_message(_: u64, hwnd: u64, message: u32, wparam: u64, lparam: i64) -> bool {
+            pub static POSTED: std::sync::Mutex<Vec<(u64, u32, u64, i64)>> =
+                std::sync::Mutex::new(Vec::new());
+            pub fn post_thread_message(
+                _: u64,
+                hwnd: u64,
+                message: u32,
+                wparam: u64,
+                lparam: i64,
+            ) -> bool {
                 post_message(hwnd, message, wparam, lparam)
             }
             pub fn post_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> bool {
@@ -145,8 +156,12 @@ mod hal {
                 pub static TEST_DISPLAY: core::cell::Cell<(u32,u32)> = const { core::cell::Cell::new((0,0)) };
             }
             pub fn info() -> Info {
-                let (width,height) = TEST_DISPLAY.with(|display| display.get());
-                Info { width,height,..Info::default() }
+                let (width, height) = TEST_DISPLAY.with(|display| display.get());
+                Info {
+                    width,
+                    height,
+                    ..Info::default()
+                }
             }
         }
     }
@@ -154,11 +169,15 @@ mod hal {
 
 mod ke {
     pub mod scheduler {
-        pub fn yield_() { std::thread::yield_now(); }
+        pub fn yield_() {
+            std::thread::yield_now();
+        }
     }
     pub mod time {
         std::thread_local! { pub static TICKS: core::cell::Cell<u32> = const { core::cell::Cell::new(1) }; }
-        pub fn get_tick_count() -> u32 { TICKS.with(|ticks| ticks.get()) }
+        pub fn get_tick_count() -> u32 {
+            TICKS.with(|ticks| ticks.get())
+        }
     }
     pub mod sync {
         pub struct Spinlock<T>(std::sync::Mutex<T>);
@@ -217,8 +236,14 @@ mod mm {
         }
         pub fn allocate(_: PoolType, size: usize) -> *mut u8 {
             if FAIL_AFTER.with(|remaining| match remaining.get() {
-                Some(0) => { remaining.set(None); true }
-                Some(count) => { remaining.set(Some(count - 1)); false }
+                Some(0) => {
+                    remaining.set(None);
+                    true
+                }
+                Some(count) => {
+                    remaining.set(Some(count - 1));
+                    false
+                }
                 None => false,
             }) {
                 return core::ptr::null_mut();
@@ -556,21 +581,32 @@ impl DrawingFixture {
         let bitmap = objects::gdi_create_bitmap(16, 16, 32);
         assert_ne!(bitmap, 0);
         let bits = objects::with_handle_table(|table| {
-            let bitmap = unsafe { &mut *(table.get(bitmap).unwrap().obj_ptr as *mut objects::GdiBitmap) };
+            let bitmap =
+                unsafe { &mut *(table.get(bitmap).unwrap().obj_ptr as *mut objects::GdiBitmap) };
             bitmap.drawing_surface.format = format;
             bitmap.bits
         });
         // Borrow the real selected bitmap's pixels for assertions. The bitmap
         // owns them; this view must not free that allocation on drop.
         let mut surface = Box::new(surface::GdiSurface {
-            width: 16, height: 16, format, pitch: 64, bits,
-            flags: 0, owner_pid: 0, ref_count: 0,
+            width: 16,
+            height: 16,
+            format,
+            pitch: 64,
+            bits,
+            flags: 0,
+            owner_pid: 0,
+            ref_count: 0,
         });
         surface.clear(0x00123456);
         let handle = dc::gre_create_compatible_dc(0);
         assert_ne!(handle, 0);
         dc::gre_select_object(handle, bitmap);
-        Self { handle, bitmap, surface }
+        Self {
+            handle,
+            bitmap,
+            surface,
+        }
     }
     fn pixel(&self, x: i32, y: i32) -> u32 {
         self.surface.get_pixel(x, y).unwrap()
@@ -1439,9 +1475,17 @@ mod ps {
         }
     }
     pub mod thread {
-        pub struct ClientId { pub unique_process: u64, pub unique_thread: u64 }
-        pub struct Kthread { pub teb: *mut u8 }
-        pub struct Thread { pub client_id: ClientId, pub kthread: Kthread }
+        pub struct ClientId {
+            pub unique_process: u64,
+            pub unique_thread: u64,
+        }
+        pub struct Kthread {
+            pub teb: *mut u8,
+        }
+        pub struct Thread {
+            pub client_id: ClientId,
+            pub kthread: Kthread,
+        }
         std::thread_local! {
             pub static IDENTITY: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((1, 1)) };
             static THREAD: core::cell::UnsafeCell<Thread> = const { core::cell::UnsafeCell::new(Thread { client_id: ClientId { unique_process: 1, unique_thread: 1 }, kthread: Kthread { teb: core::ptr::null_mut() } }) };
@@ -1454,7 +1498,12 @@ mod ps {
                 let pointer = thread.get();
                 let (process, id) = IDENTITY.with(|value| value.get());
                 // SAFETY: the fixture only accesses its calling thread's cell.
-                unsafe { (*pointer).client_id = ClientId { unique_process: process, unique_thread: id }; }
+                unsafe {
+                    (*pointer).client_id = ClientId {
+                        unique_process: process,
+                        unique_thread: id,
+                    };
+                }
                 pointer
             })
         }
@@ -1470,12 +1519,12 @@ pub mod raw_input;
 
 // Exercise the production queue, including cross-thread delivery and WM_INPUT
 // cleanup; the existing window fixtures retain their lightweight transport.
-#[path = "../src/win32k/message.rs"]
-pub mod message;
-#[path = "../src/win32k/display_config.rs"]
-pub mod display_config;
 #[path = "../src/win32k/color_space.rs"]
 pub mod color_space;
+#[path = "../src/win32k/display_config.rs"]
+pub mod display_config;
+#[path = "../src/win32k/message.rs"]
+pub mod message;
 
 #[path = "../src/win32k/resources.rs"]
 pub mod resources;
@@ -1484,8 +1533,8 @@ pub mod resources;
 mod native_service_cases;
 
 // Execute in-tree user32 input wrappers against production USER services.
-#[path = "../../../libs/user32/src/user32/input.rs"]
-pub mod user32_input;
 #[path = "../../../libs/user32/src/user32/types.rs"]
 pub mod types;
+#[path = "../../../libs/user32/src/user32/input.rs"]
+pub mod user32_input;
 pub mod user32_message_fixture;

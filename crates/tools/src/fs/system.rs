@@ -81,7 +81,10 @@ const SYSTEM_STRUCTURE: &[(&str, bool)] = &[
     ("Users/Administrator/AppData/Local", true),
     ("Users/Administrator/AppData/Local/Temp", true),
     ("Users/Administrator/AppData/Roaming", true),
-    ("Users/Administrator/AppData/Roaming/Microsoft/Windows/Start Menu/Programs", true),
+    (
+        "Users/Administrator/AppData/Roaming/Microsoft/Windows/Start Menu/Programs",
+        true,
+    ),
 ];
 
 // =====================================================================
@@ -266,27 +269,96 @@ impl SystemBuilder {
     /// Install the repository's existing desktop media at their Windows paths.
     /// PE icon libraries and application resources are built separately in Rust.
     pub fn prepare_system_media(&self) -> Result<()> {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../desktop/assets/windows7");
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/assets/windows7");
         for (source, destination) in [
             ("sounds", "Windows/Media"),
             ("cursors", "Windows/Cursors"),
             ("wallpapers/Desktop", "Windows/Web/Wallpaper"),
-            ("User Account Pictures", "ProgramData/Microsoft/User Account Pictures"),
+            (
+                "User Account Pictures",
+                "ProgramData/Microsoft/User Account Pictures",
+            ),
         ] {
-            crate::fs::copy::copy_dir_recursive(&assets.join(source), &self.output_dir.join(destination))?;
+            crate::fs::copy::copy_dir_recursive(
+                &assets.join(source),
+                &self.output_dir.join(destination),
+            )?;
         }
+        crate::fs::copy::copy_file(
+            &assets.join("wallpapers/login-1024.png"),
+            &self.output_dir.join("Windows/Web/Wallpaper/login-1024.png"),
+        )?;
         // Regional theme wallpapers retain the SP1 MCT-<country>/Wallpaper layout.
         for entry in std::fs::read_dir(assets.join("wallpapers/Desktop Regional"))? {
             let entry = entry?;
-            let first = std::fs::read_dir(entry.path())?.next()
-                .ok_or_else(|| crate::error::BuildError::InvalidFormat("empty regional wallpaper set".into()))??;
+            let first = std::fs::read_dir(entry.path())?.next().ok_or_else(|| {
+                crate::error::BuildError::InvalidFormat("empty regional wallpaper set".into())
+            })??;
             let name = first.file_name();
-            let code = name.to_str().and_then(|s| s.split('-').next())
-                .ok_or_else(|| crate::error::BuildError::InvalidFormat("invalid regional wallpaper name".into()))?;
-            crate::fs::copy::copy_dir_recursive(&entry.path(),
-                &self.output_dir.join(format!("Windows/Globalization/MCT/MCT-{code}/Wallpaper")))?;
+            let code = name
+                .to_str()
+                .and_then(|s| s.split('-').next())
+                .ok_or_else(|| {
+                    crate::error::BuildError::InvalidFormat(
+                        "invalid regional wallpaper name".into(),
+                    )
+                })?;
+            crate::fs::copy::copy_dir_recursive(
+                &entry.path(),
+                &self
+                    .output_dir
+                    .join(format!("Windows/Globalization/MCT/MCT-{code}/Wallpaper")),
+            )?;
         }
+        self.install_fonts()?;
+        Ok(())
+    }
+
+    fn install_fonts(&self) -> Result<()> {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/fonts");
+        let destination = self.output_dir.join("Windows/Fonts");
+        let licenses = destination.join("Licenses");
+        crate::fs::dir::create_dir_all(&destination)?;
+        let mut fonts = Vec::new();
+        let mut notices = Vec::new();
+        collect_font_assets(&source, &mut fonts, &mut notices)?;
+        fonts.sort();
+        notices.sort();
+        if fonts.is_empty() {
+            return Err(crate::error::BuildError::MissingFile(format!(
+                "no TrueType fonts found under {}",
+                source.display()
+            )));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for font in &fonts {
+            let name = font.file_name().ok_or_else(|| {
+                crate::error::BuildError::InvalidFormat("font asset has no filename".into())
+            })?;
+            let target = destination.join(name);
+            if !names.insert(name.to_string_lossy().to_ascii_lowercase()) {
+                return Err(crate::error::BuildError::InvalidFormat(format!(
+                    "duplicate font filename in resources/fonts: {}",
+                    name.to_string_lossy()
+                )));
+            }
+            crate::fs::copy::copy_file(font, &target)?;
+        }
+        for notice in &notices {
+            let relative = notice.strip_prefix(&source).map_err(|_| {
+                crate::error::BuildError::InvalidFormat("font license escaped asset root".into())
+            })?;
+            let target = licenses.join(relative);
+            if let Some(parent) = target.parent() {
+                crate::fs::dir::create_dir_all(parent)?;
+            }
+            crate::fs::copy::copy_file(notice, &target)?;
+        }
+        log::info(&format!(
+            "Installed {} TrueType fonts and {} license files",
+            fonts.len(),
+            notices.len()
+        ));
         Ok(())
     }
 
@@ -317,4 +389,30 @@ impl SystemBuilder {
         ));
         Ok(())
     }
+}
+
+fn collect_font_assets(
+    directory: &Path,
+    fonts: &mut Vec<PathBuf>,
+    notices: &mut Vec<PathBuf>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_font_assets(&path, fonts, notices)?;
+        } else if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ttf"))
+        {
+            fonts.push(path);
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("license.txt"))
+        {
+            notices.push(path);
+        }
+    }
+    Ok(())
 }

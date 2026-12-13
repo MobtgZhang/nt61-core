@@ -29,14 +29,16 @@ extern crate alloc;
 const CURSOR_CUR: &[u8] = include_bytes!("../../../assets/windows7/cursors/aero_arrow_l.cur");
 const BRAND_BMP: &[u8] = include_bytes!("../../../assets/windows7/logon-buttons/brand.bmp");
 const TILE_BMP: &[u8] = include_bytes!("../../../assets/windows7/logon-buttons/user-tile.bmp");
-const EDIT_BMP: [&[u8];3] = [
+const EDIT_BMP: [&[u8]; 3] = [
     include_bytes!("../../../assets/windows7/logon-buttons/edit-normal.bmp"),
     include_bytes!("../../../assets/windows7/logon-buttons/edit-hover.bmp"),
     include_bytes!("../../../assets/windows7/logon-buttons/edit-focus.bmp"),
 ];
 const SUBMIT_BMP: &[u8] = include_bytes!("../../../assets/windows7/logon-buttons/submit.bmp");
-const SUBMIT_HOVER_BMP: &[u8] = include_bytes!("../../../assets/windows7/logon-buttons/submit-hover.bmp");
-const SUBMIT_PRESSED_BMP: &[u8] = include_bytes!("../../../assets/windows7/logon-buttons/submit-pressed.bmp");
+const SUBMIT_HOVER_BMP: &[u8] =
+    include_bytes!("../../../assets/windows7/logon-buttons/submit-hover.bmp");
+const SUBMIT_PRESSED_BMP: &[u8] =
+    include_bytes!("../../../assets/windows7/logon-buttons/submit-pressed.bmp");
 const EASE_BMP: &[u8] = include_bytes!("../../../assets/windows7/logon-buttons/ease-of-access.bmp");
 const WALLPAPER_PNG: &[u8] = include_bytes!("../../../assets/windows7/wallpapers/login-1024.png");
 
@@ -45,7 +47,7 @@ const CONTROL_PASSWORD: u32 = 1001;
 const CONTROL_SUBMIT: u32 = 1002;
 const CONTROL_EASE: u32 = 1003;
 const CONTROL_POWER: u32 = 1004;
-const CONTROL_POWER_ARROW:u32=1005;
+const CONTROL_POWER_ARROW: u32 = 1005;
 
 #[cfg(all(not(test), target_arch = "mips64"))]
 use nt61_desktop::user_allocator::ApplicationHeap as LogonHeap;
@@ -113,8 +115,8 @@ struct LogonAssets {
     cursor: Image,
     brand: Image,
     tile: Image,
-    edit: [Image;3],
-    submit: [Image;3],
+    edit: [Image; 3],
+    submit: [Image; 3],
     ease: Image,
     power: LogonPowerButtons,
     menu_fonts: font_view::FontPack,
@@ -126,7 +128,20 @@ struct LogonAssets {
 use nt61_desktop::login::PasswordEntry as Credentials;
 
 fn decoded_wallpaper() -> Option<Image> {
-    png::decode_png(WALLPAPER_PNG).ok()
+    let selected = nt61_desktop::platform::services::session("logon-wallpaper-get", &[])
+        .ok()
+        .and_then(|bytes| {
+            if bytes.get(..8) == Some(b"\x89PNG\r\n\x1a\n") {
+                png::decode_png(&bytes).ok()
+            } else {
+                nt61_desktop::personalization::decode_jpeg(&bytes).map(|image| Image {
+                    width: image.width,
+                    height: image.height,
+                    pixels: image.pixels,
+                })
+            }
+        });
+    selected.or_else(|| png::decode_png(WALLPAPER_PNG).ok())
 }
 
 fn decoded_button_bitmap(bytes: &[u8]) -> Option<Image> {
@@ -137,7 +152,6 @@ fn decoded_button_bitmap(bytes: &[u8]) -> Option<Image> {
         pixels: decoded.pixels,
     })
 }
-
 
 fn logonui_main() -> ! {
     arch::debug_str("[LOGONUI] startup\r\n");
@@ -151,10 +165,21 @@ fn logonui_main() -> ! {
 
     arch::debug_str("[LOGONUI] framebuffer ready\r\n");
     let mut assets = LogonAssets::load(framebuffer.width, framebuffer.height);
-    let mut picker=nt61_desktop::session::Session::default();
-    picker.switching=true;picker.logged_off=true;picker.select_users();
-    let mut selected_user=picker.accounts.first().map(|a|a.name.clone()).unwrap_or_else(||USER_NAME.into());
-    if picker.accounts.len()==1 {if let Some(screen)=assets.as_mut(){screen.set_account(&picker.accounts[0],framebuffer.width,framebuffer.height);}picker.screen=nt61_desktop::session::Screen::Credentials;}
+    let mut picker = nt61_desktop::session::Session::default();
+    picker.switching = true;
+    picker.logged_off = true;
+    picker.select_users();
+    let mut selected_user = picker
+        .accounts
+        .first()
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| USER_NAME.into());
+    if picker.accounts.len() == 1 {
+        if let Some(screen) = assets.as_mut() {
+            screen.set_account(&picker.accounts[0], framebuffer.width, framebuffer.height);
+        }
+        picker.screen = nt61_desktop::session::Screen::Credentials;
+    }
     if picker.screen == nt61_desktop::session::Screen::Users {
         arch::debug_str("[LOGONUI] user selection ready\r\n");
     } else {
@@ -168,12 +193,21 @@ fn logonui_main() -> ! {
     let mut cursor_frame = frame.clone();
     let mut authentication_failed = false;
     let mut notice = None;
-    let mut power_menu=nt61_desktop::power_menu::PowerMenu::default();
-    let mut power_action=None;
-    let mut decoder=nt61_desktop::applications::explorer::input::Decoder::default();
+    let mut power_menu = nt61_desktop::power_menu::PowerMenu::default();
+    let mut power_action = None;
+    let mut decoder = nt61_desktop::applications::explorer::input::Decoder::default();
     if let Some(screen) = assets.as_ref() {
-        screen.draw(&framebuffer, &mut frame, &credentials, false, &controls, false);
-        if picker.screen==nt61_desktop::session::Screen::Users {draw_account_picker(screen,&picker,&mut frame);}
+        screen.draw(
+            &framebuffer,
+            &mut frame,
+            &credentials,
+            false,
+            &controls,
+            false,
+        );
+        if picker.screen == nt61_desktop::session::Screen::Users {
+            draw_account_picker(screen, &picker, &mut frame);
+        }
         cursor_frame.copy_from(&frame);
         draw_login_cursor(
             screen,
@@ -199,36 +233,115 @@ fn logonui_main() -> ! {
         let mut popup_redraw = false;
         let mut submit = false;
         let old_cursor = (cursor_x, cursor_y);
-        let raw_pending=unsafe { arch::poll_key(&mut key) == 1 };
-        let decoded=if raw_pending{decoder.feed(key,arch::ticks())}else{decoder.expire(arch::ticks())};
-        let key_pending=decoded.is_some();if let Some(decoded)=decoded{key=decoded;}
-        if let Some(action)=power_action.take(){
-            if let Some(screen)=assets.as_ref(){screen.transition_frame(&mut frame,&framebuffer,if action==nt61_desktop::shell::PowerAction::Restart{"Restarting..."}else{"Shutting down..."},0);present_surface_with(&frame,&mut frame_rgba);}
-            match nt61_desktop::platform::services::session(if action==nt61_desktop::shell::PowerAction::Restart{"restart"}else{"shutdown"},&[]){Ok(_)=>{},Err(_)=>{notice=Some("The power operation failed.");redraw=true;}}
+        let raw_pending = unsafe { arch::poll_key(&mut key) == 1 };
+        let decoded = if raw_pending {
+            decoder.feed(key, arch::ticks())
+        } else {
+            decoder.expire(arch::ticks())
+        };
+        let key_pending = decoded.is_some();
+        if let Some(decoded) = decoded {
+            key = decoded;
+        }
+        if let Some(action) = power_action.take() {
+            if let Some(screen) = assets.as_ref() {
+                screen.transition_frame(
+                    &mut frame,
+                    &framebuffer,
+                    if action == nt61_desktop::shell::PowerAction::Restart {
+                        "Restarting..."
+                    } else {
+                        "Shutting down..."
+                    },
+                    0,
+                );
+                present_surface_with(&frame, &mut frame_rgba);
+            }
+            match nt61_desktop::platform::services::session(
+                if action == nt61_desktop::shell::PowerAction::Restart {
+                    "restart"
+                } else {
+                    "shutdown"
+                },
+                &[],
+            ) {
+                Ok(_) => {}
+                Err(_) => {
+                    notice = Some("The power operation failed.");
+                    redraw = true;
+                }
+            }
         }
         let mouse_pending = unsafe { arch::poll_mouse(&mut mouse) != 0 };
         if !key_pending && !mouse_pending && !redraw {
             core::hint::spin_loop();
             continue;
         }
-        if picker.screen==nt61_desktop::session::Screen::Users {
-            let mut intent=nt61_desktop::session::Intent::None;
-            if key_pending {intent=picker.key(match key{nt61_desktop::applications::explorer::input::UP=>0x26,nt61_desktop::applications::explorer::input::DOWN=>0x28,nt61_desktop::applications::explorer::input::LEFT=>0x25,nt61_desktop::applications::explorer::input::RIGHT=>0x27,_=>key});}
+        if picker.screen == nt61_desktop::session::Screen::Users {
+            let mut intent = nt61_desktop::session::Intent::None;
+            if key_pending {
+                intent = picker.key(match key {
+                    nt61_desktop::applications::explorer::input::UP => 0x26,
+                    nt61_desktop::applications::explorer::input::DOWN => 0x28,
+                    nt61_desktop::applications::explorer::input::LEFT => 0x25,
+                    nt61_desktop::applications::explorer::input::RIGHT => 0x27,
+                    _ => key,
+                });
+            }
             if mouse_pending {
-                cursor_x=mouse.x.clamp(0,framebuffer.width.saturating_sub(1)as i32);cursor_y=mouse.y.clamp(0,framebuffer.height.saturating_sub(1)as i32);
-                if mouse.buttons&1!=0&&previous_buttons&1==0{intent=picker.hit(cursor_x,cursor_y,framebuffer.width,framebuffer.height);}
-                previous_buttons=mouse.buttons;
+                cursor_x = mouse.x.clamp(0, framebuffer.width.saturating_sub(1) as i32);
+                cursor_y = mouse
+                    .y
+                    .clamp(0, framebuffer.height.saturating_sub(1) as i32);
+                if mouse.buttons & 1 != 0 && previous_buttons & 1 == 0 {
+                    intent = picker.hit(cursor_x, cursor_y, framebuffer.width, framebuffer.height);
+                }
+                previous_buttons = mouse.buttons;
             }
-            if let nt61_desktop::session::Intent::Action(action)=intent {power_action=Some(action);}
-            if picker.screen==nt61_desktop::session::Screen::Credentials {
-                selected_user=picker.user.clone();credentials.clear();authentication_failed=false;notice=None;
+            if let nt61_desktop::session::Intent::Action(action) = intent {
+                power_action = Some(action);
+            }
+            if picker.screen == nt61_desktop::session::Screen::Credentials {
+                selected_user = picker.user.clone();
+                credentials.clear();
+                authentication_failed = false;
+                notice = None;
                 arch::debug_str("[LOGONUI] credentials ready\r\n");
-                if let Some(account)=picker.accounts.iter().find(|a|a.name==selected_user){if let Some(screen)=assets.as_mut(){screen.set_account(account,framebuffer.width,framebuffer.height);}}
+                if let Some(account) = picker.accounts.iter().find(|a| a.name == selected_user) {
+                    if let Some(screen) = assets.as_mut() {
+                        screen.set_account(account, framebuffer.width, framebuffer.height);
+                    }
+                }
             }
-            if let Some(screen)=assets.as_ref(){if picker.screen==nt61_desktop::session::Screen::Users{draw_account_picker(screen,&picker,&mut frame);}else{screen.draw(&framebuffer,&mut frame,&credentials,false,&controls,false);}cursor_frame.copy_from(&frame);draw_login_cursor(screen,&mut cursor_frame,cursor_x,cursor_y);present_surface_with(&cursor_frame,&mut frame_rgba);}
+            if let Some(screen) = assets.as_ref() {
+                if picker.screen == nt61_desktop::session::Screen::Users {
+                    draw_account_picker(screen, &picker, &mut frame);
+                } else {
+                    screen.draw(
+                        &framebuffer,
+                        &mut frame,
+                        &credentials,
+                        false,
+                        &controls,
+                        false,
+                    );
+                }
+                cursor_frame.copy_from(&frame);
+                draw_login_cursor(screen, &mut cursor_frame, cursor_x, cursor_y);
+                present_surface_with(&cursor_frame, &mut frame_rgba);
+            }
             continue;
         }
-        if key_pending&&key==27&&!power_menu.open&&picker.accounts.len()>1 {picker.select_users();if let Some(screen)=assets.as_ref(){draw_account_picker(screen,&picker,&mut frame);cursor_frame.copy_from(&frame);draw_login_cursor(screen,&mut cursor_frame,cursor_x,cursor_y);present_surface_with(&cursor_frame,&mut frame_rgba);}continue;}
+        if key_pending && key == 27 && !power_menu.open && picker.accounts.len() > 1 {
+            picker.select_users();
+            if let Some(screen) = assets.as_ref() {
+                draw_account_picker(screen, &picker, &mut frame);
+                cursor_frame.copy_from(&frame);
+                draw_login_cursor(screen, &mut cursor_frame, cursor_x, cursor_y);
+                present_surface_with(&cursor_frame, &mut frame_rgba);
+            }
+            continue;
+        }
         if mouse_pending {
             let old_controls = (controls.hot(), controls.focus(), controls.pressed());
             cursor_x = mouse.x.clamp(0, framebuffer.width.saturating_sub(1) as i32);
@@ -243,42 +356,52 @@ fn logonui_main() -> ! {
                 Some(PointerAction::Move)
             };
             if let Some(action) = action {
-                let was_open=power_menu.open;
-                let anchor=controls.control(CONTROL_POWER_ARROW).unwrap().rect;
+                let was_open = power_menu.open;
+                let anchor = controls.control(CONTROL_POWER_ARROW).unwrap().rect;
                 if was_open {
                     let before = power_menu.clone();
-                    power_action = power_menu.pointer(anchor, cursor_x, cursor_y, action == PointerAction::Up);
+                    power_action =
+                        power_menu.pointer(anchor, cursor_x, cursor_y, action == PointerAction::Up);
                     popup_redraw = before != power_menu;
                     if !power_menu.open {
                         controls.route_pointer(PointerAction::Move, cursor_x, cursor_y);
                     }
                 }
-                if !was_open {if let Some(event) = controls.route_pointer(action, cursor_x, cursor_y) {
-                    match event {
-                        ControlEvent::Activated(CONTROL_SUBMIT) => submit = true,
-                        ControlEvent::Activated(CONTROL_EASE) => {
-                            notice =
-                                Some("Accessibility services are not available in this session.");
-                            redraw = true;
+                if !was_open {
+                    if let Some(event) = controls.route_pointer(action, cursor_x, cursor_y) {
+                        match event {
+                            ControlEvent::Activated(CONTROL_SUBMIT) => submit = true,
+                            ControlEvent::Activated(CONTROL_EASE) => {
+                                notice = Some(
+                                    "Accessibility services are not available in this session.",
+                                );
+                                redraw = true;
+                            }
+                            ControlEvent::Activated(CONTROL_POWER) => {
+                                power_action = Some(nt61_desktop::shell::PowerAction::ShutDown);
+                                redraw = true;
+                            }
+                            ControlEvent::Activated(CONTROL_POWER_ARROW) => {
+                                power_menu.toggle();
+                                popup_redraw = true;
+                            }
+                            _ => {}
                         }
-                        ControlEvent::Activated(CONTROL_POWER) => {
-                            power_action=Some(nt61_desktop::shell::PowerAction::ShutDown);
-                            redraw = true;
-                        }
-                        ControlEvent::Activated(CONTROL_POWER_ARROW) => {
-                            power_menu.toggle();
-                            popup_redraw = true;
-                        }
-                        _ => {}
                     }
                 }
-            }
             }
             let new_controls = (controls.hot(), controls.focus(), controls.pressed());
             if old_controls != new_controls {
                 if old_controls.1 == new_controls.1
-                    && [old_controls.0, old_controls.2, new_controls.0, new_controls.2]
-                        .iter().all(|id| matches!(*id, 0 | CONTROL_POWER | CONTROL_POWER_ARROW)) {
+                    && [
+                        old_controls.0,
+                        old_controls.2,
+                        new_controls.0,
+                        new_controls.2,
+                    ]
+                    .iter()
+                    .all(|id| matches!(*id, 0 | CONTROL_POWER | CONTROL_POWER_ARROW))
+                {
                     popup_redraw = true;
                 } else {
                     redraw = true;
@@ -291,8 +414,7 @@ fn logonui_main() -> ! {
             let before = power_menu.clone();
             power_action = power_menu.key(key);
             popup_redraw = before != power_menu;
-        }
-        else if key_pending {
+        } else if key_pending {
             key_redraw = match controls.route_key(key) {
                 Some(ControlEvent::Submit | ControlEvent::Activated(CONTROL_SUBMIT)) => {
                     submit = true;
@@ -303,7 +425,7 @@ fn logonui_main() -> ! {
                     true
                 }
                 Some(ControlEvent::Activated(CONTROL_POWER)) => {
-                    power_action=Some(nt61_desktop::shell::PowerAction::ShutDown);
+                    power_action = Some(nt61_desktop::shell::PowerAction::ShutDown);
                     true
                 }
                 Some(ControlEvent::Activated(CONTROL_POWER_ARROW)) => {
@@ -331,7 +453,8 @@ fn logonui_main() -> ! {
 
         if submit {
             let password = credentials.as_str().unwrap_or(" ");
-            let authenticated = nt61_desktop::platform::services::logon(&selected_user, password).is_ok();
+            let authenticated =
+                nt61_desktop::platform::services::logon(&selected_user, password).is_ok();
             credentials.clear();
             if authenticated {
                 if let Some(screen) = assets.as_ref() {
@@ -339,10 +462,19 @@ fn logonui_main() -> ! {
                     let mut next_frame = started;
                     loop {
                         let now = arch::ticks();
-                        if now < next_frame { core::hint::spin_loop(); continue; }
-                        screen.welcome_frame(&mut frame, &framebuffer, ((now-started)/50) as usize);
+                        if now < next_frame {
+                            core::hint::spin_loop();
+                            continue;
+                        }
+                        screen.welcome_frame(
+                            &mut frame,
+                            &framebuffer,
+                            ((now - started) / 50) as usize,
+                        );
                         present_surface_with(&frame, &mut frame_rgba);
-                        if now.saturating_sub(started) >= 240 { break; }
+                        if now.saturating_sub(started) >= 240 {
+                            break;
+                        }
                         next_frame = now.saturating_add(50).min(started.saturating_add(240));
                     }
                 }
@@ -361,7 +493,9 @@ fn logonui_main() -> ! {
                 // and the split button. The retained login image never gets rescaled.
                 let damage = if popup_redraw && !redraw && !key_redraw {
                     Some(nt61_desktop::power_menu::PowerMenu::damage_bounds(anchor))
-                } else { None };
+                } else {
+                    None
+                };
                 frame.set_draw_clip(damage);
                 screen.draw(
                     &framebuffer,
@@ -371,7 +505,11 @@ fn logonui_main() -> ! {
                     &controls,
                     power_menu.open,
                 );
-                power_menu.draw(&mut frame,controls.control(CONTROL_POWER_ARROW).unwrap().rect,|f,t,r,color|screen.menu_fonts.draw_color(f,t,r.x,r.y,color));
+                power_menu.draw(
+                    &mut frame,
+                    controls.control(CONTROL_POWER_ARROW).unwrap().rect,
+                    |f, t, r, color| screen.menu_fonts.draw_color(f, t, r.x, r.y, color),
+                );
                 if let Some(message) = notice {
                     screen.draw_centered(
                         &mut frame,
@@ -383,15 +521,27 @@ fn logonui_main() -> ! {
                 }
                 frame.set_draw_clip(None);
                 if let Some(damage) = damage {
-                    let old_bounds = Rect::new(old_cursor.0, old_cursor.1,
-                        screen.cursor.width, screen.cursor.height);
+                    let old_bounds = Rect::new(
+                        old_cursor.0,
+                        old_cursor.1,
+                        screen.cursor.width,
+                        screen.cursor.height,
+                    );
                     cursor_frame.copy_region(&frame, old_bounds, old_bounds.x, old_bounds.y);
                     cursor_frame.copy_region(&frame, damage, damage.x, damage.y);
                     draw_login_cursor(screen, &mut cursor_frame, cursor_x, cursor_y);
                     present_surface_region(&cursor_frame, &mut frame_rgba, damage);
                     present_surface_region(&cursor_frame, &mut frame_rgba, old_bounds);
-                    present_surface_region(&cursor_frame, &mut frame_rgba,
-                        Rect::new(cursor_x, cursor_y, screen.cursor.width, screen.cursor.height));
+                    present_surface_region(
+                        &cursor_frame,
+                        &mut frame_rgba,
+                        Rect::new(
+                            cursor_x,
+                            cursor_y,
+                            screen.cursor.width,
+                            screen.cursor.height,
+                        ),
+                    );
                 } else {
                     cursor_frame.copy_from(&frame);
                     draw_login_cursor(screen, &mut cursor_frame, cursor_x, cursor_y);
@@ -443,7 +593,8 @@ fn draw_login_cursor(screen: &LogonAssets, frame: &mut Surface, cursor_x: i32, c
 
 fn build_login_controls(width: u32, _height: u32, layout: &Layout) -> ControlTree {
     let mut tree = ControlTree::new();
-    let field_x = width.saturating_sub(layout.password_width + layout.padding + layout.password_height) / 2;
+    let field_x =
+        width.saturating_sub(layout.password_width + layout.padding + layout.password_height) / 2;
     let button_x = field_x + layout.password_width + layout.padding;
     tree.add(
         CONTROL_PASSWORD,
@@ -482,9 +633,15 @@ fn build_login_controls(width: u32, _height: u32, layout: &Layout) -> ControlTre
     tree
 }
 
-fn draw_account_picker(assets:&LogonAssets,session:&nt61_desktop::session::Session,frame:&mut Surface) {
+fn draw_account_picker(
+    assets: &LogonAssets,
+    session: &nt61_desktop::session::Session,
+    frame: &mut Surface,
+) {
     nt61_desktop::session::draw_with_button_text(
-        session, frame, Some(&assets.wallpaper),
+        session,
+        frame,
+        Some(&assets.wallpaper),
         |frame, text, bounds, color| {
             let x = bounds.x + (bounds.width.saturating_sub(assets.fonts.measure(text)) / 2) as i32;
             assets.fonts.draw_color(frame, text, x, bounds.y, color);
@@ -493,11 +650,30 @@ fn draw_account_picker(assets:&LogonAssets,session:&nt61_desktop::session::Sessi
     );
 }
 impl LogonAssets {
-    fn set_account(&mut self,account:&nt61_desktop::accounts::Account,width:u32,height:u32){
-        self.user_name=account.name.clone();
-        let bytes=if account.picture==0 {if account.rid==501{nt61_desktop::user_account_pictures::GUEST.bytes}else{USER.bytes}}else{nt61_desktop::user_account_pictures::DEFAULT_PICTURES.get(account.picture as usize-1).map(|p|p.bytes).unwrap_or(USER.bytes)};
-        if let Ok(image)=bmp::decode_bmp(bytes){self.avatar=Image{width:image.width,height:image.height,pixels:image.pixels};}
-        let mut background=self.wallpaper.clone();self.draw_static(&mut background,width,height);self.login_background=background;
+    fn set_account(&mut self, account: &nt61_desktop::accounts::Account, width: u32, height: u32) {
+        self.user_name = account.name.clone();
+        let bytes = if account.picture == 0 {
+            if account.rid == 501 {
+                nt61_desktop::user_account_pictures::GUEST.bytes
+            } else {
+                USER.bytes
+            }
+        } else {
+            nt61_desktop::user_account_pictures::DEFAULT_PICTURES
+                .get(account.picture as usize - 1)
+                .map(|p| p.bytes)
+                .unwrap_or(USER.bytes)
+        };
+        if let Ok(image) = bmp::decode_bmp(bytes) {
+            self.avatar = Image {
+                width: image.width,
+                height: image.height,
+                pixels: image.pixels,
+            };
+        }
+        let mut background = self.wallpaper.clone();
+        self.draw_static(&mut background, width, height);
+        self.login_background = background;
     }
     fn load(width: u32, height: u32) -> Option<Self> {
         let library = nt61_desktop::graphics::font::FontLibrary::default();
@@ -516,13 +692,18 @@ impl LogonAssets {
         arch::debug_str("[LOGONUI] asset cursor ok\r\n");
         let brand = decoded_button_bitmap(BRAND_BMP)?;
         let tile = decoded_button_bitmap(TILE_BMP)?;
-        let edit = [decoded_button_bitmap(EDIT_BMP[0])?,decoded_button_bitmap(EDIT_BMP[1])?,decoded_button_bitmap(EDIT_BMP[2])?];
+        let edit = [
+            decoded_button_bitmap(EDIT_BMP[0])?,
+            decoded_button_bitmap(EDIT_BMP[1])?,
+            decoded_button_bitmap(EDIT_BMP[2])?,
+        ];
         let button_size = Layout::new(width, height).password_height;
-        let submit = [SUBMIT_BMP, SUBMIT_HOVER_BMP, SUBMIT_PRESSED_BMP]
-            .map(decoded_button_bitmap);
-        let submit = [scaled_image(submit[0].as_ref()?, button_size),
+        let submit = [SUBMIT_BMP, SUBMIT_HOVER_BMP, SUBMIT_PRESSED_BMP].map(decoded_button_bitmap);
+        let submit = [
+            scaled_image(submit[0].as_ref()?, button_size),
             scaled_image(submit[1].as_ref()?, button_size),
-            scaled_image(submit[2].as_ref()?, button_size)];
+            scaled_image(submit[2].as_ref()?, button_size),
+        ];
         arch::debug_str("[LOGONUI] asset flag ok\r\n");
         let ease = decoded_button_bitmap(EASE_BMP);
         let ease = scaled_image(&ease?, button_size);
@@ -545,7 +726,7 @@ impl LogonAssets {
         let mut assets = Self {
             fonts,
             avatar,
-            user_name:USER_NAME.into(),
+            user_name: USER_NAME.into(),
             cursor,
             brand,
             tile,
@@ -598,16 +779,32 @@ impl LogonAssets {
             password_width,
             password_height,
         );
-        let edit_state=if controls.focus()==CONTROL_PASSWORD {2}
-            else if controls.hot()==CONTROL_PASSWORD {1}else{0};
-        let image=&self.edit[edit_state];
-        nt61_desktop::graphics::blit::blit_nine_slice(frame,&image.pixels,
-            (image.width,image.height),field_bounds,4);
+        let edit_state = if controls.focus() == CONTROL_PASSWORD {
+            2
+        } else if controls.hot() == CONTROL_PASSWORD {
+            1
+        } else {
+            0
+        };
+        let image = &self.edit[edit_state];
+        nt61_desktop::graphics::blit::blit_nine_slice(
+            frame,
+            &image.pixels,
+            (image.width, image.height),
+            field_bounds,
+            4,
+        );
 
         let button = submit_layout.rect.width.min(submit_layout.rect.height);
         let button_x = submit_layout.rect.x as u32;
-        let button_state=if controls.pressed()==CONTROL_SUBMIT {2}else if controls.hot()==CONTROL_SUBMIT || controls.focus()==CONTROL_SUBMIT {1}else{0};
-        self.draw_image(frame,&self.submit[button_state],button_x,field_y,button);
+        let button_state = if controls.pressed() == CONTROL_SUBMIT {
+            2
+        } else if controls.hot() == CONTROL_SUBMIT || controls.focus() == CONTROL_SUBMIT {
+            1
+        } else {
+            0
+        };
+        self.draw_image(frame, &self.submit[button_state], button_x, field_y, button);
 
         let placeholder = "Password";
         let empty = credentials.is_empty();
@@ -634,16 +831,18 @@ impl LogonAssets {
             }
         }
         let caret_x = field_x + 8 + star_width * visible_length;
-        if controls.focus()==CONTROL_PASSWORD {aero::blend_rect(
-            frame,
-            nt61_desktop::graphics::Rect::new(
-                caret_x as i32,
-                (field_y + 4) as i32,
-                2,
-                password_height.saturating_sub(8),
-            ),
-            0xC0202020,
-        );}
+        if controls.focus() == CONTROL_PASSWORD {
+            aero::blend_rect(
+                frame,
+                nt61_desktop::graphics::Rect::new(
+                    caret_x as i32,
+                    (field_y + 4) as i32,
+                    2,
+                    password_height.saturating_sub(8),
+                ),
+                0xC0202020,
+            );
+        }
 
         if authentication_failed {
             self.draw_centered(
@@ -664,8 +863,16 @@ impl LogonAssets {
             .copied()
             .unwrap_or(password_layout);
         if controls.hot() == CONTROL_EASE || controls.focus() == CONTROL_EASE {
-            aero::blend_rounded_rect(frame, ease_layout.rect, 4,
-                if controls.pressed() == CONTROL_EASE { 0x705994BE } else { 0x60B7E4FF });
+            aero::blend_rounded_rect(
+                frame,
+                ease_layout.rect,
+                4,
+                if controls.pressed() == CONTROL_EASE {
+                    0x705994BE
+                } else {
+                    0x60B7E4FF
+                },
+            );
         }
         self.draw_image(
             frame,
@@ -675,12 +882,21 @@ impl LogonAssets {
             ease_layout.rect.width,
         );
         let arrow = controls.control(CONTROL_POWER_ARROW).unwrap().rect;
-        self.power.draw(frame, power_layout.rect, arrow,
-            ButtonState::from_input(controls.hot() == CONTROL_POWER,
-                controls.focus() == CONTROL_POWER, controls.pressed() == CONTROL_POWER),
-            ButtonState::from_input(controls.hot() == CONTROL_POWER_ARROW,
+        self.power.draw(
+            frame,
+            power_layout.rect,
+            arrow,
+            ButtonState::from_input(
+                controls.hot() == CONTROL_POWER,
+                controls.focus() == CONTROL_POWER,
+                controls.pressed() == CONTROL_POWER,
+            ),
+            ButtonState::from_input(
+                controls.hot() == CONTROL_POWER_ARROW,
                 controls.focus() == CONTROL_POWER_ARROW,
-                controls.pressed() == CONTROL_POWER_ARROW || menu_open));
+                controls.pressed() == CONTROL_POWER_ARROW || menu_open,
+            ),
+        );
     }
 
     fn draw_static(&self, frame: &mut Surface, width: u32, height: u32) {
@@ -690,39 +906,72 @@ impl LogonAssets {
         // Bitmap 12223's picture aperture occupies the central 126/190 pixels.
         let picture = layout.tile * 126 / 190;
         let inset = (layout.tile - picture) / 2;
-        self.draw_image(frame,&self.avatar,tile_x+inset,layout.tile_y+inset,picture);
-        self.draw_image(frame,&self.tile,tile_x,layout.tile_y,layout.tile);
+        self.draw_image(
+            frame,
+            &self.avatar,
+            tile_x + inset,
+            layout.tile_y + inset,
+            picture,
+        );
+        self.draw_image(frame, &self.tile, tile_x, layout.tile_y, layout.tile);
 
         self.draw_centered_labelled(frame, &self.user_name, width, layout.user_y);
 
-        let brand_width = (350 * height / 768).clamp(280,438).min(width);
-        self.draw_image(frame, &self.brand, width.saturating_sub(brand_width) / 2,
-            layout.bottom_y, brand_width);
+        let brand_width = (350 * height / 768).clamp(280, 438).min(width);
+        self.draw_image(
+            frame,
+            &self.brand,
+            width.saturating_sub(brand_width) / 2,
+            layout.bottom_y,
+            brand_width,
+        );
     }
 
     fn welcome_frame(&self, frame: &mut Surface, fb: &arch::DesktopFramebufferInfo, phase: usize) {
         self.transition_frame(frame, fb, "Welcome", phase);
     }
 
-    fn transition_frame(&self, frame: &mut Surface, fb: &arch::DesktopFramebufferInfo, text: &str, phase: usize) {
+    fn transition_frame(
+        &self,
+        frame: &mut Surface,
+        fb: &arch::DesktopFramebufferInfo,
+        text: &str,
+        phase: usize,
+    ) {
         frame.copy_from(&self.wallpaper);
         let text_width = self.welcome_fonts.measure(text);
         let x = fb.width.saturating_sub(text_width + 32) / 2;
         let y = (fb.height / 2) as i32;
-        self.welcome_fonts.draw_onto(frame, text, x as i32, y, font_view::Ink::White);
+        self.welcome_fonts
+            .draw_onto(frame, text, x as i32, y, font_view::Ink::White);
         const BUSY: &[u8] = include_bytes!("../../../assets/windows7/logon-buttons/busy-20.rgba");
         let offset = phase % (BUSY.len() / 1600) * 1600;
-        blit_rgba(frame, &BUSY[offset..offset+1600], 80, Rect::new((x+text_width+12) as i32, y+7, 20, 20));
+        blit_rgba(
+            frame,
+            &BUSY[offset..offset + 1600],
+            80,
+            Rect::new((x + text_width + 12) as i32, y + 7, 20, 20),
+        );
         let layout = Layout::new(fb.width, fb.height);
         let brand_width = (350 * fb.height / 768).clamp(280, 438).min(fb.width);
-        self.draw_image(frame, &self.brand, fb.width.saturating_sub(brand_width) / 2, layout.bottom_y, brand_width);
+        self.draw_image(
+            frame,
+            &self.brand,
+            fb.width.saturating_sub(brand_width) / 2,
+            layout.bottom_y,
+            brand_width,
+        );
     }
 
     fn draw_image(&self, frame: &mut Surface, image: &Image, x: u32, y: u32, target_width: u32) {
         let target_height = target_width * image.height as u32 / image.width as u32;
         if image.width == target_width && image.height == target_height {
-            blit_rgba(frame, &image.pixels, image.stride(),
-                Rect::new(x as i32, y as i32, target_width, target_height));
+            blit_rgba(
+                frame,
+                &image.pixels,
+                image.stride(),
+                Rect::new(x as i32, y as i32, target_width, target_height),
+            );
             return;
         }
         let scaled = scale_rgba_bilinear(image, target_width, target_height);
@@ -766,7 +1015,11 @@ impl LogonAssets {
 /// gives the same crossfade as keeping a second full-screen copy in the kernel.
 fn scaled_image(image: &Image, width: u32) -> Image {
     let height = width * image.height / image.width;
-    Image { width, height, pixels: scale_rgba_bilinear(image, width, height) }
+    Image {
+        width,
+        height,
+        pixels: scale_rgba_bilinear(image, width, height),
+    }
 }
 
 fn scale_rgba_bilinear(
