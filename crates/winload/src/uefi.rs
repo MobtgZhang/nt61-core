@@ -2397,7 +2397,36 @@ fn capture_esp_partition() {
     pd.esp_image_base = if total_ok == total_blocks { buffer_ptr as u64 } else { 0 };
     pd.esp_image_size = total_ok.saturating_mul(block_size as u64);
     pd.esp_block_size = block_size as u32;
-    pd.esp_partition_lba = 0; // partition-relative LBA; full ESP starts at 0
+    // BlockIO on a partition uses relative LBAs. The kernel needs its
+    // position on the whole disk to update files on the live ESP.
+    use uefi::proto::device_path::{DevicePath, DevicePathNodeEnum};
+    pd.esp_partition_lba = if media.is_logical_partition() && block_size == 512 {
+        // SAFETY: the firmware partition handle outlives this protocol read.
+        unsafe {
+            uefi::boot::open_protocol::<DevicePath>(
+                OpenProtocolParams {
+                    handle: esp_handle,
+                    agent: uefi::boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        }
+            .ok()
+            .and_then(|path| {
+                path.node_iter().find_map(|node| match node.as_enum().ok()? {
+                    DevicePathNodeEnum::MediaHardDrive(partition)
+                        if partition.partition_size() == total_blocks =>
+                    {
+                        Some(partition.partition_start())
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
     pd.esp_partition_sectors = if first_err.is_some() {
         total_ok
     } else {

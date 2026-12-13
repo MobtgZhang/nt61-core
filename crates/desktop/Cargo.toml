@@ -38,6 +38,7 @@ libm = "=0.2.16"
 nanomp3 = { version = "=0.2.0", default-features = false, features = ["alloc"] }
 nt61-win32-metrics = { path = "../win32-metrics" }
 nt61-abi = { path = "../abi" }
+nt61-boot-types = { path = "../boot-types" }
 nt61-fonts = { path = "../fonts" }
 # Reuse a no_std size-binned allocator for font parsing and GUI allocations.
 talc = { version = "=3.1.2", default-features = false }

@@ -2,6 +2,22 @@
 //! Explicit encoding avoids handing firmware-owned pointers or Rust layouts across boots.
 pub const VARIABLE_NAME: &str = "NT61MemoryDiagnostic";
 pub const VENDOR_GUID: &str = "9d0f7e8a-8d21-4f7f-987f-3c9d0c5f4b61";
+pub const REQUEST_SIZE: usize = 512;
+pub const REQUEST_EMPTY: [u8; REQUEST_SIZE] = request(false);
+pub const REQUEST_ARMED: [u8; REQUEST_SIZE] = request(true);
+
+const fn request(armed: bool) -> [u8; REQUEST_SIZE] {
+    let mut record = [0; REQUEST_SIZE];
+    let signature = *b"NT61MD01";
+    let mut index = 0;
+    while index < signature.len() {
+        record[index] = signature[index];
+        index += 1;
+    }
+    record[index] = armed as u8;
+    record
+}
+
 pub const SIZE: usize = 88;
 pub const SIGNATURE: u32 = u32::from_le_bytes(*b"MTES");
 pub const PASSED: u32 = 2;

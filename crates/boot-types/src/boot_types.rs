@@ -40,13 +40,26 @@ pub struct BootDriverLoadRecord {
 
 impl BootDriverLoadRecord {
     pub const EMPTY: Self = Self {
-        name: [0; 128], loaded: false, base: 0, size: 0,
+        name: [0; 128],
+        loaded: false,
+        base: 0,
+        size: 0,
         native: crate::boot_driver::NativeBootImage::EMPTY,
     };
 
-    pub fn native_volume_driver(base: u64, size: usize, native: crate::boot_driver::NativeBootImage) -> Self {
+    pub fn native_volume_driver(
+        base: u64,
+        size: usize,
+        native: crate::boot_driver::NativeBootImage,
+    ) -> Self {
         let path = crate::boot_driver::BOOT_VOLUME_DRIVER_PATH.as_bytes();
-        let mut record = Self { loaded: true, base, size: size as u64, native, ..Self::EMPTY };
+        let mut record = Self {
+            loaded: true,
+            base,
+            size: size as u64,
+            native,
+            ..Self::EMPTY
+        };
         record.name[..path.len()].copy_from_slice(path);
         record
     }
@@ -57,8 +70,12 @@ impl BootInfo {
         if self.boot_driver_records == 0 || self.boot_driver_records_count > 64 {
             return &[];
         }
-        unsafe { core::slice::from_raw_parts(self.boot_driver_records as *const BootDriverLoadRecord,
-            self.boot_driver_records_count as usize) }
+        unsafe {
+            core::slice::from_raw_parts(
+                self.boot_driver_records as *const BootDriverLoadRecord,
+                self.boot_driver_records_count as usize,
+            )
+        }
     }
 }
 
@@ -183,11 +200,8 @@ pub struct BootInfo {
     pub hive_count: u32,
     /// Boot mode (one of `BootMode::*`).
     pub boot_mode: u32,
-    /// ESP disk start sector (for FAT32 filesystem access in CMD).
-    /// The LBA is on the *raw* disk (not the partition) because we
-    /// do not yet have a virtio-blk driver. Winload converts the
-    /// partition-relative LBA to a disk-relative LBA using the
-    /// `DiskIO` protocol before populating this field.
+    /// ESP start LBA on the whole disk from the firmware partition path.
+    /// Zero when disk-relative geometry is unavailable.
     pub esp_disk_start: u64,
     /// ESP disk sector count.
     pub esp_disk_sectors: u64,
@@ -413,8 +427,11 @@ impl BootInfo {
             device_tree_base: 0,
             device_tree_size: 0,
             device_tree_hardware: DeviceTreeHardware::default(),
-            boot_driver_records: 0, boot_driver_records_count: 0, _reserved_boot_records: 0,
-            kernel_stack_base: 0, kernel_stack_size: 0,
+            boot_driver_records: 0,
+            boot_driver_records_count: 0,
+            _reserved_boot_records: 0,
+            kernel_stack_base: 0,
+            kernel_stack_size: 0,
             installed_ram_bytes: 0,
             firmware_cpu_count: 0,
         }
@@ -477,8 +494,11 @@ impl BootInfo {
             device_tree_base: 0,
             device_tree_size: 0,
             device_tree_hardware: DeviceTreeHardware::default(),
-            boot_driver_records: 0, boot_driver_records_count: 0, _reserved_boot_records: 0,
-            kernel_stack_base: 0, kernel_stack_size: 0,
+            boot_driver_records: 0,
+            boot_driver_records_count: 0,
+            _reserved_boot_records: 0,
+            kernel_stack_base: 0,
+            kernel_stack_size: 0,
             installed_ram_bytes: 0,
             firmware_cpu_count: 0,
         }

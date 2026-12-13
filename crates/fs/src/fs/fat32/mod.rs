@@ -310,8 +310,13 @@ pub unsafe fn read_sector(device: *mut (), sector: u64, buffer: &mut [u8]) -> Re
             );
             return Err(STATUS_UNSUCCESSFUL);
         }
-        if let Some(read) = crate::fs::read_mounted_sys_volume(base, off as u64, &mut buffer[..512]) {
-            return if read == 512 { Ok(()) } else { Err(STATUS_UNSUCCESSFUL) };
+        if let Some(read) = crate::fs::read_mounted_sys_volume(base, off as u64, &mut buffer[..512])
+        {
+            return if read == 512 {
+                Ok(())
+            } else {
+                Err(STATUS_UNSUCCESSFUL)
+            };
         }
         // Read directly from the mount context so a filesystem instance
         // always observes its own partition image. Volatile byte copies
@@ -503,57 +508,94 @@ pub fn allocate_cluster(fs: &Fat32FileSystem, current_cluster: u32) -> Result<u3
 
 /// Free an entire cluster chain starting from the given cluster.
 pub fn free_cluster_chain(fs: &Fat32FileSystem, start_cluster: u32) -> Result<(), NTSTATUS> {
-    if start_cluster<2{return Ok(());}
-    let mut chain=Vec::new();let mut current=start_cluster;
-    while (2..0x0fff_fff8).contains(&current){
-        if chain.len()>=fs.base.total_clusters as usize || chain.contains(&current){return Err(STATUS_UNSUCCESSFUL);}
-        chain.push(current);current=read_fat_entry_checked(fs,current)?;
+    if start_cluster < 2 {
+        return Ok(());
     }
-    if current<0x0fff_fff8{return Err(STATUS_UNSUCCESSFUL);}
-    for cluster in chain{update_fat_entry(fs,cluster,FAT32_FREE)?;}
+    let mut chain = Vec::new();
+    let mut current = start_cluster;
+    while (2..0x0fff_fff8).contains(&current) {
+        if chain.len() >= fs.base.total_clusters as usize || chain.contains(&current) {
+            return Err(STATUS_UNSUCCESSFUL);
+        }
+        chain.push(current);
+        current = read_fat_entry_checked(fs, current)?;
+    }
+    if current < 0x0fff_fff8 {
+        return Err(STATUS_UNSUCCESSFUL);
+    }
+    for cluster in chain {
+        update_fat_entry(fs, cluster, FAT32_FREE)?;
+    }
     Ok(())
 }
 
 /// write data to a file given its starting cluster.
 /// This handles cluster allocation and FAT table updates.
 pub fn write_file(
-    fs: &Fat32FileSystem, start_cluster: u32, offset: u32, data: &[u8],
+    fs: &Fat32FileSystem,
+    start_cluster: u32,
+    offset: u32,
+    data: &[u8],
 ) -> Result<usize, NTSTATUS> {
-    let cluster_size=fs.base.cluster_size as usize;
-    if cluster_size==0||cluster_size%512!=0||start_cluster<2{return Err(STATUS_UNSUCCESSFUL);}
-    if data.is_empty(){return Ok(0);}
-    let mut current=start_cluster;
-    let mut visited=Vec::new();
-    let mut remaining_skip=offset as usize/cluster_size;
-    let mut within=offset as usize%cluster_size;
-    let mut written=0;
+    let cluster_size = fs.base.cluster_size as usize;
+    if cluster_size == 0 || cluster_size % 512 != 0 || start_cluster < 2 {
+        return Err(STATUS_UNSUCCESSFUL);
+    }
+    if data.is_empty() {
+        return Ok(0);
+    }
+    let mut current = start_cluster;
+    let mut visited = Vec::new();
+    let mut remaining_skip = offset as usize / cluster_size;
+    let mut within = offset as usize % cluster_size;
+    let mut written = 0;
     loop {
-        if current<2||current as u64>=fs.base.total_clusters.saturating_add(2)||visited.contains(&current){return Err(STATUS_UNSUCCESSFUL);}
+        if current < 2
+            || current as u64 >= fs.base.total_clusters.saturating_add(2)
+            || visited.contains(&current)
+        {
+            return Err(STATUS_UNSUCCESSFUL);
+        }
         visited.push(current);
-        if remaining_skip==0 {
-            while within<cluster_size&&written<data.len(){
-                let mut sector=[0;512];
-                let sector_index=(within/512)as u32;
-                let position=within%512;
-                let count=(512-position).min(data.len()-written);
-                if position!=0||count!=512{read_cluster_sector(fs,current,sector_index,&mut sector)?;}
-                sector[position..position+count].copy_from_slice(&data[written..written+count]);
-                write_cluster_sector(fs,current,sector_index,&sector)?;
-                written+=count;within+=count;
+        if remaining_skip == 0 {
+            while within < cluster_size && written < data.len() {
+                let mut sector = [0; 512];
+                let sector_index = (within / 512) as u32;
+                let position = within % 512;
+                let count = (512 - position).min(data.len() - written);
+                if position != 0 || count != 512 {
+                    read_cluster_sector(fs, current, sector_index, &mut sector)?;
+                }
+                sector[position..position + count].copy_from_slice(&data[written..written + count]);
+                write_cluster_sector(fs, current, sector_index, &sector)?;
+                written += count;
+                within += count;
             }
-            if written==data.len(){return Ok(written);}
-        }else{remaining_skip-=1;}
-        within=0;
-        let next=read_fat_entry_checked(fs,current)?;
-        current=if next>=0x0fff_fff8 {
+            if written == data.len() {
+                return Ok(written);
+            }
+        } else {
+            remaining_skip -= 1;
+        }
+        within = 0;
+        let next = read_fat_entry_checked(fs, current)?;
+        current = if next >= 0x0fff_fff8 {
             // Initialize before linking, so gaps and reused clusters never
             // expose bytes from a previously deleted file.
-            let new=allocate_cluster(fs,0)?;
-            let zero=alloc::vec![0;cluster_size];
-            if let Err(error)=write_cluster(fs,new,&zero){let _=update_fat_entry(fs,new,FAT32_FREE);return Err(error);}
-            if let Err(error)=update_fat_entry(fs,current,new){let _=update_fat_entry(fs,new,FAT32_FREE);return Err(error);}
+            let new = allocate_cluster(fs, 0)?;
+            let zero = alloc::vec![0;cluster_size];
+            if let Err(error) = write_cluster(fs, new, &zero) {
+                let _ = update_fat_entry(fs, new, FAT32_FREE);
+                return Err(error);
+            }
+            if let Err(error) = update_fat_entry(fs, current, new) {
+                let _ = update_fat_entry(fs, new, FAT32_FREE);
+                return Err(error);
+            }
             new
-        }else{next};
+        } else {
+            next
+        };
     }
 }
 
@@ -616,12 +658,29 @@ pub fn mount(
         let sector_sz = boot.sector_size();
         let cluster_sz = boot.cluster_size();
         let root_clu = boot.root_cluster;
-        let total_sectors = if boot.total_sectors_16 != 0 { boot.total_sectors_16 as u64 } else { boot.total_sectors_32 as u64 };
-        if sector_sz != 512 || boot.sectors_per_cluster == 0 || !boot.sectors_per_cluster.is_power_of_two()
-            || fats == 0 || fat_size == 0 || total_sectors <= data_start { return None; }
+        let total_sectors = if boot.total_sectors_16 != 0 {
+            boot.total_sectors_16 as u64
+        } else {
+            boot.total_sectors_32 as u64
+        };
+        if sector_sz != 512
+            || boot.sectors_per_cluster == 0
+            || !boot.sectors_per_cluster.is_power_of_two()
+            || fats == 0
+            || fat_size == 0
+            || total_sectors <= data_start
+        {
+            return None;
+        }
         let total_clusters = (total_sectors - data_start) / boot.sectors_per_cluster as u64;
-        if total_clusters == 0 || total_clusters + 2 > fat_size * sector_sz as u64 / 4
-            || total_clusters + 2 > 0x0fff_fff0 || root_clu < 2 || root_clu as u64 >= total_clusters + 2 { return None; }
+        if total_clusters == 0
+            || total_clusters + 2 > fat_size * sector_sz as u64 / 4
+            || total_clusters + 2 > 0x0fff_fff0
+            || root_clu < 2
+            || root_clu as u64 >= total_clusters + 2
+        {
+            return None;
+        }
         // kprintln!("[FAT32] Mounting volume:");
         // kprintln!("      Bytes/sector:  {}", boot.bytes_per_sector);
         // kprintln!("      Sectors/cluster: {}", boot.sectors_per_cluster);
@@ -772,25 +831,52 @@ fn unmount_fs(fs: *mut FileSystem) {
 /// identified by its starting cluster (taken from a directory entry
 /// search) and its size.
 /// Read a byte range without allocating or reading the preceding file data.
-pub fn read_file_at(fs:&Fat32FileSystem,start:u32,size:u64,offset:u64,out:&mut[u8])->Result<usize,NTSTATUS>{
-    if offset>=size || out.is_empty(){return Ok(0);}
-    let cluster_size=fs.base.cluster_size as usize;
-    if cluster_size==0 || cluster_size%512!=0{return Err(STATUS_IO_DEVICE_ERROR);}
-    let mut cluster=start;
-    let skip=offset/cluster_size as u64;
-    if skip>=fs.base.total_clusters{return Err(STATUS_IO_DEVICE_ERROR);}
-    for _ in 0..skip {if !(2..0x0fff_fff8).contains(&cluster){return Err(STATUS_IO_DEVICE_ERROR);}cluster=read_fat_entry_checked(fs,cluster)?;}
-    let length=out.len().min((size-offset)as usize);let mut copied=0;let mut within=(offset%cluster_size as u64)as usize;
-    while copied<length{
-        if !(2..0x0fff_fff8).contains(&cluster){return Err(STATUS_IO_DEVICE_ERROR);}
-        let first=fs.fat_data.data_start_sector+(cluster-2)as u64*(cluster_size/512)as u64;
-        while within<cluster_size && copied<length{
-            let mut sector=[0;512];
-            unsafe{read_sector(fs.base.device,first+(within/512)as u64,&mut sector)}?;
-            let n=(512-within%512).min(length-copied);
-            out[copied..copied+n].copy_from_slice(&sector[within%512..within%512+n]);copied+=n;within+=n;
+pub fn read_file_at(
+    fs: &Fat32FileSystem,
+    start: u32,
+    size: u64,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<usize, NTSTATUS> {
+    if offset >= size || out.is_empty() {
+        return Ok(0);
+    }
+    let cluster_size = fs.base.cluster_size as usize;
+    if cluster_size == 0 || cluster_size % 512 != 0 {
+        return Err(STATUS_IO_DEVICE_ERROR);
+    }
+    let mut cluster = start;
+    let skip = offset / cluster_size as u64;
+    if skip >= fs.base.total_clusters {
+        return Err(STATUS_IO_DEVICE_ERROR);
+    }
+    for _ in 0..skip {
+        if !(2..0x0fff_fff8).contains(&cluster) {
+            return Err(STATUS_IO_DEVICE_ERROR);
         }
-        within=0;if copied<length{cluster=read_fat_entry_checked(fs,cluster)?;}
+        cluster = read_fat_entry_checked(fs, cluster)?;
+    }
+    let length = out.len().min((size - offset) as usize);
+    let mut copied = 0;
+    let mut within = (offset % cluster_size as u64) as usize;
+    while copied < length {
+        if !(2..0x0fff_fff8).contains(&cluster) {
+            return Err(STATUS_IO_DEVICE_ERROR);
+        }
+        let first =
+            fs.fat_data.data_start_sector + (cluster - 2) as u64 * (cluster_size / 512) as u64;
+        while within < cluster_size && copied < length {
+            let mut sector = [0; 512];
+            unsafe { read_sector(fs.base.device, first + (within / 512) as u64, &mut sector) }?;
+            let n = (512 - within % 512).min(length - copied);
+            out[copied..copied + n].copy_from_slice(&sector[within % 512..within % 512 + n]);
+            copied += n;
+            within += n;
+        }
+        within = 0;
+        if copied < length {
+            cluster = read_fat_entry_checked(fs, cluster)?;
+        }
     }
     Ok(copied)
 }
@@ -1089,15 +1175,35 @@ pub fn read_cluster_sector(
 /// read a FAT entry for a given cluster number.
 /// Returns the next cluster in the chain, or FAT32_EOC if end of chain or error.
 pub fn read_fat_entry(fs: &Fat32FileSystem, cluster: u32) -> u32 {
-    read_fat_entry_checked(fs,cluster).unwrap_or(FAT32_EOC)
+    read_fat_entry_checked(fs, cluster).unwrap_or(FAT32_EOC)
 }
 
 /// Checked FAT lookup for callers that must distinguish I/O failure from EOF.
-fn read_fat_entry_checked(fs:&Fat32FileSystem,cluster:u32)->Result<u32,NTSTATUS>{
-    if fs.base.sector_size!=512||cluster as u64>=fs.base.total_clusters.saturating_add(2){return Err(STATUS_IO_DEVICE_ERROR);}
-    let mut sector=[0;512];let offset=cluster as usize*4;
-    unsafe{read_sector(fs.base.device,fs.fat_data.fat_start_sector+(offset/512)as u64,&mut sector)}?;
-    Ok(decode_fat_entry(u32::from_le_bytes(sector[offset%512..offset%512+4].try_into().map_err(|_|STATUS_IO_DEVICE_ERROR)?)))
+fn read_fat_entry_checked(fs: &Fat32FileSystem, cluster: u32) -> Result<u32, NTSTATUS> {
+    read_fat_entry_with(fs, cluster, &mut |sector, bytes| unsafe {
+        read_sector(fs.base.device, sector, bytes)
+    })
+}
+
+fn read_fat_entry_with(
+    fs: &Fat32FileSystem,
+    cluster: u32,
+    read: &mut impl FnMut(u64, &mut [u8]) -> Result<(), NTSTATUS>,
+) -> Result<u32, NTSTATUS> {
+    if fs.base.sector_size != 512 || cluster as u64 >= fs.base.total_clusters.saturating_add(2) {
+        return Err(STATUS_IO_DEVICE_ERROR);
+    }
+    let mut sector = [0; 512];
+    let offset = cluster as usize * 4;
+    read(
+        fs.fat_data.fat_start_sector + (offset / 512) as u64,
+        &mut sector,
+    )?;
+    Ok(decode_fat_entry(u32::from_le_bytes(
+        sector[offset % 512..offset % 512 + 4]
+            .try_into()
+            .map_err(|_| STATUS_IO_DEVICE_ERROR)?,
+    )))
 }
 
 /// read an entire cluster's worth of data.
@@ -1106,9 +1212,23 @@ fn read_cluster_data(
     cluster: u32,
     buffer: &mut [u8],
 ) -> Result<usize, NTSTATUS> {
+    read_cluster_with(fs, cluster, buffer, &mut |sector, bytes| unsafe {
+        read_sector(fs.base.device, sector, bytes)
+    })
+}
+
+fn read_cluster_with(
+    fs: &Fat32FileSystem,
+    cluster: u32,
+    buffer: &mut [u8],
+    read: &mut impl FnMut(u64, &mut [u8]) -> Result<(), NTSTATUS>,
+) -> Result<usize, NTSTATUS> {
     {
         let cluster_size = fs.base.cluster_size as usize;
-        if buffer.len() < cluster_size {
+        if buffer.len() < cluster_size
+            || cluster < 2
+            || u64::from(cluster) >= fs.base.total_clusters.saturating_add(2)
+        {
             // kprintln!("[FAT32] read_cluster_data: buffer too small ({} < {})", buffer.len(), cluster_size);
             return Err(STATUS_UNSUCCESSFUL);
         }
@@ -1122,7 +1242,7 @@ fn read_cluster_data(
         let mut offset = 0usize;
         for i in 0..sectors_per_cluster {
             let mut sector_buf = [0u8; 512];
-            if unsafe { read_sector(fs.base.device, first_sector + i, &mut sector_buf) }.is_err() {
+            if read(first_sector + i, &mut sector_buf).is_err() {
                 // kprintln!("[FAT32] read_cluster_data: failed to read sector {}", first_sector + i);
                 return Err(STATUS_UNSUCCESSFUL);
             }
@@ -1696,115 +1816,250 @@ fn lfn_name_utf16(long_name: &[u8]) -> alloc::vec::Vec<u16> {
         .collect()
 }
 
-fn short_name_for_long(long_name:&[u8],index:u8)->[u8;11]{
-    let mut name=[b' ';11];
-    let text=core::str::from_utf8(long_name).unwrap_or("");
-    let (stem,extension)=text.rsplit_once('.').unwrap_or((text,""));
-    let suffix=alloc::format!("~{index}");let limit=8-suffix.len();
-    let mut count=0;
-    for c in stem.chars(){
-        if c==' '||c=='.'{continue;}
-        if count==limit{break;}
-        name[count]=if c.is_ascii_alphanumeric()||matches!(c,'_'|'-'|'$'|'!'){c.to_ascii_uppercase()as u8}else{b'_'};count+=1;
+fn short_name_for_long(long_name: &[u8], index: u8) -> [u8; 11] {
+    let mut name = [b' '; 11];
+    let text = core::str::from_utf8(long_name).unwrap_or("");
+    let (stem, extension) = text.rsplit_once('.').unwrap_or((text, ""));
+    let suffix = alloc::format!("~{index}");
+    let limit = 8 - suffix.len();
+    let mut count = 0;
+    for c in stem.chars() {
+        if c == ' ' || c == '.' {
+            continue;
+        }
+        if count == limit {
+            break;
+        }
+        name[count] = if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '$' | '!') {
+            c.to_ascii_uppercase() as u8
+        } else {
+            b'_'
+        };
+        count += 1;
     }
-    if count==0{name[0]=b'_';count=1;}
-    name[count..count+suffix.len()].copy_from_slice(suffix.as_bytes());
-    for(i,c)in extension.chars().take(3).enumerate(){name[8+i]=if c.is_ascii_alphanumeric(){c.to_ascii_uppercase()as u8}else{b'_'};}
+    if count == 0 {
+        name[0] = b'_';
+        count = 1;
+    }
+    name[count..count + suffix.len()].copy_from_slice(suffix.as_bytes());
+    for (i, c) in extension.chars().take(3).enumerate() {
+        name[8 + i] = if c.is_ascii_alphanumeric() {
+            c.to_ascii_uppercase() as u8
+        } else {
+            b'_'
+        };
+    }
     name
 }
 
-fn lfn_entry(sequence:u8,checksum:u8,name:&[u16],start:usize)->FatDirectoryEntry{
-    let mut bytes=[0xff;32];bytes[0]=sequence;bytes[11]=ATTR_LONG_NAME;bytes[12]=0;bytes[13]=checksum;bytes[26]=0;bytes[27]=0;
-    for (i,offset)in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().enumerate(){
-        let unit=if start+i<name.len(){name[start+i]}else if start+i==name.len(){0}else{0xffff};
-        bytes[offset..offset+2].copy_from_slice(&unit.to_le_bytes());
+fn lfn_entry(sequence: u8, checksum: u8, name: &[u16], start: usize) -> FatDirectoryEntry {
+    let mut bytes = [0xff; 32];
+    bytes[0] = sequence;
+    bytes[11] = ATTR_LONG_NAME;
+    bytes[12] = 0;
+    bytes[13] = checksum;
+    bytes[26] = 0;
+    bytes[27] = 0;
+    for (i, offset) in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]
+        .into_iter()
+        .enumerate()
+    {
+        let unit = if start + i < name.len() {
+            name[start + i]
+        } else if start + i == name.len() {
+            0
+        } else {
+            0xffff
+        };
+        bytes[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
     }
     // SAFETY: the buffer is exactly one packed integer-only FAT directory record.
-    unsafe{core::ptr::read_unaligned(bytes.as_ptr()as *const FatDirectoryEntry)}
+    unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const FatDirectoryEntry) }
 }
 
-fn find_contiguous_free_dir_slots(fs:&Fat32FileSystem,parent:u32,count:usize)->Result<Vec<(u32,usize)>,NTSTATUS>{
-    if count==0||count>21||fs.base.cluster_size==0||fs.base.cluster_size%512!=0{return Err(STATUS_UNSUCCESSFUL);}
-    let mut cluster=parent;let mut visited=Vec::new();let mut slots=Vec::new();let mut end=false;
-    let mut buffer=alloc::vec![0;fs.base.cluster_size as usize];
-    loop{
-        if cluster<2||cluster as u64>=fs.base.total_clusters.saturating_add(2)||visited.contains(&cluster){return Err(STATUS_UNSUCCESSFUL);}
-        visited.push(cluster);read_cluster_data(fs,cluster,&mut buffer)?;
-        for offset in (0..buffer.len()).step_by(32){
-            if buffer[offset]==0&&!end{
-                end=true;buffer[offset..].fill(0);write_cluster(fs,cluster,&buffer)?;
-            }
-            if end||buffer[offset]==0xe5{slots.push((cluster,offset));if slots.len()==count{return Ok(slots);}}
-            else{slots.clear();}
+fn find_contiguous_free_dir_slots(
+    fs: &Fat32FileSystem,
+    parent: u32,
+    count: usize,
+) -> Result<Vec<(u32, usize)>, NTSTATUS> {
+    if count == 0 || count > 21 || fs.base.cluster_size == 0 || fs.base.cluster_size % 512 != 0 {
+        return Err(STATUS_UNSUCCESSFUL);
+    }
+    let mut cluster = parent;
+    let mut visited = Vec::new();
+    let mut slots = Vec::new();
+    let mut end = false;
+    let mut buffer = alloc::vec![0;fs.base.cluster_size as usize];
+    loop {
+        if cluster < 2
+            || cluster as u64 >= fs.base.total_clusters.saturating_add(2)
+            || visited.contains(&cluster)
+        {
+            return Err(STATUS_UNSUCCESSFUL);
         }
-        let next=read_fat_entry_checked(fs,cluster)?;
-        if next>=0x0fff_fff8{
-            let new=allocate_cluster(fs,0)?;buffer.fill(0);
-            if let Err(error)=write_cluster(fs,new,&buffer){let _=update_fat_entry(fs,new,FAT32_FREE);return Err(error);}
-            if let Err(error)=update_fat_entry(fs,cluster,new){let _=update_fat_entry(fs,new,FAT32_FREE);return Err(error);}
-            cluster=new;
-        }else{cluster=next;}
-        if end{
+        visited.push(cluster);
+        read_cluster_data(fs, cluster, &mut buffer)?;
+        for offset in (0..buffer.len()).step_by(32) {
+            if buffer[offset] == 0 && !end {
+                end = true;
+                buffer[offset..].fill(0);
+                write_cluster(fs, cluster, &buffer)?;
+            }
+            if end || buffer[offset] == 0xe5 {
+                slots.push((cluster, offset));
+                if slots.len() == count {
+                    return Ok(slots);
+                }
+            } else {
+                slots.clear();
+            }
+        }
+        let next = read_fat_entry_checked(fs, cluster)?;
+        if next >= 0x0fff_fff8 {
+            let new = allocate_cluster(fs, 0)?;
+            buffer.fill(0);
+            if let Err(error) = write_cluster(fs, new, &buffer) {
+                let _ = update_fat_entry(fs, new, FAT32_FREE);
+                return Err(error);
+            }
+            if let Err(error) = update_fat_entry(fs, cluster, new) {
+                let _ = update_fat_entry(fs, new, FAT32_FREE);
+                return Err(error);
+            }
+            cluster = new;
+        } else {
+            cluster = next;
+        }
+        if end {
             // All records after the first 0 marker are unused. Clear stale
             // bytes in following clusters before publishing any new entry.
-            buffer.fill(0);write_cluster(fs,cluster,&buffer)?;
+            buffer.fill(0);
+            write_cluster(fs, cluster, &buffer)?;
         }
     }
 }
 
-
-
 /// Remove a validated LFN chain, including records crossing cluster boundaries.
-fn unlink_named_entry(fs:&Fat32FileSystem,parent:u32,entry:&NamedDirectoryEntry)->Result<(),NTSTATUS>{
-    let mut cluster=parent;let mut visited=Vec::new();let mut pending:Vec<(u32,usize)>=Vec::new();
-    let mut buffer=alloc::vec![0;fs.base.cluster_size as usize];
-    while (2..0x0fff_fff8).contains(&cluster){
-        if visited.contains(&cluster)||visited.len()>=fs.base.total_clusters as usize{return Err(STATUS_UNSUCCESSFUL);}
-        visited.push(cluster);read_cluster_data(fs,cluster,&mut buffer)?;
-        for (i,raw)in buffer.chunks_exact(32).enumerate(){
-            if cluster==entry.directory_cluster&&i*32==entry.byte_offset{
+fn unlink_named_entry(
+    fs: &Fat32FileSystem,
+    parent: u32,
+    entry: &NamedDirectoryEntry,
+) -> Result<(), NTSTATUS> {
+    let mut cluster = parent;
+    let mut visited = Vec::new();
+    let mut pending: Vec<(u32, usize)> = Vec::new();
+    let mut buffer = alloc::vec![0;fs.base.cluster_size as usize];
+    while (2..0x0fff_fff8).contains(&cluster) {
+        if visited.contains(&cluster) || visited.len() >= fs.base.total_clusters as usize {
+            return Err(STATUS_UNSUCCESSFUL);
+        }
+        visited.push(cluster);
+        read_cluster_data(fs, cluster, &mut buffer)?;
+        for (i, raw) in buffer.chunks_exact(32).enumerate() {
+            if cluster == entry.directory_cluster && i * 32 == entry.byte_offset {
                 // Unlink the live short entry first. A failed cleanup leaves
                 // orphan LFN records rather than a live entry with a freed chain.
-                delete_file_entry_without_freeing_chain(fs,cluster,i*32)?;
-                if pending.iter().all(|(c,o)|{
-                    let mut sector=[0;512];read_cluster_sector(fs,*c,(*o/512)as u32,&mut sector).is_ok()
-                        && sector[*o%512+13]==calc_long_name_checksum(&entry.raw.name)
-                }){
-                    for (c,o)in pending{delete_file_entry_without_freeing_chain(fs,c,o)?;}
+                delete_file_entry_without_freeing_chain(fs, cluster, i * 32)?;
+                if pending.iter().all(|(c, o)| {
+                    let mut sector = [0; 512];
+                    read_cluster_sector(fs, *c, (*o / 512) as u32, &mut sector).is_ok()
+                        && sector[*o % 512 + 13] == calc_long_name_checksum(&entry.raw.name)
+                }) {
+                    for (c, o) in pending {
+                        delete_file_entry_without_freeing_chain(fs, c, o)?;
+                    }
                 }
                 return Ok(());
             }
-            if raw[0]==0{return Err(STATUS_UNSUCCESSFUL);}
-            if raw[0]!=0xe5&&raw[11]==ATTR_LONG_NAME{
-                if raw[0]&0x40!=0{pending.clear();}pending.push((cluster,i*32));
-                if pending.len()>20{return Err(STATUS_UNSUCCESSFUL);}
-            }else{pending.clear();}
+            if raw[0] == 0 {
+                return Err(STATUS_UNSUCCESSFUL);
+            }
+            if raw[0] != 0xe5 && raw[11] == ATTR_LONG_NAME {
+                if raw[0] & 0x40 != 0 {
+                    pending.clear();
+                }
+                pending.push((cluster, i * 32));
+                if pending.len() > 20 {
+                    return Err(STATUS_UNSUCCESSFUL);
+                }
+            } else {
+                pending.clear();
+            }
         }
-        cluster=read_fat_entry_checked(fs,cluster)?;
+        cluster = read_fat_entry_checked(fs, cluster)?;
     }
     Err(STATUS_UNSUCCESSFUL)
 }
 
-pub fn create_entry_long(fs:&Fat32FileSystem,parent:u32,name:&[u8],start:u32,size:u32,attributes:u8)->Result<(),NTSTATUS>{
-    create_entry_long_impl(fs,parent,name,start,size,attributes,None)
+pub fn create_entry_long(
+    fs: &Fat32FileSystem,
+    parent: u32,
+    name: &[u8],
+    start: u32,
+    size: u32,
+    attributes: u8,
+) -> Result<(), NTSTATUS> {
+    create_entry_long_impl(fs, parent, name, start, size, attributes, None)
 }
 
-fn create_entry_long_impl(fs:&Fat32FileSystem,parent:u32,name:&[u8],start:u32,size:u32,attributes:u8,exclude:Option<(u32,usize)>)->Result<(),NTSTATUS>{
-    let text=core::str::from_utf8(name).map_err(|_|STATUS_UNSUCCESSFUL)?;
-    if text.is_empty()||text.ends_with([' ','.'])||text.chars().any(|c|c<' '||matches!(c,'\\'|'/'|':'|'*'|'?'|'"'|'<'|'>'|'|')){return Err(STATUS_UNSUCCESSFUL);}
-    let units:Vec<_>=text.encode_utf16().collect();if units.len()>255{return Err(STATUS_UNSUCCESSFUL);}
-    let entries=directory_entries(fs,parent)?;
-    if entries.iter().any(|e|Some((e.directory_cluster,e.byte_offset))!=exclude&&e.name.eq_ignore_ascii_case(text)){return Err(0xc0000035u32 as NTSTATUS);}
-    let short=(1..=255).map(|i|short_name_for_long(name,i)).find(|short|!entries.iter().any(|e|e.raw.name==*short)).ok_or(STATUS_UNSUCCESSFUL)?;
-    let count=units.len().div_ceil(13);let slots=find_contiguous_free_dir_slots(fs,parent,count+1)?;
-    for (ordinal,&(cluster,offset))in slots[..count].iter().enumerate(){
-        let number=count-ordinal;let sequence=number as u8|if ordinal==0{0x40}else{0};
-        update_dir_entry(fs,cluster,offset,&lfn_entry(sequence,calc_long_name_checksum(&short),&units,(number-1)*13))?;
+fn create_entry_long_impl(
+    fs: &Fat32FileSystem,
+    parent: u32,
+    name: &[u8],
+    start: u32,
+    size: u32,
+    attributes: u8,
+    exclude: Option<(u32, usize)>,
+) -> Result<(), NTSTATUS> {
+    let text = core::str::from_utf8(name).map_err(|_| STATUS_UNSUCCESSFUL)?;
+    if text.is_empty()
+        || text.ends_with([' ', '.'])
+        || text
+            .chars()
+            .any(|c| c < ' ' || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return Err(STATUS_UNSUCCESSFUL);
+    }
+    let units: Vec<_> = text.encode_utf16().collect();
+    if units.len() > 255 {
+        return Err(STATUS_UNSUCCESSFUL);
+    }
+    let entries = directory_entries(fs, parent)?;
+    if entries.iter().any(|e| {
+        Some((e.directory_cluster, e.byte_offset)) != exclude && e.name.eq_ignore_ascii_case(text)
+    }) {
+        return Err(0xc0000035u32 as NTSTATUS);
+    }
+    let short = (1..=255)
+        .map(|i| short_name_for_long(name, i))
+        .find(|short| !entries.iter().any(|e| e.raw.name == *short))
+        .ok_or(STATUS_UNSUCCESSFUL)?;
+    let count = units.len().div_ceil(13);
+    let slots = find_contiguous_free_dir_slots(fs, parent, count + 1)?;
+    for (ordinal, &(cluster, offset)) in slots[..count].iter().enumerate() {
+        let number = count - ordinal;
+        let sequence = number as u8 | if ordinal == 0 { 0x40 } else { 0 };
+        update_dir_entry(
+            fs,
+            cluster,
+            offset,
+            &lfn_entry(
+                sequence,
+                calc_long_name_checksum(&short),
+                &units,
+                (number - 1) * 13,
+            ),
+        )?;
     }
     // SAFETY: packed integer fields permit zero initialization.
-    let mut raw:FatDirectoryEntry=unsafe{core::mem::zeroed()};
-    raw.name=short;raw.attributes=attributes;raw.first_cluster_high=(start>>16)as u16;raw.first_cluster_low=start as u16;raw.file_size=size;
-    let (cluster,offset)=slots[count];update_dir_entry(fs,cluster,offset,&raw)
+    let mut raw: FatDirectoryEntry = unsafe { core::mem::zeroed() };
+    raw.name = short;
+    raw.attributes = attributes;
+    raw.first_cluster_high = (start >> 16) as u16;
+    raw.first_cluster_low = start as u16;
+    raw.file_size = size;
+    let (cluster, offset) = slots[count];
+    update_dir_entry(fs, cluster, offset, &raw)
 }
 
 pub fn create_file_in_dir_long(
@@ -1827,31 +2082,76 @@ pub fn create_dir_in_dir_long(
 }
 
 /// Delete a file or empty directory using its resolved LFN, never a guessed alias.
-pub fn delete_file_in_dir_long(fs:&Fat32FileSystem,parent:u32,name:&[u8])->Result<(),NTSTATUS>{
-    let name=core::str::from_utf8(name).map_err(|_|STATUS_UNSUCCESSFUL)?;
-    if matches!(name,"."|".."){return Err(STATUS_UNSUCCESSFUL);}
-    let entry=directory_entries(fs,parent)?.into_iter().find(|e|e.name.eq_ignore_ascii_case(name)).ok_or(STATUS_UNSUCCESSFUL)?;
-    if entry.raw.is_directory()&&directory_entries(fs,entry.raw.first_cluster())?.iter().any(|e|!matches!(e.name.as_str(),"."|"..")){
+pub fn delete_file_in_dir_long(
+    fs: &Fat32FileSystem,
+    parent: u32,
+    name: &[u8],
+) -> Result<(), NTSTATUS> {
+    let name = core::str::from_utf8(name).map_err(|_| STATUS_UNSUCCESSFUL)?;
+    if matches!(name, "." | "..") {
+        return Err(STATUS_UNSUCCESSFUL);
+    }
+    let entry = directory_entries(fs, parent)?
+        .into_iter()
+        .find(|e| e.name.eq_ignore_ascii_case(name))
+        .ok_or(STATUS_UNSUCCESSFUL)?;
+    if entry.raw.is_directory()
+        && directory_entries(fs, entry.raw.first_cluster())?
+            .iter()
+            .any(|e| !matches!(e.name.as_str(), "." | ".."))
+    {
         return Err(0xc0000101u32 as NTSTATUS);
     }
-    unlink_named_entry(fs,parent,&entry)?;
-    free_cluster_chain(fs,entry.raw.first_cluster())
+    unlink_named_entry(fs, parent, &entry)?;
+    free_cluster_chain(fs, entry.raw.first_cluster())
 }
 
 /// Create the replacement name before unlinking the original, retaining the
 /// data chain, timestamps and attributes. Same-parent rename only.
-pub fn rename_file_in_dir_long(fs:&Fat32FileSystem,parent:u32,old:&[u8],new:&[u8])->Result<(),NTSTATUS>{
-    let old=core::str::from_utf8(old).map_err(|_|STATUS_UNSUCCESSFUL)?;
-    let new_text=core::str::from_utf8(new).map_err(|_|STATUS_UNSUCCESSFUL)?;
-    let entries=directory_entries(fs,parent)?;
-    let entry=entries.iter().find(|e|e.name.eq_ignore_ascii_case(old)).ok_or(STATUS_UNSUCCESSFUL)?;
-    if old==new_text{return Ok(());}
-    if entries.iter().any(|e|e.name.eq_ignore_ascii_case(new_text)&&(e.directory_cluster,e.byte_offset)!=(entry.directory_cluster,entry.byte_offset)){return Err(0xc0000035u32 as NTSTATUS);}
-    create_entry_long_impl(fs,parent,new,entry.raw.first_cluster(),entry.raw.file_size(),entry.raw.attributes,Some((entry.directory_cluster,entry.byte_offset)))?;
-    let replacement=directory_entries(fs,parent)?.into_iter().find(|e|e.name==new_text).ok_or(STATUS_UNSUCCESSFUL)?;
-    let mut raw=entry.raw;raw.name=replacement.raw.name;
-    update_dir_entry(fs,replacement.directory_cluster,replacement.byte_offset,&raw)?;
-    unlink_named_entry(fs,parent,entry)
+pub fn rename_file_in_dir_long(
+    fs: &Fat32FileSystem,
+    parent: u32,
+    old: &[u8],
+    new: &[u8],
+) -> Result<(), NTSTATUS> {
+    let old = core::str::from_utf8(old).map_err(|_| STATUS_UNSUCCESSFUL)?;
+    let new_text = core::str::from_utf8(new).map_err(|_| STATUS_UNSUCCESSFUL)?;
+    let entries = directory_entries(fs, parent)?;
+    let entry = entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(old))
+        .ok_or(STATUS_UNSUCCESSFUL)?;
+    if old == new_text {
+        return Ok(());
+    }
+    if entries.iter().any(|e| {
+        e.name.eq_ignore_ascii_case(new_text)
+            && (e.directory_cluster, e.byte_offset) != (entry.directory_cluster, entry.byte_offset)
+    }) {
+        return Err(0xc0000035u32 as NTSTATUS);
+    }
+    create_entry_long_impl(
+        fs,
+        parent,
+        new,
+        entry.raw.first_cluster(),
+        entry.raw.file_size(),
+        entry.raw.attributes,
+        Some((entry.directory_cluster, entry.byte_offset)),
+    )?;
+    let replacement = directory_entries(fs, parent)?
+        .into_iter()
+        .find(|e| e.name == new_text)
+        .ok_or(STATUS_UNSUCCESSFUL)?;
+    let mut raw = entry.raw;
+    raw.name = replacement.raw.name;
+    update_dir_entry(
+        fs,
+        replacement.directory_cluster,
+        replacement.byte_offset,
+        &raw,
+    )?;
+    unlink_named_entry(fs, parent, entry)
 }
 
 /// Mark a short-name entry deleted without freeing its cluster chain.
@@ -2198,72 +2498,180 @@ pub struct NamedDirectoryEntry {
     pub byte_offset: usize,
 }
 
-pub fn directory_entries(fs: &Fat32FileSystem, start: u32) -> Result<Vec<NamedDirectoryEntry>, NTSTATUS> {
+pub fn directory_entries(
+    fs: &Fat32FileSystem,
+    start: u32,
+) -> Result<Vec<NamedDirectoryEntry>, NTSTATUS> {
+    directory_entries_with(fs, start, &mut |sector, bytes| unsafe {
+        read_sector(fs.base.device, sector, bytes)
+    })
+}
+
+fn directory_entries_with(
+    fs: &Fat32FileSystem,
+    start: u32,
+    read: &mut impl FnMut(u64, &mut [u8]) -> Result<(), NTSTATUS>,
+) -> Result<Vec<NamedDirectoryEntry>, NTSTATUS> {
     let cluster_size = fs.base.cluster_size as usize;
-    if start < 2 || cluster_size == 0 || cluster_size > 65536 { return Err(STATUS_UNSUCCESSFUL); }
+    if start < 2 || cluster_size == 0 || cluster_size > 65536 {
+        return Err(STATUS_UNSUCCESSFUL);
+    }
     let mut buffer = alloc::vec![0; cluster_size];
     let mut entries = Vec::new();
     let mut visited = Vec::new();
     let mut cluster = start;
     let mut lfn = Vec::new();
     while (2..0x0fff_fff8).contains(&cluster) {
-        if visited.len() >= 4096 || visited.contains(&cluster) { return Err(STATUS_UNSUCCESSFUL); }
+        if visited.len() >= 4096 || visited.contains(&cluster) {
+            return Err(STATUS_UNSUCCESSFUL);
+        }
         visited.push(cluster);
-        read_cluster_data(fs, cluster, &mut buffer)?;
+        read_cluster_with(fs, cluster, &mut buffer, read)?;
         for (index, bytes) in buffer.chunks_exact(32).enumerate() {
-            if bytes[0] == 0 { return Ok(entries); }
-            if bytes[0] == 0xE5 { lfn.clear(); continue; }
+            if bytes[0] == 0 {
+                return Ok(entries);
+            }
+            if bytes[0] == 0xE5 {
+                lfn.clear();
+                continue;
+            }
             if bytes[11] == ATTR_LONG_NAME {
-                if bytes[0] & 0x40 != 0 { lfn.clear(); }
-                if lfn.len() < 20 * 32 { lfn.extend_from_slice(bytes); }
+                if bytes[0] & 0x40 != 0 {
+                    lfn.clear();
+                }
+                if lfn.len() < 20 * 32 {
+                    lfn.extend_from_slice(bytes);
+                }
                 continue;
             }
             // SAFETY: bytes contains a full packed directory record, read by value.
-            let raw = unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const FatDirectoryEntry) };
-            if raw.is_volume_id() { lfn.clear(); continue; }
+            let raw =
+                unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const FatDirectoryEntry) };
+            if raw.is_volume_id() {
+                lfn.clear();
+                continue;
+            }
             let mut units = Vec::new();
             let count = lfn.len() / 32;
-            let valid = count != 0 && lfn.chunks_exact(32).enumerate().all(|(i, rec)|
-                usize::from(rec[0] & 0x1F) == count-i && rec[13] == calc_long_name_checksum(&raw.name));
+            let valid = count != 0
+                && lfn.chunks_exact(32).enumerate().all(|(i, rec)| {
+                    usize::from(rec[0] & 0x1F) == count - i
+                        && rec[13] == calc_long_name_checksum(&raw.name)
+                });
             if valid {
                 'name: for record in lfn.chunks_exact(32).rev() {
-                    for offset in [1,3,5,7,9,14,16,18,20,22,24,28,30] {
-                        let unit = u16::from_le_bytes([record[offset], record[offset+1]]);
-                        if unit == 0 || unit == 0xFFFF { break 'name; }
+                    for offset in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30] {
+                        let unit = u16::from_le_bytes([record[offset], record[offset + 1]]);
+                        if unit == 0 || unit == 0xFFFF {
+                            break 'name;
+                        }
                         units.push(unit);
                     }
                 }
             }
             let name = if units.is_empty() {
                 let short = convert_83_name(&raw.name, raw.is_directory());
-                let length = short.iter().position(|b| *b==0).unwrap_or(short.len());
+                let length = short.iter().position(|b| *b == 0).unwrap_or(short.len());
                 alloc::string::String::from_utf8_lossy(&short[..length]).into_owned()
-            } else { alloc::string::String::from_utf16_lossy(&units) };
+            } else {
+                alloc::string::String::from_utf16_lossy(&units)
+            };
             lfn.clear();
-            entries.push(NamedDirectoryEntry { name, raw, directory_cluster: cluster, byte_offset:index*32 });
-            if entries.len() >= 8192 { return Err(STATUS_UNSUCCESSFUL); }
+            entries.push(NamedDirectoryEntry {
+                name,
+                raw,
+                directory_cluster: cluster,
+                byte_offset: index * 32,
+            });
+            if entries.len() >= 8192 {
+                return Err(STATUS_UNSUCCESSFUL);
+            }
         }
-        cluster = read_fat_entry_checked(fs, cluster)?;
+        cluster = read_fat_entry_with(fs, cluster, read)?;
     }
-    if cluster < 0x0fff_fff8 { return Err(STATUS_IO_DEVICE_ERROR); }
+    if cluster < 0x0fff_fff8 {
+        return Err(STATUS_IO_DEVICE_ERROR);
+    }
     Ok(entries)
 }
 
 pub fn find_file_at_path(fs: &Fat32FileSystem, path: &str) -> Option<FatDirectoryEntry> {
-    let path = path.strip_prefix("C:").or_else(||path.strip_prefix("c:")).unwrap_or(path);
-    let mut segments = path.split(['\\','/']).filter(|s| !s.is_empty()).peekable();
+    find_file_with(fs, path, &mut |sector, bytes| unsafe {
+        read_sector(fs.base.device, sector, bytes)
+    })
+}
+
+fn find_file_with(
+    fs: &Fat32FileSystem,
+    path: &str,
+    read: &mut impl FnMut(u64, &mut [u8]) -> Result<(), NTSTATUS>,
+) -> Option<FatDirectoryEntry> {
+    let path = path
+        .strip_prefix("C:")
+        .or_else(|| path.strip_prefix("c:"))
+        .unwrap_or(path);
+    let mut segments = path.split(['\\', '/']).filter(|s| !s.is_empty()).peekable();
     let mut cluster = fs.fat_data.root_cluster;
     while let Some(segment) = segments.next() {
-        if segment == "." || segment == ".." { return None; }
-        let entry = directory_entries(fs, cluster).ok()?.into_iter()
+        if segment == "." || segment == ".." {
+            return None;
+        }
+        let entry = directory_entries_with(fs, cluster, read)
+            .ok()?
+            .into_iter()
             .find(|entry| {
                 let short = convert_83_name(&entry.raw.name, entry.raw.is_directory());
-                let n = short.iter().position(|b|*b==0).unwrap_or(short.len());
-                entry.name.eq_ignore_ascii_case(segment) || short[..n].eq_ignore_ascii_case(segment.as_bytes())
+                let n = short.iter().position(|b| *b == 0).unwrap_or(short.len());
+                entry.name.eq_ignore_ascii_case(segment)
+                    || short[..n].eq_ignore_ascii_case(segment.as_bytes())
             })?;
-        if segments.peek().is_none() { return Some(entry.raw); }
-        if !entry.raw.is_directory() { return None; }
+        if segments.peek().is_none() {
+            return Some(entry.raw);
+        }
+        if !entry.raw.is_directory() {
+            return None;
+        }
         cluster = entry.raw.first_cluster();
     }
     None
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) struct MemoryRequest {
+    pub sector: u64,
+    pub metadata: Vec<(u64, [u8; 512])>,
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn memory_request(fs: &Fat32FileSystem) -> Option<MemoryRequest> {
+    use nt61_boot_types::memory_diagnostic::REQUEST_SIZE;
+
+    let mut metadata = Vec::new();
+    let mut read = |sector, bytes: &mut [u8]| {
+        if metadata.len() == 256 {
+            return Err(STATUS_UNSUCCESSFUL);
+        }
+        unsafe { read_sector(fs.base.device, sector, bytes) }?;
+        metadata.push((sector, bytes.try_into().map_err(|_| STATUS_UNSUCCESSFUL)?));
+        Ok(())
+    };
+    let entry = find_file_with(fs, "EFI/Microsoft/Boot/NT61MD.DAT", &mut read)?;
+    let cluster = entry.first_cluster();
+    if entry.is_directory()
+        || entry.file_size() as usize != REQUEST_SIZE
+        || fs.base.sector_size as usize != REQUEST_SIZE
+        || cluster < 2
+        || u64::from(cluster) >= fs.base.total_clusters + 2
+        || read_fat_entry_with(fs, cluster, &mut read).ok()? < 0x0fff_fff8
+    {
+        return None;
+    }
+    let sectors_per_cluster = fs.base.cluster_size / fs.base.sector_size;
+    metadata.sort_unstable_by_key(|(sector, _)| *sector);
+    metadata.dedup();
+    Some(MemoryRequest {
+        sector: fs.fat_data.data_start_sector
+            + u64::from(cluster - 2) * u64::from(sectors_per_cluster),
+        metadata,
+    })
 }

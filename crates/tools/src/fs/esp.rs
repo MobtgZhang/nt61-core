@@ -61,6 +61,14 @@ pub struct EspBuilder {
 }
 
 impl EspBuilder {
+    pub(super) fn fallback_name(&self) -> &'static str {
+        self.fallback_name
+    }
+
+    pub(super) fn machine(&self) -> u16 {
+        self.machine
+    }
+
     /// Create a new ESP builder rooted at `output_dir`.
     pub fn new(output_dir: &Path, arch: &str) -> Result<Self> {
         let (arch, fallback_name) = match arch {
@@ -69,7 +77,11 @@ impl EspBuilder {
             "riscv64" | "RISCV64" => ("riscv64", "BOOTRISCV64.EFI"),
             "loongarch64" | "LOONGARCH64" => ("loongarch64", "BOOTLOONGARCH64.EFI"),
             "mips64el" | "MIPS" => ("mips64el", "BOOTMIPS.EFI"),
-            _ => return Err(BuildError::InvalidParam(format!("unknown ESP architecture: {arch}"))),
+            _ => {
+                return Err(BuildError::InvalidParam(format!(
+                    "unknown ESP architecture: {arch}"
+                )))
+            }
         };
         Ok(Self {
             output_dir: output_dir.to_path_buf(),
@@ -170,6 +182,10 @@ impl EspBuilder {
             crate::fs::dir::create_dir_all(parent)?;
         }
         std::fs::write(&bcd_path, bcd_bytes)?;
+        std::fs::write(
+            bcd_path.with_file_name("NT61MD.DAT"),
+            nt61_boot_types::memory_diagnostic::REQUEST_EMPTY,
+        )?;
         log::info(&format!(
             "BCD written: {} ({} bytes)",
             bcd_path.display(),
@@ -277,7 +293,10 @@ pub(super) fn read_native_efi_application(path: &Path, machine: u16) -> Result<V
         || header.entry_rva == 0
         || header.is_dll
     {
-        return Err(BuildError::PeError(format!("{}: not an EFI application", path.display())));
+        return Err(BuildError::PeError(format!(
+            "{}: not an EFI application",
+            path.display()
+        )));
     }
     Ok(bytes)
 }

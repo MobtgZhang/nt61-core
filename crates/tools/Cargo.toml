@@ -65,6 +65,7 @@ nt61-driver-package = { path = "../driver-package", features = ["serde"] }
 serde_json = "1.0"
 nt61-boot-types = { path = "../boot-types" }
 nt61-loader = { path = "../loader" }
+nt61-fonts = { path = "../fonts" }
 # hive_gen is always available
 clap = { version = "4.4", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -72,6 +73,7 @@ uuid = { version = "1.12", default-features = false }
 tempfile = "3.8"
 getrandom = "0.2"
 sha2 = "0.10"
+fatfs = { version = "=0.3.6", default-features = false, features = ["alloc", "std"] }
 
 [dev-dependencies]
 nt61-bootfs = { path = "../bootfs" }

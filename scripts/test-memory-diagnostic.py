@@ -15,6 +15,67 @@ spec = importlib.util.spec_from_file_location('boot', ROOT / 'scripts/test-deskt
 boot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(boot)
 
+
+def desktop_scenario(scenario, out, qmp, serial_text, until, key, capture):
+    boot_menu = '[BOOT-MENU] ready'
+    default_test = '[MEMORY] begin mix=Standard passes=2'
+    until(lambda: boot_menu in serial_text(), 'Boot menu missing', 90)
+    key('ret')
+    until(lambda: '[LOGONUI] assets loaded' in serial_text(), 'LogonUI did not start', 120)
+    time.sleep(3)
+    key('ret')
+    until(lambda: '[EXPLORER] desktop frame ready' in serial_text(), 'Desktop frame missing', 120)
+    time.sleep(2)
+    capture('desktop')
+    with (out / 'desktop.ppm').open('rb') as frame:
+        assert frame.readline().strip() == b'P6', 'Unexpected screenshot format'
+        width, height = map(int, frame.readline().split())
+
+    def launch():
+        qmp.call('input-send-event', events=[
+            {'type': 'abs', 'data': {'axis': 'x', 'value': 22 * 32767 // (width - 1)}},
+            {'type': 'abs', 'data': {'axis': 'y', 'value': (height - 19) * 32767 // (height - 1)}},
+        ])
+        time.sleep(.2)
+        for down in (True, False):
+            qmp.call('input-send-event', events=[
+                {'type': 'btn', 'data': {'button': 'left', 'down': down}},
+            ])
+            time.sleep(.25)
+        for char in 'mdsched':
+            key(char)
+        key('ret')
+
+    launch()
+    capture('dialog')
+    key('esc')
+    capture('closed')
+    launch()
+    capture('reopened')
+    if scenario == 'desktop-next-boot':
+        key('down')
+        key('ret')
+        capture('scheduled')
+        assert serial_text().count(boot_menu) == 1, 'Scheduling restarted the guest unexpectedly'
+        key('ret')
+        qmp.call('system_reset')
+    else:
+        key('ret')
+        until(lambda: '[SESSION] restarting' in serial_text(), 'Restart request failed', 120)
+
+    # No boot menu input is sent here. Reaching the test proves that Boot
+    # Manager consumed the desktop request.
+    until(lambda: default_test in serial_text(), 'Boot Manager did not start the requested test', 90)
+    capture('running')
+    key('esc')
+    until(lambda: '[MEMORY] cancelled' in serial_text(), 'Escape did not exit the test')
+    previous_boots = serial_text().count(boot_menu)
+    qmp.call('system_reset')
+    until(lambda: serial_text().count(boot_menu) > previous_boots, 'Second reboot did not reach Boot Manager', 90)
+    assert serial_text().count('[MEMORY] begin') == 1, 'Memory test restarted on the second reboot'
+    capture('second-restart')
+
+
 def run(args):
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -66,14 +127,17 @@ def run(args):
                     cr0 = int(re.search(r'CR0=([0-9a-fA-F]+)', registers)[1], 16)
                     flags = int(re.search(r'(?:RFL|EFL)=([0-9a-fA-F]+)', registers)[1], 16)
                     return cr0 & (3 << 29), flags & (1 << 9)
-                until(lambda: '[BOOT-MENU] ready' in text(), 'Boot menu missing', 90)
-                key('tab'); key('ret')
-                until(lambda: '[MEMORY] begin mix=Standard passes=2' in text(), 'Selecting Windows Memory Diagnostic did not start the default test', 4)
-                capture('running')
-                key('f1')
-                until(lambda: '[MEMORY] options' in text(), 'F1 did not open options')
-                capture('options')
-                original_cache_state = cache_state() if args.arch == 'x86_64' else None
+                if args.scenario.startswith('desktop-'):
+                    desktop_scenario(args.scenario, out, qmp, text, until, key, capture)
+                else:
+                    until(lambda: '[BOOT-MENU] ready' in text(), 'Boot menu missing', 90)
+                    key('tab'); key('ret')
+                    until(lambda: '[MEMORY] begin mix=Standard passes=2' in text(), 'Selecting Windows Memory Diagnostic did not start the default test', 4)
+                    capture('running')
+                    key('f1')
+                    until(lambda: '[MEMORY] options' in text(), 'F1 did not open options')
+                    capture('options')
+                    original_cache_state = cache_state() if args.arch == 'x86_64' else None
                 if args.scenario == 'cancel':
                     key('up')  # A discarded draft must not restart the suite.
                     key('esc')
@@ -99,7 +163,7 @@ def run(args):
                     key('esc'); key('esc')
                     until(lambda: '[MEMORY] cancelled' in text(), 'Indefinite test could not be cancelled')
                     assert '[MEMORY] completed' not in text(), 'Indefinite test stopped on its own'
-                else:
+                elif args.scenario in ('complete', 'fault'):
                     diagnostic_boots = text().count('[BOOT-MENU] ready')
                     def diagnostic_running():
                         assert text().count('[BOOT-MENU] ready') == diagnostic_boots, 'Firmware reset before diagnostic completion'
@@ -184,10 +248,17 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arch', choices=boot.ARCHES, default='x86_64')
-    parser.add_argument('--scenario', choices=('cancel', 'options', 'complete', 'fault'), default='cancel')
+    parser.add_argument('--scenario', choices=('cancel', 'options', 'complete', 'fault',
+                                               'desktop-next-boot', 'desktop-restart'), default='cancel')
     parser.add_argument('--accel', choices=('tcg', 'kvm'), default='tcg', help='Use KVM when the host exposes hardware virtualization')
     parser.add_argument('--images-dir', type=pathlib.Path)
     parser.add_argument('--test-timeout', type=float, default=1800, help='Seconds allowed for a real Basic sweep under TCG')
-    parser.add_argument('--memory-mib', type=int, default=2048, help='Guest RAM; full desktop boot needs more than the 256 MiB diagnostic alone')
+    parser.add_argument('--memory-mib', type=int, help='Guest RAM; defaults to 8192 for desktop scheduling and 2048 otherwise')
     parser.add_argument('--output', type=pathlib.Path, required=True)
-    raise SystemExit(0 if run(parser.parse_args()) else 1)
+    args = parser.parse_args()
+    desktop_launch = args.scenario.startswith('desktop-')
+    if desktop_launch and args.arch != 'x86_64':
+        parser.error('Desktop scheduling requires x86_64.')
+    if args.memory_mib is None:
+        args.memory_mib = 8192 if desktop_launch else 2048
+    raise SystemExit(0 if run(args) else 1)

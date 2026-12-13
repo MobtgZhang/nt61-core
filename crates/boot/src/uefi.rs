@@ -400,9 +400,13 @@ fn efi_main_inner() -> Status {
         None => debug_println!("[ACPI] firmware did not publish a valid RSDP"),
     }
 
+    let repair_media = read_loaded_volume_file("\\EFI\\NT61REPAIR")
+        .is_ok_and(|data| data == nt61_boot_types::repair_media::MARKER);
     #[cfg(target_arch = "x86_64")]
-    if let Err(error) = run_scheduled_windows_application() {
-        debug_println!("[BCD] Scheduled Windows application did not take over: {}", error);
+    if !repair_media {
+        if let Err(error) = run_scheduled_windows_application() {
+            debug_println!("[BCD] Scheduled Windows application did not take over: {}", error);
+        }
     }
 
     // Expose bootx64.efi through the EFI_LOAD_FILE_PROTOCOL so bootmgfw
@@ -422,20 +426,17 @@ fn efi_main_inner() -> Status {
     // written at build time, not a hardcoded in-memory store. The BCD
     // tells bootmgr which winload.efi to chain-load and on which device.
     debug_println!("[BCD] Loading BCD store from ESP...");
-    let bcd = match load_bcd_from_esp() {
-        Ok(session) => {
-            debug_println!("[BCD] BCD store loaded successfully");
-            session
-        }
-        Err(e) => {
-            debug_println!("[BCD] Failed to load BCD from ESP: {}", e);
-            return uefi::Status::LOAD_ERROR;
+    let bcd = if repair_media {
+        None
+    } else {
+        match load_bcd_from_esp() {
+            Ok(session) => Some(session),
+            Err(e) => {
+                debug_println!("[BCD] Failed to load BCD from ESP: {}", e);
+                return uefi::Status::LOAD_ERROR;
+            }
         }
     };
-    let mut menu = BootMenu::new(&bcd.store);
-    debug_println!("[DEBUG] Boot menu created, countdown: {}", menu.countdown());
-    let entries = get_boot_entry_descriptions(&bcd.store);
-    debug_println!("[DEBUG] Got {} boot entries", entries.len());
 
     let mut con_in = crate::input::Keyboard::new();
 
@@ -508,7 +509,14 @@ fn efi_main_inner() -> Status {
             debug_println!(
                 "[BOOT] No GOP available after polling - falling back to text mode auto-boot"
             );
-            return text_mode_auto_boot(&bcd, &entries, con_in.take());
+            if let Some(bcd) = bcd.as_ref() {
+                let entries = get_boot_entry_descriptions(&bcd.store);
+                return text_mode_auto_boot(bcd, &entries, con_in.take());
+            }
+            let mut fb = Framebuffer::text_console();
+            let mut font = BitmapFont::new();
+            run_recovery_tools(&mut fb, &mut font, con_in.as_mut(), None);
+            return Status::SUCCESS;
         }
     };
 
@@ -575,6 +583,13 @@ fn efi_main_inner() -> Status {
     // Use bitmap font - reliable and consistent
     let mut font = BitmapFont::new();
     font.set_size(16);
+    let Some(bcd) = bcd else {
+        run_recovery_tools(&mut fb, &mut font, con_in.as_mut(), None);
+        return Status::SUCCESS;
+    };
+    let mut menu = BootMenu::new(&bcd.store);
+    let entries = get_boot_entry_descriptions(&bcd.store);
+    run_requested_memory_diagnostic(&mut fb, &mut font, con_in.as_mut());
     debug_println!(
         "[DEBUG] Using bitmap font, char_height = {}",
         font.char_height()
@@ -1345,7 +1360,6 @@ fn device_has_simple_filesystem(handle: uefi::Handle) -> bool {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 fn read_loaded_volume_file(path: &str) -> Result<Vec<u8>, &'static str> {
     let volume = boot::get_image_file_system(boot::image_handle())
         .map_err(|_| "Windows boot application volume is unavailable")?;
@@ -1360,6 +1374,10 @@ fn read_loaded_volume_file(path: &str) -> Result<Vec<u8>, &'static str> {
 /// To work around this, when `open()` fails with NOT_FOUND, we enumerate
 /// the directory entries and find the canonical (LFN) name, then re-open with it.
 fn read_boot_file(rel_path: &str) -> Result<Vec<u8>, &'static str> {
+    read_diagnostic_file(rel_path, false)
+}
+
+fn read_diagnostic_file(rel_path: &str, scan_other_esp: bool) -> Result<Vec<u8>, &'static str> {
     // Prefer the in-tree readers for system partitions (NTFS/ext4/refs).
     // Optical RAM-backed media keeps EFI and Windows on one FAT boot volume,
     // so failure to find a separate partition must still fall through to SFS.
@@ -1367,7 +1385,7 @@ fn read_boot_file(rel_path: &str) -> Result<Vec<u8>, &'static str> {
     let lower = normalized.trim_start_matches('/').to_ascii_lowercase();
     let is_esp_path = lower == "bcd" || lower.starts_with("efi/");
     let boot_volume = chain_loaded_device_handle().filter(|&handle| device_has_simple_filesystem(handle));
-    let boot_volume_required = is_esp_path && boot_volume.is_some();
+    let boot_volume_required = is_esp_path && boot_volume.is_some() && !scan_other_esp;
     if !is_esp_path {
         if let Some(data) = read_system_partition_file(normalized.trim_start_matches('/')) {
             return Ok(data);
@@ -1783,7 +1801,7 @@ fn read_scheduled_bcd(file: &mut RegularFile) -> Result<Vec<u8>, &'static str> {
         return Err("BCD exceeds the one-time application update limit");
     }
     let mut bytes = try_alloc_zeroed(size as usize).ok_or("cannot allocate BCD buffer")?;
-    read_exact_bcd(file, &mut bytes)?;
+    read_exact_file(file, &mut bytes)?;
     Ok(bytes)
 }
 
@@ -1797,7 +1815,7 @@ fn open_bcd_for_update(directory: &mut Directory) -> Result<RegularFile, &'stati
 fn clear_bcd_request(file: &mut RegularFile, offset: usize, expected: &[u8], clear_len: usize) -> Result<(), &'static str> {
     let mut current = alloc::vec![0; expected.len()];
     file.set_position(offset as u64).map_err(|_| "cannot seek to BCD request")?;
-    read_exact_bcd(file, &mut current)?;
+    read_exact_file(file, &mut current)?;
     if current != expected {
         return Err("BCD request changed before it could be cleared");
     }
@@ -1850,11 +1868,11 @@ fn run_scheduled_windows_application() -> Result<(), &'static str> {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn read_exact_bcd(file: &mut RegularFile, mut bytes: &mut [u8]) -> Result<(), &'static str> {
+fn read_exact_file(file: &mut RegularFile, mut bytes: &mut [u8]) -> Result<(), &'static str> {
     while !bytes.is_empty() {
-        let length = file.read(bytes).map_err(|_| "cannot read BCD")?;
+        let length = file.read(bytes).map_err(|_| "cannot read boot file")?;
         if length == 0 {
-            return Err("unexpected end of BCD");
+            return Err("unexpected end of boot file");
         }
         bytes = &mut bytes[length..];
     }
@@ -1962,7 +1980,7 @@ fn run_selected_recovery(
     windows_recovery: Option<&WindowsRecoveryEntries>,
 ) {
     let Some(entries) = windows_recovery else {
-        run_recovery_tools(fb, font, input, bcd);
+        run_recovery_tools(fb, font, input, Some(bcd));
         return;
     };
     if let Err(error) = launch_recovery_sequence(&bcd.bytes, entries, None) {
@@ -2009,14 +2027,19 @@ fn run_recovery_tools(
     fb: &mut Framebuffer,
     font: &mut BitmapFont,
     mut input: Option<&mut crate::input::Keyboard>,
-    bcd: &BootConfiguration,
+    bcd: Option<&BootConfiguration>,
 ) {
-    let choices = [
-        "Startup Diagnostics",
-        "Windows Memory Diagnostic",
-        "Command Prompt (Safe Mode)",
-        "Return to Boot Manager",
-    ];
+    let choices: &[&str] = if bcd.is_some() {
+        &[
+            "Startup Diagnostics",
+            "Windows Memory Diagnostic",
+            "Command Prompt (Safe Mode)",
+            "Return to Boot Manager",
+        ]
+    } else {
+        crate::arch::current::write_com1_marker(b"[REPAIR-MEDIA] ready\r\n");
+        &["Startup Diagnostics", "Windows Memory Diagnostic", "Exit"]
+    };
     let mut selected = 0;
     loop {
         if fb.is_text_console() {
@@ -2083,7 +2106,7 @@ fn run_recovery_tools(
                         "Windows/System32/hal.dll",
                         "Windows/System32/config/SYSTEM",
                     ] {
-                        let result = read_boot_file(path);
+                        let result = read_diagnostic_file(path, bcd.is_none());
                         let valid = result
                             .as_ref()
                             .map(|bytes| {
@@ -2120,12 +2143,13 @@ fn run_recovery_tools(
                         );
                         uefi::boot::stall(core::time::Duration::from_millis(300));
                     }
-                    show_advanced_notice(fb, font, input.as_deref_mut(), &alloc::format!("Checked {} boot files; {} problems. No automatic repair was performed.", checked, problems));
+                    debug_println!("[REPAIR] Checked {} boot files; {} problems", checked, problems);
+                    show_advanced_notice(fb, font, input.as_deref_mut(), &alloc::format!("Checked {} boot files. Problems found: {}.", checked, problems));
                 }
-                1 => run_memory_diagnostic(&bcd.bytes, fb, font, input.as_deref_mut()),
-                2 => {
+                1 => run_memory_diagnostic(bcd.map_or(&[], |bcd| bcd.bytes.as_slice()), fb, font, input.as_deref_mut()),
+                2 if bcd.is_some() => {
                     if let Err(error) = launch_advanced_action(
-                        bcd,
+                        bcd.expect("installed recovery menu"),
                         bcd::wellknown::ENTRY_WINDOWS_7,
                         AdvancedAction::SafeModeCommandPrompt,
                     ) {
@@ -2229,6 +2253,64 @@ fn run_memory_diagnostic(
     let size = font.size();
     memory_diagnostic::run(fb, font, con_in);
     font.set_size(size);
+}
+
+fn run_requested_memory_diagnostic(
+    fb: &mut Framebuffer,
+    font: &mut BitmapFont,
+    input: Option<&mut crate::input::Keyboard>,
+) {
+    #[cfg(target_arch = "x86_64")]
+    match consume_memory_diagnostic_request() {
+        Ok(true) => {
+            debug_println!("[MEMDIAG] Consumed desktop request");
+            let size = font.size();
+            memory_diagnostic::run(fb, font, input);
+            font.set_size(size);
+        }
+        Ok(false) => {}
+        Err(error) => debug_println!("[MEMDIAG] {}", error),
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (fb, font, input);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn consume_memory_diagnostic_request() -> Result<bool, &'static str> {
+    use memory_result::{REQUEST_ARMED, REQUEST_EMPTY, REQUEST_SIZE};
+
+    let Some(device) = chain_loaded_device_handle() else { return Ok(false) };
+    let Some(mut directory) = open_windows_boot_directory(device)? else { return Ok(false) };
+    let name = uefi::cstr16!("NT61MD.DAT");
+    let Ok(file) = directory.open(name, FileMode::Read, FileAttribute::empty()) else {
+        return Ok(false);
+    };
+    let mut file = file.into_regular_file().ok_or("Invalid memory test request file")?;
+    let size = file.get_boxed_info::<FileInfo>()
+        .map_err(|_| "Cannot read memory test request size")?.file_size();
+    if size != REQUEST_SIZE as u64 {
+        return Err("Invalid memory test request size");
+    }
+    let mut request = REQUEST_EMPTY;
+    read_exact_file(&mut file, &mut request)?;
+    drop(file);
+    if request == REQUEST_EMPTY {
+        return Ok(false);
+    }
+    if request != REQUEST_ARMED {
+        return Err("Invalid memory test request");
+    }
+    let mut file = directory.open(name, FileMode::ReadWrite, FileAttribute::empty())
+        .map_err(|_| "Cannot open memory test request for update")?
+        .into_regular_file().ok_or("Invalid memory test request file")?;
+    read_exact_file(&mut file, &mut request).map_err(|_| "Cannot re-read memory test request")?;
+    if request != REQUEST_ARMED {
+        return Err("Memory test request changed before it could be cleared");
+    }
+    file.set_position(0).map_err(|_| "Cannot seek to memory test request")?;
+    file.write(&REQUEST_EMPTY).map_err(|_| "Cannot clear memory test request")?;
+    file.flush().map_err(|_| "Cannot flush memory test request")?;
+    Ok(true)
 }
 
 fn diagnostic_screen(
@@ -2563,6 +2645,7 @@ fn text_mode_auto_boot(
     let mut clock = BootClock::new(bcd.store.timeout);
     let mut text_fb = Framebuffer::text_console();
     let mut font = BitmapFont::new();
+    run_requested_memory_diagnostic(&mut text_fb, &mut font, input.as_mut());
     crate::arch::current::write_com1_marker(b"[BOOT-MENU] ready text\r\n");
     loop {
         if redraw {

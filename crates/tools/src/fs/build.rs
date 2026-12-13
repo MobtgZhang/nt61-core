@@ -200,7 +200,13 @@ fn compile_kernel_binary(target: &str, check: bool, binary: &str) -> Result<Path
     let manifest_dir = get_workspace_root();
     let arch = arch_for_kernel_target(target);
 
-    let mut cmd = locked_cargo(if check { "check" } else if arch == "mips64el" { "rustc" } else { "build" });
+    let mut cmd = locked_cargo(if check {
+        "check"
+    } else if arch == "mips64el" {
+        "rustc"
+    } else {
+        "build"
+    });
     cmd.current_dir(&manifest_dir);
     if !check {
         cmd.arg("--release");
@@ -223,7 +229,10 @@ fn compile_kernel_binary(target: &str, check: bool, binary: &str) -> Result<Path
                     manifest_dir.display()
                 ),
             );
-            manifest_dir.join("target").join(target).join("release/nt61-kernel")
+            manifest_dir
+                .join("target")
+                .join(target)
+                .join("release/nt61-kernel")
         }
         "loongarch64" => {
             cmd.env(
@@ -233,9 +242,15 @@ fn compile_kernel_binary(target: &str, check: bool, binary: &str) -> Result<Path
                     manifest_dir.display(), manifest_dir.display()
                 ),
             );
-            manifest_dir.join("target").join(target).join("release/nt61-kernel")
+            manifest_dir
+                .join("target")
+                .join(target)
+                .join("release/nt61-kernel")
         }
-        _ => manifest_dir.join("target").join(target).join("release/nt61-kernel"),
+        _ => manifest_dir
+            .join("target")
+            .join(target)
+            .join("release/nt61-kernel"),
     };
 
     log::info("Running cargo build...");
@@ -947,9 +962,12 @@ fn read_elf_absolute_relocations(elf_path: &std::path::Path, image_base: u64) ->
         183 => &[257, 1027], // R_AARCH64_ABS64, R_AARCH64_RELATIVE
         243 => &[2],         // R_RISCV_64
         258 => &[2],         // R_LARCH_64 (R_LARCH_ADD64 is not a pointer fixup)
-        machine => return Err(BuildError::ImageCreateFailed(format!(
-            "{} has unsupported ELF machine {machine}", elf_path.display()
-        ))),
+        machine => {
+            return Err(BuildError::ImageCreateFailed(format!(
+                "{} has unsupported ELF machine {machine}",
+                elf_path.display()
+            )))
+        }
     };
 
     let sh_off = read_u64(&buf[40..48]) as usize;
@@ -2497,7 +2515,13 @@ pub fn build_winload(target: &str) -> Result<PathBuf> {
 ///   * `fat32` — both ESP and System are FAT32 (legacy layout)
 ///   * `ntfs`  — ESP is FAT32, System is NTFS (default Windows 7 layout)
 ///   * `ext4`  — ESP is FAT32, System is EXT4 (Linux-native)
-pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str, with_btl: bool) -> Result<PathBuf> {
+pub fn full_build(
+    build_dir: &Path,
+    format: &str,
+    size_mb: u32,
+    arch: &str,
+    with_btl: bool,
+) -> Result<PathBuf> {
     log::banner(
         "NT6.1.7601 Full Build",
         &format!("Format: {} / Arch: {}", format, arch),
@@ -2505,11 +2529,15 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str, with
 
     if arch == "mips64el" {
         if with_btl {
-            return Err(BuildError::InvalidParam("MIPS64EL does not package a BTL guest runtime".into()));
+            return Err(BuildError::InvalidParam(
+                "MIPS64EL does not package a BTL guest runtime".into(),
+            ));
         }
         return mips64el::full_build(build_dir, format, size_mb);
     }
-    if format.eq_ignore_ascii_case("iso") { return build_iso(build_dir, format, size_mb, arch, with_btl); }
+    if format.eq_ignore_ascii_case("iso") {
+        return build_iso(build_dir, format, size_mb, arch, with_btl);
+    }
 
     let k_target = kernel_target_for(arch);
     let u_target = uefi_target_for(arch);
@@ -2615,49 +2643,83 @@ pub fn full_build(build_dir: &Path, format: &str, size_mb: u32, arch: &str, with
 // Keep host packaging within winload's complete-volume snapshot budget.
 fn validate_boot_volume_size(size_mb: u32) -> Result<()> {
     if size_mb > 2048 {
-        return Err(BuildError::InvalidParam("boot system volume must not exceed 2048 MiB (RAM snapshot limit)".into()));
+        return Err(BuildError::InvalidParam(
+            "boot system volume must not exceed 2048 MiB (RAM snapshot limit)".into(),
+        ));
     }
     Ok(())
 }
 
 /// Repackage previously compiled trees, useful for testing filesystems without
 /// rebuilding the kernel for every container. source_dir must be for one arch.
-pub fn package_staged_image(source_dir: &Path, output_dir: &Path, format: &str, size_mb: u32, arch: &str, with_btl: bool) -> Result<PathBuf> {
+pub fn package_staged_image(
+    source_dir: &Path,
+    output_dir: &Path,
+    format: &str,
+    size_mb: u32,
+    arch: &str,
+    with_btl: bool,
+) -> Result<PathBuf> {
     validate_boot_volume_size(size_mb)?;
     let source = get_build_dir(source_dir);
     let output = get_build_dir(output_dir);
     for path in [&source.esp, &source.system] {
-        if !path.is_dir() { return Err(BuildError::MissingFile(path.display().to_string())); }
+        if !path.is_dir() {
+            return Err(BuildError::MissingFile(path.display().to_string()));
+        }
     }
     super::original_gate::validate_trees(&source.esp, &source.system)?;
     super::applications::clean_obsolete(&source.system.join("Windows/System32"))?;
     validate_native_images(&source.esp, &source.system, arch, with_btl)?;
+    super::repair_media::stage(&source.esp, &source.system, arch)?;
     std::fs::create_dir_all(&output.images)?;
     if format.eq_ignore_ascii_case("iso") {
         let path = output.images.join("nt61.iso");
-        std::fs::write(&path, package_boot_iso(&source.esp, &source.system, size_mb)?)?;
+        std::fs::write(
+            &path,
+            package_boot_iso(&source.esp, &source.system, size_mb)?,
+        )?;
         return Ok(path);
     }
-    let inner = if format.eq_ignore_ascii_case("qcow2") { "ntfs" } else { format };
-    let filesystem = super::image::DualPartitionFs::parse(inner).ok_or_else(||
-        BuildError::InvalidParam(format!("unknown system filesystem: {format}")))?;
+    let inner = if format.eq_ignore_ascii_case("qcow2") {
+        "ntfs"
+    } else {
+        format
+    };
+    let filesystem = super::image::DualPartitionFs::parse(inner)
+        .ok_or_else(|| BuildError::InvalidParam(format!("unknown system filesystem: {format}")))?;
     let sam = crate::hive_gen::staged_release_sam(&source.system)?;
-    let private = sam.as_ref().map(|_| tempfile::tempdir_in(&output.images)).transpose()?;
-    let images = private.as_ref().map_or(output.images.as_path(), |dir| dir.path());
+    let private = sam
+        .as_ref()
+        .map(|_| tempfile::tempdir_in(&output.images))
+        .transpose()?;
+    let images = private
+        .as_ref()
+        .map_or(output.images.as_path(), |dir| dir.path());
     let path = images.join("disk.img");
     let esp_size_mb = if arch == "x86_64" { 512 } else { 64 };
-    super::image::create_dual_partition_image_with_fs(&path, esp_size_mb, size_mb.max(512),
-        &source.esp, &source.system, filesystem)?;
+    super::image::create_dual_partition_image_with_fs(
+        &path,
+        esp_size_mb,
+        size_mb.max(512),
+        &source.esp,
+        &source.system,
+        filesystem,
+    )?;
     let artifact = if format.eq_ignore_ascii_case("qcow2") {
         let raw = std::fs::read(&path)?;
         let qcow = images.join("disk.qcow2");
         std::fs::write(&qcow, super::image::encode_raw_as_qcow2(&raw))?;
         std::fs::remove_file(&path)?;
         qcow
-    } else { path };
+    } else {
+        path
+    };
     if let Some(expected) = sam {
         verify_disk_release_sam(&artifact, &expected)?;
-        let final_path = output.images.join(artifact.file_name().expect("generated image name"));
+        let final_path = output
+            .images
+            .join(artifact.file_name().expect("generated image name"));
         std::fs::rename(&artifact, &final_path)?;
         Ok(final_path)
     } else {
@@ -2673,7 +2735,14 @@ fn verify_disk_release_sam(artifact: &Path, expected: &[u8]) -> Result<()> {
 }
 
 fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool) -> Result<()> {
-    fn visit(path: &Path, system_root: bool, windows_root: bool, expected: (u16, u16), allow_guest: bool, guest: bool) -> Result<()> {
+    fn visit(
+        path: &Path,
+        system_root: bool,
+        windows_root: bool,
+        expected: (u16, u16),
+        allow_guest: bool,
+        guest: bool,
+    ) -> Result<()> {
         let mut names = std::collections::HashSet::new();
         for entry in std::fs::read_dir(path)? {
             let entry = entry?;
@@ -2681,7 +2750,10 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool)
             let kind = entry.file_type()?;
             let name = entry.file_name();
             if !names.insert(name.to_string_lossy().to_lowercase()) {
-                return Err(BuildError::PeError(format!("{}: case-insensitive staging path collision", path.display())));
+                return Err(BuildError::PeError(format!(
+                    "{}: case-insensitive staging path collision",
+                    path.display()
+                )));
             }
             if kind.is_dir() {
                 if windows_root {
@@ -2693,41 +2765,75 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool)
                         None
                     };
                     if let Some(abi) = guest_abi {
-                        let guest_enabled = allow_guest
-                            && (expected.0 != 0x8664 || abi.0 == 0x014c);
+                        let guest_enabled =
+                            allow_guest && (expected.0 != 0x8664 || abi.0 == 0x014c);
                         visit(&path, false, false, abi, guest_enabled, true)?;
                         continue;
                     }
                 }
-                visit(&path, false, system_root && name.eq_ignore_ascii_case("Windows"), expected, allow_guest, guest)?;
-            } else if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                ["efi", "exe", "dll", "sys", "drv", "ocx", "cpl", "scr", "mui"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
-            }) {
-                if guest && (!allow_guest || path.extension().is_some_and(|ext|
-                    ext.eq_ignore_ascii_case("sys") || ext.eq_ignore_ascii_case("efi"))) {
-                    return Err(BuildError::PeError(format!("{}: guest executable is excluded from this image", path.display())));
+                visit(
+                    &path,
+                    false,
+                    system_root && name.eq_ignore_ascii_case("Windows"),
+                    expected,
+                    allow_guest,
+                    guest,
+                )?;
+            } else if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    [
+                        "efi", "exe", "dll", "sys", "drv", "ocx", "cpl", "scr", "mui",
+                    ]
+                    .iter()
+                    .any(|kind| ext.eq_ignore_ascii_case(kind))
+                })
+            {
+                if guest
+                    && (!allow_guest
+                        || path.extension().is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("sys") || ext.eq_ignore_ascii_case("efi")
+                        }))
+                {
+                    return Err(BuildError::PeError(format!(
+                        "{}: guest executable is excluded from this image",
+                        path.display()
+                    )));
                 }
                 let header = super::pe_read::pe_file_header(std::fs::File::open(&path)?);
                 let actual = header.map(|(machine, magic, _, _)| (machine, magic));
                 if actual != Some(expected) {
-                    let actual = actual.map_or_else(|| "invalid PE header".into(), |(machine, magic)| format!("{machine:#06x}/{magic:#05x}"));
+                    let actual = actual.map_or_else(
+                        || "invalid PE header".into(),
+                        |(machine, magic)| format!("{machine:#06x}/{magic:#05x}"),
+                    );
                     return Err(BuildError::PeError(format!(
-                        "{}: expected PE machine/magic {:#06x}/{:#05x}, found {actual}", path.display(), expected.0, expected.1
+                        "{}: expected PE machine/magic {:#06x}/{:#05x}, found {actual}",
+                        path.display(),
+                        expected.0,
+                        expected.1
                     )));
                 }
-                let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
-                let dll = extension.eq_ignore_ascii_case("dll") || extension.eq_ignore_ascii_case("drv");
+                let extension = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or_default();
+                let dll =
+                    extension.eq_ignore_ascii_case("dll") || extension.eq_ignore_ascii_case("drv");
                 if (dll || extension.eq_ignore_ascii_case("exe"))
                     && header.is_some_and(|(_, _, flags, _)| (flags & 0x2000 != 0) != dll)
                 {
                     return Err(BuildError::PeError(format!(
-                        "{}: IMAGE_FILE_DLL conflicts with file extension", path.display()
+                        "{}: IMAGE_FILE_DLL conflicts with file extension",
+                        path.display()
                     )));
                 }
                 if let Some((_, _, _, subsystem)) = header {
                     if guest && !matches!(subsystem, 2 | 3) {
                         return Err(BuildError::PeError(format!(
-                            "{}: guest namespace requires a Win32 subsystem, found {subsystem}", path.display()
+                            "{}: guest namespace requires a Win32 subsystem, found {subsystem}",
+                            path.display()
                         )));
                     }
                 }
@@ -2736,10 +2842,16 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool)
         Ok(())
     }
 
-    let arch = match arch { "x64" => "x86_64", "arm64" => "aarch64", other => other };
+    let arch = match arch {
+        "x64" => "x86_64",
+        "arm64" => "aarch64",
+        other => other,
+    };
     let machine = super::elf_to_pe::machine_ids_for(arch).pe_machine;
     if machine == 0 {
-        return Err(BuildError::InvalidParam(format!("unknown image architecture: {arch}")));
+        return Err(BuildError::InvalidParam(format!(
+            "unknown image architecture: {arch}"
+        )));
     }
     let allow_guest = arch == "x86_64" || (with_btl && arch != "mips64el");
     visit(esp, false, false, (machine, 0x020b), false, false)?;
@@ -2752,7 +2864,13 @@ fn validate_native_images(esp: &Path, system: &Path, arch: &str, with_btl: bool)
 //
 /// Build an optical RAM-backed system with a FAT El Torito boot volume.
 /// EFI and Windows use the same paths as the disk build inside that volume.
-pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str, with_btl: bool) -> Result<PathBuf> {
+pub fn build_iso(
+    build_dir: &Path,
+    _format: &str,
+    size_mb: u32,
+    arch: &str,
+    with_btl: bool,
+) -> Result<PathBuf> {
     log::banner(
         "NT6.1.7601 ISO Build",
         &format!("ISO-9660 / El Torito / Arch: {}", arch),
@@ -2801,6 +2919,7 @@ pub fn build_iso(build_dir: &Path, _format: &str, size_mb: u32, arch: &str, with
     super::esp::EspBuilder::write_bcd_file(&dirs.esp, &crate::hive_gen::build_bcd())?;
     super::original_gate::validate_trees(&dirs.esp, &dirs.system)?;
     validate_native_images(&dirs.esp, &dirs.system, arch, with_btl)?;
+    super::repair_media::stage(&dirs.esp, &dirs.system, arch)?;
     let iso_bytes = package_boot_iso(&dirs.esp, &dirs.system, size_mb)?;
     let iso_path = dirs.images.join("nt61.iso");
     std::fs::write(&iso_path, &iso_bytes).map_err(BuildError::Io)?;
@@ -2828,7 +2947,8 @@ pub fn package_boot_iso(esp: &Path, system: &Path, size_mb: u32) -> Result<Vec<u
     let bytes = iso.finalize()?;
     if let Some(expected) = sam {
         let iso = super::iso9660::IsoImage::from_bytes(&bytes)?;
-        let volume = super::fat32::Fat32Image::from_bytes(&iso.read_file_path("/boot/efisys.bin")?)?;
+        let volume =
+            super::fat32::Fat32Image::from_bytes(&iso.read_file_path("/boot/efisys.bin")?)?;
         let actual = volume.read_file(crate::hive_gen::SAM_IMAGE_PATH)?;
         crate::hive_gen::check_packaged_sam(&expected, &actual)?;
     }
@@ -2918,10 +3038,24 @@ pub fn build_userland_images(arch: &str) -> Result<()> {
     }
 
     log::section("Building native desktop applications");
-    let status = locked_cargo("build").current_dir(&workspace_root)
-        .args(["--release", "--target", explorer_target, "-p", "nt61-desktop", "--bin", "application-host"])
-        .status().map_err(BuildError::Io)?;
-    if !status.success() {return Err(BuildError::ImageCreateFailed(format!("application-host build failed: {status}")));}
+    let status = locked_cargo("build")
+        .current_dir(&workspace_root)
+        .args([
+            "--release",
+            "--target",
+            explorer_target,
+            "-p",
+            "nt61-desktop",
+            "--bin",
+            "application-host",
+        ])
+        .status()
+        .map_err(BuildError::Io)?;
+    if !status.success() {
+        return Err(BuildError::ImageCreateFailed(format!(
+            "application-host build failed: {status}"
+        )));
+    }
 
     log::section("Building nt61-driver");
     log::info(&format!("Target: {target}"));
@@ -2964,8 +3098,13 @@ pub fn build_userland_images(arch: &str) -> Result<()> {
 
 /// Refresh the staged kernel, HAL and loader using the full image build's PE metadata.
 pub fn stage_kernel_and_loader(arch: &str, system_dir: &Path, winload: &Path) -> Result<()> {
-    if !matches!(arch, "x86_64" | "x64" | "aarch64" | "arm64" | "riscv64" | "loongarch64") {
-        return Err(BuildError::InvalidParam(format!("unsupported standalone kernel staging architecture: {arch}")));
+    if !matches!(
+        arch,
+        "x86_64" | "x64" | "aarch64" | "arm64" | "riscv64" | "loongarch64"
+    ) {
+        return Err(BuildError::InvalidParam(format!(
+            "unsupported standalone kernel staging architecture: {arch}"
+        )));
     }
     let arch = TargetArch::from_name(arch);
     let loader = super::esp::read_native_efi_application(winload, arch.machine())?;
@@ -2977,7 +3116,10 @@ pub fn stage_kernel_and_loader(arch: &str, system_dir: &Path, winload: &Path) ->
     std::fs::write(system32.join("hal.dll"), hal).map_err(BuildError::Io)?;
     std::fs::write(system32.join("winload.efi"), loader).map_err(BuildError::Io)?;
     stage_native_boot_drivers(arch_name(arch), &system32)?;
-    log::success(&format!("Kernel, HAL and loader staged: {}", system32.display()));
+    log::success(&format!(
+        "Kernel, HAL and loader staged: {}",
+        system32.display()
+    ));
     Ok(())
 }
 
@@ -2990,7 +3132,10 @@ fn generate_system_pe_files(arch: &str, system_dir: &Path, with_btl: bool) -> Re
     // avoids spawning a subprocess (which fails to link because
     // of pre-existing nt61 library issues with the host target)
     // and is also faster.
-    generate_pe_files_in_process(system32.as_path(), with_btl || current_pe_arch() == TargetArch::X86_64)?;
+    generate_pe_files_in_process(
+        system32.as_path(),
+        with_btl || current_pe_arch() == TargetArch::X86_64,
+    )?;
     stage_native_boot_drivers(arch, &system32)
 }
 
@@ -2998,42 +3143,80 @@ fn stage_native_boot_drivers(arch: &str, system32: &Path) -> Result<()> {
     use nt61_boot_types::{boot_driver::native_driver_base, boot_image::Header};
     let arch = if arch == "arm64" { "aarch64" } else { arch };
     let machine = super::elf_to_pe::machine_ids_for(arch).pe_machine;
-    let Some(base) = native_driver_base(machine) else { return Ok(()); };
+    let Some(base) = native_driver_base(machine) else {
+        return Ok(());
+    };
     let root = get_workspace_root();
     let target = kernel_target_for(arch);
     let driver_dir = root.join("crates/boot-driver");
     let artifact_dir = root.join("target/nt61-boot-drivers");
     let binary = "nt61-driver-volmgr";
     let mut command = locked_cargo("rustc");
-    command.current_dir(&root).env("CARGO_TARGET_DIR", &artifact_dir);
+    command
+        .current_dir(&root)
+        .env("CARGO_TARGET_DIR", &artifact_dir);
     if arch != "mips64el" {
-        command.env_remove("CARGO_ENCODED_RUSTFLAGS").env("RUSTFLAGS", "");
+        command
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("RUSTFLAGS", "");
     }
-    command.args(["--release", "--target", target, "-p", "nt61-driver",
-        "--no-default-features", "--features", "native-boot-driver", "--bin", binary]);
+    command.args([
+        "--release",
+        "--target",
+        target,
+        "-p",
+        "nt61-driver",
+        "--no-default-features",
+        "--features",
+        "native-boot-driver",
+        "--bin",
+        binary,
+    ]);
     if arch == "mips64el" {
-        command.env("CARGO_PROFILE_RELEASE_LTO", "false")
-            .args(["-Zjson-target-spec", "-Zbuild-std=core,alloc",
-                "-Zbuild-std-features=compiler-builtins-mem"]);
+        command.env("CARGO_PROFILE_RELEASE_LTO", "false").args([
+            "-Zjson-target-spec",
+            "-Zbuild-std=core,alloc",
+            "-Zbuild-std-features=compiler-builtins-mem",
+        ]);
     }
     command.arg("--");
     if arch == "mips64el" {
-        command.args(["-C", &format!("linker={}", mips64el::linker()), "-C", "linker-flavor=ld"]);
+        command.args([
+            "-C",
+            &format!("linker={}", mips64el::linker()),
+            "-C",
+            "linker-flavor=ld",
+        ]);
     }
-    command.args(["-C", "link-arg=-e", "-C", "link-arg=DriverEntry",
-        "-C", "link-arg=-static", "-C", "link-arg=--build-id=none",
-        "-C", "link-arg=-zmax-page-size=4096",
-        "-C", &format!("link-arg=--defsym=NT61_DRIVER_BASE={base:#x}"),
-        "-C", &format!("link-arg=-T{}", driver_dir.join("native.ld").display())]);
+    command.args([
+        "-C",
+        "link-arg=-e",
+        "-C",
+        "link-arg=DriverEntry",
+        "-C",
+        "link-arg=-static",
+        "-C",
+        "link-arg=--build-id=none",
+        "-C",
+        "link-arg=-zmax-page-size=4096",
+        "-C",
+        &format!("link-arg=--defsym=NT61_DRIVER_BASE={base:#x}"),
+        "-C",
+        &format!("link-arg=-T{}", driver_dir.join("native.ld").display()),
+    ]);
     let status = command.status()?;
     if !status.success() {
-        return Err(BuildError::ImageCreateFailed(format!("native {arch} volmgr.sys: {status}")));
+        return Err(BuildError::ImageCreateFailed(format!(
+            "native {arch} volmgr.sys: {status}"
+        )));
     }
     let triple = Path::new(target).file_stem().unwrap();
     let elf = std::fs::read(artifact_dir.join(triple).join("release").join(binary))?;
-    let pe = super::elf_to_pe::elf_to_native_pe(&elf, arch)
-        .ok_or_else(|| BuildError::PeError(format!("cannot convert native {arch} volmgr.sys to PE")))?;
-    Header::parse(&pe, machine).and_then(|header| header.native_boot_driver(&pe, machine))
+    let pe = super::elf_to_pe::elf_to_native_pe(&elf, arch).ok_or_else(|| {
+        BuildError::PeError(format!("cannot convert native {arch} volmgr.sys to PE"))
+    })?;
+    Header::parse(&pe, machine)
+        .and_then(|header| header.native_boot_driver(&pe, machine))
         .map_err(|reason| BuildError::PeError(format!("native {arch} volmgr.sys: {reason}")))?;
     std::fs::create_dir_all(system32.join("drivers"))?;
     std::fs::write(system32.join("drivers/volmgr.sys"), refresh_pe_checksum(pe))?;
@@ -3118,7 +3301,9 @@ fn generate_win32_dlls(system32_dir: &Path, arch: &str, with_btl: bool) -> Resul
     log::info(&format!("Generated native Win32 libraries ({total} bytes)"));
     if with_btl {
         let guest_bytes = generate_guest_runtime(system32_dir, arch == "x86_64")?;
-        log::info(&format!("Generated BTL guest Win32 libraries ({guest_bytes} bytes)"));
+        log::info(&format!(
+            "Generated BTL guest Win32 libraries ({guest_bytes} bytes)"
+        ));
     }
     Ok(())
 }
@@ -3128,12 +3313,17 @@ fn generate_win32_dlls(system32_dir: &Path, arch: &str, with_btl: bool) -> Resul
 /// native placeholders, registry hives, boot files or desktop resources.
 pub fn stage_guest_runtime(arch: &str, system_dir: &Path) -> Result<()> {
     if !matches!(arch, "x86_64" | "aarch64" | "riscv64" | "loongarch64") {
-        return Err(BuildError::InvalidParam(format!("unsupported runtime host architecture: {arch}")));
+        return Err(BuildError::InvalidParam(format!(
+            "unsupported runtime host architecture: {arch}"
+        )));
     }
     let system32 = system_dir.join("Windows/System32");
     std::fs::create_dir_all(&system32).map_err(BuildError::Io)?;
     let total = generate_guest_runtime(&system32, arch == "x86_64")?;
-    log::info(&format!("Generated guest runtime ({total} bytes) in {}", system_dir.display()));
+    log::info(&format!(
+        "Generated guest runtime ({total} bytes) in {}",
+        system_dir.display()
+    ));
     Ok(())
 }
 
@@ -3142,11 +3332,16 @@ fn generate_guest_runtime(system32_dir: &Path, native_x64: bool) -> Result<usize
     let mut total = 0;
     // WOW64 always receives PE32/I386, independent of the host ISA. x64
     // guests on non-x86 hosts use an explicit directory, never native System32.
-    let windows_dir = system32_dir.parent().ok_or_else(|| BuildError::InvalidParam("System32 has no parent".into()))?;
+    let windows_dir = system32_dir
+        .parent()
+        .ok_or_else(|| BuildError::InvalidParam("System32 has no parent".into()))?;
     let wow64_dir = windows_dir.join("SysWOW64");
     std::fs::create_dir_all(&wow64_dir).map_err(BuildError::Io)?;
-    let x64_dir = if native_x64 { system32_dir.to_path_buf() }
-        else { windows_dir.join("SysX64") };
+    let x64_dir = if native_x64 {
+        system32_dir.to_path_buf()
+    } else {
+        windows_dir.join("SysX64")
+    };
     std::fs::create_dir_all(&x64_dir).map_err(BuildError::Io)?;
     // Preflight both ABIs before writing either one. In-place upgrades can
     // otherwise retain an old facade that the current generator deliberately
@@ -3156,8 +3351,12 @@ fn generate_guest_runtime(system32_dir: &Path, native_x64: bool) -> Result<usize
         for entry in std::fs::read_dir(directory).map_err(BuildError::Io)? {
             let entry = entry.map_err(BuildError::Io)?;
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.starts_with("api-ms-") && name.ends_with(".dll")
-                && !delivered.iter().any(|delivered| delivered.eq_ignore_ascii_case(&name)) {
+            if name.starts_with("api-ms-")
+                && name.ends_with(".dll")
+                && !delivered
+                    .iter()
+                    .any(|delivered| delivered.eq_ignore_ascii_case(&name))
+            {
                 return Err(BuildError::InvalidParam(format!(
                     "runtime destination contains an undelivered API-set facade: {}; use a clean guest staging directory",
                     entry.path().display()
@@ -3167,17 +3366,34 @@ fn generate_guest_runtime(system32_dir: &Path, native_x64: bool) -> Result<usize
     }
     for (x64, directory) in [(false, &wow64_dir), (true, &x64_dir)] {
         for name in win32_dlls::runtime_library_names_for_arch(x64) {
-            let resources = if name == "shell32.dll" { std::fs::read(directory.join(name)).ok() } else { None };
-            let resources = resources.filter(|data| super::pe_read::parse(data)
-                .and_then(|pe| pe.data_directories.get(2).copied()).is_some_and(|(rva, size)| rva != 0 && size != 0));
-            let bytes = refresh_pe_checksum(if let Some(resources) = resources {
-                win32_dlls::build_runtime_dll_with_resources(name, x64, &resources)
-            } else { win32_dlls::build_runtime_dll(name, x64) }.ok_or_else(||
-                BuildError::InvalidParam(format!("cannot compose guest runtime {name}")))?);
+            let resources = if name == "shell32.dll" {
+                std::fs::read(directory.join(name)).ok()
+            } else {
+                None
+            };
+            let resources = resources.filter(|data| {
+                super::pe_read::parse(data)
+                    .and_then(|pe| pe.data_directories.get(2).copied())
+                    .is_some_and(|(rva, size)| rva != 0 && size != 0)
+            });
+            let bytes = refresh_pe_checksum(
+                if let Some(resources) = resources {
+                    win32_dlls::build_runtime_dll_with_resources(name, x64, &resources)
+                } else {
+                    win32_dlls::build_runtime_dll(name, x64)
+                }
+                .ok_or_else(|| {
+                    BuildError::InvalidParam(format!("cannot compose guest runtime {name}"))
+                })?,
+            );
             total += bytes.len();
             std::fs::write(directory.join(name), bytes).map_err(BuildError::Io)?;
         }
-        std::fs::write(directory.join("nt61-runtime-exports.json"), win32_dlls::runtime_manifest(x64)).map_err(BuildError::Io)?;
+        std::fs::write(
+            directory.join("nt61-runtime-exports.json"),
+            win32_dlls::runtime_manifest(x64),
+        )
+        .map_err(BuildError::Io)?;
     }
     Ok(total)
 }
@@ -3235,7 +3451,9 @@ fn generate_desktop_resources(system32_dir: &Path, with_btl: bool) -> Result<()>
     }
 
     let arch = arch_name(current_pe_arch());
-    let windows_dir = system32_dir.parent().ok_or_else(|| BuildError::InvalidParam("System32 has no parent".into()))?;
+    let windows_dir = system32_dir
+        .parent()
+        .ok_or_else(|| BuildError::InvalidParam("System32 has no parent".into()))?;
     let mut views = vec![(system32_dir.to_path_buf(), arch)];
     if with_btl {
         views.push((windows_dir.join("SysWOW64"), "i686"));
@@ -3272,8 +3490,16 @@ fn generate_desktop_resources(system32_dir: &Path, with_btl: bool) -> Result<()>
         if matches!(resource_arch, "x86_64" | "i686") {
             let path = destination.join("shell32.dll");
             let resources = std::fs::read(&path).map_err(BuildError::Io)?;
-            let bytes = super::win32_dlls::build_runtime_dll_with_resources("shell32.dll", resource_arch == "x86_64", &resources)
-                .ok_or_else(|| BuildError::InvalidParam("cannot compose shell32 resources and runtime exports".into()))?;
+            let bytes = super::win32_dlls::build_runtime_dll_with_resources(
+                "shell32.dll",
+                resource_arch == "x86_64",
+                &resources,
+            )
+            .ok_or_else(|| {
+                BuildError::InvalidParam(
+                    "cannot compose shell32 resources and runtime exports".into(),
+                )
+            })?;
             std::fs::write(path, refresh_pe_checksum(bytes)).map_err(BuildError::Io)?;
         }
         log::info(&format!(
@@ -3468,7 +3694,10 @@ fn wrap_elf_to_pe(elf_path: &Path, arch: TargetArch, artifact_name: &str) -> Opt
     let relocations = read_elf_absolute_relocations(elf_path, image_base).ok()?;
     super::elf_to_pe::append_base_relocations(&mut pe, &relocations)?;
     let exports = match artifact_name {
-        "nt61-kernel.efi" => Some(("ntoskrnl.exe", nt61_boot_types::native_exports::NTOS_EXPORTS)),
+        "nt61-kernel.efi" => Some((
+            "ntoskrnl.exe",
+            nt61_boot_types::native_exports::NTOS_EXPORTS,
+        )),
         "hal_dll.efi" => Some(("hal.dll", nt61_boot_types::native_exports::HAL_EXPORTS)),
         _ => None,
     };
@@ -3498,7 +3727,7 @@ fn native_system_image(mut bytes: Vec<u8>, is_hal: bool) -> Vec<u8> {
 
 pub fn build_system_images() -> Vec<SystemImage> {
     let arch = current_pe_arch();
-    let mut images=vec![
+    let mut images = vec![
         SystemImage {
             name: "ntoskrnl.exe",
             bytes: real_pe("nt61-kernel.efi"),
@@ -3621,18 +3850,24 @@ pub fn build_system_images() -> Vec<SystemImage> {
     // These images are mapped by our OS loader, rather than started as
     // firmware applications. Keep UEFI subsystem 10 for bootmgr/winload.
     for image in &mut images {
-        if image.name == "ntoskrnl.exe" || image.name == "hal.dll"
+        if image.name == "ntoskrnl.exe"
+            || image.name == "hal.dll"
             || image.name.to_ascii_lowercase().ends_with(".sys")
         {
-            image.bytes = native_system_image(core::mem::take(&mut image.bytes), image.name == "hal.dll");
+            image.bytes =
+                native_system_image(core::mem::take(&mut image.bytes), image.name == "hal.dll");
         }
     }
     images.extend(DELEGATED_SUBSYSTEMS.map(|(name, base)| SystemImage {
         name,
         bytes: build_delegated_subsystem_pe(arch, name, base),
     }));
-    let root=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    images.extend(super::applications::package(&root,arch_name(arch),kernel_target_for(arch_name(arch))));
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    images.extend(super::applications::package(
+        &root,
+        arch_name(arch),
+        kernel_target_for(arch_name(arch)),
+    ));
     images
 }
 
@@ -3645,7 +3880,10 @@ const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 
 fn build_bootvid_pe() -> Vec<u8> {
     let mut spec = super::pe::PeImageSpec::new(
-        0xFFFF_FFFF_FF00_0000, IMAGE_SUBSYSTEM_NATIVE, true, current_pe_arch().machine(),
+        0xFFFF_FFFF_FF00_0000,
+        IMAGE_SUBSYSTEM_NATIVE,
+        true,
+        current_pe_arch().machine(),
     );
     let mut metadata = SECTION_ALIGNMENT.to_le_bytes().to_vec();
     metadata.extend_from_slice(&12u32.to_le_bytes());
@@ -3671,13 +3909,21 @@ const DELEGATED_SUBSYSTEMS: [(&str, u64); 5] = [
 
 fn build_delegated_subsystem_pe(arch: TargetArch, name: &str, image_base: u64) -> Vec<u8> {
     let code = match arch {
-        TargetArch::X86_64 => vec![0x41, 0xba, 1, 0, 0, 0, 0xb8, 1, 2, 0, 0, 0x0f, 0x05, 0xeb, 0xfe],
+        TargetArch::X86_64 => vec![
+            0x41, 0xba, 1, 0, 0, 0, 0xb8, 1, 2, 0, 0, 0x0f, 0x05, 0xeb, 0xfe,
+        ],
         TargetArch::AArch64 => [0x52800020u32, 0xD2804028, 0xD4000001, 0x14000000]
-            .into_iter().flat_map(u32::to_le_bytes).collect(),
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect(),
         TargetArch::RiscV64 => [0x00100513u32, 0x20100893, 0x00000073, 0x0000006F]
-            .into_iter().flat_map(u32::to_le_bytes).collect(),
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect(),
         TargetArch::LoongArch64 => [0x02C00404u32, 0x02C8040B, 0x002B0000, 0x50000000]
-            .into_iter().flat_map(u32::to_le_bytes).collect(),
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect(),
     };
     let image_base = if arch == TargetArch::RiscV64 {
         image_base - 0x0000_1000_0000_0000 + 0x0000_0010_0000_0000
@@ -3685,7 +3931,10 @@ fn build_delegated_subsystem_pe(arch: TargetArch, name: &str, image_base: u64) -
         image_base
     };
     let mut spec = super::pe::PeImageSpec::new(
-        image_base, IMAGE_SUBSYSTEM_WINDOWS_CUI, false, arch.machine(),
+        image_base,
+        IMAGE_SUBSYSTEM_WINDOWS_CUI,
+        false,
+        arch.machine(),
     );
     spec.module_name = name.into();
     spec.entry_point_rva = SECTION_ALIGNMENT;
@@ -3728,10 +3977,15 @@ const USERINIT_IMAGE_BASE: u64 = 0x0000_1000_9000_0000;
 /// headers + .text section + .rdata section carrying the export
 /// table).
 fn build_subsystem_pe(image_base: u64, image_name: &str, text_stub: &[u8]) -> Vec<u8> {
-    build_subsystem_pe_for_arch(current_pe_arch(),image_base,image_name,text_stub)
+    build_subsystem_pe_for_arch(current_pe_arch(), image_base, image_name, text_stub)
 }
 
-fn build_subsystem_pe_for_arch(arch:TargetArch,image_base:u64,image_name:&str,text_stub:&[u8])->Vec<u8>{
+fn build_subsystem_pe_for_arch(
+    arch: TargetArch,
+    image_base: u64,
+    image_name: &str,
+    text_stub: &[u8],
+) -> Vec<u8> {
     if arch != TargetArch::X86_64 {
         return build_delegated_subsystem_pe(arch, image_name, image_base);
     }
@@ -3943,7 +4197,10 @@ mod tests {
         image[86..88].copy_from_slice(&2u16.to_le_bytes());
         image[88..90].copy_from_slice(&0x020bu16.to_le_bytes());
         let write_image = |path: &Path, mut image: [u8; 368]| {
-            if path.extension().is_some_and(|ext| ext == "dll" || ext == "drv") {
+            if path
+                .extension()
+                .is_some_and(|ext| ext == "dll" || ext == "drv")
+            {
                 image[86..88].copy_from_slice(&0x2002u16.to_le_bytes());
             }
             std::fs::write(path, image).unwrap();
@@ -3973,8 +4230,12 @@ mod tests {
                     foreign[68..70].copy_from_slice(&foreign_machine.to_le_bytes());
                     foreign[88..90].copy_from_slice(&magic.to_le_bytes());
                     write_image(path, foreign);
-                    let error = validate_native_images(&esp, &system, architecture, true).unwrap_err().to_string();
-                    assert!(error.contains(&format!("{machine:#06x}/0x20b, found {foreign_machine:#06x}/{magic:#05x}")));
+                    let error = validate_native_images(&esp, &system, architecture, true)
+                        .unwrap_err()
+                        .to_string();
+                    assert!(error.contains(&format!(
+                        "{machine:#06x}/0x20b, found {foreign_machine:#06x}/{magic:#05x}"
+                    )));
                     assert!(error.contains(path.to_str().unwrap()));
                 }
                 write_image(path, image);
@@ -3995,10 +4256,13 @@ mod tests {
         write_image(&guest.join("guest.dll"), foreign);
         assert!(validate_native_images(&esp, &system, "loongarch64", false).is_err());
         validate_native_images(&esp, &system, "loongarch64", true).unwrap();
-        for (guest_path, mut guest_image) in [(&guest32, i386), (&guest.join("guest.dll"), foreign)] {
+        for (guest_path, mut guest_image) in [(&guest32, i386), (&guest.join("guest.dll"), foreign)]
+        {
             guest_image[156..158].copy_from_slice(&1u16.to_le_bytes());
             write_image(guest_path, guest_image);
-            let error = validate_native_images(&esp, &system, "loongarch64", true).unwrap_err().to_string();
+            let error = validate_native_images(&esp, &system, "loongarch64", true)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("guest namespace requires a Win32 subsystem, found 1"));
             assert!(error.contains(guest_path.to_str().unwrap()));
             guest_image[156..158].copy_from_slice(&2u16.to_le_bytes());
@@ -4016,11 +4280,15 @@ mod tests {
         std::fs::remove_file(guest.join("guest.dll")).unwrap();
         let native_dll = system.join("Windows/System32/hal.dll");
         std::fs::write(&native_dll, image).unwrap();
-        assert!(validate_native_images(&esp, &system, "loongarch64", true).unwrap_err()
-            .to_string().contains("IMAGE_FILE_DLL conflicts with file extension"));
+        assert!(validate_native_images(&esp, &system, "loongarch64", true)
+            .unwrap_err()
+            .to_string()
+            .contains("IMAGE_FILE_DLL conflicts with file extension"));
         std::fs::write(&native_dll, &image[..90]).unwrap();
-        assert!(validate_native_images(&esp, &system, "loongarch64", true).unwrap_err()
-            .to_string().contains("invalid PE header"));
+        assert!(validate_native_images(&esp, &system, "loongarch64", true)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid PE header"));
     }
 
     #[cfg(unix)]
@@ -4072,12 +4340,17 @@ mod tests {
             elf[18..20].copy_from_slice(&machine.to_le_bytes());
             elf[0x358..0x360].copy_from_slice(&kind.to_le_bytes());
             std::fs::write(&path, &elf).unwrap();
-            assert_eq!(read_elf_absolute_relocations(&path, 0x1000).unwrap(), vec![0x1000]);
+            assert_eq!(
+                read_elf_absolute_relocations(&path, 0x1000).unwrap(),
+                vec![0x1000]
+            );
         }
         // LoongArch ADD64 adjusts an expression; it is not a DIR64 pointer.
         elf[0x358..0x360].copy_from_slice(&64u64.to_le_bytes());
         std::fs::write(&path, &elf).unwrap();
-        assert!(read_elf_absolute_relocations(&path, 0x1000).unwrap().is_empty());
+        assert!(read_elf_absolute_relocations(&path, 0x1000)
+            .unwrap()
+            .is_empty());
         elf[18..20].copy_from_slice(&262u16.to_le_bytes());
         std::fs::write(&path, &elf).unwrap();
         assert!(read_elf_absolute_relocations(&path, 0x1000).is_err());
@@ -4097,25 +4370,42 @@ mod tests {
         assert!(image.exports_by_ordinal.is_empty());
         assert!(image.forwarders.is_empty());
         assert_eq!(image.data_directories[5], (SECTION_ALIGNMENT, 12));
-        assert!(image.relocations.is_empty(), "ABSOLUTE entries never patch data");
+        assert!(
+            image.relocations.is_empty(),
+            "ABSOLUTE entries never patch data"
+        );
         assert_eq!(image.characteristics & 1, 0, "relocations are not stripped");
         let mut preferred_db = nt61_loader::loader::ImageDatabase::new();
         let preferred = nt61_loader::loader::load_image_full(
-            "BOOTVID.DLL", &bytes, &mut preferred_db, image.image_base,
-        ).expect("load BOOTVID at preferred base");
+            "BOOTVID.DLL",
+            &bytes,
+            &mut preferred_db,
+            image.image_base,
+        )
+        .expect("load BOOTVID at preferred base");
         let mut relocated_db = nt61_loader::loader::ImageDatabase::new();
         let actual_base = 0x1000_0000;
         let relocated = nt61_loader::loader::load_image_full(
-            "BOOTVID.DLL", &bytes, &mut relocated_db, actual_base,
-        ).expect("rebase metadata BOOTVID");
+            "BOOTVID.DLL",
+            &bytes,
+            &mut relocated_db,
+            actual_base,
+        )
+        .expect("rebase metadata BOOTVID");
         assert_eq!(relocated.image_base, actual_base);
-        assert_eq!(relocated.image_bytes(), preferred.image_bytes(),
-            "rebasing metadata must not rewrite any bytes");
+        assert_eq!(
+            relocated.image_bytes(),
+            preferred.image_bytes(),
+            "rebasing metadata must not rewrite any bytes"
+        );
         assert_eq!(image.sections.len(), 1);
         let section = &image.sections[0];
         assert_eq!(section.name, ".rdata");
-        assert_eq!(section.characteristics & 0xA000_0020, 0,
-            "metadata must not be executable, writable, or classified as code");
+        assert_eq!(
+            section.characteristics & 0xA000_0020,
+            0,
+            "metadata must not be executable, writable, or classified as code"
+        );
         assert_ne!(section.characteristics & 0x4000_0040, 0);
         let opt = 0x98;
         assert_eq!(&bytes[opt + 0x28..opt + 0x2c], &[6, 0, 1, 0]);
@@ -4124,13 +4414,22 @@ mod tests {
 
     #[test]
     fn delegated_subsystem_images_have_executable_entries_and_no_exports() {
-        for arch in [TargetArch::X86_64, TargetArch::AArch64, TargetArch::RiscV64, TargetArch::LoongArch64] {
+        for arch in [
+            TargetArch::X86_64,
+            TargetArch::AArch64,
+            TargetArch::RiscV64,
+            TargetArch::LoongArch64,
+        ] {
             for (name, base) in DELEGATED_SUBSYSTEMS {
                 let image = build_delegated_subsystem_pe(arch, name, base);
                 let optional = 0x98;
                 let section = optional + 0xf0;
-                let word = |offset| u32::from_le_bytes(image[offset..offset + 4].try_into().unwrap());
-                assert_eq!(u16::from_le_bytes(image[0x84..0x86].try_into().unwrap()), arch.machine());
+                let word =
+                    |offset| u32::from_le_bytes(image[offset..offset + 4].try_into().unwrap());
+                assert_eq!(
+                    u16::from_le_bytes(image[0x84..0x86].try_into().unwrap()),
+                    arch.machine()
+                );
                 assert_eq!(word(optional + 16), word(section + 12));
                 assert_eq!(word(section + 36) & 0xe000_0000, 0x6000_0000);
                 assert_eq!(word(optional + 0x70), 0);
@@ -4143,7 +4442,8 @@ mod tests {
                 };
                 assert_eq!(word(raw), expected, "{name}");
                 if arch == TargetArch::RiscV64 {
-                    let base = u64::from_le_bytes(image[optional + 24..optional + 32].try_into().unwrap());
+                    let base =
+                        u64::from_le_bytes(image[optional + 24..optional + 32].try_into().unwrap());
                     assert!(base + u64::from(word(optional + 56)) <= 1 << 38);
                 }
             }
@@ -4152,21 +4452,40 @@ mod tests {
 
     #[test]
     fn subsystem_images_have_native_entry_instructions_on_every_architecture() {
-        for arch in [TargetArch::X86_64,TargetArch::AArch64,TargetArch::RiscV64,TargetArch::LoongArch64]{
-            for (base,name,stub) in [(LSM_IMAGE_BASE,"lsm.exe",&LSM_EXE_TEXT_STUB[..]),
-                (WINLOGON_IMAGE_BASE,"winlogon.exe",&WINLOGON_EXE_TEXT_STUB[..]),
-                (USERINIT_IMAGE_BASE,"userinit.exe",&USERINIT_EXE_TEXT_STUB[..])]{
-                let image=build_subsystem_pe_for_arch(arch,base,name,stub);
-                assert_eq!(u16::from_le_bytes(image[0x84..0x86].try_into().unwrap()),arch.machine());
-                let section=0x188;
-                let raw=u32::from_le_bytes(image[section+20..section+24].try_into().unwrap())as usize;
-                let expected:&[u8]=match arch{
-                    TargetArch::X86_64=>&stub[..4],
-                    TargetArch::AArch64=>&0x52800020u32.to_le_bytes(),
-                    TargetArch::RiscV64=>&0x00100513u32.to_le_bytes(),
-                    TargetArch::LoongArch64=>&0x02C00404u32.to_le_bytes(),
+        for arch in [
+            TargetArch::X86_64,
+            TargetArch::AArch64,
+            TargetArch::RiscV64,
+            TargetArch::LoongArch64,
+        ] {
+            for (base, name, stub) in [
+                (LSM_IMAGE_BASE, "lsm.exe", &LSM_EXE_TEXT_STUB[..]),
+                (
+                    WINLOGON_IMAGE_BASE,
+                    "winlogon.exe",
+                    &WINLOGON_EXE_TEXT_STUB[..],
+                ),
+                (
+                    USERINIT_IMAGE_BASE,
+                    "userinit.exe",
+                    &USERINIT_EXE_TEXT_STUB[..],
+                ),
+            ] {
+                let image = build_subsystem_pe_for_arch(arch, base, name, stub);
+                assert_eq!(
+                    u16::from_le_bytes(image[0x84..0x86].try_into().unwrap()),
+                    arch.machine()
+                );
+                let section = 0x188;
+                let raw = u32::from_le_bytes(image[section + 20..section + 24].try_into().unwrap())
+                    as usize;
+                let expected: &[u8] = match arch {
+                    TargetArch::X86_64 => &stub[..4],
+                    TargetArch::AArch64 => &0x52800020u32.to_le_bytes(),
+                    TargetArch::RiscV64 => &0x00100513u32.to_le_bytes(),
+                    TargetArch::LoongArch64 => &0x02C00404u32.to_le_bytes(),
                 };
-                assert_eq!(&image[raw..raw+4],expected,"{name}");
+                assert_eq!(&image[raw..raw + 4], expected, "{name}");
             }
         }
     }

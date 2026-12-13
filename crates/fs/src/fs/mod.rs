@@ -11,9 +11,9 @@ pub mod fat32;
 pub mod ntfs;
 pub mod refs; // ReFS (Resilient File System) support
 pub mod smoke;
-pub mod vfs;
-pub mod system_volume;
 mod system_mirror;
+pub mod system_volume;
+pub mod vfs;
 pub mod windows_paths; // Windows 7 path and directory mapping
 
 use crate::ke::sync::Spinlock;
@@ -608,6 +608,8 @@ pub struct EspRamdisk {
 /// Singleton that holds the RAM-disk metadata for the FAT32
 /// driver. `None` until `mount_fat32_partition` succeeds.
 static ESP_RAMDISK: Spinlock<Option<EspRamdisk>> = Spinlock::new(None);
+#[cfg(target_arch = "x86_64")]
+static ESP_MEMORY_REQUEST: Spinlock<Option<fat32::MemoryRequest>> = Spinlock::new(None);
 
 /// Singleton that holds the RAM-disk metadata for the Windows
 /// System partition (the second FAT32 partition on the disk).
@@ -714,21 +716,41 @@ pub fn read_file_from_disk_limited(path: &str, limit: usize) -> Option<Vec<u8>> 
 /// Reader for the project's flat ReFS extension, not Microsoft's ReFS B-tree.
 fn read_file_from_refs_extension(path: &str, limit: usize) -> Option<Vec<u8>> {
     let mut header = [0u8; 512];
-    if sys_ramdisk_read(0x1000, &mut header) != header.len() { return None; }
-    if u64::from_le_bytes(header[..8].try_into().ok()?) != 0x52647366 { return None; }
+    if sys_ramdisk_read(0x1000, &mut header) != header.len() {
+        return None;
+    }
+    if u64::from_le_bytes(header[..8].try_into().ok()?) != 0x52647366 {
+        return None;
+    }
     let table_size = usize::try_from(u64::from_le_bytes(header[88..96].try_into().ok()?)).ok()?;
-    if table_size < 272 || table_size > 16 * 1024 * 1024 { return None; }
-    let normalized = path.trim_start_matches("C:").trim_start_matches("c:")
-        .trim_start_matches(['/', '\\']).replace('\\', "/");
+    if table_size < 272 || table_size > 16 * 1024 * 1024 {
+        return None;
+    }
+    let normalized = path
+        .trim_start_matches("C:")
+        .trim_start_matches("c:")
+        .trim_start_matches(['/', '\\'])
+        .replace('\\', "/");
     let mut table = vec![0; table_size];
-    if sys_ramdisk_read(0x2000, &mut table) != table_size { return None; }
+    if sys_ramdisk_read(0x2000, &mut table) != table_size {
+        return None;
+    }
     for entry in table.chunks_exact(272) {
-        if entry[0] == 0 { break; }
+        if entry[0] == 0 {
+            break;
+        }
         let n = entry[..256].iter().position(|b| *b == 0).unwrap_or(256);
-        if !core::str::from_utf8(&entry[..n]).ok()?.eq_ignore_ascii_case(&normalized) { continue; }
+        if !core::str::from_utf8(&entry[..n])
+            .ok()?
+            .eq_ignore_ascii_case(&normalized)
+        {
+            continue;
+        }
         let start = u64::from_le_bytes(entry[256..264].try_into().ok()?).checked_mul(512)?;
         let len = usize::try_from(u64::from_le_bytes(entry[264..272].try_into().ok()?)).ok()?;
-        if len > limit { return None; }
+        if len > limit {
+            return None;
+        }
         let mut data = vec![0; len];
         return (sys_ramdisk_read(start, &mut data) == len).then_some(data);
     }
@@ -1142,7 +1164,10 @@ pub fn sys_ramdisk_write_sector(sector: u64, buffer: &[u8]) -> Result<(), NTSTAT
     let offset = (sector as usize)
         .checked_mul(512)
         .ok_or(STATUS_UNSUCCESSFUL)?;
-    if offset.checked_add(buffer.len()).is_none_or(|end| end > disk.size) {
+    if offset
+        .checked_add(buffer.len())
+        .is_none_or(|end| end > disk.size)
+    {
         return Err(STATUS_UNSUCCESSFUL);
     }
     system_mirror::mark(offset, buffer.len());
@@ -1418,7 +1443,9 @@ pub unsafe fn detect_fs_type(base_ptr: *const u8) -> FsType {
         if oem == b"FAT32   " || oem == b"FAT16   " || oem == b"FAT12   " || oem == b"FAT     " {
             return FsType::Fat32;
         }
-        if oem == b"ReFS    " { return FsType::Refs; }
+        if oem == b"ReFS    " {
+            return FsType::Refs;
+        }
         if oem == b"NTFS    " {
             return FsType::Ntfs;
         }
@@ -1491,7 +1518,11 @@ fn mount_partition_detected(drive_letter: u16, base_ptr: *const u8, ramdisk: Par
                 let context = MountContext::new(base_ptr, size);
                 let res = fat32::mount(core::ptr::null_mut(), &path, Some(context));
                 match res {
-                    Some(_) => {
+                    Some(_filesystem) => {
+                        #[cfg(target_arch = "x86_64")]
+                        if matches!(ramdisk, PartRamdisk::Esp) {
+                            *ESP_MEMORY_REQUEST.lock() = fat32::memory_request(_filesystem);
+                        }
                         crate::boot_println!(
                             "[MOUNT] drive={}: FAT32 mounted",
                             drive_letter as u8 as char
@@ -1656,6 +1687,77 @@ fn mount_esp_partition() {
         }
     };
     mount_partition_detected(drive, base, PartRamdisk::Esp);
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn schedule_memory_diagnostic() -> Result<(), u32> {
+    use crate::drivers::storage::disk;
+    use nt61_boot_types::memory_diagnostic::{REQUEST_ARMED, REQUEST_EMPTY, REQUEST_SIZE};
+
+    const IO_ERROR: u32 = 0xc000_0185;
+    const UNSUPPORTED: u32 = 0xc000_00bb;
+    let request = ESP_MEMORY_REQUEST.lock();
+    let request = request.as_ref().ok_or(UNSUPPORTED)?;
+    let sector = request.sector;
+    let (start, count, mounted) = get_fat32_partition_info();
+    if !mounted || start == 0 || sector >= count {
+        return Err(UNSUPPORTED);
+    }
+    let mut boot = [0; REQUEST_SIZE];
+    if esp_ramdisk_read(0, &mut boot) != REQUEST_SIZE {
+        return Err(UNSUPPORTED);
+    }
+    let boot_offset = start.checked_mul(REQUEST_SIZE as u64).ok_or(UNSUPPORTED)?;
+    let end = start.checked_add(count).ok_or(UNSUPPORTED)?;
+    let offset = (start + sector).checked_mul(REQUEST_SIZE as u64).ok_or(UNSUPPORTED)?;
+    let mut sector_bytes = [0; REQUEST_SIZE];
+    let mut backing = None;
+    for index in 0..disk::disk_count() {
+        if disk::get_disk(index).is_some_and(|info| end <= info.sector_count)
+            && disk::disk_read(index, boot_offset, REQUEST_SIZE, &mut sector_bytes) == REQUEST_SIZE
+            && sector_bytes == boot
+        {
+            if backing.replace(index).is_some() {
+                return Err(UNSUPPORTED);
+            }
+        }
+    }
+    let device = backing.ok_or(UNSUPPORTED)?;
+    // The mount uses an ESP snapshot. Revalidate the FAT and directory
+    // sectors that located the file before writing to the physical disk.
+    for (relative, expected) in &request.metadata {
+        if *relative >= count {
+            return Err(UNSUPPORTED);
+        }
+        let physical = (start + relative).checked_mul(REQUEST_SIZE as u64).ok_or(UNSUPPORTED)?;
+        if disk::disk_read(device, physical, REQUEST_SIZE, &mut sector_bytes) != REQUEST_SIZE {
+            return Err(IO_ERROR);
+        }
+        if &sector_bytes != expected {
+            return Err(UNSUPPORTED);
+        }
+    }
+    if disk::disk_read(device, offset, REQUEST_SIZE, &mut sector_bytes) != REQUEST_SIZE {
+        return Err(IO_ERROR);
+    }
+    if sector_bytes == REQUEST_ARMED {
+        return disk::flush(device).then_some(()).ok_or(IO_ERROR);
+    }
+    if sector_bytes != REQUEST_EMPTY {
+        return Err(UNSUPPORTED);
+    }
+    if !disk::flush(device) {
+        return Err(UNSUPPORTED);
+    }
+    if disk::write_unflushed(device, offset, &REQUEST_ARMED) != REQUEST_SIZE || !disk::flush(device) {
+        return Err(IO_ERROR);
+    }
+    if disk::disk_read(device, offset, REQUEST_SIZE, &mut sector_bytes) != REQUEST_SIZE
+        || sector_bytes != REQUEST_ARMED
+    {
+        return Err(IO_ERROR);
+    }
+    Ok(())
 }
 
 /// Mount the System partition (C:). The mirror is captured by winload's

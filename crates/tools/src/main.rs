@@ -137,7 +137,7 @@ fn build_cli() -> Command {
             Arg::new("build")
                 .long("build")
                 .value_name("SUB")
-                .value_parser(["system", "runtime", "esp", "boot", "kernel", "kernel-check", "all", "iso", "image"])
+                .value_parser(["system", "runtime", "esp", "boot", "kernel", "kernel-check", "all", "iso", "image", "repair-iso"])
                 .help("Build a sub-target: system (root tree), runtime (guest DLLs only), esp (EFI dir), boot, kernel, all (dual-partition disk), iso (CD-ROM image), or image (repackage staged trees)"),
         )
         .arg(
@@ -331,11 +331,17 @@ fn run_build(sub: &str, m: &ArgMatches) -> error::Result<()> {
         .map_err(|_| error::BuildError::InvalidParam("--size-mb must be a number".into()))?;
 
     if arch == "mips64el" && !matches!(sub, "all" | "boot" | "kernel" | "kernel-check") {
-        return Err(error::BuildError::NotImplemented(format!("--build {sub} for MIPS64EL; use --build all --format-flag fat32 or ntfs")));
+        return Err(error::BuildError::NotImplemented(format!(
+            "--build {sub} for MIPS64EL; use --build all --format-flag fat32 or ntfs"
+        )));
     }
     let size_mb = match (m.value_source("size-mb"), arch.as_str()) {
         (Some(clap::parser::ValueSource::DefaultValue), "mips64el") => {
-            if fmt == "ntfs" { 96 } else { 80 }
+            if fmt == "ntfs" {
+                96
+            } else {
+                80
+            }
         }
         (Some(clap::parser::ValueSource::DefaultValue), _) => 1536,
         _ => size_mb,
@@ -346,10 +352,17 @@ fn run_build(sub: &str, m: &ArgMatches) -> error::Result<()> {
         "esp" => build_esp(&build_dir, &arch).map(|_| ()),
         "boot" => build_boot_only(&build_dir, &arch).map(|_| ()),
         "kernel" => build_kernel_only(&build_dir, &arch).map(|_| ()),
-        "kernel-check" => fs::build::compile_kernel(fs::build::kernel_target_for(&arch), true).map(|_| ()),
+        "kernel-check" => {
+            fs::build::compile_kernel(fs::build::kernel_target_for(&arch), true).map(|_| ())
+        }
         "image" => {
-            let source = m.get_one::<String>("source-dir").map(PathBuf::from).unwrap_or(build_dir.clone());
-            let p = fs::build::package_staged_image(&source, &build_dir, &fmt, size_mb, &arch, with_btl)?;
+            let source = m
+                .get_one::<String>("source-dir")
+                .map(PathBuf::from)
+                .unwrap_or(build_dir.clone());
+            let p = fs::build::package_staged_image(
+                &source, &build_dir, &fmt, size_mb, &arch, with_btl,
+            )?;
             logger::success(&format!("Image packaged: {}", p.display()));
             Ok(())
         }
@@ -361,6 +374,15 @@ fn run_build(sub: &str, m: &ArgMatches) -> error::Result<()> {
         "iso" => {
             let p = fs::build::build_iso(&build_dir, &fmt, size_mb, &arch, with_btl)?;
             logger::success(&format!("ISO built: {}", p.display()));
+            Ok(())
+        }
+        "repair-iso" => {
+            let path = fs::repair_media::stage(
+                &build_dir.join("esp"),
+                &build_dir.join("system"),
+                &arch,
+            )?;
+            logger::success(&format!("System repair disc image built: {}", path.display()));
             Ok(())
         }
         other => Err(error::BuildError::InvalidParam(format!(
