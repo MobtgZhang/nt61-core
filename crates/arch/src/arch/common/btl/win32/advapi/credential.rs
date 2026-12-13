@@ -157,21 +157,24 @@ fn capture(
     })
 }
 
-fn publish(
-    image: &mut GuestImage,
-    entry: SessionCredential,
-    output: u64,
+fn append_credential(
+    bytes: &mut Vec<u8>,
+    pointers: &mut Vec<(usize, usize)>,
+    entry: &SessionCredential,
     wide: bool,
     layout: &Layout,
-) -> Result<(), u32> {
-    let mut bytes = vec![0; layout.size];
-    bytes[4..8].copy_from_slice(&GENERIC.to_le_bytes());
-    bytes[layout.timestamp..layout.timestamp + 8]
+) -> usize {
+    let header = bytes.len().next_multiple_of(layout.pointer);
+    bytes.resize(header + layout.size, 0);
+    bytes[header + 4..header + 8].copy_from_slice(&GENERIC.to_le_bytes());
+    let timestamp = header + layout.timestamp;
+    bytes[timestamp..timestamp + 8]
         .copy_from_slice(&entry.last_written.to_le_bytes());
-    bytes[layout.persist..layout.persist + 4].copy_from_slice(&SESSION.to_le_bytes());
-    bytes[layout.blob_size..layout.blob_size + 4]
+    let persist = header + layout.persist;
+    bytes[persist..persist + 4].copy_from_slice(&SESSION.to_le_bytes());
+    let blob_size = header + layout.blob_size;
+    bytes[blob_size..blob_size + 4]
         .copy_from_slice(&(entry.blob.len() as u32).to_le_bytes());
-    let mut pointers = Vec::with_capacity(5);
     for (offset, string) in [
         (8, &entry.target),
         (layout.comment, &entry.comment),
@@ -181,7 +184,7 @@ fn publish(
         if string.is_empty() {
             continue;
         }
-        pointers.push((offset, bytes.len()));
+        pointers.push((header + offset, bytes.len()));
         for unit in string.iter().copied().chain(core::iter::once(0)) {
             if wide {
                 bytes.extend_from_slice(&unit.to_le_bytes());
@@ -191,10 +194,19 @@ fn publish(
         }
     }
     if !entry.blob.is_empty() {
-        pointers.push((layout.blob, bytes.len()));
+        pointers.push((header + layout.blob, bytes.len()));
         bytes.extend_from_slice(&entry.blob);
     }
+    header
+}
 
+fn publish(
+    image: &mut GuestImage,
+    mut bytes: Vec<u8>,
+    pointers: Vec<(usize, usize)>,
+    width: usize,
+    output: u64,
+) -> Result<u64, u32> {
     image
         .win32
         .advapi
@@ -204,16 +216,70 @@ fn publish(
     let base = allocate(image, 0, bytes.len() as u64, READ | WRITE)?;
     for (field, offset) in pointers {
         let address = base + offset as u64;
-        bytes[field..field + layout.pointer]
-            .copy_from_slice(&address.to_le_bytes()[..layout.pointer]);
+        bytes[field..field + width].copy_from_slice(&address.to_le_bytes()[..width]);
     }
     if !image.memory.write_virt(base, &bytes)
-        || put(&mut image.memory, output, base, layout.pointer).is_err()
+        || put(&mut image.memory, output, base, width).is_err()
     {
         let _ = free(image, base);
         return Err(NOACCESS);
     }
     image.win32.advapi.credential_buffers.push(base);
+    Ok(base)
+}
+
+fn enumerate(
+    image: &mut GuestImage,
+    args: &[u64],
+    wide: bool,
+    layout: &Layout,
+    services: &mut dyn GuestServices,
+) -> Result<(), u32> {
+    let flags = args[1] as u32;
+    if flags != 0 {
+        return Err(if flags == 1 && args[0] == 0 {
+            NOT_SUPPORTED
+        } else {
+            INVALID_PARAMETER
+        });
+    }
+    let filter = string(image, args[0], wide, TARGET_LIMIT + 1)?;
+    let prefix = if args[0] == 0 {
+        &[][..]
+    } else {
+        filter.strip_suffix(&[u16::from(b'*')]).ok_or(INVALID_PARAMETER)?
+    };
+    if prefix.contains(&u16::from(b'*')) {
+        return Err(INVALID_PARAMETER);
+    }
+    let [count, output] = [args[2], args[3]];
+    if count == 0
+        || output == 0
+        || !image.memory.probe_write(count, 4)
+        || !image.memory.probe_write(output, layout.pointer)
+        || (count < output.saturating_add(layout.pointer as u64)
+            && output < count.saturating_add(4))
+    {
+        return Err(NOACCESS);
+    }
+
+    let entries = services.enumerate_session_credentials(prefix)?;
+    if entries.is_empty() {
+        return Err(NOT_FOUND);
+    }
+    let mut bytes = vec![0; entries.len() * layout.pointer];
+    let mut pointers = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let header = append_credential(&mut bytes, &mut pointers, entry, wide, layout);
+        pointers.push((index * layout.pointer, header));
+    }
+    let base = publish(image, bytes, pointers, layout.pointer, output)?;
+    if let Err(error) = put(&mut image.memory, count, entries.len() as u64, 4) {
+        let _ = free(image, base);
+        image.win32.advapi.credential_buffers.pop();
+        let _ = put(&mut image.memory, output, 0, layout.pointer);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -232,6 +298,8 @@ pub(in super::super) fn invoke(
             | "CredReadW"
             | "CredDeleteA"
             | "CredDeleteW"
+            | "CredEnumerateA"
+            | "CredEnumerateW"
     ) {
         return None;
     }
@@ -259,6 +327,9 @@ pub(in super::super) fn invoke(
                 let entry = capture(image, args[0], wide, &layout)?;
                 services.session_credential(CredentialRequest::Write(entry))?;
             }
+            "CredEnumerateA" | "CredEnumerateW" => {
+                enumerate(image, args, wide, &layout, services)?;
+            }
             "CredReadA" | "CredReadW" | "CredDeleteA" | "CredDeleteW" => {
                 check_type(args[1] as u32)?;
                 if args[2] as u32 != 0 {
@@ -275,7 +346,10 @@ pub(in super::super) fn invoke(
                     let entry = services
                         .session_credential(CredentialRequest::Read(&target))?
                         .ok_or(NOT_FOUND)?;
-                    publish(image, entry, args[3], wide, &layout)?;
+                    let mut bytes = Vec::new();
+                    let mut pointers = Vec::with_capacity(5);
+                    append_credential(&mut bytes, &mut pointers, &entry, wide, &layout);
+                    publish(image, bytes, pointers, layout.pointer, args[3])?;
                 } else {
                     services.session_credential(CredentialRequest::Delete(&target))?;
                 }

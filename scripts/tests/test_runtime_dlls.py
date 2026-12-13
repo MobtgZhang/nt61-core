@@ -176,6 +176,7 @@ mod arch {
                     'GetSecurityInfo', 'SetNamedSecurityInfoW', 'SetSecurityInfo',
                     'AllocateLocallyUniqueId',
                     'CheckTokenMembership', 'CredDeleteA', 'CredDeleteW', 'CredFree',
+                    'CredEnumerateA', 'CredEnumerateW',
                     'CredReadA', 'CredReadW', 'CredWriteA', 'CredWriteW',
                     'GetUserNameA', 'GetUserNameW', 'LogonUserW', 'LookupAccountNameW',
                     'CreateProcessAsUserA', 'CreateProcessAsUserW',

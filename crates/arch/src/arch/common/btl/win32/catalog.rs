@@ -2620,6 +2620,22 @@ pub const APIS: &[Api] = &[
         cdecl: false,
     },
     Api {
+        id: 5241,
+        dll: "advapi32.dll",
+        name: "CredEnumerateA",
+        arguments: 4,
+        x86_arguments: 4,
+        cdecl: false,
+    },
+    Api {
+        id: 5242,
+        dll: "advapi32.dll",
+        name: "CredEnumerateW",
+        arguments: 4,
+        x86_arguments: 4,
+        cdecl: false,
+    },
+    Api {
         id: 4202,
         dll: "advapi32.dll",
         name: "DuplicateToken",
@@ -9463,8 +9479,8 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "RevertToSelf" => (L, "Succeeds for translated threads running with their process primary token"),
             "DuplicateToken" => (L, "Creates an independent queryable impersonation token from a token handle granted TOKEN_DUPLICATE"),
             "GetUserNameA" | "GetUserNameW" => (H, "Reads the effective guest token's local account name with TCHAR buffer size validation"),
-            "CredDeleteA" | "CredDeleteW" | "CredFree" | "CredReadA" | "CredReadW" | "CredWriteA" | "CredWriteW" =>
-                (H, "Reads, writes and deletes generic session credentials scoped to the guest logon session, with ANSI and Unicode buffers"),
+            "CredDeleteA" | "CredDeleteW" | "CredEnumerateA" | "CredEnumerateW" | "CredFree" | "CredReadA" | "CredReadW" | "CredWriteA" | "CredWriteW" =>
+                (H, "Reads, writes, deletes and enumerates generic session credentials scoped to the guest logon session, with ANSI and Unicode buffers"),
             "AllocateLocallyUniqueId" => (H, "Allocates a boot-local LUID through the kernel allocator and writes the eight-byte guest structure"),
             "BuildTrusteeWithSidW" => (L, "Initializes a guest TRUSTEE_W with a borrowed SID pointer"),
             "SetEntriesInAclW" => (L, "Merges ordinary access ACEs for SID trustees into a LocalFree-owned ACL"),

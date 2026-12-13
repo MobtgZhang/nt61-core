@@ -278,6 +278,12 @@ pub trait IoHost {
     ) -> Result<Option<nt61::SessionCredential>, u32> {
         Err(1312)
     }
+    fn enumerate_session_credentials(
+        &mut self,
+        _prefix: &[u16],
+    ) -> Result<Vec<nt61::SessionCredential>, u32> {
+        Err(1312)
+    }
     fn printer_available(&mut self) -> bool {
         false
     }
@@ -1962,6 +1968,12 @@ impl<H: IoHost> GuestServices for IoServices<H> {
         request: nt61::CredentialRequest<'_>,
     ) -> Result<Option<nt61::SessionCredential>, u32> {
         self.host.session_credential(request)
+    }
+    fn enumerate_session_credentials(
+        &mut self,
+        prefix: &[u16],
+    ) -> Result<Vec<nt61::SessionCredential>, u32> {
+        self.host.enumerate_session_credentials(prefix)
     }
     fn create_named_pipe(&mut self, name: &str, options: PipeOptions) -> Result<u64, u32> {
         let handle = self.pipe_handle()?;

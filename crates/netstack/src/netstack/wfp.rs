@@ -10,6 +10,7 @@
 //! Clean-room implementation based on Windows 7 WFP architecture.
 
 use crate::ke::sync::Spinlock;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,95 @@ pub enum FilterDirection {
     Inbound,
     Outbound,
     Both,
+}
+
+/// Machine firewall rules evaluated at the IPv4 packet hooks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirewallRule {
+    pub name: String,
+    pub direction: FilterDirection,
+    pub action: FilterAction,
+    pub protocol: Option<u8>,
+    pub local_port: Option<u16>,
+    pub remote_port: Option<u16>,
+}
+
+impl FirewallRule {
+    pub fn is_valid(&self) -> bool {
+        !self.name.is_empty()
+            && self.name.len() <= 255
+            && !self.name.chars().any(char::is_control)
+            && !self.name.eq_ignore_ascii_case("all")
+            && matches!(
+                self.direction,
+                FilterDirection::Inbound | FilterDirection::Outbound
+            )
+            && matches!(self.action, FilterAction::Permit | FilterAction::Block)
+            && matches!(self.protocol, None | Some(1 | 6 | 17))
+            && (matches!(self.protocol, Some(6 | 17))
+                || (self.local_port.is_none() && self.remote_port.is_none()))
+            && self.local_port != Some(0)
+            && self.remote_port != Some(0)
+    }
+}
+
+pub const MAX_FIREWALL_RULES: usize = 128;
+
+pub struct FirewallPolicy {
+    pub enabled: bool,
+    pub rules: Vec<FirewallRule>,
+}
+
+impl FirewallPolicy {
+    pub const fn new() -> Self {
+        Self {
+            enabled: true,
+            rules: Vec::new(),
+        }
+    }
+
+    fn classify(
+        &self,
+        layer: FilterLayer,
+        src_port: u16,
+        dst_port: u16,
+        protocol: u8,
+    ) -> FilterAction {
+        if !self.enabled {
+            return FilterAction::Continue;
+        }
+        let (direction, local, remote) = match layer {
+            FilterLayer::InboundIpv4 => (FilterDirection::Inbound, dst_port, src_port),
+            FilterLayer::OutboundIpv4 => (FilterDirection::Outbound, src_port, dst_port),
+            _ => return FilterAction::Continue,
+        };
+        let mut result = FilterAction::Continue;
+        for rule in &self.rules {
+            if rule.direction != direction
+                || rule.protocol.is_some_and(|value| value != protocol)
+                || rule.local_port.is_some_and(|port| port != local)
+                || rule.remote_port.is_some_and(|port| port != remote)
+            {
+                continue;
+            }
+            if rule.action == FilterAction::Block {
+                return FilterAction::Block;
+            }
+            result = FilterAction::Permit;
+        }
+        result
+    }
+}
+
+static FIREWALL_POLICY: Spinlock<FirewallPolicy> = Spinlock::new(FirewallPolicy::new());
+
+pub fn apply_firewall_policy(policy: FirewallPolicy) {
+    let previous = core::mem::replace(&mut *FIREWALL_POLICY.lock(), policy);
+    drop(previous);
+}
+
+pub fn firewall_enabled() -> bool {
+    FIREWALL_POLICY.lock().enabled
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -198,6 +288,17 @@ pub fn filter_packet(
     let mut stats = FILTER_STATS.lock();
 
     stats.packets_inspected += 1;
+
+    // An explicit firewall block takes precedence over permit rules. Other
+    // providers retain the ability to block even if the firewall permits.
+    if FIREWALL_POLICY
+        .lock()
+        .classify(layer, src_port, dst_port, protocol)
+        == FilterAction::Block
+    {
+        stats.packets_blocked += 1;
+        return FilterAction::Block;
+    }
 
     for filter in engine.get_filters_for_layer(layer) {
         if filter.matches(src_ip, dst_ip, src_port, dst_port, protocol, interface) {

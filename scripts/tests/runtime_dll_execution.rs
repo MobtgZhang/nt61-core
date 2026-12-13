@@ -2298,7 +2298,8 @@ fn runtime_support_database_is_conservative_and_matches_unsupported_dispatch() {
                 | "GetNamedSecurityInfoW" | "GetSecurityInfo" | "SetNamedSecurityInfoW" | "SetSecurityInfo"
                 | "LogonUserW" | "LookupAccountNameW"
                 | "AllocateLocallyUniqueId" | "CheckTokenMembership" | "GetUserNameA" | "GetUserNameW"
-                | "CredDeleteA" | "CredDeleteW" | "CredFree" | "CredReadA" | "CredReadW"
+                | "CredDeleteA" | "CredDeleteW" | "CredEnumerateA" | "CredEnumerateW"
+                | "CredFree" | "CredReadA" | "CredReadW"
                 | "CredWriteA" | "CredWriteW" | "CreateProcessAsUserA" | "CreateProcessAsUserW") { H } else { L },
                 "{} x64={x64}", api.name);
             assert!(

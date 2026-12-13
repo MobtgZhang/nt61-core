@@ -1445,7 +1445,7 @@ fn generic_session_credential_round_trip_through_advapi() {
     use arch::common::btl::nt61::{CredentialRequest, SessionCredential};
 
     #[derive(Default)]
-    struct Session(Option<SessionCredential>);
+    struct Session(Vec<SessionCredential>);
     impl GuestServices for Session {
         fn call(&mut self, _: GuestAbi, _: Service, _: &[u64], _: &mut dyn GuestMemory) -> ServiceResult {
             unreachable!()
@@ -1457,20 +1457,28 @@ fn generic_session_credential_round_trip_through_advapi() {
         ) -> Result<Option<SessionCredential>, u32> {
             match request {
                 CredentialRequest::Write(credential) => {
-                    self.0 = Some(credential);
+                    self.0.push(credential);
                     Ok(None)
                 }
                 CredentialRequest::Read(target) => {
-                    let credential = self.0.as_ref().ok_or(1168u32)?;
-                    assert_eq!(credential.target, target);
+                    let credential = self.0.iter().find(|entry| entry.target == target)
+                        .ok_or(1168u32)?;
                     Ok(Some(credential.clone()))
                 }
                 CredentialRequest::Delete(target) => {
-                    let credential = self.0.take().ok_or(1168u32)?;
-                    assert_eq!(credential.target, target);
+                    let index = self.0.iter().position(|entry| entry.target == target)
+                        .ok_or(1168u32)?;
+                    self.0.remove(index);
                     Ok(None)
                 }
             }
+        }
+
+        fn enumerate_session_credentials(
+            &mut self,
+            prefix: &[u16],
+        ) -> Result<Vec<SessionCredential>, u32> {
+            Ok(self.0.iter().filter(|entry| entry.target.starts_with(prefix)).cloned().collect())
         }
     }
 
@@ -1481,6 +1489,8 @@ fn generic_session_credential_round_trip_through_advapi() {
         let target_wide = header + 0x200;
         let blob = header + 0x300;
         let output = header + 0x400;
+        let filter = header + 0x500;
+        let count = header + 0x600;
         let (width, size, blob_size, blob_pointer, persist) = if x64 {
             (8, 80, 32, 40, 48)
         } else {
@@ -1522,10 +1532,49 @@ fn generic_session_credential_round_trip_through_advapi() {
 
         call(&mut image, "CredFree", &[credential]);
         assert_eq!(image.memory.read_virt(published_blob, &mut read_blob), 0);
+
+        assert!(image.memory.write_virt(target_ansi, b"Other\0"));
+        assert_eq!(call(&mut image, "CredWriteA", &[header, 0]), 1);
+        assert_eq!(call(&mut image, "CredEnumerateA", &[0, 0, count, output]), 1);
+        assert_eq!(win32_u32(&mut image, count), 2);
+        let array = advapi_security_ptr(&mut image, output);
+        let first = advapi_security_ptr(&mut image, array);
+        let second = advapi_security_ptr(&mut image, array + width as u64);
+        assert_eq!(first % width as u64, 0);
+        assert_eq!(second % width as u64, 0);
+        for (record, expected) in [(first, &b"T\xe9st\0"[..]), (second, &b"Other\0"[..])] {
+            let name = advapi_security_ptr(&mut image, record + 8);
+            let mut bytes = vec![0; expected.len()];
+            assert_eq!(image.memory.read_virt(name, &mut bytes), expected.len());
+            assert_eq!(bytes, expected);
+        }
+        call(&mut image, "CredFree", &[array]);
+        assert_eq!(image.memory.read_virt(second, &mut read_blob), 0);
+
+        let prefix: Vec<u8> = "Té*\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(image.memory.write_virt(filter, &prefix));
+        assert_eq!(call(&mut image, "CredEnumerateW", &[filter, 0, count, output]), 1);
+        assert_eq!(win32_u32(&mut image, count), 1);
+        let array = advapi_security_ptr(&mut image, output);
+        let record = advapi_security_ptr(&mut image, array);
+        let name = advapi_security_ptr(&mut image, record + 8);
+        assert_eq!(image.memory.read_virt(name, &mut read_target), wide.len());
+        assert_eq!(read_target, wide);
+        call(&mut image, "CredFree", &[array]);
+        assert_eq!(call(&mut image, "CredEnumerateW", &[target_wide, 0, count, output]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 87);
+        assert_eq!(call(&mut image, "CredEnumerateA", &[0, 0, count, count]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 998);
+
+        assert!(image.memory.write_virt(target_ansi, b"T\xe9st\0"));
         assert_eq!(call(&mut image, "CredDeleteA", &[target_ansi, 1, 0]), 1);
         assert_eq!(call(&mut image, "CredReadA", &[target_ansi, 1, 0, output]), 0);
-        assert_eq!(advapi_security_ptr(&mut image, output), credential);
+        assert_eq!(advapi_security_ptr(&mut image, output), array);
         assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1168);
+        assert_eq!(call(&mut image, "CredEnumerateW", &[filter, 0, count, output]), 0);
+        assert_eq!(win32_value(&mut image, "kernel32.dll", "GetLastError", &[]), 1168);
+        assert_eq!(win32_u32(&mut image, count), 1);
+        assert_eq!(advapi_security_ptr(&mut image, output), array);
     }
 }
 

@@ -291,6 +291,15 @@ pub struct SessionCredential {
     pub last_written: u64,
 }
 
+impl Drop for SessionCredential {
+    fn drop(&mut self) {
+        for byte in &mut self.blob {
+            // SAFETY: byte is an exclusive reference into the secret buffer.
+            unsafe { core::ptr::write_volatile(byte, 0) };
+        }
+    }
+}
+
 pub enum CredentialRequest<'a> {
     Read(&'a [u16]),
     Write(SessionCredential),
@@ -594,6 +603,12 @@ pub trait GuestServices {
         &mut self,
         _request: CredentialRequest<'_>,
     ) -> Result<Option<SessionCredential>, u32> {
+        Err(1312)
+    }
+    fn enumerate_session_credentials(
+        &mut self,
+        _prefix: &[u16],
+    ) -> Result<Vec<SessionCredential>, u32> {
         Err(1312)
     }
     /// Win32 FILE_TYPE_* of a live handle in this guest service context.
