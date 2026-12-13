@@ -260,7 +260,7 @@ pub fn draw(
     let c = content(b);
     let visit = browser.current();
     f.fill_rect(c.x, c.y, c.width, c.height, 0xFFFFFFFF);
-    let height = applet_height(visit, c.width, &font, model.account_settings.page);
+    let height = browser.content_height(c.width, &font, model.account_settings.page);
     let page = page_rect(c, height, visit.scroll);
     let Some(page_clip) = clip.intersection(&c) else {
         f.set_draw_clip(Some(previous));
@@ -385,6 +385,9 @@ pub fn draw(
             WindowKind::DisplaySettings => {
                 crate::display_settings::draw(&model.display, f, page, model.display.now, &font, t)
             }
+            WindowKind::ControlPage(Page::ProgramsAndFeatures | Page::ActionCenter | Page::Firewall | Page::CredentialManager | Page::FirewallRules) => {
+                maintenance::draw(&browser.data, &browser.message, model, f, page, &font);
+            }
             WindowKind::ControlPage(kind) => draw_page(model, kind, f, page, &font),
             WindowKind::UserAccounts => {
                 crate::control_panel::draw(&model.account_settings, f, page, &font, &english)
@@ -466,6 +469,8 @@ pub fn draw(
 }
 fn category_description(kind: WindowKind) -> &'static str {
     match kind {
+        WindowKind::ControlPage(Page::Firewall) => "Check or change IPv4 firewall protection.",
+        WindowKind::ControlPage(Page::CredentialManager) => "View and remove credentials for this sign-in session.",
         WindowKind::System => strings::VIEW_SYSTEM_INFORMATION_AND_ADVANCED_SETTINGS,
         WindowKind::DisplaySettings => strings::CHANGE_THE_RESOLUTION_OF_YOUR_DISPLAY,
         WindowKind::Personalization => strings::CHANGE_YOUR_THEME_BACKGROUND_AND_WINDOW_COLOR,
@@ -482,7 +487,7 @@ fn item_icon(f: &mut Surface, kind: WindowKind, r: Rect) {
             theme::control_category(f, 5, r)
         }
         WindowKind::Personalization => theme::control_category(f, 5, r),
-        WindowKind::UserAccounts => theme::control_category(f, 4, r),
+        WindowKind::UserAccounts | WindowKind::ControlPage(Page::CredentialManager) => theme::control_category(f, 4, r),
         WindowKind::ShellSettings(Flyout::Network) => theme::control_category(f, 1, r),
         WindowKind::Application(app) => crate::applications::icons::draw(f, app, r),
         WindowKind::SoundSettings => theme::control_category(f, 2, r),
@@ -789,6 +794,7 @@ fn draw_page(model: &ShellModel, page: Page, f: &mut Surface, b: Rect, font: &Fo
                 0xFF666666,
             );
         }
+        Page::ProgramsAndFeatures | Page::ActionCenter | Page::Firewall | Page::CredentialManager => {}
         Page::ResolutionHelp => {
             heading(font, f, b, strings::WHAT_DISPLAY_SETTINGS_SHOULD_I_CHOOSE);
             t(
@@ -821,6 +827,6 @@ fn draw_page(model: &ShellModel, page: Page, f: &mut Surface, b: Rect, font: &Fo
                 );
             }
         }
-        Page::AllItems => {}
+        Page::AllItems | Page::FirewallRules => {}
     }
 }

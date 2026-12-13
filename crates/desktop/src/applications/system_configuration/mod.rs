@@ -41,13 +41,13 @@ const TOOLS: &[Tool] = &[
         name: "Change UAC Settings",
         description: "Change User Account Control settings.",
         command: "UserAccountControlSettings.exe",
-        app: None,
+        app: Some(AppId::UacSettings),
     },
     Tool {
         name: "Action Center",
         description: "Open Action Center.",
         command: "wscui.cpl",
-        app: None,
+        app: Some(AppId::ActionCenter),
     },
     Tool {
         name: "Windows Troubleshooting",
@@ -77,7 +77,7 @@ const TOOLS: &[Tool] = &[
         name: "Programs",
         description: "Uninstall or change programs and Windows features.",
         command: "appwiz.cpl",
-        app: None,
+        app: Some(AppId::ProgramsAndFeatures),
     },
     Tool {
         name: "System Properties",

@@ -63,6 +63,13 @@ pub enum AppId {
     PowerShell,
     PowerShellIse,
     RemoteAssistance,
+    UacSettings,
+    WindowsFeatures,
+    ProgramsAndFeatures,
+    ActionCenter,
+    Firewall,
+    CredentialManager,
+    FirewallRules,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Application {
@@ -121,6 +128,13 @@ apps! {
     (ComputerManagement,"Computer Management","compmgmt.msc","Administrative Tools","computer_management"),
     (DirectXDiagnostic,"DirectX Diagnostic Tool","dxdiag.exe","System Tools","directx_diagnostic"),
     (DiskCleanup,"Disk Cleanup","cleanmgr.exe","System Tools","disk_cleanup"),
+    (WindowsFeatures,"Windows Features","OptionalFeatures.exe","Control Panel","default_programs"),
+    (ProgramsAndFeatures,"Programs and Features","appwiz.cpl","Control Panel","default_programs"),
+    (ActionCenter,"Action Center","wscui.cpl","Control Panel","computer_management"),
+    (Firewall,"Windows Firewall","firewall.cpl","Control Panel","computer_management"),
+    (FirewallRules,"Windows Firewall with Advanced Security","wf.msc","Control Panel","computer_management"),
+    (CredentialManager,"Credential Manager","control.exe","Control Panel","computer_management"),
+    (UacSettings,"User Account Control Settings","UserAccountControlSettings.exe","Control Panel","system_configuration"),
     (SystemConfiguration,"System Configuration","msconfig.exe","Administrative Tools","system_configuration"),
     (PerformanceMonitor,"Performance Monitor","perfmon.exe","Administrative Tools","performance_monitor"),
     (StepsRecorder,"Problem Steps Recorder","psr.exe","Accessories","steps_recorder"),
@@ -168,7 +182,12 @@ impl Application {
             | AppId::PrintManagement
             | AppId::TaskScheduler
             | AppId::LocalSecurityPolicy
-            | AppId::LocalGroupPolicyEditor => return None,
+            | AppId::LocalGroupPolicyEditor
+            | AppId::ProgramsAndFeatures
+            | AppId::ActionCenter
+            | AppId::Firewall
+            | AppId::FirewallRules
+            | AppId::CredentialManager => return None,
             AppId::MediaPlayer => "Program Files/Windows Media Player/wmplayer.exe",
             AppId::WordPad => "Program Files/Windows NT/Accessories/wordpad.exe",
             AppId::Minesweeper => "Program Files/Microsoft Games/Minesweeper/Minesweeper.exe",
@@ -203,6 +222,8 @@ impl Application {
             AppId::DirectXDiagnostic => "Windows/System32/dxdiag.exe",
             AppId::DiskCleanup => "Windows/System32/cleanmgr.exe",
             AppId::SystemConfiguration => "Windows/System32/msconfig.exe",
+            AppId::UacSettings => "Windows/System32/UserAccountControlSettings.exe",
+            AppId::WindowsFeatures => "Windows/System32/OptionalFeatures.exe",
             AppId::PerformanceMonitor => "Windows/System32/perfmon.exe",
             AppId::StepsRecorder => "Windows/System32/psr.exe",
             AppId::DiskDefragmenter => "Windows/System32/dfrgui.exe",
@@ -298,6 +319,9 @@ pub fn resolve(command: &str) -> Option<AppId> {
         if target.eq_ignore_ascii_case("perfmon.msc") {
             return Some(AppId::PerformanceMonitor);
         }
+        if target.eq_ignore_ascii_case("wf.msc") {
+            return Some(AppId::FirewallRules);
+        }
         if [
             "compmgmt",
             "compmgmt.msc",
@@ -336,6 +360,32 @@ pub fn resolve(command: &str) -> Option<AppId> {
     {
         return Some(AppId::GettingStarted);
     }
+    if ["control /name Microsoft.ProgramsAndFeatures", "control.exe /name Microsoft.ProgramsAndFeatures", "control appwiz.cpl", "control.exe appwiz.cpl"]
+        .iter().any(|name| command.eq_ignore_ascii_case(name))
+    {
+        return Some(AppId::ProgramsAndFeatures);
+    }
+    if ["control /name Microsoft.ActionCenter", "control.exe /name Microsoft.ActionCenter", "control wscui.cpl", "control.exe wscui.cpl"]
+        .iter().any(|name| command.eq_ignore_ascii_case(name))
+    {
+        return Some(AppId::ActionCenter);
+    }
+    if [
+        "control /name Microsoft.WindowsFirewall",
+        "control.exe /name Microsoft.WindowsFirewall",
+        "control firewall.cpl",
+        "control.exe firewall.cpl",
+    ]
+    .iter()
+    .any(|name| command.eq_ignore_ascii_case(name))
+    {
+        return Some(AppId::Firewall);
+    }
+    if ["control /name Microsoft.CredentialManager", "control.exe /name Microsoft.CredentialManager"]
+        .iter().any(|name| command.eq_ignore_ascii_case(name))
+    {
+        return Some(AppId::CredentialManager);
+    }
     if command.eq_ignore_ascii_case("control.exe /name Microsoft.DefaultPrograms")
         || command.eq_ignore_ascii_case("control /name Microsoft.DefaultPrograms")
     {
@@ -359,7 +409,8 @@ pub fn resolve(command: &str) -> Option<AppId> {
         .iter()
         .find(|a| {
             a.title.eq_ignore_ascii_case(command)
-                || (a.id != AppId::DiskCleanup && (a.install_path().is_some() || a.id.is_administration_utility())
+                || (a.id != AppId::DiskCleanup && (a.install_path().is_some() || a.id.is_administration_utility()
+                    || matches!(a.id, AppId::ProgramsAndFeatures | AppId::ActionCenter | AppId::Firewall | AppId::FirewallRules))
                     && (a.executable.eq_ignore_ascii_case(leaf)
                         || a.executable
                             .trim_end_matches(".exe")

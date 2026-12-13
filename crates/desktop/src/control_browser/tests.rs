@@ -86,6 +86,47 @@ fn english_catalog_and_search_are_usable() {
 }
 
 #[test]
+fn action_center_opens_system_restore_without_leaving_the_page() {
+    let mut shell = ShellModel::new(Theme::aero());
+    let action_center = WindowKind::ControlPage(Page::ActionCenter);
+    let id = shell.open_window_with_kind("Action Center", 40, 40, 800, 580, action_center);
+    let window = shell.taskbar.windows.iter().find(|window| window.id == id).unwrap();
+    let bounds = body(window);
+    let link = maintenance::restore_link(maintenance::body(content(bounds)));
+
+    assert!(shell.control_click(id, bounds, link.x + 4, link.y + 4));
+    assert_eq!(shell.control_browser(id).unwrap().current().kind, action_center);
+    assert!(shell
+        .taskbar
+        .windows
+        .iter()
+        .any(|window| window.kind == WindowKind::Application(AppId::SystemRestore)));
+}
+
+#[test]
+fn advanced_firewall_rules_open_from_the_firewall_page_and_run() {
+    let mut shell = ShellModel::new(Theme::aero());
+    let firewall = WindowKind::ControlPage(Page::Firewall);
+    let advanced = WindowKind::ControlPage(Page::FirewallRules);
+    let id = shell.open_window_with_kind("Windows Firewall", 40, 40, 800, 580, firewall);
+    let window = shell.taskbar.windows.iter().find(|window| window.id == id).unwrap();
+    let bounds = body(window);
+    let page = content(bounds);
+
+    assert!(shell.control_click(id, bounds, page.x + 40, page.y + 80));
+    assert_eq!(shell.control_browser(id).unwrap().current().kind, advanced);
+    assert!(shell.control_history(id, false));
+    assert_eq!(shell.control_browser(id).unwrap().current().kind, firewall);
+    assert!(filtered_items("firewall").any(|item| item.kind == advanced));
+
+    for command in ["wf.msc", "mmc.exe wf.msc"] {
+        let app = crate::applications::catalog::resolve(command).unwrap();
+        let direct = shell.launch_application(app);
+        assert_eq!(shell.control_browser(direct).unwrap().current().kind, advanced);
+    }
+}
+
+#[test]
 fn category_sidebar_and_management_links_navigate_in_place() {
     let mut shell = ShellModel::new(Theme::aero());
     let id = shell.open_window_with_kind(
@@ -156,7 +197,9 @@ fn measured_breadcrumbs_navigate_to_the_label_that_was_clicked() {
     for (r, text, _) in &crumbs {
         assert!(r.width >= font.measure(text, 12).unwrap().width + 16);
     }
-    let (r, _, Breadcrumb::Window(destination)) = crumbs[1] else { panic!("expected a window breadcrumb") };
+    let (r, _, Breadcrumb::Window(destination)) = crumbs[1] else {
+        panic!("expected a window breadcrumb")
+    };
     shell.handle_window_control_click(id, r.x + 5, r.y + 5, 1024, 728);
     assert_eq!(shell.taskbar.windows[0].kind, destination);
     assert_eq!(shell.taskbar.windows.len(), 1);

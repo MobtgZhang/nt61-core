@@ -8,6 +8,9 @@ use crate::{
 };
 use alloc::{string::String, vec::Vec};
 
+mod credentials;
+mod firewall_rules;
+mod maintenance;
 pub mod paint;
 pub mod strings;
 #[cfg(test)]
@@ -21,6 +24,11 @@ pub enum Page {
     DisplayAdvanced,
     TextSize,
     ResolutionHelp,
+    ProgramsAndFeatures,
+    ActionCenter,
+    Firewall,
+    CredentialManager,
+    FirewallRules,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
@@ -45,6 +53,7 @@ pub struct Browser {
     pub view_open: bool,
     pub search_focus: bool,
     pub message: String,
+    data: maintenance::Data,
 }
 impl Browser {
     pub fn new(window_id: u32, title: &str, kind: WindowKind) -> Self {
@@ -65,6 +74,7 @@ impl Browser {
             view_open: false,
             search_focus: false,
             message: String::new(),
+            data: maintenance::Data::read(kind),
         }
     }
     pub fn current(&self) -> &Visit {
@@ -72,6 +82,18 @@ impl Browser {
     }
     pub fn current_mut(&mut self) -> &mut Visit {
         &mut self.history[self.cursor]
+    }
+    fn content_height(
+        &self,
+        width: u32,
+        font: &crate::graphics::font::FontLib,
+        account_page: AccountPage,
+    ) -> u32 {
+        let visit = self.current();
+        if visit.query.is_empty() && !matches!(self.data, maintenance::Data::None) {
+            return self.data.height();
+        }
+        applet_height(visit, width, font, account_page)
     }
     pub fn can_back(&self) -> bool {
         self.cursor > 0
@@ -184,6 +206,15 @@ pub fn breadcrumbs(
             kinds.extend([WindowKind::DisplaySettings, kind])
         }
         WindowKind::ControlPage(Page::Properties(_)) => kinds.extend([WindowKind::System, kind]),
+        WindowKind::ControlPage(Page::ProgramsAndFeatures) => {
+            kinds.extend([WindowKind::ControlCategory(3), kind]);
+        }
+        WindowKind::ControlPage(Page::ActionCenter | Page::Firewall | Page::FirewallRules) => {
+            kinds.extend([WindowKind::ControlCategory(0), kind]);
+        }
+        WindowKind::ControlPage(Page::CredentialManager) => {
+            kinds.extend([WindowKind::ControlCategory(4), kind]);
+        }
         WindowKind::ControlCategory(_) | WindowKind::ControlPage(Page::AllItems) => {
             kinds.push(kind)
         }
@@ -303,7 +334,8 @@ macro_rules! link {
 }
 pub const SHORTCUTS: [&[Link]; 8] = [
     &[
-        link!(strings::REVIEW_YOUR_COMPUTER_S_STATUS, WindowKind::System),
+        link!(strings::REVIEW_YOUR_COMPUTER_S_STATUS, WindowKind::ControlPage(Page::ActionCenter)),
+        link!(strings::WINDOWS_FIREWALL, WindowKind::ControlPage(Page::Firewall)),
         link!(
             strings::BACK_UP_YOUR_COMPUTER,
             WindowKind::ControlCategory(0)
@@ -340,7 +372,7 @@ pub const SHORTCUTS: [&[Link]; 8] = [
     ],
     &[link!(
         strings::UNINSTALL_A_PROGRAM,
-        WindowKind::Application(AppId::DefaultPrograms)
+        WindowKind::ControlPage(Page::ProgramsAndFeatures)
     )],
     &[
         link!(
@@ -390,6 +422,11 @@ pub const ITEMS: &[Link] = &[
     link!(strings::DISPLAY, WindowKind::ControlPage(Page::TextSize)),
     link!(strings::PERSONALIZATION, WindowKind::Personalization),
     link!(strings::USER_ACCOUNTS, WindowKind::UserAccounts),
+    link!("Programs and Features", WindowKind::ControlPage(Page::ProgramsAndFeatures)),
+    link!(strings::ACTION_CENTER, WindowKind::ControlPage(Page::ActionCenter)),
+    link!(strings::WINDOWS_FIREWALL, WindowKind::ControlPage(Page::Firewall)),
+    link!("Advanced firewall rules", WindowKind::ControlPage(Page::FirewallRules)),
+    link!(strings::CREDENTIAL_MANAGER, WindowKind::ControlPage(Page::CredentialManager)),
     link!(strings::SOUND, WindowKind::SoundSettings),
     link!(
         strings::DEVICE_MANAGER,
@@ -416,6 +453,10 @@ pub const ITEMS: &[Link] = &[
         WindowKind::ComputerManagement
     ),
 ];
+const TASKS: &[Link] = &[
+    link!("Turn Windows features on or off", WindowKind::Application(AppId::WindowsFeatures)),
+    link!("Change User Account Control settings", WindowKind::Application(AppId::UacSettings)),
+];
 pub fn title(kind: WindowKind) -> &'static str {
     match kind {
         WindowKind::ControlPanel => strings::CONTROL_PANEL,
@@ -430,6 +471,11 @@ pub fn title(kind: WindowKind) -> &'static str {
         WindowKind::ControlPage(Page::DisplayAdvanced) => strings::DISPLAY_ADAPTER_PROPERTIES,
         WindowKind::ControlPage(Page::TextSize) => strings::DISPLAY,
         WindowKind::ControlPage(Page::ResolutionHelp) => strings::CHOOSING_DISPLAY_SETTINGS,
+        WindowKind::ControlPage(Page::ProgramsAndFeatures) => "Programs and Features",
+        WindowKind::ControlPage(Page::ActionCenter) => strings::ACTION_CENTER,
+        WindowKind::ControlPage(Page::Firewall) => strings::WINDOWS_FIREWALL,
+        WindowKind::ControlPage(Page::FirewallRules) => "Advanced Firewall Rules",
+        WindowKind::ControlPage(Page::CredentialManager) => strings::CREDENTIAL_MANAGER,
         WindowKind::UserAccounts => strings::USER_ACCOUNTS,
         WindowKind::SoundSettings => strings::SOUND,
         WindowKind::Personalization => strings::PERSONALIZATION,
@@ -456,11 +502,45 @@ impl ShellModel {
     pub fn control_browser_mut(&mut self, id: u32) -> Option<&mut Browser> {
         self.control_browsers.iter_mut().find(|b| b.window_id == id)
     }
+    pub(crate) fn refresh_action_center(&mut self) {
+        let kind = WindowKind::ControlPage(Page::ActionCenter);
+        for browser in &mut self.control_browsers {
+            if browser.current().kind == kind {
+                browser.data = maintenance::Data::read(kind);
+            }
+        }
+    }
+    fn change_firewall(&mut self, id: u32, enabled: bool) {
+        let result = maintenance::set_firewall(enabled);
+        if let Some(browser) = self.control_browser_mut(id) {
+            browser.data = maintenance::Data::read(WindowKind::ControlPage(Page::Firewall));
+            browser.message = match result {
+                Ok(()) => "",
+                Err(nt61_abi::desktop_bridge::STATUS_ACCESS_DENIED) => {
+                    "Administrator permission is required to change the firewall."
+                }
+                Err(_) => "Windows could not save the firewall setting.",
+            }
+            .into();
+        }
+        if result.is_ok() {
+            self.refresh_action_center();
+        }
+    }
     pub fn navigate_control(&mut self, id: u32, destination: WindowKind) -> bool {
         if self.control_browser(id).is_none() {
             return false;
         }
-        if let WindowKind::Application(app @ (AppId::MemoryDiagnostic | AppId::Services | AppId::EventViewer | AppId::ComputerManagement)) = destination {
+        if let WindowKind::Application(
+            app @ (AppId::MemoryDiagnostic
+            | AppId::Services
+            | AppId::EventViewer
+            | AppId::ComputerManagement
+            | AppId::SystemRestore
+            | AppId::UacSettings
+            | AppId::WindowsFeatures),
+        ) = destination
+        {
             self.launch_application(app);
             return true;
         }
@@ -521,6 +601,10 @@ impl ShellModel {
         };
         if visit.kind == WindowKind::System {
             self.refresh_control_system();
+        }
+        let data = maintenance::Data::read(visit.kind);
+        if let Some(browser) = self.control_browser_mut(id) {
+            browser.data = data;
         }
         if let Some(window) = self.taskbar.windows.iter_mut().find(|w| w.id == id) {
             window.kind = visit.kind;
@@ -603,7 +687,7 @@ impl ShellModel {
         let Some(browser) = self.control_browser_mut(id) else {
             return false;
         };
-        let height = applet_height(browser.current(), b.width, &font, account_page);
+        let height = browser.content_height(b.width, &font, account_page);
         let max = height.saturating_sub(b.height);
         browser.current_mut().scroll = browser
             .current()
@@ -684,6 +768,22 @@ impl ShellModel {
         ) {
             return false;
         }
+        if browser.current().query.is_empty() {
+            if let Some(browser) = self.control_browser_mut(id) {
+                let handled = match &mut browser.data {
+                    maintenance::Data::Credentials(credentials) => {
+                        credentials.key(key, &mut browser.message)
+                    }
+                    maintenance::Data::FirewallRules(rules) => {
+                        rules.key(key, &mut browser.message)
+                    }
+                    _ => false,
+                };
+                if handled {
+                    return true;
+                }
+            }
+        }
         match key {
             input::PAGE_DOWN | input::DOWN => self.control_scroll(id, 80),
             input::PAGE_UP | input::UP => self.control_scroll(id, -80),
@@ -706,6 +806,9 @@ impl ShellModel {
         }
         if search(b).contains(x, y) {
             if let Some(browser) = self.control_browser_mut(id) {
+                if let maintenance::Data::Credentials(credentials) = &mut browser.data {
+                    credentials.cancel_form();
+                }
                 browser.search_focus = true;
             }
             return true;
@@ -751,12 +854,7 @@ impl ShellModel {
             return false;
         };
         let height = self.control_browser(id).map_or(0, |browser| {
-            applet_height(
-                browser.current(),
-                b.width,
-                &font,
-                self.account_settings.page,
-            )
+            browser.content_height(b.width, &font, self.account_settings.page)
         });
         if height > b.height && x >= b.x + b.width as i32 - 16 {
             let down = y >= b.y + b.height as i32 / 2;
@@ -869,6 +967,12 @@ impl ShellModel {
                 true
             }
             WindowKind::UserAccounts => {
+                if crate::control_panel::uac_link(page, self.account_settings.page)
+                    .is_some_and(|r| r.contains(x, y))
+                {
+                    self.launch_application(AppId::UacSettings);
+                    return true;
+                }
                 let previous = self.account_settings.page;
                 let handled = self.account_settings.click(page, x, y, &font);
                 if self.account_settings.page != previous {
@@ -934,6 +1038,56 @@ impl ShellModel {
                 }
                 true
             }
+            WindowKind::ControlPage(kind @ (Page::ProgramsAndFeatures | Page::ActionCenter | Page::Firewall)) => {
+                if let Some(destination) = maintenance::click(kind, page, x, y) {
+                    return self.navigate_control(id, destination);
+                }
+                if kind == Page::Firewall && maintenance::firewall_toggle(page).contains(x, y) {
+                    if let Some(maintenance::Data::Firewall(Some(enabled))) =
+                        self.control_browser(id).map(|browser| &browser.data)
+                    {
+                        self.change_firewall(id, !*enabled);
+                        return true;
+                    }
+                }
+                if kind == Page::Firewall && maintenance::firewall_refresh(page).contains(x, y) {
+                    self.sync_control_visit(id);
+                    if let Some(browser) = self.control_browser_mut(id) {
+                        browser.message.clear();
+                    }
+                    self.refresh_action_center();
+                    return true;
+                }
+                false
+            }
+            WindowKind::ControlPage(kind @ (Page::CredentialManager | Page::FirewallRules)) => {
+                if let Some(destination) = maintenance::click(kind, page, x, y) {
+                    return self.navigate_control(id, destination);
+                }
+                if let Some(browser) = self.control_browser_mut(id) {
+                    let body = maintenance::body(page);
+                    let handled = match &mut browser.data {
+                        maintenance::Data::Credentials(credentials) => {
+                            let was_adding = credentials.adding();
+                            let handled = credentials.click(body, x, y, &mut browser.message);
+                            if credentials.adding() != was_adding {
+                                browser.current_mut().scroll = 0;
+                                return handled;
+                            }
+                            handled
+                        }
+                        maintenance::Data::FirewallRules(rules) => {
+                            rules.click(body, x, y, &mut browser.message)
+                        }
+                        _ => false,
+                    };
+                    if handled {
+                        browser.current_mut().scroll = scroll.min(browser.data.height().saturating_sub(b.height));
+                        return true;
+                    }
+                }
+                false
+            }
             WindowKind::ControlPage(
                 Page::DisplayAdvanced | Page::TextSize | Page::ResolutionHelp,
             ) => {
@@ -975,7 +1129,8 @@ pub fn item_rect(b: Rect, index: usize, view: View) -> Rect {
 }
 pub fn filtered_items(query: &str) -> impl Iterator<Item = &'static Link> + '_ {
     let query = query.to_lowercase();
-    ITEMS.iter().filter(move |item| {
+    let tasks = if query.is_empty() { &[] } else { TASKS };
+    ITEMS.iter().chain(tasks).filter(move |item| {
         query.is_empty()
             || item.text.to_lowercase().contains(&query)
             || title(item.kind).to_lowercase().contains(&query)

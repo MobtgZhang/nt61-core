@@ -1,7 +1,10 @@
 use super::*;
-use alloc::format;
 use crate::compositor::aero;
-use crate::{graphics::font::{FontLib, UI_FONT}, shell::layout::UI_FONT_SIZE};
+use crate::{
+    graphics::font::{FontLib, UI_FONT},
+    shell::layout::UI_FONT_SIZE,
+};
+use alloc::format;
 const INK: u32 = 0xff000000;
 const GRAY: u32 = 0xff6d6d6d;
 
@@ -102,8 +105,19 @@ fn button(
     );
     frame.fill_rect(r.x + 2, r.y + 2, r.width.saturating_sub(4), 10, 0xfffafafa);
     if let Some(font) = font {
-        let label = Rect::new(r.x + 2, r.y + 2, r.width.saturating_sub(4), r.height.saturating_sub(4));
-        font.draw_centered_line(frame, s, label, UI_FONT_SIZE, if enabled { INK } else { GRAY });
+        let label = Rect::new(
+            r.x + 2,
+            r.y + 2,
+            r.width.saturating_sub(4),
+            r.height.saturating_sub(4),
+        );
+        font.draw_centered_line(
+            frame,
+            s,
+            label,
+            UI_FONT_SIZE,
+            if enabled { INK } else { GRAY },
+        );
     }
 }
 fn scroll_arrow(frame: &mut Surface, r: Rect, direction: usize, enabled: bool) {
@@ -448,6 +462,10 @@ fn font<F: Fn(&mut Surface, &str, Rect, u32)>(
     }
     label(frame, f, r, 14, 328, 420, &d.error);
 }
+pub(super) fn printer_row(r: Rect, index: usize) -> Rect {
+    Rect::new(r.x + 70, r.y + 68 + index as i32 * 24, 366, 24)
+}
+
 fn print<F: Fn(&mut Surface, &str, Rect, u32)>(
     d: &PrintDialog,
     frame: &mut Surface,
@@ -462,8 +480,20 @@ fn print<F: Fn(&mut Surface, &str, Rect, u32)>(
         0xff808080,
     );
     crate::applications::explorer::theme::printer(frame, Rect::new(r.x + 28, r.y + 78, 32, 32));
-    label(frame, f, r, 70, 80, 380, "NT61 PostScript Document Writer");
-    label(frame, f, r, 28, 109, 420, "Status: Ready — output in Documents");
+    if d.xps_available {
+        for (index, name) in ["NT61 PostScript Document Writer", "XPS Document Writer"].into_iter().enumerate() {
+            let row = printer_row(r, index);
+            radio(frame, f, row, name, d.xps == (index == 1), true);
+            if d.focus == index + 7 {
+                focus_ring(frame, row);
+            }
+        }
+        let status = if d.xps { "Choose where to save the XPS file" } else { "Output in Documents" };
+        label(frame, f, r, 70, 120, 366, status);
+    } else {
+        label(frame, f, r, 70, 80, 380, "NT61 PostScript Document Writer");
+        label(frame, f, r, 28, 109, 420, "Output in Documents");
+    }
     label(frame, f, r, 18, 151, 200, "Page Range");
     radio(
         frame,
@@ -649,7 +679,16 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
             select,
             error,
             ..
-        } => page(draft, *focus, *select, error, frame, content, f, button_font.as_deref()),
+        } => page(
+            draft,
+            *focus,
+            *select,
+            error,
+            frame,
+            content,
+            f,
+            button_font.as_deref(),
+        ),
     }
     frame.set_draw_clip(Some(old_clip));
     let limits = super::scroll_limits(dialog, body);
@@ -680,7 +719,14 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         true,
         true,
     );
-    button(frame, button_font.as_deref(), cancel_button(r), "Cancel", true, false);
+    button(
+        frame,
+        button_font.as_deref(),
+        cancel_button(r),
+        "Cancel",
+        true,
+        false,
+    );
     if let Dialog::Page { popup, .. } = dialog {
         popup.draw(frame, f);
     }

@@ -85,10 +85,11 @@ pub fn part(bytes: &[u8], name: &str) -> Result<Vec<u8>, &'static str> {
     Err("Required document part is missing.")
 }
 /// OPC parts are emitted as stored ZIP entries for interoperable, bounded saves.
-pub fn write(parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
+pub fn write(parts: &[(impl AsRef<str>, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut directory = Vec::new();
     for (name, data) in parts {
+        let name = name.as_ref();
         let offset = out.len() as u32;
         let crc = crc32fast::hash(data);
         let len = data.len() as u32;

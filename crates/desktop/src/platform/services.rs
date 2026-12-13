@@ -57,10 +57,24 @@ fn exchange_with(
         7 * 8
     } else if operation == nt61_abi::session_bridge::ISCSI_DISCOVER {
         8
+    } else if operation == nt61_abi::session_bridge::TELNET_START {
+        8
+    } else if operation == nt61_abi::session_bridge::TELNET_IO {
+        nt61_abi::session_bridge::TELNET_OUTPUT_MAX
     } else if operation == nt61_abi::session_bridge::SYSTEM_RESTORE && path == "list" {
         nt61_abi::session_bridge::RESTORE_POINT_LIMIT
             * (10 + nt61_abi::session_bridge::RESTORE_DESCRIPTION_LIMIT)
     } else if operation == nt61_abi::session_bridge::LOCAL_SECURITY_POLICY {
+        1
+    } else if operation == nt61_abi::session_bridge::SESSION_CREDENTIALS && path.starts_with("list:") {
+        4096
+    } else if operation == nt61_abi::session_bridge::FIREWALL_RULES && path == "list" {
+        nt61_abi::session_bridge::FIREWALL_RULE_LIMIT
+            * nt61_abi::session_bridge::FIREWALL_RULE_MAX_BYTES
+    } else if matches!(operation, nt61_abi::session_bridge::UAC_SETTINGS
+        | nt61_abi::session_bridge::FIREWALL_SETTINGS
+        | nt61_abi::session_bridge::TFTP_CLIENT_FEATURE
+        | nt61_abi::session_bridge::OPTIONAL_WINDOWS_FEATURES) && path == "get" {
         1
     } else if operation == nt61_abi::session_bridge::DISPLAY_MODES {
         256
@@ -129,7 +143,7 @@ fn exchange_with(
     // A read can be retried with the required capacity. A command or write
     // must never be repeated: it may already have changed the system.
     if result == Err(STATUS_BUFFER_TOO_SMALL)
-        && matches!(
+        && (operation == nt61_abi::session_bridge::SESSION_CREDENTIALS && path.starts_with("list:") || matches!(
             operation,
             LIST | READ | PROCESSES | nt61_abi::session_bridge::EVENT_LOG
                 | nt61_abi::session_bridge::SERVICE_QUERY
@@ -137,7 +151,7 @@ fn exchange_with(
                 | nt61_abi::session_bridge::BOOT_MENU
                 | nt61_abi::session_bridge::STARTUP_REGISTRY
                 | nt61_abi::session_bridge::REGISTRY_BROWSE
-        )
+        ))
         && request.length > buffer.len() as u64
         && request.length <= MAX_TRANSFER as u64
     {
@@ -268,6 +282,20 @@ pub fn diskpart(
 }
 
 /// Start command execution without blocking the compositor or modal input.
+pub fn telnet_start(arguments: &str) -> Result<u64, u32> {
+    let (bytes, _) = exchange(nt61_abi::session_bridge::TELNET_START, arguments, &[])?;
+    Ok(u64::from_le_bytes(bytes.as_slice().try_into().map_err(|_| STATUS_INVALID_PARAMETER)?))
+}
+
+pub fn telnet_io(id: u64, input: &[u8]) -> Result<(Vec<u8>, u32), u32> {
+    if input.len() > nt61_abi::session_bridge::TELNET_INPUT_MAX {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let mut frame = (input.len() as u16).to_le_bytes().to_vec();
+    frame.extend_from_slice(input);
+    exchange(nt61_abi::session_bridge::TELNET_IO, &alloc::format!("{id}"), &frame)
+}
+
 pub fn command_start(line: &str, directory: &str) -> Result<u64, u32> {
     if directory.len() >= CWD_BYTES {
         return Err(STATUS_INVALID_PARAMETER);
@@ -404,6 +432,38 @@ pub fn display_set(w: u32, h: u32) -> Result<(), u32> {
 
 pub fn display_preference(command: &str) -> Result<(), u32> {
     exchange(nt61_abi::session_bridge::DISPLAY_SET, command, &[]).map(|_| ())
+}
+
+pub fn save_session_credential(target: &str, username: &str, password: &str) -> Result<(), u32> {
+    use nt61_abi::session_bridge::*;
+
+    let lengths = [target, username, password].map(|value| value.encode_utf16().count());
+    if !(1..=CREDENTIAL_TARGET_LIMIT).contains(&lengths[0])
+        || !(1..=CREDENTIAL_USERNAME_LIMIT).contains(&lengths[1])
+        || lengths[2] > CREDENTIAL_PASSWORD_LIMIT
+    {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let mut bytes = Vec::with_capacity(6 + lengths.iter().sum::<usize>() * 2);
+    bytes.extend(lengths.into_iter().flat_map(|length| (length as u16).to_le_bytes()));
+    bytes.extend([target, username, password].into_iter().flat_map(|value| {
+        value.encode_utf16().flat_map(u16::to_le_bytes)
+    }));
+    let action = "save";
+    let result = submit(&mut Request {
+        version: VERSION,
+        operation: SESSION_CREDENTIALS,
+        path: action.as_ptr() as u64,
+        path_length: action.len() as u64,
+        data: bytes.as_ptr() as u64,
+        capacity: bytes.len() as u64,
+        ..Request::default()
+    });
+    for byte in &mut bytes {
+        // SAFETY: byte is an exclusive reference into the request buffer.
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
+    result
 }
 
 pub fn accounts() -> Result<Vec<crate::accounts::Account>, u32> {

@@ -192,6 +192,42 @@ fn name(input: &mut &[u8]) -> Result<String, u32> {
         .map_err(|_| file_ops::STATUS_INVALID_PARAMETER)
 }
 
+pub(crate) fn installed_programs() -> Result<Vec<(String, String)>, u32> {
+    const ROOTS: &[&str] = &[
+        r"HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKEY_LOCAL_MACHINE\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    ];
+    let mut programs = Vec::new();
+    for root in ROOTS {
+        let keys = match snapshot(root) {
+            Ok((keys, _)) => keys,
+            Err(file_ops::STATUS_NOT_FOUND) => continue,
+            Err(status) => return Err(status),
+        };
+        for key in keys {
+            let (_, values) = match snapshot(&format!("{root}\\{key}")) {
+                Ok(entry) => entry,
+                Err(file_ops::STATUS_NOT_FOUND) => continue,
+                Err(status) => return Err(status),
+            };
+            if values.iter().any(|value| {
+                value.name.eq_ignore_ascii_case("SystemComponent")
+                    && value.kind == 4 && value.data.as_slice() == 1u32.to_le_bytes()
+            }) {
+                continue;
+            }
+            let string = |name: &str| values.iter().find(|value| value.name.eq_ignore_ascii_case(name))
+                .and_then(Value::string);
+            if let Some(name) = string("DisplayName").filter(|name| !name.is_empty()) {
+                programs.push((name, string("Publisher").unwrap_or_default()));
+            }
+        }
+    }
+    programs.sort_by_cached_key(|(name, _)| name.to_ascii_lowercase());
+    Ok(programs)
+}
+
 pub(super) fn snapshot(path: &str) -> Result<(Vec<String>, Vec<Value>), u32> {
     let response = services::transfer(ops::REGISTRY_BROWSE, path, &[])?;
     let mut input = response.as_slice();

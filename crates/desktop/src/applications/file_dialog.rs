@@ -23,6 +23,7 @@ pub enum Filter {
     RichText,
     Documents,
     Docx,
+    Xps,
     Bitmap,
     Wave,
     Images,
@@ -45,6 +46,7 @@ impl Filter {
                 .iter()
                 .any(|e| name.ends_with(e)),
             Self::Docx => name.ends_with(".docx"),
+            Self::Xps => name.ends_with(".xps"),
             Self::Images => super::associations::resolve(&name) == Some(super::AppId::PhotoViewer),
             Self::Bitmap => name.ends_with(".bmp"),
             Self::Wave => name.ends_with(".wav"),
@@ -66,6 +68,7 @@ impl Filter {
             Self::RichText => "Rich Text (*.rtf)",
             Self::Documents => "Documents (*.rtf;*.docx;*.doc;*.txt)",
             Self::Docx => "Office Open XML Document (*.docx)",
+            Self::Xps => "XPS Document (*.xps)",
             Self::Images => "Pictures (*.bmp;*.jpg;*.png;*.gif;*.tif;*.ico)",
             Self::Bitmap => "Bitmap (*.bmp)",
             Self::Wave => "Wave Sound (*.wav)",
@@ -84,6 +87,7 @@ impl Filter {
             Self::Text => ".txt",
             Self::RichText | Self::Documents => ".rtf",
             Self::Docx => ".docx",
+            Self::Xps => ".xps",
             Self::Images => ".png",
             Self::Bitmap => ".bmp",
             Self::Wave => ".wav",
@@ -131,6 +135,7 @@ pub struct FileDialog {
     pub guest_extension: String,
     pub guest_encodings: Vec<String>,
     pub guest_encoding_index: usize,
+    pub(super) xps_job: Option<Vec<u8>>,
     default_filter: Filter,
     pub entries: Vec<Entry>,
     list: ListView,
@@ -173,6 +178,7 @@ impl FileDialog {
     fn caption(&self) -> &'static str {
         match (self.mode, self.default_filter) {
             (Mode::SaveAs, Filter::Registry) => "Export Registry File",
+            (Mode::SaveAs, Filter::Xps) => "Save XPS Print Output",
             (Mode::SaveAs, _) => "Save As",
             (Mode::Open, _) => "Open",
         }
@@ -215,6 +221,7 @@ impl FileDialog {
             guest_extension: String::new(),
             guest_encodings: Vec::new(),
             guest_encoding_index: 0,
+            xps_job: None,
             default_filter: filter,
             entries: Vec::new(),
             list: ListView::new(1),
@@ -539,6 +546,10 @@ impl FileDialog {
             self.status = "The file name is invalid.".into();
             return Result::None;
         }
+        if self.default_filter == Filter::Xps && !Filter::Xps.accepts(name) {
+            self.status = "Choose a file name ending in .xps.".into();
+            return Result::None;
+        }
         if let Some(id) = existing {
             if self.overwrite != Some(id) || self.overwrite_path.as_deref() != Some(path.as_str()) {
                 self.overwrite = Some(id);
@@ -574,7 +585,7 @@ impl FileDialog {
                 Filter::Text,
                 Filter::All
             ],
-            Filter::All => alloc::vec![Filter::All],
+            Filter::All | Filter::Xps => alloc::vec![self.default_filter],
             value => alloc::vec![value, Filter::All],
         }
     }

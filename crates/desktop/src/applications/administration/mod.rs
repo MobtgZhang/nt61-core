@@ -13,6 +13,7 @@ mod archive;
 pub(super) mod defragmenter;
 pub(super) mod odbc_view;
 mod registry;
+pub(crate) use registry::installed_programs;
 use registry::ValueType;
 mod registry_view;
 mod restore;
@@ -20,6 +21,10 @@ pub(crate) use registry::run_is_disabled;
 mod task_view;
 mod tasks;
 pub(crate) use tasks::run_due;
+
+pub(crate) fn latest_restore_point() -> Result<Option<String>, String> {
+    Ok(restore::list()?.into_iter().next().map(|point| point.info))
+}
 
 pub const SIZE: (i32, i32) = (740, 470);
 const FIELD_LIMIT: usize = 1024;

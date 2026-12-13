@@ -1,5 +1,5 @@
 //! Shared application modal dialogs. Changes are applied only after acceptance.
-//! Printing submits complete jobs to the durable PostScript document backend.
+//! Printing submits PostScript jobs or opens a save dialog for XPS output.
 use super::{explorer::input, notepad, AppAction, AppState, ApplicationSession};
 use crate::{
     graphics::{Rect, Surface},
@@ -58,6 +58,8 @@ impl FontDialog {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrintDialog {
+    pub xps_available: bool,
+    pub xps: bool,
     pub selection_available: bool,
     pub selection: bool,
     pub range: bool,
@@ -70,8 +72,10 @@ pub struct PrintDialog {
     pub error: String,
 }
 impl PrintDialog {
-    fn new(selection_available: bool) -> Self {
+    fn new(selection_available: bool, xps_available: bool) -> Self {
         Self {
+            xps_available,
+            xps: false,
             selection_available,
             selection: false,
             range: false,
@@ -149,9 +153,18 @@ pub fn open_font(app: &mut ApplicationSession) {
 }
 pub fn open_print(app: &mut ApplicationSession) {
     let selection = matches!(&app.state, AppState::Document(d) if d.selection().is_some());
+    let mut xps = app.guest_dialog.is_none()
+        && matches!(app.id, super::AppId::Notepad | super::AppId::Paint);
+    if cfg!(target_os = "none") && xps {
+        use nt61_abi::session_bridge::{FEATURE_XPS_SERVICES, OPTIONAL_WINDOWS_FEATURES};
+        xps = matches!(
+            crate::platform::services::transfer(OPTIONAL_WINDOWS_FEATURES, "get", &[]).as_deref(),
+            Ok([enabled]) if enabled & FEATURE_XPS_SERVICES != 0
+        );
+    }
     app.menu = false;
     app.common_scroll = (0, 0);
-    app.common_dialog = Some(Dialog::Print(PrintDialog::new(selection)));
+    app.common_dialog = Some(Dialog::Print(PrintDialog::new(selection, xps)));
 }
 pub fn open_page(app: &mut ApplicationSession) {
     app.menu = false;
@@ -261,15 +274,27 @@ pub fn key(app: &mut ApplicationSession, key: u8) -> AppAction {
         },
         Dialog::Print(draft) => match key {
             13 => {
-                if !draft.valid_options() { draft.error="Enter a valid page range and 1 to 9999 copies.".into(); }
-                else if app.guest_dialog.is_some() {accept=true;}
-                else {match super::printing::print(app,draft){
-                    Ok(job)=>{app.status=alloc::format!("Printed to Documents\\Print-{job:08}.ps");accept=true;},
-                    Err(error)=>draft.error=error,
-                }}
+                if !draft.valid_options() {
+                    draft.error = "Enter a valid page range and 1 to 9999 copies.".into();
+                } else if app.guest_dialog.is_some() {
+                    accept = true;
+                } else if draft.xps {
+                    match super::printing::xps_document(app, draft) {
+                        Ok(bytes) => return AppAction::SaveXps(bytes),
+                        Err(error) => draft.error = error,
+                    }
+                } else {
+                    match super::printing::print(app, draft) {
+                        Ok(job) => {
+                            app.status = alloc::format!("Printed to Documents\\Print-{job:08}.ps");
+                            accept = true;
+                        }
+                        Err(error) => draft.error = error,
+                    }
+                }
             }
             9 => {
-                draft.focus = (draft.focus + 1) % 7;
+                draft.focus = (draft.focus + 1) % if draft.xps_available { 9 } else { 7 };
                 if draft.focus == 4 && !draft.selection_available {
                     draft.focus = 5;
                 }
@@ -288,6 +313,8 @@ pub fn key(app: &mut ApplicationSession, key: u8) -> AppAction {
                 draft.selection = false;
             }
             b' ' if draft.focus == 6 => draft.collate = !draft.collate,
+            b' ' if draft.focus == 7 => draft.xps = false,
+            b' ' if draft.focus == 8 => draft.xps = true,
             _ if draft.focus >= 3 => {}
             _ => {
                 let field = match draft.focus {
@@ -424,7 +451,8 @@ fn reveal_focus(app: &mut ApplicationSession, body: Rect) {
             3 => Rect::new(22, 178, 125, 24),
             4 => Rect::new(156, 178, 125, 24),
             5 => Rect::new(22, 208, 125, 24),
-            _ => Rect::new(302, 246, 125, 24),
+            6 => Rect::new(302, 246, 125, 24),
+            _ => render::printer_row(Rect::new(0, 0, 480, 340), draft.focus - 7),
         },
         Dialog::Page { focus, .. } => match focus {
             0..=5 => render::page_field(Rect::new(0, 0, 460, 382), *focus),
@@ -524,10 +552,9 @@ pub fn pointer_event(
     y: i32,
     down: bool,
     held: bool,
-) -> bool {
+) -> (bool, AppAction) {
     if down {
-        pointer(app, body, x, y);
-        return true;
+        return (true, pointer(app, body, x, y));
     }
     let content = app
         .common_dialog
@@ -536,15 +563,17 @@ pub fn pointer_event(
     if let Some(dialog) = &mut app.common_dialog {
         let r = content.unwrap();
         match dialog {
-            Dialog::Color { draft, .. } => return draft.drag_to(x - r.x, y - r.y, held),
+            Dialog::Color { draft, .. } => {
+                return (draft.drag_to(x - r.x, y - r.y, held), AppAction::None);
+            }
             Dialog::Page { popup, .. } if popup.is_open() => {
                 popup.pointer(x, y, false);
-                return true;
+                return (true, AppAction::None);
             }
             _ => {}
         }
     }
-    false
+    (false, AppAction::None)
 }
 
 pub fn wheel(app: &mut ApplicationSession, body: Rect, delta: i32) -> bool {
@@ -569,9 +598,9 @@ pub fn wheel(app: &mut ApplicationSession, body: Rect, delta: i32) -> bool {
 }
 
 /// Route a modal click. All geometry is shared with rendering.
-pub fn pointer(app: &mut ApplicationSession, body: Rect, x: i32, y: i32) {
+pub fn pointer(app: &mut ApplicationSession, body: Rect, x: i32, y: i32) -> AppAction {
     let Some(mut dialog) = app.common_dialog.take() else {
-        return;
+        return AppAction::None;
     };
     let window = bounds(&dialog, body);
     let r = content_rect(app, &dialog, body);
@@ -582,7 +611,7 @@ pub fn pointer(app: &mut ApplicationSession, body: Rect, x: i32, y: i32) {
                 draft.letter = id == 1;
             }
             app.common_dialog = Some(dialog);
-            return;
+            return AppAction::None;
         }
     }
     let cancel = Rect::new(window.x + window.width as i32 - 30, window.y + 4, 25, 21)
@@ -591,12 +620,7 @@ pub fn pointer(app: &mut ApplicationSession, body: Rect, x: i32, y: i32) {
     let accept = render::ok_button(window).contains(x, y);
     if cancel || accept {
         app.common_dialog = Some(dialog);
-        if cancel {
-            key(app, 27);
-        } else {
-            key(app, 13);
-        }
-        return;
+        return key(app, if cancel { 27 } else { 13 });
     }
     let limits = scroll_limits(&dialog, body);
     for index in 0..4 {
@@ -613,12 +637,12 @@ pub fn pointer(app: &mut ApplicationSession, body: Rect, x: i32, y: i32) {
                 offset.saturating_add(48).min(limit)
             };
             app.common_dialog = Some(dialog);
-            return;
+            return AppAction::None;
         }
     }
     if !render::content_clip(window).contains(x, y) {
         app.common_dialog = Some(dialog);
-        return;
+        return AppAction::None;
     }
     let effects = app.id != super::AppId::Notepad;
     match &mut dialog {
@@ -658,6 +682,14 @@ pub fn pointer(app: &mut ApplicationSession, body: Rect, x: i32, y: i32) {
             }
         }
         Dialog::Print(draft) => {
+            if draft.xps_available {
+                for index in 0..2 {
+                    if render::printer_row(r, index).contains(x, y) {
+                        draft.xps = index == 1;
+                        draft.focus = index + 7;
+                    }
+                }
+            }
             for i in 0..3 {
                 if render::print_field(r, i).contains(x, y) {
                     draft.focus = i;
@@ -717,6 +749,7 @@ pub fn pointer(app: &mut ApplicationSession, body: Rect, x: i32, y: i32) {
         }
     }
     app.common_dialog = Some(dialog);
+    AppAction::None
 }
 
 #[cfg(test)]
@@ -945,17 +978,33 @@ mod tests {
                 let mut ink = None::<(u32, u32, u32, u32)>;
                 for row in 2..button.height - 2 {
                     for column in 2..button.width - 2 {
-                        let pixel = surface.pixel(button.x as u32 + column, button.y as u32 + row).unwrap();
+                        let pixel = surface
+                            .pixel(button.x as u32 + column, button.y as u32 + row)
+                            .unwrap();
                         if pixel & 0x00ff_ffff < 0x0080_8080 {
-                            ink = Some(ink.map_or((column, row, column, row), |(left, top, right, bottom)| {
-                                (left.min(column), top.min(row), right.max(column), bottom.max(row))
-                            }));
+                            ink = Some(ink.map_or(
+                                (column, row, column, row),
+                                |(left, top, right, bottom)| {
+                                    (
+                                        left.min(column),
+                                        top.min(row),
+                                        right.max(column),
+                                        bottom.max(row),
+                                    )
+                                },
+                            ));
                         }
                     }
                 }
                 let (left, top, right, bottom) = ink.expect("button label must be visible");
-                assert!(left.abs_diff(button.width - 1 - right) <= 2, "horizontal margins: {ink:?}");
-                assert!(top.abs_diff(button.height - 1 - bottom) <= 2, "vertical margins: {ink:?}");
+                assert!(
+                    left.abs_diff(button.width - 1 - right) <= 2,
+                    "horizontal margins: {ink:?}"
+                );
+                assert!(
+                    top.abs_diff(button.height - 1 - bottom) <= 2,
+                    "vertical margins: {ink:?}"
+                );
             }
         }
     }

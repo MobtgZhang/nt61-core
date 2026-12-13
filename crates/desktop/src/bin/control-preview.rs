@@ -21,6 +21,8 @@ fn main() {
         "resolution" | "resolution-list" => WindowKind::DisplaySettings,
         "advanced" => WindowKind::ControlPage(Page::DisplayAdvanced),
         "text" => WindowKind::ControlPage(Page::TextSize),
+        "programs" => WindowKind::ControlPage(Page::ProgramsAndFeatures),
+        "action-center" => WindowKind::ControlPage(Page::ActionCenter),
         "manage-accounts" | "create-account" => WindowKind::UserAccounts,
         value if value.starts_with("properties-") => {
             WindowKind::ControlPage(Page::Properties(value[11..].parse().unwrap()))

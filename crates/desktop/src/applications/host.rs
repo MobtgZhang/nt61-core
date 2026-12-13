@@ -47,6 +47,21 @@ impl ShellModel {
         self.applications.iter().find(|a| a.window_id == id)
     }
     pub fn launch_application(&mut self, id: AppId) -> u32 {
+        use crate::control_browser::{title, Page};
+        let panel = match id {
+            AppId::ActionCenter => Some(Page::ActionCenter),
+            AppId::ProgramsAndFeatures => Some(Page::ProgramsAndFeatures),
+            AppId::Firewall => Some(Page::Firewall),
+            AppId::FirewallRules => Some(Page::FirewallRules),
+            AppId::CredentialManager => Some(Page::CredentialManager),
+            _ => None,
+        };
+        if let Some(page) = panel {
+            let kind = WindowKind::ControlPage(page);
+            let width = self.viewport.0.min(800) as i32;
+            let height = self.viewport.1.saturating_sub(crate::shell::TASKBAR_HEIGHT).min(560) as i32;
+            return self.open_window_with_kind(title(kind), 0, 0, width, height, kind);
+        }
         if id == AppId::Run && super::administration::run_is_disabled() {
             return 0;
         }
@@ -55,6 +70,7 @@ impl ShellModel {
             AppId::TaskManager | AppId::MediaPlayer | AppId::DeviceManager | AppId::SoundRecorder
                 | AppId::MemoryDiagnostic | AppId::Services | AppId::Run | AppId::DiskCleanup
                 | AppId::SystemConfiguration | AppId::StepsRecorder | AppId::RepairDisc | AppId::SystemRestore
+                | AppId::UacSettings | AppId::WindowsFeatures
         ) {
             if let Some(window) = self
                 .applications
@@ -86,6 +102,8 @@ impl ShellModel {
             AppId::EventViewer => (800, 558),
             AppId::DiskCleanup => (410, 466),
             AppId::SystemConfiguration => super::system_configuration::SIZE,
+            AppId::UacSettings => super::uac_settings::SIZE,
+            AppId::WindowsFeatures => super::windows_features::SIZE,
             AppId::DiskDefragmenter => super::administration::defragmenter::SIZE,
             AppId::OdbcAdministrator => super::administration::odbc_view::SIZE,
             AppId::RepairDisc => super::repair_disc::SIZE,
@@ -119,7 +137,7 @@ impl ShellModel {
             _ => (640, 460),
         };
         let offset = (self.taskbar.windows.len() % 5) as i32 * 22;
-        let (x, y) = if matches!(id, AppId::DirectXDiagnostic | AppId::SystemConfiguration | AppId::OdbcAdministrator | AppId::RepairDisc) {
+        let (x, y) = if matches!(id, AppId::DirectXDiagnostic | AppId::SystemConfiguration | AppId::OdbcAdministrator | AppId::RepairDisc | AppId::UacSettings | AppId::WindowsFeatures) {
             (
                 ((self.viewport.0 as i32 - width) / 2).max(0),
                 ((self.viewport.1 as i32 - crate::shell::TASKBAR_HEIGHT as i32 - height) / 2)
@@ -174,6 +192,17 @@ impl ShellModel {
         }
         if let AppState::PowerShell(host) = &mut app.state {
             host.set_home(&mut self.files, &self.session.identity);
+        }
+        if matches!(id, AppId::WindowsFeatures | AppId::UacSettings) {
+            if let Some(w) = self.taskbar.windows.iter_mut().find(|w| w.id == window) {
+                w.resource_dialog_style = Some(0x0003_0000); // Keep minimize and maximize on a fixed frame.
+            }
+        }
+        if let AppState::WindowsFeatures(dialog) = &mut app.state {
+            dialog.refresh();
+        }
+        if let AppState::UacSettings(dialog) = &mut app.state {
+            dialog.refresh();
         }
         if let AppState::SystemConfiguration(dialog) = &mut app.state {
             dialog.scan_startup_folders(&mut self.files, &self.session.identity);
@@ -711,6 +740,31 @@ impl ShellModel {
                 parent,
                 name,
                 existing,
+            } if dialog.xps_job.is_some() => {
+                let bytes = dialog.xps_job.as_deref().unwrap();
+                let result = if let Some(file) = existing {
+                    self.files.save(file, bytes).map(|()| file)
+                } else {
+                    let file = self.files.touch(parent, &name, bytes);
+                    if file == 0 {
+                        Err(self.files.last_error.unwrap_or(nt61_abi::desktop_bridge::STATUS_NOT_FOUND))
+                    } else {
+                        Ok(file)
+                    }
+                };
+                result.and_then(|file| self.files.flush().map(|()| file))
+                    .map(|file| {
+                        let path = self.files.path(file).unwrap_or(name);
+                        if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) {
+                            app.status = format!("Printed to {path}");
+                        }
+                    })
+                    .map_err(|status| format!("Could not save the XPS file (0x{status:08X})."))
+            }
+            R::Save {
+                parent,
+                name,
+                existing,
             } => {
                 if let Some(owner) = owner {
                     if let Some(AppState::StepsRecorder(recorder)) = self.applications.iter_mut()
@@ -1099,6 +1153,9 @@ impl ShellModel {
             if let AppState::DiskManagement(manager) = &mut app.state {
                 return manager.wheel(body, x, y, delta);
             }
+            if let AppState::WindowsFeatures(dialog) = &mut app.state {
+                return dialog.wheel(delta);
+            }
             if let AppState::SystemConfiguration(dialog) = &mut app.state {
                 return dialog.wheel(body, x, y, delta);
             }
@@ -1142,6 +1199,14 @@ impl ShellModel {
             return changed;
         }
         if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) {
+            if let AppState::UacSettings(dialog) = &mut app.state {
+                if right {
+                    return false;
+                }
+                let (changed, action) = dialog.pointer(body, x, y, down, held);
+                self.apply_application_action(id, action);
+                return changed;
+            }
             if let AppState::RemoteAssistance(wizard) = &mut app.state {
                 if app.dialog.is_none() && down && !right && body.contains(x, y) {
                     let action = wizard.click(body, x, y);
@@ -1298,7 +1363,12 @@ impl ShellModel {
             return changed;
         }
         if app.common_dialog.is_some() {
-            return !right && super::common_dialogs::pointer_event(app, body, x, y, down, held);
+            if right {
+                return false;
+            }
+            let (handled, action) = super::common_dialogs::pointer_event(app, body, x, y, down, held);
+            self.apply_application_action(id, action);
+            return handled;
         }
         if let AppState::PowerShell(host) = &mut app.state {
             if right {
@@ -1612,6 +1682,32 @@ impl ShellModel {
             AppAction::Open => self.request_pending(id, super::Pending::Open),
             AppAction::NewDocument => self.request_pending(id, super::Pending::New),
             AppAction::SaveAs => self.begin_file_dialog(id, super::file_dialog::Mode::SaveAs),
+            AppAction::SaveXps(bytes) => {
+                let Some(app) = self.application(id) else {
+                    return;
+                };
+                let filename = app.file_name();
+                let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+                let name = format!("{stem}.xps");
+                let current = app.current_file();
+                let directory = if current.is_none() && !self.session.identity.is_empty() {
+                    self.files.resolve(&format!("C:\\Users\\{}\\Documents", self.session.identity))
+                } else {
+                    None
+                };
+                let mut dialog = super::file_dialog::FileDialog::new_at(
+                    &mut self.files,
+                    super::file_dialog::Mode::SaveAs,
+                    current,
+                    &name,
+                    super::file_dialog::Filter::Xps,
+                    directory,
+                );
+                dialog.xps_job = Some(bytes);
+                if let Some(app) = self.applications.iter_mut().find(|app| app.window_id == id) {
+                    app.dialog = Some(dialog);
+                }
+            }
             AppAction::Launch(app) => {
                 self.launch_application(app);
             }
@@ -2693,6 +2789,43 @@ mod document_workflow_tests {
         assert!(app.status.is_empty());
         shell.application_decoded_key(window, 13);
         assert!(shell.application(window).unwrap().dialog.is_some());
+    }
+    #[test]
+    fn printing_xps_preserves_the_open_document_and_requires_overwrite_confirmation() {
+        let mut shell = ShellModel::new(Theme::aero());
+        let source = shell.files.touch(1, "source.txt", b"Document <XPS> & text");
+        let existing = shell.files.touch(1, "source.xps", b"previous print");
+        let id = shell.open_application_file(source).unwrap();
+        for confirm in [false, true] {
+            let app = shell.applications.iter_mut().find(|app| app.window_id == id).unwrap();
+            super::super::common_dialogs::open_print(app);
+            let Some(super::super::common_dialogs::Dialog::Print(print)) = &mut app.common_dialog else {
+                panic!("expected a print dialog");
+            };
+            assert!(print.xps_available);
+            print.xps = true;
+            shell.application_decoded_key(id, 13);
+            let dialog = shell.application(id).unwrap().dialog.as_ref().unwrap();
+            assert_eq!(dialog.name, "source.xps");
+            shell.application_decoded_key(id, 13);
+            assert!(shell.files.node(existing).unwrap().contents == b"previous print");
+            if confirm {
+                shell.application_decoded_key(id, b'y');
+            } else {
+                shell.application_decoded_key(id, 27);
+                shell.application_decoded_key(id, 27);
+                assert!(shell.application(id).unwrap().dialog.is_none());
+            }
+        }
+        let bytes = &shell.files.node(existing).unwrap().contents;
+        let page = super::super::rich_text::package::part(bytes, "Documents/1/Pages/1.fpage").unwrap();
+        let xml = core::str::from_utf8(&page).unwrap();
+        let page = roxmltree::Document::parse(xml).unwrap();
+        let glyphs = page.descendants().find(|node| node.has_tag_name("Glyphs")).unwrap();
+        assert_eq!(glyphs.attribute("UnicodeString"), Some("Document <XPS> & text"));
+        assert!(shell.application(id).unwrap().dialog.is_none());
+        assert_eq!(shell.application(id).unwrap().current_file(), Some(source));
+        assert_eq!(shell.files.node(source).unwrap().contents, b"Document <XPS> & text");
     }
     #[test]
     fn save_as_cancel_and_overwrite_preserve_the_right_file() {

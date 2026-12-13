@@ -160,6 +160,8 @@ pub const REMOTE_SETTINGS: &str = "Remote settings";
 pub const ADVANCED_SYSTEM_SETTINGS: &str = "Advanced system settings";
 pub const SEE_ALSO: &str = "See also";
 pub const ACTION_CENTER: &str = "Action Center";
+pub const WINDOWS_FIREWALL: &str = "Windows Firewall";
+pub const CREDENTIAL_MANAGER: &str = "Credential Manager";
 pub const PERFORMANCE_INFORMATION_AND_TOOLS: &str = "Performance Information and Tools";
 pub const VIEW_BASIC_INFORMATION_ABOUT_YOUR_COMPUTER: &str =
     "View basic information about your computer";

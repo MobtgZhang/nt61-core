@@ -48,6 +48,8 @@ pub mod system_monitor;
 mod system_text;
 pub mod task_dialog;
 pub mod task_manager;
+mod uac_settings;
+mod windows_features;
 pub mod view;
 pub mod wordpad;
 pub(crate) mod shared {
@@ -66,6 +68,7 @@ pub enum AppAction {
     RequestClose,
     Open,
     SaveAs,
+    SaveXps(Vec<u8>),
     NewDocument,
     Launch(AppId),
     Save(String, Vec<u8>),
@@ -140,6 +143,8 @@ pub enum AppState {
     DiskManagement(Box<disk_management::Manager>),
     DiskCleanup(Box<disk_cleanup::Dialog>),
     SystemConfiguration(Box<system_configuration::Dialog>),
+    UacSettings(uac_settings::Dialog),
+    WindowsFeatures(windows_features::Dialog),
     Administration(Box<administration::Console>),
     RepairDisc(repair_disc::Dialog),
     RemoteAssistance(remote_assistance::Wizard),
@@ -226,6 +231,8 @@ impl ApplicationSession {
             AppId::RepairDisc => AppState::RepairDisc(Default::default()),
             AppId::RemoteAssistance => AppState::RemoteAssistance(Default::default()),
             AppId::SystemConfiguration => AppState::SystemConfiguration(Box::default()),
+            AppId::UacSettings => AppState::UacSettings(Default::default()),
+            AppId::WindowsFeatures => AppState::WindowsFeatures(Default::default()),
             id if id.is_administration_utility() => AppState::Administration(Box::new(administration::Console::new(id))),
             AppId::DiskManagement => AppState::DiskManagement(Box::default()),
             AppId::ComputerManagement => AppState::ComputerManagement(Box::default()),
@@ -322,6 +329,12 @@ impl ApplicationSession {
         }
         if let AppState::RemoteAssistance(wizard) = &mut self.state {
             return wizard.key(key);
+        }
+        if let AppState::WindowsFeatures(dialog) = &mut self.state {
+            return dialog.key(key);
+        }
+        if let AppState::UacSettings(dialog) = &mut self.state {
+            return dialog.key(key);
         }
         if let AppState::SystemConfiguration(dialog) = &mut self.state {
             return dialog.key(key);

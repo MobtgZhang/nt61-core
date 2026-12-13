@@ -6,6 +6,8 @@ use super::{
 };
 use crate::file::{FileSystem, NodeKind};
 use alloc::{format, string::String, vec::Vec};
+mod telnet;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandPrompt {
     pub input: String,
@@ -21,6 +23,7 @@ pub struct CommandPrompt {
     pub diskpart_only: bool,
     pub bcdedit_only: bool,
     pending_command: Option<u64>,
+    telnet: Option<telnet::Terminal>,
 }
 impl CommandPrompt {
     pub fn new() -> Self {
@@ -41,6 +44,7 @@ impl CommandPrompt {
             diskpart_only: false,
             bcdedit_only: false,
             pending_command: None,
+            telnet: None,
         }
     }
     pub fn bcdedit() -> Self {
@@ -83,6 +87,10 @@ impl CommandPrompt {
     }
     /// Console navigation arrives as ANSI sequences from all four input backends.
     pub fn key(&mut self, files: &mut FileSystem, byte: u8) -> AppAction {
+        if let Some(terminal) = &mut self.telnet {
+            terminal.input(byte);
+            return AppAction::None;
+        }
         if self.pending_command.is_some() {
             return AppAction::None;
         }
@@ -141,7 +149,9 @@ impl CommandPrompt {
         format!("{}|{}", &self.input[..cursor], &self.input[cursor..])
     }
     pub fn display_line(&self) -> String {
-        if self.pending_command.is_some() {
+        if let Some(terminal) = &self.telnet {
+            terminal.display()
+        } else if self.pending_command.is_some() {
             "|".into()
         } else {
             format!("{}>{}", self.display_prompt(), self.display_input())
@@ -365,6 +375,16 @@ impl CommandPrompt {
             self.lines.clear();
             return AppAction::None;
         }
+        if !self.bcdedit_only {
+            if let Some(arguments) = telnet::arguments(line) {
+                match telnet::Terminal::start(arguments) {
+                    Ok(terminal) => self.telnet = Some(terminal),
+                    Err(status) => self.lines.push(format!("Telnet service failed (0x{status:08X}).")),
+                }
+                self.trim_output();
+                return AppAction::None;
+            }
+        }
         if let Some(id) = desktop_utility(line) {
             self.trim_output();
             return AppAction::Launch(id);
@@ -386,6 +406,14 @@ impl CommandPrompt {
         AppAction::None
     }
     pub fn poll_command(&mut self) -> (bool, bool) {
+        if let Some(terminal) = &mut self.telnet {
+            let (updated, done) = terminal.poll(&mut self.lines);
+            if done {
+                self.telnet = None;
+            }
+            self.trim_output();
+            return (updated, false);
+        }
         let Some(id) = self.pending_command else {
             return (false, false);
         };
@@ -411,6 +439,18 @@ impl CommandPrompt {
             }
         }
     }
+    pub fn close(&mut self) {
+        if let Some(terminal) = self.telnet.take() {
+            terminal.close();
+        }
+        if let Some(id) = self.pending_command.take() {
+            let _ = crate::platform::services::transfer(
+                nt61_abi::session_bridge::COMMAND_DISCARD,
+                &format!("{id}"),
+                &[],
+            );
+        }
+    }
     fn trim_output(&mut self) {
         if self.lines.len() > 1024 {
             self.lines.drain(..self.lines.len() - 1024);
@@ -421,6 +461,12 @@ impl CommandPrompt {
 fn desktop_utility(line: &str) -> Option<catalog::AppId> {
     if catalog::is_disk_cleanup_command(line) {
         return Some(catalog::AppId::DiskCleanup);
+    }
+    if let id @ Some(
+        catalog::AppId::ProgramsAndFeatures | catalog::AppId::ActionCenter | catalog::AppId::Firewall | catalog::AppId::CredentialManager | catalog::AppId::FirewallRules,
+    ) = catalog::resolve(line)
+    {
+        return id;
     }
     let (program, arguments) = if let Some(quoted) = line.strip_prefix('"') {
         let (program, rest) = quoted.split_once('"')?;
@@ -445,7 +491,8 @@ fn desktop_utility(line: &str) -> Option<catalog::AppId> {
     let id = catalog::resolve(program)?;
     if !arguments.is_empty()
         || !(id.is_administration_utility()
-            || matches!(id, catalog::AppId::SystemConfiguration | catalog::AppId::StepsRecorder))
+            || matches!(id, catalog::AppId::SystemConfiguration | catalog::AppId::StepsRecorder
+                | catalog::AppId::UacSettings | catalog::AppId::WindowsFeatures))
     {
         return None;
     }

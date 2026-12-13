@@ -159,6 +159,7 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
         AppState::PerformanceMonitor(console) => return console.buttons(b),
         AppState::DiskManagement(_) | AppState::ComputerManagement(_) | AppState::TaskDialog(_)
         | AppState::SystemConfiguration(_) | AppState::Administration(_) | AppState::RepairDisc(_)
+        | AppState::UacSettings(_) | AppState::WindowsFeatures(_)
         | AppState::RemoteAssistance(_) => {
             return out;
         }
@@ -852,6 +853,9 @@ pub fn click(
     if let AppState::DiskManagement(manager) = &mut app.state {
         return manager.click(body, x, y, right);
     }
+    if let AppState::WindowsFeatures(dialog) = &mut app.state {
+        return if right { AppAction::None } else { dialog.click(body, x, y) };
+    }
     if let AppState::SystemConfiguration(dialog) = &mut app.state {
         return if right { AppAction::None } else { dialog.click(body, x, y) };
     }
@@ -863,7 +867,7 @@ pub fn click(
     }
     if app.common_dialog.is_some() {
         if !right {
-            super::common_dialogs::pointer(app, body, x, y);
+            return super::common_dialogs::pointer(app, body, x, y);
         }
         return AppAction::None;
     }
@@ -1251,6 +1255,18 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         }
         return;
     }
+    if let AppState::WindowsFeatures(dialog) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            dialog.draw(frame, b, &font);
+        }
+        return;
+    }
+    if let AppState::UacSettings(dialog) = &app.state {
+        if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
+            dialog.draw(frame, b, &font);
+        }
+        return;
+    }
     if let AppState::SystemConfiguration(dialog) = &app.state {
         if let Ok(font) = app.notepad.fonts.get(crate::graphics::font::UI_FONT) {
             dialog.draw(frame, b, &font);
@@ -1356,7 +1372,7 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         | AppState::DiskManagement(_) | AppState::ComputerManagement(_)
         | AppState::DirectXDiagnostic(_) | AppState::PerformanceMonitor(_)
         | AppState::DiskCleanup(_)
-        | AppState::SystemConfiguration(_) | AppState::Administration(_)
+        | AppState::SystemConfiguration(_) | AppState::Administration(_) | AppState::UacSettings(_) | AppState::WindowsFeatures(_)
         | AppState::StepsRecorder(_)
         | AppState::TaskDialog(_) | AppState::RepairDisc(_) | AppState::RemoteAssistance(_) => unreachable!(),
         AppState::PowerShell(host) => {

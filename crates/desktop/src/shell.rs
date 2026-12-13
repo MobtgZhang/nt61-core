@@ -1297,10 +1297,13 @@ impl ShellModel {
                 let Some(kind) = self.flyout.take() else {
                     return false;
                 };
+                if kind == Flyout::ActionCenter {
+                    self.launch_application(AppId::ActionCenter);
+                    return true;
+                }
                 let title = match kind {
                     Flyout::Volume => "Volume Mixer",
                     Flyout::Network => "Network and Sharing Center",
-                    Flyout::ActionCenter => "Action Center",
                     Flyout::Clock => "Date and Time",
                     Flyout::Overflow => "Notification Area Icons",
                     _ => return false,
@@ -2165,7 +2168,7 @@ impl ShellModel {
                 true
             }
             ContextMenuCommand::OpenPrograms => {
-                self.open_window("Programs and Features", 180, 160, 480, 340);
+                self.launch_application(AppId::ProgramsAndFeatures);
                 true
             }
             ContextMenuCommand::OpenRun => {
@@ -2199,14 +2202,7 @@ impl ShellModel {
                 true
             }
             ContextMenuCommand::OpenActionCenter => {
-                self.open_window_with_kind(
-                    "Action Center",
-                    220,
-                    160,
-                    480,
-                    320,
-                    WindowKind::ShellSettings(Flyout::ActionCenter),
-                );
+                self.launch_application(AppId::ActionCenter);
                 true
             }
             ContextMenuCommand::OpenDateTime => {
@@ -2265,6 +2261,11 @@ impl ShellModel {
             ("Ease of Access", WindowKind::ControlCategory(7)),
         ];
         const SYSTEM: &[(&str, WindowKind)] = &[
+            ("Action Center", WindowKind::ControlPage(crate::control_browser::Page::ActionCenter)),
+            (
+                crate::control_browser::strings::WINDOWS_FIREWALL,
+                WindowKind::ControlPage(crate::control_browser::Page::Firewall),
+            ),
             ("System", WindowKind::System),
             ("Administrative Tools", WindowKind::ComputerManagement),
         ];
@@ -2283,6 +2284,10 @@ impl ShellModel {
         const ACCOUNTS: &[(&str, WindowKind)] = &[
             ("User Accounts", WindowKind::UserAccounts),
             ("Manage another account", WindowKind::UserAccounts),
+            (
+                crate::control_browser::strings::CREDENTIAL_MANAGER,
+                WindowKind::ControlPage(crate::control_browser::Page::CredentialManager),
+            ),
         ];
         const APPEARANCE: &[(&str, WindowKind)] = &[
             ("Personalization", WindowKind::Personalization),
@@ -2290,10 +2295,10 @@ impl ShellModel {
         ];
         const CLOCK: &[(&str, WindowKind)] =
             &[("Date and Time", WindowKind::ShellSettings(Flyout::Clock))];
-        const PROGRAMS: &[(&str, WindowKind)] = &[(
-            "Default Programs",
-            WindowKind::Application(AppId::DefaultPrograms),
-        )];
+        const PROGRAMS: &[(&str, WindowKind)] = &[
+            ("Programs and Features", WindowKind::ControlPage(crate::control_browser::Page::ProgramsAndFeatures)),
+            ("Default Programs", WindowKind::Application(AppId::DefaultPrograms)),
+        ];
         const ACCESS: &[(&str, WindowKind)] = &[
             (
                 "On-Screen Keyboard",
@@ -2554,11 +2559,12 @@ impl ShellModel {
             if let crate::applications::AppState::Administration(console) = &mut app.state {
                 console.close();
             }
+            if let crate::applications::AppState::CommandPrompt(console) = &mut app.state {
+                console.close();
+            }
         }
-        if self
-            .application(id)
-            .is_some_and(|a| a.id == AppId::MediaPlayer)
-        {
+        let closed_app = self.application(id).map(|app| app.id);
+        if closed_app == Some(AppId::MediaPlayer) {
             let _ = crate::platform::services::media("reset", &[]);
         }
         self.control_browsers
@@ -2573,6 +2579,9 @@ impl ShellModel {
         }
         self.taskbar.windows.retain(|window| window.id != id);
         self.textboxes.retain(|textbox| textbox.id != id);
+        if matches!(closed_app, Some(AppId::UacSettings | AppId::SystemRestore)) {
+            self.refresh_action_center();
+        }
         if self.selected_window == Some(id) {
             self.selected_window = owner.or_else(|| self.taskbar.windows.first().map(|window| window.id));
         }
