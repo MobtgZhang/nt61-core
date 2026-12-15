@@ -66,15 +66,21 @@ fn exchange_with(
             * (10 + nt61_abi::session_bridge::RESTORE_DESCRIPTION_LIMIT)
     } else if operation == nt61_abi::session_bridge::LOCAL_SECURITY_POLICY {
         1
-    } else if operation == nt61_abi::session_bridge::SESSION_CREDENTIALS && path.starts_with("list:") {
+    } else if operation == nt61_abi::session_bridge::SESSION_CREDENTIALS
+        && path.starts_with("list:")
+    {
         4096
     } else if operation == nt61_abi::session_bridge::FIREWALL_RULES && path == "list" {
         nt61_abi::session_bridge::FIREWALL_RULE_LIMIT
             * nt61_abi::session_bridge::FIREWALL_RULE_MAX_BYTES
-    } else if matches!(operation, nt61_abi::session_bridge::UAC_SETTINGS
-        | nt61_abi::session_bridge::FIREWALL_SETTINGS
-        | nt61_abi::session_bridge::TFTP_CLIENT_FEATURE
-        | nt61_abi::session_bridge::OPTIONAL_WINDOWS_FEATURES) && path == "get" {
+    } else if matches!(
+        operation,
+        nt61_abi::session_bridge::UAC_SETTINGS
+            | nt61_abi::session_bridge::FIREWALL_SETTINGS
+            | nt61_abi::session_bridge::TFTP_CLIENT_FEATURE
+            | nt61_abi::session_bridge::OPTIONAL_WINDOWS_FEATURES
+    ) && path == "get"
+    {
         1
     } else if operation == nt61_abi::session_bridge::DISPLAY_MODES {
         256
@@ -90,6 +96,8 @@ fn exchange_with(
         128
     } else if operation == nt61_abi::session_bridge::SESSION && path == "wallpaper-get" {
         512
+    } else if operation == nt61_abi::session_bridge::SESSION && path == "visual-style-get" {
+        1
     } else if operation == nt61_abi::session_bridge::SESSION && path == "logon-wallpaper-get" {
         8 * 1024 * 1024
     } else if operation == nt61_abi::session_bridge::SESSION && path == "font-get" {
@@ -113,7 +121,7 @@ fn exchange_with(
             | nt61_abi::session_bridge::DISK_MANAGEMENT
             | nt61_abi::session_bridge::BOOT_MENU
             | nt61_abi::session_bridge::STARTUP_REGISTRY
-                | nt61_abi::session_bridge::REGISTRY_BROWSE
+            | nt61_abi::session_bridge::REGISTRY_BROWSE
     ) {
         65536
     } else if matches!(operation, COMMAND | nt61_abi::dialog_bridge::COMMAND_POLL) {
@@ -143,15 +151,18 @@ fn exchange_with(
     // A read can be retried with the required capacity. A command or write
     // must never be repeated: it may already have changed the system.
     if result == Err(STATUS_BUFFER_TOO_SMALL)
-        && (operation == nt61_abi::session_bridge::SESSION_CREDENTIALS && path.starts_with("list:") || matches!(
-            operation,
-            LIST | READ | PROCESSES | nt61_abi::session_bridge::EVENT_LOG
-                | nt61_abi::session_bridge::SERVICE_QUERY
-                | nt61_abi::session_bridge::DISK_MANAGEMENT
-                | nt61_abi::session_bridge::BOOT_MENU
-                | nt61_abi::session_bridge::STARTUP_REGISTRY
-                | nt61_abi::session_bridge::REGISTRY_BROWSE
-        ))
+        && (operation == nt61_abi::session_bridge::SESSION_CREDENTIALS && path.starts_with("list:")
+            || matches!(
+                operation,
+                LIST | READ
+                    | PROCESSES
+                    | nt61_abi::session_bridge::EVENT_LOG
+                    | nt61_abi::session_bridge::SERVICE_QUERY
+                    | nt61_abi::session_bridge::DISK_MANAGEMENT
+                    | nt61_abi::session_bridge::BOOT_MENU
+                    | nt61_abi::session_bridge::STARTUP_REGISTRY
+                    | nt61_abi::session_bridge::REGISTRY_BROWSE
+            ))
         && request.length > buffer.len() as u64
         && request.length <= MAX_TRANSFER as u64
     {
@@ -284,7 +295,12 @@ pub fn diskpart(
 /// Start command execution without blocking the compositor or modal input.
 pub fn telnet_start(arguments: &str) -> Result<u64, u32> {
     let (bytes, _) = exchange(nt61_abi::session_bridge::TELNET_START, arguments, &[])?;
-    Ok(u64::from_le_bytes(bytes.as_slice().try_into().map_err(|_| STATUS_INVALID_PARAMETER)?))
+    Ok(u64::from_le_bytes(
+        bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| STATUS_INVALID_PARAMETER)?,
+    ))
 }
 
 pub fn telnet_io(id: u64, input: &[u8]) -> Result<(Vec<u8>, u32), u32> {
@@ -293,7 +309,11 @@ pub fn telnet_io(id: u64, input: &[u8]) -> Result<(Vec<u8>, u32), u32> {
     }
     let mut frame = (input.len() as u16).to_le_bytes().to_vec();
     frame.extend_from_slice(input);
-    exchange(nt61_abi::session_bridge::TELNET_IO, &alloc::format!("{id}"), &frame)
+    exchange(
+        nt61_abi::session_bridge::TELNET_IO,
+        &alloc::format!("{id}"),
+        &frame,
+    )
 }
 
 pub fn command_start(line: &str, directory: &str) -> Result<u64, u32> {
@@ -341,6 +361,7 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
     if matches!(
         action,
         "user" | "wallpaper-get" | "logon-wallpaper-get" | "font-get" | "font-name-get"
+            | "visual-style-get"
     ) {
         return transfer(nt61_abi::session_bridge::SESSION, action, input);
     }
@@ -382,7 +403,9 @@ pub fn service_console_list() -> Result<Vec<crate::applications::system_monitor:
     let bytes = transfer(nt61_abi::session_bridge::SERVICES, "console", &[])?;
     crate::applications::system_monitor::decode_services(&bytes)
 }
-pub fn service_configuration(name: &str) -> Result<crate::applications::services::Configuration, u32> {
+pub fn service_configuration(
+    name: &str,
+) -> Result<crate::applications::services::Configuration, u32> {
     let bytes = transfer(nt61_abi::session_bridge::SERVICE_QUERY, name, &[])?;
     crate::applications::services::Configuration::decode(&bytes)
 }
@@ -445,10 +468,16 @@ pub fn save_session_credential(target: &str, username: &str, password: &str) -> 
         return Err(STATUS_INVALID_PARAMETER);
     }
     let mut bytes = Vec::with_capacity(6 + lengths.iter().sum::<usize>() * 2);
-    bytes.extend(lengths.into_iter().flat_map(|length| (length as u16).to_le_bytes()));
-    bytes.extend([target, username, password].into_iter().flat_map(|value| {
-        value.encode_utf16().flat_map(u16::to_le_bytes)
-    }));
+    bytes.extend(
+        lengths
+            .into_iter()
+            .flat_map(|length| (length as u16).to_le_bytes()),
+    );
+    bytes.extend(
+        [target, username, password]
+            .into_iter()
+            .flat_map(|value| value.encode_utf16().flat_map(u16::to_le_bytes)),
+    );
     let action = "save";
     let result = submit(&mut Request {
         version: VERSION,

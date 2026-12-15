@@ -198,7 +198,7 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
             crate::fs::system_volume::flush()?;
             Ok(Vec::new())
         }
-        "wallpaper-get" | "wallpaper-set" => {
+        "wallpaper-get" | "wallpaper-set" | "visual-style-get" | "visual-style-set" => {
             if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
                 return Err(STATUS_ACCESS_DENIED);
             }
@@ -213,6 +213,33 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
                 return Err(STATUS_ACCESS_DENIED);
             }
             let token = identity.token.token();
+            use nt61_abi::session_bridge::VISUAL_STYLES;
+            if action == "visual-style-get" {
+                let previous = crate::fs::system_volume::read_profile_hive(token)?;
+                let index = match previous.as_deref() {
+                    Some(hive) => crate::registry::desktop_profile::read_theme(hive)
+                        .ok_or(STATUS_INVALID_PARAMETER)?
+                        .and_then(|path| {
+                            VISUAL_STYLES.iter().position(|p| p.eq_ignore_ascii_case(&path))
+                        })
+                        .unwrap_or(0),
+                    None => 0,
+                };
+                return Ok(alloc::vec![index as u8]);
+            }
+            if action == "visual-style-set" {
+                let &[index] = input else {
+                    return Err(STATUS_INVALID_PARAMETER);
+                };
+                let path = VISUAL_STYLES
+                    .get(usize::from(index))
+                    .ok_or(STATUS_INVALID_PARAMETER)?;
+                crate::fs::system_volume::update_profile_hive(token, |previous| {
+                    crate::registry::desktop_profile::update_theme(previous, path)
+                        .ok_or(STATUS_INVALID_PARAMETER)
+                })?;
+                return Ok(Vec::new());
+            }
             const POSITIONS: &[(&str, &str)] =
                 &[("10", "0"), ("6", "0"), ("2", "0"), ("0", "1"), ("0", "0")];
             if action == "wallpaper-get" {
@@ -363,7 +390,8 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
             }
             let restore = if action == "restart-system-restore" {
                 desktop_admin()?;
-                let id = u64::from_le_bytes(input.try_into().map_err(|_| STATUS_INVALID_PARAMETER)?);
+                let id =
+                    u64::from_le_bytes(input.try_into().map_err(|_| STATUS_INVALID_PARAMETER)?);
                 Some(id)
             } else {
                 None
@@ -510,16 +538,24 @@ pub fn boot_menu() -> Result<Vec<u8>, u32> {
         return Err(STATUS_ACCESS_DENIED);
     }
     let hive = crate::registry::cm::export_hive_by_id(5).ok_or(STATUS_NOT_FOUND)?;
-    let store = crate::servers::boot_config::Store::parse(&hive)
-        .map_err(|_| STATUS_INVALID_PARAMETER)?;
+    let store =
+        crate::servers::boot_config::Store::parse(&hive).map_err(|_| STATUS_INVALID_PARAMETER)?;
     let menu = store.boot_menu().map_err(|_| STATUS_INVALID_PARAMETER)?;
-    let mut bytes = menu.timeout_seconds.unwrap_or(u64::MAX).to_le_bytes().to_vec();
+    let mut bytes = menu
+        .timeout_seconds
+        .unwrap_or(u64::MAX)
+        .to_le_bytes()
+        .to_vec();
     bytes.extend_from_slice(&(menu.entries.len() as u32).to_le_bytes());
     for entry in menu.entries {
         if bytes.len() + 12 + entry.description.len() + entry.system_root.len() > MAX_TRANSFER {
             return Err(STATUS_BUFFER_TOO_SMALL);
         }
-        for value in [u32::from(entry.is_default), entry.description.len() as u32, entry.system_root.len() as u32] {
+        for value in [
+            u32::from(entry.is_default),
+            entry.description.len() as u32,
+            entry.system_root.len() as u32,
+        ] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(entry.description.as_bytes());
@@ -552,9 +588,16 @@ pub fn service_query(name: &str) -> Result<Vec<u8>, u32> {
         return Err(STATUS_ACCESS_DENIED);
     }
     let info = crate::servers::services::query_service_info(name).ok_or(STATUS_NOT_FOUND)?;
-    let key = alloc::format!("\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\{}", info.name);
+    let key = alloc::format!(
+        "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\{}",
+        info.name
+    );
     let description = crate::registry::cm::query_string(&key, "Description").unwrap_or_default();
-    let description = if description.starts_with('@') { "" } else { &description };
+    let description = if description.starts_with('@') {
+        ""
+    } else {
+        &description
+    };
     let dependencies = info.dependencies.join("\n");
     let groups = info.dependency_groups.join("\n");
     let mut bytes = Vec::new();
@@ -577,7 +620,10 @@ pub fn disk_management(action: &str) -> Result<Vec<u8>, u32> {
         "rescan" => true,
         _ => return Err(STATUS_INVALID_PARAMETER),
     };
-    Ok(crate::fs::diskpart::with_partition_snapshot(rescan, disk_management::snapshot))
+    Ok(crate::fs::diskpart::with_partition_snapshot(
+        rescan,
+        disk_management::snapshot,
+    ))
 }
 
 pub fn event_log(name: &str) -> Result<Vec<u8>, u32> {
@@ -594,14 +640,21 @@ pub fn event_log(name: &str) -> Result<Vec<u8>, u32> {
     if name == "counts" {
         let counts = [
             (eventlog::application_log_count() + eventlog::classic::count()) as u32,
-            if admin() { eventlog::security_log_count() as u32 } else { u32::MAX },
+            if admin() {
+                eventlog::security_log_count() as u32
+            } else {
+                u32::MAX
+            },
             eventlog::setup_log_count() as u32,
             eventlog::system_log_count() as u32,
             0,
         ];
         return Ok(counts.into_iter().flat_map(u32::to_le_bytes).collect());
     }
-    let channel = match EVENT_LOG_CHANNELS.iter().position(|&channel| channel == name) {
+    let channel = match EVENT_LOG_CHANNELS
+        .iter()
+        .position(|&channel| channel == name)
+    {
         Some(0) => EventChannel::Application,
         Some(1) if !admin() => return Err(STATUS_ACCESS_DENIED),
         Some(1) => EventChannel::Security,
@@ -626,7 +679,12 @@ pub fn event_log(name: &str) -> Result<Vec<u8>, u32> {
                 record.event_id as u32,
                 record.level as u32,
                 record.task as u32,
-                [source.into_owned(), user.into_owned(), computer.into_owned(), data],
+                [
+                    source.into_owned(),
+                    user.into_owned(),
+                    computer.into_owned(),
+                    data,
+                ],
             )
         })
         .collect();
@@ -1158,7 +1216,9 @@ pub fn disk_fragmentation(path: &str) -> Result<Vec<u8>, u32> {
 
 pub fn local_security_policy() -> Result<Vec<u8>, u32> {
     available_desktop()?;
-    Ok(alloc::vec![u8::from(crate::registry::cm::allow_blank_interactive_password())])
+    Ok(alloc::vec![u8::from(
+        crate::registry::cm::allow_blank_interactive_password()
+    )])
 }
 
 pub(super) fn available_desktop() -> Result<(), u32> {
@@ -1170,13 +1230,19 @@ pub(super) fn available_desktop() -> Result<(), u32> {
 }
 
 fn desktop_admin() -> Result<(), u32> {
-    use crate::se::{seaccess::token_sid_is_enabled, sid::SID_ADMINISTRATORS, token::ImpersonationLevel};
+    use crate::se::{
+        seaccess::token_sid_is_enabled, sid::SID_ADMINISTRATORS, token::ImpersonationLevel,
+    };
     desktop()?;
     let identity = crate::ps::effective_token::get_current_thread_token()
-        .snapshot_for_worker().map_err(|_| STATUS_ACCESS_DENIED)?;
+        .snapshot_for_worker()
+        .map_err(|_| STATUS_ACCESS_DENIED)?;
     let token = identity.token.token();
     if LOCKED.load(Ordering::Acquire)
-        || matches!(identity.level, ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification)
+        || matches!(
+            identity.level,
+            ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification
+        )
         || !(token.is_local_system() || token_sid_is_enabled(token, &SID_ADMINISTRATORS))
     {
         return Err(STATUS_ACCESS_DENIED);
@@ -1206,7 +1272,11 @@ pub fn uac_settings(action: &str) -> Result<Vec<u8>, u32> {
 pub fn firewall_settings(action: &str) -> Result<Vec<u8>, u32> {
     available_desktop()?;
     let enabled = match action {
-        "get" => return Ok(alloc::vec![u8::from(crate::netstack::wfp::firewall_enabled())]),
+        "get" => {
+            return Ok(alloc::vec![u8::from(
+                crate::netstack::wfp::firewall_enabled()
+            )])
+        }
         "on" => true,
         "off" => false,
         _ => return Err(STATUS_INVALID_PARAMETER),
@@ -1256,7 +1326,10 @@ pub fn session_credentials(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
     let identity = crate::ps::effective_token::get_current_thread_token()
         .snapshot_for_worker()
         .map_err(|_| STATUS_ACCESS_DENIED)?;
-    if matches!(identity.level, ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification) {
+    if matches!(
+        identity.level,
+        ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification
+    ) {
         return Err(STATUS_ACCESS_DENIED);
     }
     let token = identity.token.token();
@@ -1268,14 +1341,22 @@ pub fn session_credentials(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
         _ => STATUS_INVALID_PARAMETER,
     };
     if let Some(offset) = action.strip_prefix("list:").filter(|_| input.is_empty()) {
-        let offset = offset.parse::<usize>().map_err(|_| STATUS_INVALID_PARAMETER)?;
-        let (more, rows) = logonsession::session_credential_names(token, offset, CREDENTIAL_PAGE_SIZE)
-            .map_err(error)?;
+        let offset = offset
+            .parse::<usize>()
+            .map_err(|_| STATUS_INVALID_PARAMETER)?;
+        let (more, rows) =
+            logonsession::session_credential_names(token, offset, CREDENTIAL_PAGE_SIZE)
+                .map_err(error)?;
         let mut output = alloc::vec![u8::from(more)];
         for (target, username) in rows {
             output.extend_from_slice(&(target.len() as u16).to_le_bytes());
             output.extend_from_slice(&(username.len() as u16).to_le_bytes());
-            output.extend(target.into_iter().chain(username).flat_map(u16::to_le_bytes));
+            output.extend(
+                target
+                    .into_iter()
+                    .chain(username)
+                    .flat_map(u16::to_le_bytes),
+            );
         }
         return Ok(output);
     }
@@ -1284,10 +1365,17 @@ pub fn session_credentials(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
         logonsession::create_session_credential(token, credential).map_err(error)?;
         return Ok(Vec::new());
     }
-    if action != "remove" || input.is_empty() || input.len() > CREDENTIAL_TARGET_LIMIT * 2 || input.len() % 2 != 0 {
+    if action != "remove"
+        || input.is_empty()
+        || input.len() > CREDENTIAL_TARGET_LIMIT * 2
+        || input.len() % 2 != 0
+    {
         return Err(STATUS_INVALID_PARAMETER);
     }
-    let target: Vec<_> = input.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let target: Vec<_> = input
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
     logonsession::session_credential(token, CredentialRequest::Delete(&target)).map_err(error)?;
     Ok(Vec::new())
 }
@@ -1296,7 +1384,9 @@ fn decode_session_credential(
     bytes: &[u8],
 ) -> Option<crate::arch::common::btl::nt61::SessionCredential> {
     use crate::arch::common::btl::nt61::SessionCredential;
-    use nt61_abi::session_bridge::{CREDENTIAL_PASSWORD_LIMIT, CREDENTIAL_TARGET_LIMIT, CREDENTIAL_USERNAME_LIMIT};
+    use nt61_abi::session_bridge::{
+        CREDENTIAL_PASSWORD_LIMIT, CREDENTIAL_TARGET_LIMIT, CREDENTIAL_USERNAME_LIMIT,
+    };
 
     let (&[a, b, c, d, e, f], bytes) = bytes.split_first_chunk::<6>()?;
     let target_len = u16::from_le_bytes([a, b]) as usize;
@@ -1312,7 +1402,8 @@ fn decode_session_credential(
     let (target, bytes) = bytes.split_at(target_len * 2);
     let (username, password) = bytes.split_at(username_len * 2);
     let decode_name = |name: &[u8]| {
-        let units: Vec<_> = name.chunks_exact(2)
+        let units: Vec<_> = name
+            .chunks_exact(2)
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         (!units.contains(&0)).then_some(units)
@@ -1330,7 +1421,11 @@ fn decode_session_credential(
 pub fn tftp_client_feature(action: &str) -> Result<Vec<u8>, u32> {
     available_desktop()?;
     let enabled = match action {
-        "get" => return Ok(alloc::vec![u8::from(crate::servers::guest_program::tftp_client_enabled()?)]),
+        "get" => {
+            return Ok(alloc::vec![u8::from(
+                crate::servers::guest_program::tftp_client_enabled()?
+            )])
+        }
         "on" => true,
         "off" => false,
         _ => return Err(STATUS_INVALID_PARAMETER),
@@ -1343,7 +1438,9 @@ pub fn tftp_client_feature(action: &str) -> Result<Vec<u8>, u32> {
 pub fn optional_windows_features(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
     match (action, input) {
         // These machine-wide settings are also read by standalone desktop applications.
-        ("get", []) => Ok(alloc::vec![crate::servers::guest_program::optional_features()?]),
+        ("get", []) => Ok(alloc::vec![
+            crate::servers::guest_program::optional_features()?
+        ]),
         ("set", [changed, enabled]) => {
             available_desktop()?;
             desktop_admin()?;
@@ -1357,25 +1454,33 @@ pub fn optional_windows_features(action: &str, input: &[u8]) -> Result<Vec<u8>, 
 pub fn desktop_registry(path: &str, input: Option<&[u8]>) -> Result<Vec<u8>, u32> {
     available_desktop()?;
     let identity = crate::ps::effective_token::get_current_thread_token()
-        .snapshot_for_worker().map_err(|_| STATUS_ACCESS_DENIED)?;
+        .snapshot_for_worker()
+        .map_err(|_| STATUS_ACCESS_DENIED)?;
     use crate::se::token::ImpersonationLevel;
-    if matches!(identity.level,
-        ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification)
-    {
+    if matches!(
+        identity.level,
+        ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification
+    ) {
         return Err(STATUS_ACCESS_DENIED);
     }
-    let edit = input.map(|input| {
-        let invalid = STATUS_INVALID_PARAMETER;
-        let (action, body) = input.split_at_checked(4).ok_or(invalid)?;
-        let (length, body) = body.split_at_checked(4).ok_or(invalid)?;
-        let (name, body) = body.split_at_checked(u32::from_le_bytes(length.try_into().unwrap()) as usize)
-            .ok_or(invalid)?;
-        let (length, body) = body.split_at_checked(4).ok_or(invalid)?;
-        if body.len() != u32::from_le_bytes(length.try_into().unwrap()) as usize {
-            return Err(invalid);
-        }
-        Ok((u32::from_le_bytes(action.try_into().unwrap()),
-            core::str::from_utf8(name).map_err(|_| invalid)?, body))
-    }).transpose()?;
+    let edit = input
+        .map(|input| {
+            let invalid = STATUS_INVALID_PARAMETER;
+            let (action, body) = input.split_at_checked(4).ok_or(invalid)?;
+            let (length, body) = body.split_at_checked(4).ok_or(invalid)?;
+            let (name, body) = body
+                .split_at_checked(u32::from_le_bytes(length.try_into().unwrap()) as usize)
+                .ok_or(invalid)?;
+            let (length, body) = body.split_at_checked(4).ok_or(invalid)?;
+            if body.len() != u32::from_le_bytes(length.try_into().unwrap()) as usize {
+                return Err(invalid);
+            }
+            Ok((
+                u32::from_le_bytes(action.try_into().unwrap()),
+                core::str::from_utf8(name).map_err(|_| invalid)?,
+                body,
+            ))
+        })
+        .transpose()?;
     crate::servers::guest_program::desktop_registry(identity.token.token(), path, edit)
 }

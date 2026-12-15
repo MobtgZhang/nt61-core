@@ -7,6 +7,12 @@ pub const SERVICES: u32 = 68;
 pub const SERVICE_CONTROL: u32 = 69;
 pub const DISPLAY_MODES: u32 = 70;
 pub const DISPLAY_SET: u32 = 71;
+/// Persisted visual styles supported by the non-composited desktop.
+pub const VISUAL_STYLES: [&str; 3] = [
+    "C:\\Windows\\Resources\\Ease of Access Themes\\basic.theme",
+    "C:\\Windows\\Resources\\Ease of Access Themes\\classic.theme",
+    "C:\\Windows\\Resources\\Ease of Access Themes\\hcblack.theme",
+];
 pub const SECURITY: u32 = 1;
 pub const CLOSE: u32 = 2;
 pub const TASK_MANAGER: u32 = 4;
@@ -59,8 +65,13 @@ pub const EVENT_LOG: u32 = 80;
 pub const EVENT_LOG_LIMIT: usize = 64 + 256;
 /// During a session the classic and manifest logs have separate record numbers.
 pub const EVENT_LOG_CLASSIC_RECORD: u64 = 1 << 63;
-pub const EVENT_LOG_CHANNELS: [&str; 5] =
-    ["Application", "Security", "Setup", "System", "ForwardedEvents"];
+pub const EVENT_LOG_CHANNELS: [&str; 5] = [
+    "Application",
+    "Security",
+    "Setup",
+    "System",
+    "ForwardedEvents",
+];
 
 /// DSK1 followed by a LE u32 disk count. Each disk has its index, flags and
 /// partition count (u32 each), total sectors, first usable sector and
