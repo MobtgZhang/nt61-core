@@ -23,6 +23,11 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         target: ExportTarget::Function("nt61_export_KeQueryTimeIncrement"),
     },
     NativeExport {
+        name: "PsGetVersion",
+        ordinal: 1265,
+        target: ExportTarget::Function("nt61_export_PsGetVersion"),
+    },
+    NativeExport {
         name: "RtlAddAccessAllowedAce",
         ordinal: 1316,
         target: ExportTarget::Function("nt61_export_RtlAddAccessAllowedAce"),
@@ -86,6 +91,11 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         name: "RtlCompareString",
         ordinal: 1346,
         target: ExportTarget::Function("nt61_export_RtlCompareString"),
+    },
+    NativeExport {
+        name: "RtlCompareUnicodeString",
+        ordinal: 1347,
+        target: ExportTarget::Function("nt61_export_RtlCompareUnicodeString"),
     },
     NativeExport {
         name: "RtlComputeCrc32",
@@ -346,6 +356,16 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         name: "strncmp",
         ordinal: 2073,
         target: ExportTarget::Function("nt61_export_strncmp"),
+    },
+    NativeExport {
+        name: "wcschr",
+        ordinal: 2095,
+        target: ExportTarget::Function("nt61_export_wcschr"),
+    },
+    NativeExport {
+        name: "wcsrchr",
+        ordinal: 2107,
+        target: ExportTarget::Function("nt61_export_wcsrchr"),
     },
 ];
 

@@ -7,6 +7,31 @@ const INIT: InitAnsi = super::api::nt61_export_RtlInitAnsiString;
 const COPY: CopyUnicode = super::api::nt61_export_RtlCopyUnicodeString;
 
 #[test]
+fn native_version_and_counted_unicode_contracts_used_by_display_drivers() {
+    let (mut major, mut minor, mut build) = (0, 0, 0);
+    let mut csd = UnicodeString { length: 0, maximum_length: 0, buffer: null() };
+    let checked = unsafe {
+        super::api::nt61_export_PsGetVersion(&mut major, &mut minor, &mut build, &mut csd)
+    };
+    assert_eq!((major, minor, build, checked), (6, 1, 7601, 0));
+    let service_pack = unsafe { core::slice::from_raw_parts(csd.buffer, usize::from(csd.length / 2)) };
+    assert_eq!(String::from_utf16(service_pack).unwrap(), "Service Pack 1");
+    assert_eq!(csd.maximum_length, csd.length + 2);
+
+    let a = [0xe9, 0, 0x61];
+    let b = [0xc9, 0, 0x41, 0x42];
+    let left = UnicodeString { length: 6, maximum_length: 6, buffer: a.as_ptr() };
+    let right = UnicodeString { length: 8, maximum_length: 8, buffer: b.as_ptr() };
+    let compare = super::api::nt61_export_RtlCompareUnicodeString;
+    assert_eq!(unsafe { compare(&left, &right, 0) }, 32);
+    assert_eq!(unsafe { compare(&left, &right, 1) }, -1);
+    let right_same_size = UnicodeString { length: 7, ..right };
+    assert_eq!(unsafe { compare(&left, &right_same_size, 1) }, 0);
+    let right_different_suffix = UnicodeString { buffer: b[1..].as_ptr(), ..left };
+    assert_eq!(unsafe { compare(&left, &right_different_suffix, 1) }, 0xC9);
+}
+
+#[test]
 fn add_access_allowed_ace_accepts_an_uninitialized_acl_tail() {
     use core::mem::MaybeUninit;
 
@@ -16,8 +41,10 @@ fn add_access_allowed_ace_accepts_an_uninitialized_acl_tail() {
     let mut storage = MaybeUninit::<[u16; 16]>::uninit();
     let acl = storage.as_mut_ptr().cast::<u8>();
     let sid = [1, 1, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0];
-    let expected = [3, 0, 32, 0, 1, 0, 0, 0, 0, 0, 20, 0, 0x78, 0x56, 0x34, 0x12,
-                    1, 1, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0];
+    let expected = [
+        3, 0, 32, 0, 1, 0, 0, 0, 0, 0, 20, 0, 0x78, 0x56, 0x34, 0x12, 1, 1, 0, 0, 0, 0, 0, 5, 32,
+        0, 0, 0,
+    ];
     unsafe {
         assert_eq!(create(acl, 32, 2), 0);
         assert_eq!(add(acl, 3, 0x1234_5678, sid.as_ptr()), 0);
@@ -31,13 +58,37 @@ fn add_access_allowed_ace_accepts_an_uninitialized_acl_tail() {
 fn counted_guid_parses_mixed_case_and_preserves_partial_field_writes() {
     let convert: unsafe extern "efiapi" fn(*const UnicodeString, *mut [u8; 16]) -> i32 =
         super::api::nt61_export_RtlGUIDFromString;
-    let guid = [0x78, 0x56, 0x34, 0x12, 0xbc, 0x9a, 0xf0, 0xde, 0xa1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
-    let text: Vec<u16> = "{12345678-9ABC-DeF0-a123-456789abcdef}\0suffix".encode_utf16().collect();
-    for (length, written) in [(16, 0), (18, 4), (28, 6), (74, 8), (76, 16), (77, 16), (90, 16)] {
-        let descriptor = UnicodeString { length, maximum_length: 0, buffer: text.as_ptr() };
+    let guid = [
+        0x78, 0x56, 0x34, 0x12, 0xbc, 0x9a, 0xf0, 0xde, 0xa1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd,
+        0xef,
+    ];
+    let text: Vec<u16> = "{12345678-9ABC-DeF0-a123-456789abcdef}\0suffix"
+        .encode_utf16()
+        .collect();
+    for (length, written) in [
+        (16, 0),
+        (18, 4),
+        (28, 6),
+        (74, 8),
+        (76, 16),
+        (77, 16),
+        (90, 16),
+    ] {
+        let descriptor = UnicodeString {
+            length,
+            maximum_length: 0,
+            buffer: text.as_ptr(),
+        };
         let mut bytes = [0xa5u8; 18];
         let status = unsafe { convert(&descriptor, bytes.as_mut_ptr().add(1).cast()) };
-        assert_eq!(status, if written == 16 { 0 } else { 0xc000000du32 as i32 });
+        assert_eq!(
+            status,
+            if written == 16 {
+                0
+            } else {
+                0xc000000du32 as i32
+            }
+        );
         assert_eq!(&bytes[1..1 + written], &guid[..written]);
         assert_eq!(bytes[0], 0xa5);
         assert!(bytes[1 + written..].iter().all(|&byte| byte == 0xa5));

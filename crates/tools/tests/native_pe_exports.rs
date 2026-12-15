@@ -213,6 +213,22 @@ fn function_exports_reject_pe_code_from_a_different_elf_build() {
 mod api;
 
 #[test]
+fn native_wide_search_returns_a_pointer_to_the_matching_code_unit() {
+    let text = [0x4e2d, 0xd800, 0x4e2d, 0, 0x20];
+    let string = text.as_ptr();
+    unsafe {
+        assert_eq!(api::nt61_export_wcschr(string, 0x4e2d), string);
+        assert_eq!(api::nt61_export_wcsrchr(string, 0x4e2d), string.add(2));
+        assert_eq!(api::nt61_export_wcschr(string, 0xd800), string.add(1));
+        assert_eq!(api::nt61_export_wcsrchr(string, 0), string.add(3));
+        assert_eq!(api::nt61_export_wcschr(string, 0), string.add(3));
+        assert!(api::nt61_export_wcschr(string, 0x20).is_null());
+        assert!(api::nt61_export_wcsrchr(string, 0x20).is_null());
+        assert_eq!(api::nt61_export_wcsrchr(string.add(3), 0), string.add(3));
+    }
+}
+
+#[test]
 fn native_memory_apis_use_typed_efiabi_and_preserve_memory_semantics() {
     // On this x86_64 host the function pointer explicitly uses Win64, exercising
     // register ordering/shadow space rather than accidentally calling SysV.
@@ -282,7 +298,6 @@ fn unicode_descriptor_layout_boundaries_and_failure_behavior() {
         assert_eq!(out.maximum_length, 0xfffe);
     }
 }
-
 
 // Compile and run the dedicated production string ABI/edge-case harness with
 // the regular PE export tests so native services cannot bypass routine checks.

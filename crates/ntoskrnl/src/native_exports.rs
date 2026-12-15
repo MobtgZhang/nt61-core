@@ -17,6 +17,16 @@ pub mod crc32;
 mod epoch;
 #[path = "../../libs/ntdll/src/ntdll/rtl_integer.rs"]
 mod integer;
+#[cfg(test)]
+#[path = "../../boot-types/src/unicode.rs"]
+mod unicode;
+#[cfg(not(test))]
+use nt61_boot_types::unicode;
+
+const NT_VERSION: [u32; 3] = [6, 1, 7601];
+static SERVICE_PACK: [u16; 15] = [
+    83, 101, 114, 118, 105, 99, 101, 32, 80, 97, 99, 107, 32, 49, 0,
+];
 
 #[repr(C)]
 struct AbsoluteSecurityDescriptor {
@@ -153,6 +163,34 @@ pub extern $abi fn nt61_export_KeQueryTimeIncrement() -> u32 {
 }
 
 /// # Safety
+/// Each non-null output must point to writable storage for its type.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_PsGetVersion(
+    major: *mut u32,
+    minor: *mut u32,
+    build: *mut u32,
+    csd: *mut UnicodeString,
+) -> u8 {
+    for (output, value) in [major, minor, build].into_iter().zip(NT_VERSION) {
+        if !output.is_null() {
+            unsafe { output.write_unaligned(value) };
+        }
+    }
+    if !csd.is_null() {
+        unsafe {
+            csd.write_unaligned(UnicodeString {
+                length: (SERVICE_PACK.len() as u16 - 1) * 2,
+                maximum_length: SERVICE_PACK.len() as u16 * 2,
+                buffer: SERVICE_PACK.as_ptr(),
+            });
+        }
+    }
+    // Windows 7 SP1 free build.
+    0
+}
+
+/// # Safety
 /// `version` must point to a readable size and writable version fields. When
 /// the size is 284, it must also have writable extended version fields.
 #[no_mangle]
@@ -163,7 +201,8 @@ pub unsafe extern $abi fn nt61_export_RtlGetVersion(version: *mut u8) -> i32 {
     let info = version.cast::<VersionInfo>();
     unsafe {
         let size = addr_of!((*info).size).read_unaligned();
-        addr_of_mut!((*info).identity).write_unaligned([6, 1, 7601, 2]);
+        let [major, minor, build] = NT_VERSION;
+        addr_of_mut!((*info).identity).write_unaligned([major, minor, build, 2]);
         if size as usize == core::mem::size_of::<VersionInfo>() {
             addr_of_mut!((*info).service_pack_major).write_unaligned(1);
             addr_of_mut!((*info).service_pack_minor).write_unaligned(0);
@@ -630,6 +669,33 @@ pub struct UnicodeString {
     pub length: u16,
     pub maximum_length: u16,
     pub buffer: *const u16,
+}
+
+/// # Safety
+/// Both descriptors and their counted UTF-16 buffers must be readable.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlCompareUnicodeString(
+    left: *const UnicodeString,
+    right: *const UnicodeString,
+    insensitive: u8,
+) -> i32 {
+    let left = unsafe { left.read_unaligned() };
+    let right = unsafe { right.read_unaligned() };
+    let left_len = i32::from(left.length / 2);
+    let right_len = i32::from(right.length / 2);
+    for index in 0..left_len.min(right_len) as usize {
+        let mut a = unsafe { left.buffer.add(index).read_unaligned() };
+        let mut b = unsafe { right.buffer.add(index).read_unaligned() };
+        if a != b && insensitive != 0 {
+            a = unicode::uppercase_unit(a);
+            b = unicode::uppercase_unit(b);
+        }
+        if a != b {
+            return i32::from(a) - i32::from(b);
+        }
+    }
+    left_len - right_len
 }
 
 #[repr(C)]
@@ -1230,6 +1296,41 @@ pub unsafe extern $abi fn nt61_export_RtlUnicodeStringToInteger(
     result.err().unwrap_or_default()
 }
 
+/// # Safety
+/// `string` is a readable, NUL-terminated UTF-16 array.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_wcschr(mut string: *const u16, unit: u16) -> *const u16 {
+    loop {
+        let value = unsafe { string.read() };
+        if value == unit {
+            return string;
+        }
+        if value == 0 {
+            return core::ptr::null();
+        }
+        string = unsafe { string.add(1) };
+    }
+}
+
+/// # Safety
+/// `string` is a readable, NUL-terminated UTF-16 array.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_wcsrchr(mut string: *const u16, unit: u16) -> *const u16 {
+    let mut found = core::ptr::null();
+    loop {
+        let value = unsafe { string.read() };
+        if value == unit {
+            found = string;
+        }
+        if value == 0 {
+            return found;
+        }
+        string = unsafe { string.add(1) };
+    }
+}
+
     };
 }
 
@@ -1243,8 +1344,9 @@ define_native_exports!("C");
 struct ExportRoot(*const ());
 unsafe impl Sync for ExportRoot {}
 #[used]
-static EXPORT_ROOTS: [ExportRoot; 66] = [
+static EXPORT_ROOTS: [ExportRoot; 70] = [
     ExportRoot(nt61_export_KeQueryTimeIncrement as *const ()),
+    ExportRoot(nt61_export_PsGetVersion as *const ()),
     ExportRoot(nt61_export_RtlAddAccessAllowedAce as *const ()),
     ExportRoot(nt61_export_RtlAppendStringToString as *const ()),
     ExportRoot(nt61_export_RtlAppendUnicodeStringToString as *const ()),
@@ -1258,6 +1360,7 @@ static EXPORT_ROOTS: [ExportRoot; 66] = [
     ExportRoot(nt61_export_RtlCompareMemory as *const ()),
     ExportRoot(nt61_export_RtlCompareMemoryUlong as *const ()),
     ExportRoot(nt61_export_RtlCompareString as *const ()),
+    ExportRoot(nt61_export_RtlCompareUnicodeString as *const ()),
     ExportRoot(nt61_export_RtlComputeCrc32 as *const ()),
     ExportRoot(nt61_export_RtlCopyMemory as *const ()),
     ExportRoot(nt61_export_RtlCopyString as *const ()),
@@ -1310,6 +1413,8 @@ static EXPORT_ROOTS: [ExportRoot; 66] = [
     ExportRoot(nt61_export_RtlValidateUnicodeString as *const ()),
     ExportRoot(nt61_export_RtlZeroMemory as *const ()),
     ExportRoot(nt61_export_strncmp as *const ()),
+    ExportRoot(nt61_export_wcschr as *const ()),
+    ExportRoot(nt61_export_wcsrchr as *const ()),
 ];
 
 pub fn retain() {
