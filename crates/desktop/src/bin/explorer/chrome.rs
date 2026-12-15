@@ -5,6 +5,7 @@ use nt61_desktop::{
     compositor::aero,
     graphics::{Rect, Surface},
     shell::*,
+    theme::{ThemeKind, ThemeTokens},
 };
 
 const TEXT: u32 = 0xFF182534;
@@ -232,10 +233,7 @@ impl Shell {
                 "Orientation: Landscape".into(),
             ],
             WindowKind::Personalization => alloc::vec![
-                "Current theme: Windows 7 Aero".into(),
-                "Window color: Sky blue glass".into(),
-                "Desktop background: Windows".into(),
-                "Glass blur, reflections, selection and menu shadows enabled.".into(),
+                alloc::format!("Current theme: {}", self.model.taskbar.theme.name),
             ],
             WindowKind::RecycleBinProperties => alloc::vec![
                 alloc::format!("Recycled items: {}", self.model.files.recycle_bin().len()),
@@ -315,11 +313,8 @@ impl Shell {
     pub(super) fn draw_taskbar(&self, frame: &mut Surface, fb: &arch::DesktopFramebufferInfo) {
         let l = ShellLayout::new(fb.width, fb.height);
         let top = l.taskbar_top();
-        aero::taskbar_chrome(
-            frame,
-            Rect::new(0, top, fb.width, TASKBAR_HEIGHT),
-            &self.glass,
-        );
+        let colors = ThemeTokens::for_theme(self.model.taskbar.theme.kind);
+        colors.paint_taskbar(frame, Rect::new(0, top, fb.width, TASKBAR_HEIGHT), l.tray_left());
         let b = l.pinned();
         if self.model.controls.hot() == CONTROL_PIN_EXPLORER {
             aero::superbar_button(frame, b, false);
@@ -346,7 +341,7 @@ impl Shell {
                 frame,
                 &w.title,
                 Rect::new(b.x + 39, top + 14, b.width.saturating_sub(45), 16),
-                0xFFFFFFFF,
+                colors.taskbar_text,
             );
         }
         let active = self.model.start_menu.open || self.model.controls.pressed() == CONTROL_START;
@@ -358,12 +353,13 @@ impl Shell {
             &self.start_button_normal
         };
         image(frame, orb, l.start_orb());
-        self.draw_notification_area(frame, fb);
+        self.draw_notification_area(frame, fb, colors.taskbar_text);
     }
     pub(super) fn draw_notification_area(
         &self,
         frame: &mut Surface,
         fb: &arch::DesktopFramebufferInfo,
+        text_color: u32,
     ) {
         let l = ShellLayout::new(fb.width, fb.height);
         for (index, id, kind) in [
@@ -386,7 +382,7 @@ impl Shell {
             frame,
             &self.model.taskbar.clock,
             Rect::new(c.x, c.y + 5, c.width, 14),
-            0xFFFFFFFF,
+            text_color,
         );
         let date = self
             .model
@@ -397,7 +393,7 @@ impl Shell {
             frame,
             date.as_deref().unwrap_or("No RTC"),
             Rect::new(c.x, c.y + 22, c.width, 14),
-            0xFFFFFFFF,
+            text_color,
         );
         let p = l.peek();
         aero::blend_rect(
@@ -454,33 +450,25 @@ impl Shell {
         let l = ShellLayout::new(fb.width, fb.height);
         let b = l.start();
         let left = l.left_width();
-        aero::shadow(frame, b, 8);
-        aero::blend_rounded_rect(frame, b, 8, 0xFF1B3148);
-        aero::blend_rounded_rect(frame, inset(b, 1), 7, 0xA0759DBA);
-        frame.copy_region(&self.glass, inset(b, 2), b.x + 2, b.y + 2);
-        aero::blend_rounded_rect(frame, inset(b, 2), 6, 0xA023405C);
-        // Soft reflection across the upper glass and a bright inner rim.
+        let kind = self.model.taskbar.theme.kind;
+        let (edge, panel, menu, menu_text, link_text, radius) = match kind {
+            ThemeKind::Basic => (0xFF434E59, 0xFFD6E5F5, 0xFFFFFFFF, TEXT, TEXT, 7),
+            ThemeKind::Classic => (0xFF808080, 0xFFD4D0C8, 0xFFF0F0F0, 0xFF000000, 0xFF000000, 0),
+            ThemeKind::HighContrast => (0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0),
+            ThemeKind::Aero => (0xFF1B3148, 0xFF23405C, 0xFFFFFFFF, TEXT, 0xFFFFFFFF, 8),
+        };
+        aero::blend_rounded_rect(frame, b, radius, edge);
+        aero::blend_rounded_rect(frame, inset(b, 1), radius.saturating_sub(1), panel);
         aero::blend_rect(
             frame,
             Rect::new(b.x + 3, b.y + 3, b.width - 6, 1),
-            0xA0FFFFFF,
+            if kind == ThemeKind::HighContrast { edge } else { 0xA0FFFFFF },
         );
-        // White application column, blue glass places column and a separate footer.
         aero::blend_rounded_rect(
             frame,
             Rect::new(b.x + 5, b.y + 5, left - 5, b.height - 10),
-            4,
-            0xFFFFFFFF,
-        );
-        aero::blend_rect(
-            frame,
-            Rect::new(
-                b.x + left as i32 + 1,
-                b.y + 4,
-                b.width - left - 6,
-                b.height / 2,
-            ),
-            0x184FA7E4,
+            radius.min(4),
+            menu,
         );
         let results = self.model.start_menu.visible_programs();
         let offset = self.model.start_menu.program_offset();
@@ -498,7 +486,7 @@ impl Shell {
                 frame,
                 program.title(),
                 Rect::new(row.x + 42, row.y + 12, row.width.saturating_sub(48), 16),
-                TEXT,
+                menu_text,
             );
         }
         if results.is_empty() {
@@ -510,7 +498,7 @@ impl Shell {
                     "No items match your search."
                 },
                 Rect::new(b.x + 18, b.y + 24, left - 30, 18),
-                TEXT,
+                menu_text,
             );
         }
         if results.len() > 7 {
@@ -524,7 +512,7 @@ impl Shell {
                     frame,
                     label,
                     Rect::new(row.x + 5, row.y + 6, row.width.saturating_sub(10), 18),
-                    TEXT,
+                    menu_text,
                 );
             }
         }
@@ -533,9 +521,9 @@ impl Shell {
         self.item(frame, a, CONTROL_ALL_PROGRAMS, false);
         let arrow = Rect::new(a.x + 9, a.y + 9, 7, 10);
         if self.model.start_menu.all_programs_view {
-            aero::arrow_left(frame, arrow, TEXT);
+            aero::arrow_left(frame, arrow, menu_text);
         } else {
-            aero::arrow_right(frame, arrow, TEXT);
+            aero::arrow_right(frame, arrow, menu_text);
         }
         self.label(
             frame,
@@ -545,7 +533,7 @@ impl Shell {
                 "All Programs"
             },
             Rect::new(a.x + 27, a.y + 8, a.width - 32, 16),
-            TEXT,
+            menu_text,
         );
         let search = l.search();
         frame.fill_rect(
@@ -573,7 +561,7 @@ impl Shell {
                 2,
             );
         }
-        frame.fill_rect(search.x, search.y, search.width, search.height, 0xFFFFFFFF);
+        frame.fill_rect(search.x, search.y, search.width, search.height, menu);
         let text = if self.model.start_menu.query.is_empty() {
             "Search programs and files"
         } else {
@@ -588,16 +576,16 @@ impl Shell {
                 search.width.saturating_sub(26),
                 16,
             ),
-            if self.model.start_menu.query.is_empty() {
+            if self.model.start_menu.query.is_empty() && kind != ThemeKind::HighContrast {
                 0xFF707070
             } else {
-                TEXT
+                menu_text
             },
         );
         if self.model.controls.focus() == CONTROL_SEARCH {
             let advance = self.fonts.measure(&self.model.start_menu.query);
             let caret_x = search.x + 5 + advance.min(search.width.saturating_sub(30)) as i32;
-            frame.fill_rect(caret_x, search.y + 4, 1, 16, TEXT);
+            frame.fill_rect(caret_x, search.y + 4, 1, 16, menu_text);
         }
         // Search magnifier stays inside its own box.
         aero::blend_rounded_rect(
@@ -610,7 +598,7 @@ impl Shell {
             frame,
             Rect::new(search.x + search.width as i32 - 16, search.y + 7, 6, 6),
             3,
-            0xFFFFFFFF,
+            menu,
         );
         frame.fill_rect(
             search.x + search.width as i32 - 10,
@@ -632,9 +620,9 @@ impl Shell {
         );
         self.centered(
             frame,
-            "Administrator",
+            &self.model.session.user,
             Rect::new(b.x + left as i32, b.y + 65, b.width - left, 16),
-            0xFFFFFFFF,
+            link_text,
         );
         for (i, title) in [
             "Programs",
@@ -657,13 +645,13 @@ impl Shell {
                 frame,
                 title,
                 Rect::new(row.x + 8, row.y + 12, row.width.saturating_sub(27), 16),
-                0xFFFFFFFF,
+                link_text,
             );
             if i < 4 {
                 aero::arrow_right(
                     frame,
                     Rect::new(row.x + row.width as i32 - 13, row.y + 14, 6, 9),
-                    0xFFFFFFFF,
+                    link_text,
                 );
             }
             if i == 3 {
@@ -684,7 +672,7 @@ impl Shell {
             primary.width + arrow.width,
             primary.height,
         );
-        // One glass frame with a narrow internal seam: the primary command is
+        // One frame with a narrow internal seam: the primary command is
         // sized to its label rather than stretched across the entire right pane.
         aero::blend_rounded_rect(frame, joined, 3, 0xE017293B);
         let inner = inset(joined, 1);

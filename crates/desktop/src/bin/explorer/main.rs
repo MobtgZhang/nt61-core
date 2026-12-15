@@ -8,8 +8,8 @@ mod chrome;
 #[path = "../../font_view.rs"]
 mod font_view;
 mod ico;
-use nt61_desktop::png;
 use nt61_desktop::applications::AppId;
+use nt61_desktop::png;
 mod resources_data;
 
 const CURSOR_CUR: &[u8] = include_bytes!("../../../assets/windows7/cursors/aero_arrow_l.cur");
@@ -94,13 +94,11 @@ struct Shell {
     fonts: font_view::FontPack,
     model: ShellModel,
     wallpaper: nt61_desktop::graphics::Surface,
-    glass: nt61_desktop::graphics::Surface,
-    window_glass: core::cell::RefCell<aero::WindowGlassCache>,
     hovered_caption: Option<(u32, u8)>,
     hovered_application: Option<u32>,
-    scene: core::cell::RefCell<nt61_desktop::compositor::scene::WindowScene>,
+    paint: core::cell::RefCell<nt61_desktop::shell::paint::DesktopPaint>,
     window_dirty: core::cell::Cell<Option<u32>>,
-    scene_dirty: core::cell::Cell<bool>,
+    desktop_dirty: core::cell::Cell<bool>,
     hover_damage: core::cell::Cell<Option<nt61_desktop::graphics::Rect>>,
     task_menu_overlay: core::cell::Cell<bool>,
 }
@@ -150,7 +148,7 @@ fn desktop_main() -> ! {
     }
     let mut frame = nt61_desktop::graphics::Surface::new(framebuffer.width, framebuffer.height);
     shell.update_wallpaper();
-    shell.prepare_aero(framebuffer.width, framebuffer.height);
+    shell.prepare_background(framebuffer.width, framebuffer.height);
     shell
         .model
         .refresh_controls(framebuffer.width, framebuffer.height);
@@ -185,7 +183,7 @@ fn desktop_main() -> ! {
     let mut secure_desktop = false;
     let mut committed_power: Option<(nt61_desktop::shell::PowerAction, u64)> = None;
     let mut frame_rgba = alloc::vec![0u8; frame.pixels().len() * 4];
-    shell.compose_desktop(&framebuffer, &mut frame);
+    shell.paint_desktop(&framebuffer, &mut frame);
     fade_desktop(&frame, &mut frame_rgba, 450);
     shell.draw_cursor(&frame, cursor_x, cursor_y, &mut cursor_rgba);
     shell
@@ -200,7 +198,7 @@ fn desktop_main() -> ! {
         if shell.model.session.screen != nt61_desktop::session::Screen::Desktop
             && snip.take().is_some()
         {
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
         }
         if comment_selection.as_ref().is_some_and(|selection| {
@@ -209,7 +207,7 @@ fn desktop_main() -> ! {
         }) {
             comment_selection = None;
             comment_drag = false;
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
         }
         let ticks = arch::shell_ticks();
@@ -217,7 +215,7 @@ fn desktop_main() -> ! {
         if shell.model.display_tick(ticks)
             || shell.model.display.previous.is_some() && ticks / 1000 != previous_display_second
         {
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
         }
         if shell
@@ -272,7 +270,11 @@ fn desktop_main() -> ! {
                 use nt61_desktop::applications::AppState;
                 shell.model.session.show(Screen::Desktop);
                 let window = shell.model.launch_application(AppId::MemoryDiagnostic);
-                if let Some(app) = shell.model.applications.iter_mut().find(|a| a.window_id == window)
+                if let Some(app) = shell
+                    .model
+                    .applications
+                    .iter_mut()
+                    .find(|a| a.window_id == window)
                 {
                     if let AppState::MemoryDiagnostic(dialog) = &mut app.state {
                         dialog.show_error(result.err().unwrap_or(0));
@@ -291,14 +293,14 @@ fn desktop_main() -> ! {
                     result.err().unwrap_or(0)
                 );
             }
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
         }
         if let Ok(keys) = nt61_desktop::platform::services::desktop_hotkeys() {
             if keys != 0 {
                 shell.model.session_hotkeys(keys);
                 session_decoder = Default::default();
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 redraw = true;
             }
         }
@@ -306,7 +308,7 @@ fn desktop_main() -> ! {
             if let Some(key) = session_decoder.expire(ticks) {
                 let intent = shell.model.session.key(key);
                 shell.model.session_intent(intent);
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 redraw = true;
             }
         }
@@ -323,7 +325,7 @@ fn desktop_main() -> ! {
                     shell.mark_window_dirty(id);
                 }
                 if shell.window_geometry() != geometry {
-                    shell.scene_dirty.set(true);
+                    shell.desktop_dirty.set(true);
                 }
                 redraw = true;
             }
@@ -331,7 +333,7 @@ fn desktop_main() -> ! {
             display_decoder = Default::default();
         }
         if shell.model.poll_guest_dialogs() {
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
         }
         for app in &mut shell.model.applications {
@@ -344,12 +346,14 @@ fn desktop_main() -> ! {
             let wall_clock = arch::shell_time();
             redraw |= shell.model.update_clock(wall_clock);
             if !secure_desktop {
-                shell.model.run_scheduled_tasks(wall_clock, &mut last_task_minute);
+                shell
+                    .model
+                    .run_scheduled_tasks(wall_clock, &mut last_task_minute);
             }
             if shell.model.session.screen == nt61_desktop::session::Screen::Desktop
                 && shell.model.network_settings.poll_adapters()
             {
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 redraw = true;
             }
             next_status = ticks.saturating_add(1000);
@@ -383,7 +387,7 @@ fn desktop_main() -> ! {
                             shell.model.capture_application(window, image);
                         }
                     }
-                    shell.scene_dirty.set(true);
+                    shell.desktop_dirty.set(true);
                 }
                 pointer_full = true;
                 previous_buttons = mouse.buttons;
@@ -398,7 +402,7 @@ fn desktop_main() -> ! {
                         framebuffer.height,
                     );
                     shell.model.session_intent(intent);
-                    shell.scene_dirty.set(true);
+                    shell.desktop_dirty.set(true);
                     pointer_full = true;
                 }
                 pointer_moved |= cursor_x != previous_cursor_x || cursor_y != previous_cursor_y;
@@ -410,9 +414,10 @@ fn desktop_main() -> ! {
                 let over_dialog = shell.model.taskbar.windows.iter().any(|window| {
                     window.id == selection.window && window.bounds().contains(cursor_x, cursor_y)
                 });
-                if comment_drag || (!over_dialog
-                    && shell.model.drag_window.is_none()
-                    && previous_buttons & 1 == 0)
+                if comment_drag
+                    || (!over_dialog
+                        && shell.model.drag_window.is_none()
+                        && previous_buttons & 1 == 0)
                 {
                     let point = (cursor_x, cursor_y);
                     if pressed & 1 != 0 {
@@ -421,7 +426,9 @@ fn desktop_main() -> ! {
                     } else if comment_drag {
                         selection.pointer(point, false);
                         if mouse.buttons & 1 == 0 {
-                            shell.model.set_recorder_comment_image(selection.window, selection.capture());
+                            shell
+                                .model
+                                .set_recorder_comment_image(selection.window, selection.capture());
                             comment_drag = false;
                         }
                     }
@@ -433,7 +440,10 @@ fn desktop_main() -> ! {
             }
             if pressed & 3 != 0 {
                 if let Some(recorder) = shell.model.record_desktop_click(
-                    &frame, (cursor_x, cursor_y), pressed & 1 == 0, ticks,
+                    &frame,
+                    (cursor_x, cursor_y),
+                    pressed & 1 == 0,
+                    ticks,
                 ) {
                     shell.mark_window_dirty(recorder);
                     pointer_full = true;
@@ -442,7 +452,7 @@ fn desktop_main() -> ! {
             if shell.model.desktop_editor.is_some() || !shell.model.desktop_error.is_empty() {
                 if mouse.buttons & 1 != 0 && previous_buttons & 1 == 0 {
                     shell.model.desktop_editor_click(cursor_x, cursor_y);
-                    shell.scene_dirty.set(true);
+                    shell.desktop_dirty.set(true);
                     pointer_full = true;
                 }
                 pointer_moved |= cursor_x != previous_cursor_x || cursor_y != previous_cursor_y;
@@ -468,7 +478,7 @@ fn desktop_main() -> ! {
             } else {
                 Some(PointerAction::Move)
             };
-            // Retain the composed scene for pointer motion. Invalidate below
+            // Retain the desktop bitmap for pointer motion. Invalidate below
             // only when a window, application or desktop icon actually changes.
             if mouse.buttons & 2 != 0
                 && previous_buttons & 2 == 0
@@ -485,7 +495,7 @@ fn desktop_main() -> ! {
                         .model
                         .application_pointer(id, cursor_x, cursor_y, true, false, true);
                 }
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 pointer_full = true;
                 previous_buttons = mouse.buttons;
                 continue;
@@ -499,7 +509,7 @@ fn desktop_main() -> ! {
                         framebuffer.height,
                     );
                 }
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 shell
                     .model
                     .refresh_controls(framebuffer.width, framebuffer.height);
@@ -588,7 +598,7 @@ fn desktop_main() -> ! {
                         if browser_content {
                             shell.mark_window_dirty(window_id);
                         } else {
-                            shell.scene_dirty.set(true);
+                            shell.desktop_dirty.set(true);
                         }
                         if !shell.model.handle_window_control_click(
                             window_id,
@@ -616,8 +626,8 @@ fn desktop_main() -> ! {
                                 shell.model.taskbar.windows.iter().position(|w| w.id == id);
                             if let Some(index) = hidden {
                                 shell.model.taskbar.windows[index].minimized = true;
-                                shell.scene_dirty.set(true);
-                                shell.compose_desktop(&framebuffer, &mut frame);
+                                shell.desktop_dirty.set(true);
+                                shell.paint_desktop(&framebuffer, &mut frame);
                                 if rectangular {
                                     snip = Some(
                                         nt61_desktop::applications::snipping_tool::Selection::new(
@@ -629,7 +639,7 @@ fn desktop_main() -> ! {
                                     shell.model.capture_application(id, frame.clone());
                                 }
                                 shell.model.taskbar.windows[index].minimized = false;
-                                shell.scene_dirty.set(true);
+                                shell.desktop_dirty.set(true);
                             }
                         }
                     }
@@ -684,7 +694,7 @@ fn desktop_main() -> ! {
                     && shell.model.drag_window.is_some()
                     && shell.model.drag_window_to(cursor_x, cursor_y)
                 {
-                    shell.scene_dirty.set(true);
+                    shell.desktop_dirty.set(true);
                     pointer_full = true;
                 }
                 if action == PointerAction::Up {
@@ -705,7 +715,7 @@ fn desktop_main() -> ! {
                     }
                     shell.model.release_window_drag();
                     if was_dragging {
-                        shell.scene_dirty.set(true);
+                        shell.desktop_dirty.set(true);
                         pointer_full = true;
                     }
                 }
@@ -751,7 +761,7 @@ fn desktop_main() -> ! {
                             && !popup_over
                             && cursor_y < framebuffer.height.saturating_sub(TASKBAR_HEIGHT) as i32))
                 {
-                    shell.scene_dirty.set(true);
+                    shell.desktop_dirty.set(true);
                 }
                 let hot = shell.model.controls.hot();
                 if (action == PointerAction::Move || action == PointerAction::Down)
@@ -784,7 +794,7 @@ fn desktop_main() -> ! {
                 }
             }
             if shell.window_geometry() != previous_scene {
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
             }
             previous_buttons = mouse.buttons;
         }
@@ -821,12 +831,12 @@ fn desktop_main() -> ! {
                     let intent = shell.model.session.key(decoded);
                     shell.model.session_intent(intent);
                 }
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 true
             } else if snip.is_some() {
                 if key == 27 {
                     snip = None;
-                    shell.scene_dirty.set(true);
+                    shell.desktop_dirty.set(true);
                 }
                 true
             } else if display_focused
@@ -860,7 +870,7 @@ fn desktop_main() -> ! {
                         shell.mark_window_dirty(id);
                     }
                     if shell.window_geometry() != geometry {
-                        shell.scene_dirty.set(true);
+                        shell.desktop_dirty.set(true);
                     }
                     true
                 } else {
@@ -868,7 +878,7 @@ fn desktop_main() -> ! {
                 }
             } else if shell.model.desktop_editor.is_some() || !shell.model.desktop_error.is_empty()
             {
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 if shell.model.desktop_editor.is_some() {
                     shell.model.desktop_editor_key(key)
                 } else {
@@ -882,11 +892,11 @@ fn desktop_main() -> ! {
                 || shell.model.flyout.is_some()
             {
                 if key == 13 || key == 10 {
-                    shell.scene_dirty.set(true);
+                    shell.desktop_dirty.set(true);
                 }
                 shell.model.handle_popup_key(key)
             } else {
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 if (key == 13 || key == 10) && shell.model.selected_window.is_none() {
                     shell
                         .model
@@ -912,17 +922,17 @@ fn desktop_main() -> ! {
             }
         }
         if shell.model.flush_application_input(ticks) {
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
         }
         for explorer in &mut shell.model.explorers {
             if explorer.flush_input(&mut shell.model.files) {
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 redraw = true;
             }
         }
         if shell.model.sync_desktop_files() {
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
             shell
                 .model
@@ -935,7 +945,7 @@ fn desktop_main() -> ! {
             if shell.model.explorers[index].work_pending() {
                 shell.model.explorers[index].work(&mut shell.model.files);
                 next_explorer_job = (index + 1) % count;
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 redraw = true;
                 break;
             }
@@ -952,7 +962,7 @@ fn desktop_main() -> ! {
                 shell.model.explorers[index].poll_directory(&mut shell.model.files)
             };
             if changed {
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 redraw = true;
                 shell
                     .model
@@ -962,23 +972,29 @@ fn desktop_main() -> ! {
         if old_audio != (shell.model.volume, shell.model.muted) {
             if arch::shell_audio(shell.model.volume, shell.model.muted) != 0 {
                 shell.model.refresh_audio();
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 redraw = true;
             }
         }
         if shell.model.personalization.work(&mut shell.model.files) {
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
         }
         if shell.font_revision != shell.model.personalization.font_revision {
             shell.font_revision = shell.model.personalization.font_revision;
             if shell.update_font() {
-                shell.scene_dirty.set(true);
+                shell.desktop_dirty.set(true);
                 redraw = true;
             }
         }
+        let theme = shell.model.personalization.theme_kind();
+        if shell.model.taskbar.theme.kind != theme {
+            shell.model.set_theme(theme, framebuffer.width, framebuffer.height);
+            shell.desktop_dirty.set(true);
+            redraw = true;
+        }
         if shell.update_wallpaper() {
-            shell.prepare_aero(framebuffer.width, framebuffer.height);
+            shell.prepare_background(framebuffer.width, framebuffer.height);
             redraw = true;
         }
         let old_identity = shell.model.session.identity.clone();
@@ -993,7 +1009,7 @@ fn desktop_main() -> ! {
             shell.update_font();
         }
         if closing || old_session != shell.model.session.screen {
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
             shell
                 .model
@@ -1011,7 +1027,7 @@ fn desktop_main() -> ! {
             framebuffer = updated;
             frame = nt61_desktop::graphics::Surface::new(framebuffer.width, framebuffer.height);
             frame_rgba.resize(frame.pixels().len() * 4, 0);
-            shell.prepare_aero(framebuffer.width, framebuffer.height);
+            shell.prepare_background(framebuffer.width, framebuffer.height);
             shell
                 .model
                 .refresh_controls(framebuffer.width, framebuffer.height);
@@ -1030,22 +1046,31 @@ fn desktop_main() -> ! {
             redraw = true;
         }
         let comment_window = (shell.model.session.screen == nt61_desktop::session::Screen::Desktop)
-            .then(|| shell.model.recorder_comment_window()).flatten();
+            .then(|| shell.model.recorder_comment_window())
+            .flatten();
         if comment_selection.as_ref().map(|selection| selection.window) != comment_window {
             comment_selection = None;
             comment_drag = false;
             if let Some(id) = comment_window {
-                if let Some(index) = shell.model.taskbar.windows.iter().position(|window| window.id == id) {
+                if let Some(index) = shell
+                    .model
+                    .taskbar
+                    .windows
+                    .iter()
+                    .position(|window| window.id == id)
+                {
                     shell.model.taskbar.windows[index].minimized = true;
-                    shell.scene_dirty.set(true);
-                    shell.compose_desktop(&framebuffer, &mut frame);
-                    comment_selection = Some(nt61_desktop::applications::snipping_tool::Selection::new(
-                        id, frame.clone(),
-                    ));
+                    shell.desktop_dirty.set(true);
+                    shell.paint_desktop(&framebuffer, &mut frame);
+                    comment_selection =
+                        Some(nt61_desktop::applications::snipping_tool::Selection::new(
+                            id,
+                            frame.clone(),
+                        ));
                     shell.model.taskbar.windows[index].minimized = false;
                 }
             }
-            shell.scene_dirty.set(true);
+            shell.desktop_dirty.set(true);
             redraw = true;
         }
         if redraw {
@@ -1053,14 +1078,25 @@ fn desktop_main() -> ! {
                 selection.draw(&mut frame);
                 present_surface_with(&frame, &mut frame_rgba);
             } else if let Some(selection) = &comment_selection {
-                shell.compose_desktop(&framebuffer, &mut frame);
-                if let Some(window) = shell.model.taskbar.windows.iter().find(|window| window.id == selection.window) {
+                shell.paint_desktop(&framebuffer, &mut frame);
+                if let Some(window) = shell
+                    .model
+                    .taskbar
+                    .windows
+                    .iter()
+                    .find(|window| window.id == selection.window)
+                {
                     let bounds = window.bounds();
-                    let mut dialog = nt61_desktop::graphics::Surface::new(bounds.width, bounds.height);
+                    let mut dialog =
+                        nt61_desktop::graphics::Surface::new(bounds.width, bounds.height);
                     dialog.copy_region(&frame, bounds, 0, 0);
                     selection.draw(&mut frame);
-                    frame.copy_region(&dialog, nt61_desktop::graphics::Rect::new(0, 0, bounds.width, bounds.height),
-                        bounds.x, bounds.y);
+                    frame.copy_region(
+                        &dialog,
+                        nt61_desktop::graphics::Rect::new(0, 0, bounds.width, bounds.height),
+                        bounds.x,
+                        bounds.y,
+                    );
                 }
                 present_surface_with(&frame, &mut frame_rgba);
             } else {
@@ -1223,7 +1259,7 @@ impl CursorImage {
 
 impl Shell {
     fn load() -> Option<Self> {
-        let mut model = ShellModel::new(Theme::aero());
+        let mut model = ShellModel::new(Theme::windows7_basic());
         // LogonUI installs the authenticated token before Explorer starts.
         // Resolve it before projecting profile folders or creating windows.
         let user = alloc::string::String::from_utf8(
@@ -1236,6 +1272,7 @@ impl Shell {
         model.session.user = user.clone();
         model.session.identity = user;
         model.personalization.load();
+        model.set_theme(model.personalization.theme_kind(), 1024, 768);
         if let Ok(bytes) = nt61_desktop::platform::services::session("font-get", &[]) {
             let _ = model.fonts.activate(&bytes);
         }
@@ -1280,14 +1317,13 @@ impl Shell {
             .get(nt61_desktop::graphics::font::MONOSPACE_FONT)
             .ok()?;
         Some(Self {
-            window_glass: core::cell::RefCell::new(aero::WindowGlassCache::default()),
             hovered_caption: None,
             hovered_application: None,
-            scene: core::cell::RefCell::new(nt61_desktop::compositor::scene::WindowScene::new(
+            paint: core::cell::RefCell::new(nt61_desktop::shell::paint::DesktopPaint::new(
                 1, 1,
             )),
             window_dirty: core::cell::Cell::new(None),
-            scene_dirty: core::cell::Cell::new(true),
+            desktop_dirty: core::cell::Cell::new(true),
             hover_damage: core::cell::Cell::new(None),
             task_menu_overlay: core::cell::Cell::new(false),
             computer: scaled_icon(resources_data::COMPUTER)?,
@@ -1342,7 +1378,6 @@ impl Shell {
             )?,
             model,
             wallpaper: nt61_desktop::graphics::Surface::new(1, 1),
-            glass: nt61_desktop::graphics::Surface::new(1, 1),
         })
     }
 
@@ -1399,7 +1434,7 @@ impl Shell {
         true
     }
 
-    fn prepare_aero(&mut self, width: u32, height: u32) {
+    fn prepare_background(&mut self, width: u32, height: u32) {
         if self.session_background.width() != width || self.session_background.height() != height {
             if let Ok(asset) = png::decode_png(include_bytes!(
                 "../../../assets/windows7/wallpapers/login-1024.png"
@@ -1410,9 +1445,6 @@ impl Shell {
             }
         }
         let Some(mut wallpaper) = nt61_desktop::graphics::Surface::try_new(width, height) else {
-            return;
-        };
-        let Some(mut glass) = nt61_desktop::graphics::Surface::try_new(width, height) else {
             return;
         };
         let rendered = if self.wallpaper_preference.position == 0 {
@@ -1427,16 +1459,11 @@ impl Shell {
         if !rendered {
             draw_wallpaper_into(&mut wallpaper, width, height);
         }
-        glass.copy_from(&wallpaper);
-        glass.box_blur(aero::GLASS_BLUR_RADIUS);
-        aero::colorize_glass(&mut glass, aero::GLASS_TINT, aero::GLASS_SATURATION);
         self.wallpaper = wallpaper;
-        self.glass = glass;
-        self.scene = core::cell::RefCell::new(nt61_desktop::compositor::scene::WindowScene::new(
+        self.paint = core::cell::RefCell::new(nt61_desktop::shell::paint::DesktopPaint::new(
             width, height,
         ));
-        self.window_glass = core::cell::RefCell::new(aero::WindowGlassCache::default());
-        self.scene_dirty.set(true);
+        self.desktop_dirty.set(true);
     }
 
     fn mark_window_dirty(&self, id: u32) {
@@ -1446,13 +1473,13 @@ impl Shell {
             .get()
             .is_some_and(|previous| previous != id)
         {
-            self.scene_dirty.set(true);
+            self.desktop_dirty.set(true);
         }
         self.window_dirty.set(Some(id));
     }
 
     /// A cheap topology key catches taskbar/menu actions that change windows
-    /// without invalidating the composed scene for every popup button click.
+    /// without invalidating the desktop bitmap for every popup button click.
     fn window_geometry(&self) -> u64 {
         let mut key = self.model.selected_window.unwrap_or(0) as u64;
         key ^= (self.model.fullscreen_photo().is_some() as u64) << 63;
@@ -1477,8 +1504,8 @@ impl Shell {
         frame: &mut nt61_desktop::graphics::Surface,
         output_pixels: &mut [u8],
     ) {
-        self.compose_desktop(framebuffer, frame);
-        let damage = self.scene.borrow().damage();
+        self.paint_desktop(framebuffer, frame);
+        let damage = self.paint.borrow().damage();
         let has_overlay = self.model.session.screen != nt61_desktop::session::Screen::Desktop
             || self.model.start_menu.open
             || self.model.context_menu.is_some()
@@ -1502,15 +1529,14 @@ impl Shell {
         }
     }
 
-    fn compose_desktop(
+    fn paint_desktop(
         &self,
         framebuffer: &arch::DesktopFramebufferInfo,
         frame: &mut nt61_desktop::graphics::Surface,
     ) {
-        use nt61_desktop::compositor::scene::Repaint;
+        use nt61_desktop::shell::paint::Repaint;
         let damage = self.hover_damage.take();
         let dirty = self.window_dirty.take();
-        let selected = self.model.selected_window;
         let task_menu = self.model.applications.iter().any(|a| {
             a.manager.menu.is_some()
                 && self
@@ -1521,28 +1547,21 @@ impl Shell {
                     .any(|w| w.id == a.window_id && !w.minimized)
         });
         let previous_task_menu = self.task_menu_overlay.replace(task_menu);
-        let all = self.scene_dirty.replace(false)
-            || task_menu
-            || previous_task_menu
-            || damage.zip(dirty).is_some_and(|(rect, dirty)| {
-                let dirty_order = (Some(dirty) == selected, dirty);
-                self.window_glass
-                    .borrow()
-                    .intersects_blur(rect, |id| (Some(id) == selected, id) > dirty_order)
-            });
-        let plan = self.scene.borrow_mut().begin_region(
-            frame,
-            all,
-            dirty,
-            if all { None } else { damage },
-        );
+        let all = self.desktop_dirty.replace(false) || task_menu || previous_task_menu;
+        let foremost = dirty.and_then(|_| {
+            self.model.taskbar.windows.iter()
+                .filter(|window| !window.minimized)
+                .max_by_key(|window| self.model.window_z_order(window.id))
+                .map(|window| (window.id, window.bounds()))
+        });
+        let plan = self.paint.borrow_mut().begin(frame, all, dirty, damage, foremost);
         if plan != Repaint::None {
             if plan == Repaint::All {
                 frame.copy_from(&self.wallpaper);
                 self.draw_icons(frame, framebuffer);
             }
             self.draw_windows(frame, plan);
-            self.scene.borrow_mut().finish(frame);
+            self.paint.borrow_mut().finish(frame);
         }
         frame.set_draw_clip(None);
         self.draw_taskbar(frame, framebuffer);
@@ -1765,83 +1784,39 @@ impl Shell {
     fn draw_windows(
         &self,
         frame: &mut nt61_desktop::graphics::Surface,
-        plan: nt61_desktop::compositor::scene::Repaint,
+        plan: nt61_desktop::shell::paint::Repaint,
     ) {
-        use nt61_desktop::compositor::scene::Repaint;
+        use nt61_desktop::shell::paint::Repaint;
         let environment = self.model.application_environment();
-        let refresh_glass = plan == Repaint::All && self.scene.borrow().damage().is_none();
-        if refresh_glass {
-            self.window_glass.borrow_mut().retain(|id| {
-                self.model
-                    .taskbar
-                    .windows
-                    .iter()
-                    .any(|window| window.id == id && !window.minimized)
-            });
-        }
+        let colors = nt61_desktop::theme::ThemeTokens::for_theme(self.model.taskbar.theme.kind);
         let mut windows: alloc::vec::Vec<_> = self.model.taskbar.windows.iter().collect();
         windows.sort_by_key(|w| self.model.window_z_order(w.id));
-        let foremost = windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
         for window in windows {
             if window.minimized || matches!(plan,Repaint::Window(id) if id!=window.id) {
                 continue;
-            }
-            if plan == Repaint::All && foremost == Some(window.id) {
-                self.scene.borrow_mut().save_beneath(frame, window.id);
             }
             let x = window.x;
             let y = window.y;
             let width = window.width.max(1) as u32;
             let height = window.height.max(1) as u32;
             let bounds = nt61_desktop::graphics::Rect::new(x as i32, y as i32, width, height);
-            let shadow_bounds = nt61_desktop::graphics::Rect::new(
-                bounds.x - 8,
-                bounds.y - 8,
-                bounds.width + 16,
-                bounds.height + 16,
-            );
-            if frame
-                .drawing_bounds()
-                .intersection(&shadow_bounds)
-                .is_none()
-            {
+            if frame.drawing_bounds().intersection(&bounds).is_none() {
                 continue;
             }
-            let explorer_glass = self.model.control_browser(window.id).is_some()
-                || matches!(
-                    window.kind,
-                    nt61_desktop::shell::WindowKind::Explorer
-                        | nt61_desktop::shell::WindowKind::Computer
-                );
-            self.window_glass.borrow_mut().prepare_extended(
-                frame,
-                window.id,
-                bounds,
-                if explorer_glass { 36 } else { 0 },
-                if matches!(
-                    window.kind,
-                    nt61_desktop::shell::WindowKind::Application(
-                        nt61_desktop::applications::AppId::PhotoViewer
-                    )
-                ) {
-                    62
-                } else {
-                    0
-                },
-                refresh_glass,
-            );
-            aero::shadow(frame, bounds, 8);
+            let active = Some(window.id) == self.model.selected_window;
+            colors.paint_window_frame(frame, bounds, active);
             let body = nt61_desktop::graphics::Rect::new(
                 x as i32 + 6,
                 y as i32 + 30,
                 width.saturating_sub(12),
                 height.saturating_sub(36),
             );
-            aero::window_body(frame, body);
-            self.window_glass.borrow().paint(
-                frame,
-                window.id,
-                Some(window.id) == self.model.selected_window,
+            frame.fill_rect(
+                body.x,
+                body.y,
+                body.width,
+                body.height,
+                colors.window_background,
             );
             if self.model.control_browser(window.id).is_some() {
                 nt61_desktop::control_browser::paint::draw(
@@ -1885,7 +1860,7 @@ impl Shell {
                             .iter()
                             .find(|e| e.window_id == window.id)
                         {
-                            nt61_desktop::applications::explorer::draw_on_glass(
+                            nt61_desktop::applications::explorer::draw(
                                 state,
                                 &self.model.files,
                                 frame,
@@ -2008,28 +1983,18 @@ impl Shell {
                         frame,
                         &window.title,
                         nt61_desktop::graphics::Rect::new(title_x, title_y, title_width, 20),
-                        0xFF102030,
+                        colors.caption_text(active),
                         12,
                     );
                 }
             } else {
-                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    self.fonts.draw_fit(
-                        frame,
-                        &window.title,
-                        title_x + dx,
-                        title_y + dy,
-                        title_width,
-                        0x90FFFFFF,
-                    );
-                }
                 self.fonts.draw_fit(
                     frame,
                     &window.title,
                     title_x,
                     title_y,
                     title_width,
-                    0xFF102030,
+                    colors.caption_text(active),
                 );
             }
             aero::window_control_group(
@@ -2553,20 +2518,14 @@ fn present_cursor_region(
 }
 
 fn draw_fallback_desktop(framebuffer: &arch::DesktopFramebufferInfo) {
-    let mut surface = nt61_desktop::graphics::Surface::new(framebuffer.width, framebuffer.height);
+    use nt61_desktop::{graphics::{Rect, Surface}, shell::layout::ShellLayout, theme::ThemeTokens};
+    let layout = ShellLayout::new(framebuffer.width, framebuffer.height);
+    let mut surface = Surface::new(framebuffer.width, framebuffer.height);
     draw_wallpaper_into(&mut surface, framebuffer.width, framebuffer.height);
-    let mut glass = surface.clone();
-    glass.box_blur(aero::GLASS_BLUR_RADIUS);
-    aero::colorize_glass(&mut glass, aero::GLASS_TINT, aero::GLASS_SATURATION);
-    aero::glass_bar_precomputed(
+    ThemeTokens::windows7_basic().paint_taskbar(
         &mut surface,
-        nt61_desktop::graphics::Rect::new(
-            0,
-            framebuffer.height.saturating_sub(TASKBAR_HEIGHT) as i32,
-            framebuffer.width,
-            TASKBAR_HEIGHT,
-        ),
-        &glass,
+        Rect::new(0, layout.taskbar_top(), framebuffer.width, TASKBAR_HEIGHT),
+        layout.tray_left(),
     );
     let mut pixels = alloc::vec![0u8; surface.pixels().len() * 4];
     present_surface_with(&surface, &mut pixels);

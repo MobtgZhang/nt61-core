@@ -3,6 +3,7 @@ use crate::{
     file::{FileSystem, NodeKind},
     graphics::{Rect, Surface},
     platform::services,
+    theme::ThemeKind,
 };
 use alloc::{format, string::String, vec::Vec};
 use zune_jpeg::{
@@ -63,6 +64,11 @@ const THEMES: &[ThemePreset] = &[
         sound_scheme: 3,
         sound_name: "Festival",
     },
+];
+const VISUAL_STYLES: &[(ThemeKind, &str)] = &[
+    (ThemeKind::Basic, "Windows 7 Basic"),
+    (ThemeKind::Classic, "Windows Classic"),
+    (ThemeKind::HighContrast, "High Contrast Black"),
 ];
 const FONT_CHOICES: &[(&str, &str)] = &[
     ("Open Sans", "C:\\Windows\\Fonts\\OpenSans-Regular.ttf"),
@@ -134,9 +140,21 @@ pub struct Settings {
     pub message: String,
     pub theme_thumbnail: Option<Surface>,
     pub selected_theme: usize,
+    pub visual_style: usize,
 }
 impl Settings {
+    pub fn theme_kind(&self) -> ThemeKind {
+        VISUAL_STYLES[self.visual_style].0
+    }
+
     pub fn load(&mut self) {
+        self.visual_style = services::session("visual-style-get", &[])
+            .ok()
+            .and_then(|bytes| match bytes.as_slice() {
+                &[index] if usize::from(index) < VISUAL_STYLES.len() => Some(usize::from(index)),
+                _ => None,
+            })
+            .unwrap_or(0);
         match services::session("wallpaper-get", &[]) {
             Ok(bytes) => match Preference::decode(&bytes) {
                 Some(p) => {
@@ -290,6 +308,20 @@ impl Settings {
             return false;
         }
         if !self.background_page {
+            for (i, &(_, name)) in VISUAL_STYLES.iter().enumerate() {
+                if style_tile(b, i).contains(x, y) {
+                    match services::session("visual-style-set", &[i as u8]) {
+                        Ok(_) => {
+                            self.visual_style = i;
+                            self.message.clear();
+                        }
+                        Err(status) => {
+                            self.message = format!("Cannot apply {name} (0x{status:08X}).");
+                        }
+                    }
+                    return false;
+                }
+            }
             for (i, _) in THEMES.iter().enumerate() {
                 if theme_tile(b, i).contains(x, y) {
                     self.apply_theme(i);
@@ -508,6 +540,10 @@ fn theme_tile(b: Rect, i: usize) -> Rect {
         68,
     )
 }
+fn style_tile(b: Rect, i: usize) -> Rect {
+    let tile = theme_tile(b, i);
+    Rect::new(tile.x, b.y + 274, tile.width, 40)
+}
 fn font_link(b: Rect) -> Rect {
     Rect::new(b.x + 220, b.y + b.height as i32 - 68, 90, 44)
 }
@@ -578,8 +614,8 @@ pub fn draw(
         );
         text(
             f,
-            "Aero Themes",
-            Rect::new(b.x + 24, b.y + 62, 220, 22),
+            "Desktop backgrounds and sounds",
+            Rect::new(b.x + 24, b.y + 62, b.width.saturating_sub(48), 22),
             black,
         );
         for (i, theme) in THEMES.iter().enumerate() {
@@ -608,18 +644,30 @@ pub fn draw(
                 0xFF555555,
             );
         }
+        text(
+            f,
+            "Basic and High Contrast Themes",
+            Rect::new(b.x + 24, b.y + 248, b.width.saturating_sub(48), 22),
+            black,
+        );
+        for (i, &(_, name)) in VISUAL_STYLES.iter().enumerate() {
+            let tile = style_tile(b, i);
+            let color = if s.visual_style == i { 0xFFCDE8FF } else { 0xFFE8EEF4 };
+            f.fill_rect(tile.x, tile.y, tile.width, tile.height, color);
+            text(f, name, Rect::new(tile.x + 10, tile.y + 11, tile.width - 20, 20), black);
+        }
         text(f, "Desktop Background", background_link(b), blue);
         text(f, "Fonts", font_link(b), blue);
         text(
             f,
-            "Windows 7",
-            Rect::new(b.x + 24, b.y + b.height as i32 - 42, 180, 22),
-            black,
+            "Aero requires a compatible WDDM display adapter.",
+            Rect::new(b.x + 24, b.y + 325, b.width.saturating_sub(48), 22),
+            0xFF555555,
         );
         text(
             f,
             &s.message,
-            Rect::new(b.x + 24, b.y + 250, b.width - 48, 36),
+            Rect::new(b.x + 24, b.y + 350, b.width.saturating_sub(48), 36),
             0xFF990000,
         );
         return;

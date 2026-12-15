@@ -7,6 +7,7 @@ use crate::widgets::textbox::TextBox;
 
 pub mod chrome;
 pub mod layout;
+pub mod paint;
 mod placement;
 pub use placement::WindowShortcut;
 #[cfg(test)]
@@ -891,7 +892,8 @@ impl ShellModel {
     pub fn taskbar_windows(&self) -> impl Iterator<Item = (usize, &WindowState)> {
         self.taskbar.windows.iter().enumerate().filter(|(_, w)| {
             !self.application(w.id).is_some_and(|app| {
-                app.modal_owner.is_some() || matches!(&app.state, crate::applications::AppState::TaskDialog(dialog)
+                app.modal_owner.is_some()
+                    || matches!(&app.state, crate::applications::AppState::TaskDialog(dialog)
                     if dialog.owner.is_some())
             }) && !(w.minimized
                 && self.applications.iter().any(|app| {
@@ -2261,7 +2263,10 @@ impl ShellModel {
             ("Ease of Access", WindowKind::ControlCategory(7)),
         ];
         const SYSTEM: &[(&str, WindowKind)] = &[
-            ("Action Center", WindowKind::ControlPage(crate::control_browser::Page::ActionCenter)),
+            (
+                "Action Center",
+                WindowKind::ControlPage(crate::control_browser::Page::ActionCenter),
+            ),
             (
                 crate::control_browser::strings::WINDOWS_FIREWALL,
                 WindowKind::ControlPage(crate::control_browser::Page::Firewall),
@@ -2296,8 +2301,14 @@ impl ShellModel {
         const CLOCK: &[(&str, WindowKind)] =
             &[("Date and Time", WindowKind::ShellSettings(Flyout::Clock))];
         const PROGRAMS: &[(&str, WindowKind)] = &[
-            ("Programs and Features", WindowKind::ControlPage(crate::control_browser::Page::ProgramsAndFeatures)),
-            ("Default Programs", WindowKind::Application(AppId::DefaultPrograms)),
+            (
+                "Programs and Features",
+                WindowKind::ControlPage(crate::control_browser::Page::ProgramsAndFeatures),
+            ),
+            (
+                "Default Programs",
+                WindowKind::Application(AppId::DefaultPrograms),
+            ),
         ];
         const ACCESS: &[(&str, WindowKind)] = &[
             (
@@ -2320,8 +2331,14 @@ impl ShellModel {
             ("Sound devices", WindowKind::SoundSettings),
             ("Event Viewer", WindowKind::Application(AppId::EventViewer)),
             ("Services", WindowKind::Application(AppId::Services)),
-            ("Computer Management", WindowKind::Application(AppId::ComputerManagement)),
-            ("Performance Monitor", WindowKind::Application(AppId::PerformanceMonitor)),
+            (
+                "Computer Management",
+                WindowKind::Application(AppId::ComputerManagement),
+            ),
+            (
+                "Performance Monitor",
+                WindowKind::Application(AppId::PerformanceMonitor),
+            ),
             (
                 "Windows Memory Diagnostic",
                 WindowKind::Application(AppId::MemoryDiagnostic),
@@ -2583,7 +2600,8 @@ impl ShellModel {
             self.refresh_action_center();
         }
         if self.selected_window == Some(id) {
-            self.selected_window = owner.or_else(|| self.taskbar.windows.first().map(|window| window.id));
+            self.selected_window =
+                owner.or_else(|| self.taskbar.windows.first().map(|window| window.id));
         }
         if let Some(selected) = self.selected_window {
             self.focus_window(selected);

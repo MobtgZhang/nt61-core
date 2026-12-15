@@ -1076,11 +1076,8 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     if let Some(index) = m.properties {
         if let Some(d) = m.devices.get(index) {
             let p = property_bounds(b);
-            aero::shadow(s, p, 6);
-            let mut glass = aero::WindowGlassCache::default();
-            glass.prepare(s, 0, p, 0, true);
+            crate::theme::paint_basic_frame(s, p, true);
             s.fill_rect(p.x + 6, p.y + 30, p.width - 12, p.height - 36, 0xfff0f0f0);
-            glass.paint(s, 0, true);
             aero::window_border(s, p, 6);
             system_icons::draw(s, Rect::new(p.x + 8, p.y + 7, 16, 16), CLASSES[d.class()].1);
             text(

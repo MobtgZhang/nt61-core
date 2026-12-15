@@ -42,11 +42,8 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
 ) {
     let l = Layout::new(body);
     let b = l.bounds;
-    let mut glass = aero::WindowGlassCache::default();
-    glass.prepare(frame, 0, b, 0, true);
-    aero::shadow(frame, b, 8);
     border(frame, b, 0xFFFFFFFF, 0xFF8BA7C2);
-    glass.paint(frame, 0, true);
+    crate::theme::paint_basic_frame(frame, Rect::new(b.x, b.y, b.width, 28.min(b.height)), true);
     aero::window_border(frame, b, 5);
     theme::icon(frame, "Folder", Rect::new(b.x + 9, b.y + 6, 16, 16));
     label(

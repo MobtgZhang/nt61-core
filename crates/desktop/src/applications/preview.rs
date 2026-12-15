@@ -478,31 +478,10 @@ fn main() {
     }
     let mut frame = Surface::new(width, height);
     if framed {
-        use nt61_desktop::compositor::aero::{self, WindowGlassCache};
-        for y in 0..height {
-            for x in 0..width {
-                frame.set_pixel(
-                    x,
-                    y,
-                    0xff000000
-                        | ((20 + x * 35 / width) << 16)
-                        | ((90 + y * 70 / height) << 8)
-                        | (155 + x * 70 / width),
-                );
-            }
-        }
-        let mut glass = WindowGlassCache::default();
+        use nt61_desktop::compositor::aero;
         let r = Rect::new(0, 0, width, height);
-        glass.prepare_extended(
-            &frame,
-            1,
-            r,
-            0,
-            if id == AppId::PhotoViewer { 62 } else { 0 },
-            true,
-        );
+        nt61_desktop::theme::paint_basic_frame(&mut frame, r, true);
         aero::window_body(&mut frame, body);
-        glass.paint(&mut frame, 1, true);
         aero::window_border(&mut frame, r, 6);
     }
     let font = FontLib::ui().unwrap();

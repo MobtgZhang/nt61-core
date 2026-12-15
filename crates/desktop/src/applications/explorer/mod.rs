@@ -17,11 +17,16 @@ pub const FAVORITES: u32 = u32::MAX;
 pub const LIBRARIES: u32 = u32::MAX - 1;
 pub const NETWORK: u32 = u32::MAX - 2;
 pub fn namespace_name(id: u32) -> Option<&'static str> {
-    match id { COMPUTER => Some("Computer"), FAVORITES => Some("Favorites"),
-        LIBRARIES => Some("Libraries"), NETWORK => Some("Network"), _ => None }
+    match id {
+        COMPUTER => Some("Computer"),
+        FAVORITES => Some("Favorites"),
+        LIBRARIES => Some("Libraries"),
+        NETWORK => Some("Network"),
+        _ => None,
+    }
 }
 use layout::{Layout, ROW_HEIGHT};
-pub use render::{draw, draw_on_glass};
+pub use render::draw;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sort {
@@ -158,7 +163,9 @@ impl Explorer {
     }
     fn load(&mut self, files: &mut FileSystem, id: u32) -> bool {
         if namespace_name(id).is_some() {
-            if id == COMPUTER { files.refresh_volume_space(); }
+            if id == COMPUTER {
+                files.refresh_volume_space();
+            }
             self.prepare(files);
             return true;
         }
@@ -221,12 +228,21 @@ impl Explorer {
         if self.directory == COMPUTER {
             return files.node(files.root_id()).into_iter().collect();
         }
-        if self.directory == NETWORK { return Vec::new(); }
+        if self.directory == NETWORK {
+            return Vec::new();
+        }
         if matches!(self.directory, FAVORITES | LIBRARIES) {
-            let names: &[&str] = if self.directory == FAVORITES { &["Desktop", "Downloads", "Recent Places"] }
-                else { &["Documents", "Music", "Pictures", "Videos"] };
-            return self.navigation(files).into_iter().filter(|(name,_,_)| names.contains(name))
-                .filter_map(|(_,id,_)| files.node(id?)).collect();
+            let names: &[&str] = if self.directory == FAVORITES {
+                &["Desktop", "Downloads", "Recent Places"]
+            } else {
+                &["Documents", "Music", "Pictures", "Videos"]
+            };
+            return self
+                .navigation(files)
+                .into_iter()
+                .filter(|(name, _, _)| names.contains(name))
+                .filter_map(|(_, id, _)| files.node(id?))
+                .collect();
         }
         let query = self.query.to_lowercase();
         let mut rows = if query.is_empty() {
@@ -269,7 +285,15 @@ impl Explorer {
     pub fn prepare(&mut self, files: &mut FileSystem) {
         files.load_shell_resources();
         let error = files.last_error;
-        for folder in ["Desktop", "Downloads", "Documents", "Music", "Pictures", "Videos", "Recent"] {
+        for folder in [
+            "Desktop",
+            "Downloads",
+            "Documents",
+            "Music",
+            "Pictures",
+            "Videos",
+            "Recent",
+        ] {
             let _ = files.resolve(&format!("C:\\Users\\{}\\{folder}", self.profile));
         }
         files.last_error = error;
@@ -469,9 +493,21 @@ impl Explorer {
         };
         alloc::vec![
             ("Favorites", Some(FAVORITES), 0),
-            ("Desktop", find(&format!("Users\\{}\\Desktop", self.profile)), 1),
-            ("Downloads", find(&format!("Users\\{}\\Downloads", self.profile)), 1),
-            ("Recent Places", find(&format!("Users\\{}\\Recent", self.profile)), 1),
+            (
+                "Desktop",
+                find(&format!("Users\\{}\\Desktop", self.profile)),
+                1
+            ),
+            (
+                "Downloads",
+                find(&format!("Users\\{}\\Downloads", self.profile)),
+                1
+            ),
+            (
+                "Recent Places",
+                find(&format!("Users\\{}\\Recent", self.profile)),
+                1
+            ),
             ("Libraries", Some(LIBRARIES), 0),
             (
                 "Documents",
@@ -479,8 +515,16 @@ impl Explorer {
                 1
             ),
             ("Music", find(&format!("Users\\{}\\Music", self.profile)), 1),
-            ("Pictures", find(&format!("Users\\{}\\Pictures", self.profile)), 1),
-            ("Videos", find(&format!("Users\\{}\\Videos", self.profile)), 1),
+            (
+                "Pictures",
+                find(&format!("Users\\{}\\Pictures", self.profile)),
+                1
+            ),
+            (
+                "Videos",
+                find(&format!("Users\\{}\\Videos", self.profile)),
+                1
+            ),
             ("Computer", Some(COMPUTER), 0),
             ("Local Disk (C:)", Some(files.root_id()), 1),
             ("Network", Some(NETWORK), 0)
@@ -489,7 +533,9 @@ impl Explorer {
     /// Poll one visible folder after input has been handled. Compare metadata
     /// only: cloning file bodies here makes multi-window input unresponsive.
     pub fn poll_directory(&mut self, files: &mut FileSystem) -> bool {
-        if matches!(self.directory, FAVORITES | LIBRARIES | NETWORK) { return false; }
+        if matches!(self.directory, FAVORITES | LIBRARIES | NETWORK) {
+            return false;
+        }
         if self.directory == COMPUTER {
             let previous = files.volume_space;
             files.refresh_volume_space();
@@ -539,7 +585,10 @@ impl Explorer {
     }
 
     fn refresh(&mut self, files: &mut FileSystem) {
-        if matches!(self.directory,FAVORITES|LIBRARIES|NETWORK){self.prepare(files);return;}
+        if matches!(self.directory, FAVORITES | LIBRARIES | NETWORK) {
+            self.prepare(files);
+            return;
+        }
         if self.directory == COMPUTER {
             files.refresh_volume_space();
             return;
@@ -574,7 +623,11 @@ impl Explorer {
     }
     fn begin_address(&mut self, files: &FileSystem) {
         self.edit = Some(Edit::Address);
-        self.address_edit = Some(namespace_name(self.directory).map(String::from).unwrap_or_else(||files.path(self.directory).unwrap_or_default()));
+        self.address_edit = Some(
+            namespace_name(self.directory)
+                .map(String::from)
+                .unwrap_or_else(|| files.path(self.directory).unwrap_or_default()),
+        );
     }
     fn command(&mut self, files: &mut FileSystem, command: usize) -> Action {
         files.last_error = None;
@@ -719,10 +772,15 @@ impl Explorer {
                 match edit {
                     Edit::Address => {
                         let mut path = self.address_edit.take().unwrap_or_default();
-                        if let Some(id) = [COMPUTER, FAVORITES, LIBRARIES, NETWORK].into_iter()
-                            .find(|id|namespace_name(*id).is_some_and(|name|name.eq_ignore_ascii_case(path.trim()))) {
-                            self.navigate(files,id);
-                            self.edit=None;
+                        if let Some(id) = [COMPUTER, FAVORITES, LIBRARIES, NETWORK]
+                            .into_iter()
+                            .find(|id| {
+                                namespace_name(*id)
+                                    .is_some_and(|name| name.eq_ignore_ascii_case(path.trim()))
+                            })
+                        {
+                            self.navigate(files, id);
+                            self.edit = None;
                             return true;
                         }
                         if !path.contains(':') && !path.starts_with(['\\', '/']) {
@@ -1226,7 +1284,13 @@ mod tests {
         let files = FileSystem::new();
         let state = Explorer::new(1, COMPUTER);
         for title in ["Favorites", "Libraries", "Computer", "Network"] {
-            assert!(state.navigation(&files).iter().any(|(name,id,_)| *name == title && id.is_some()), "{title} has no destination");
+            assert!(
+                state
+                    .navigation(&files)
+                    .iter()
+                    .any(|(name, id, _)| *name == title && id.is_some()),
+                "{title} has no destination"
+            );
         }
     }
     #[test]

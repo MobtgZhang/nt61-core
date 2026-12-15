@@ -481,14 +481,21 @@ fn print<F: Fn(&mut Surface, &str, Rect, u32)>(
     );
     crate::applications::explorer::theme::printer(frame, Rect::new(r.x + 28, r.y + 78, 32, 32));
     if d.xps_available {
-        for (index, name) in ["NT61 PostScript Document Writer", "XPS Document Writer"].into_iter().enumerate() {
+        for (index, name) in ["NT61 PostScript Document Writer", "XPS Document Writer"]
+            .into_iter()
+            .enumerate()
+        {
             let row = printer_row(r, index);
             radio(frame, f, row, name, d.xps == (index == 1), true);
             if d.focus == index + 7 {
                 focus_ring(frame, row);
             }
         }
-        let status = if d.xps { "Choose where to save the XPS file" } else { "Output in Documents" };
+        let status = if d.xps {
+            "Choose where to save the XPS file"
+        } else {
+            "Output in Documents"
+        };
         label(frame, f, r, 70, 120, 366, status);
     } else {
         label(frame, f, r, 70, 80, 380, "NT61 PostScript Document Writer");
@@ -635,11 +642,8 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
         return;
     };
     let r = bounds(dialog, body);
-    let mut glass = aero::WindowGlassCache::default();
-    glass.prepare(frame, 0, r, 0, true);
-    aero::shadow(frame, r, 8);
     box_rect(frame, r, 0xfff0f0f0, 0xff6f8297);
-    glass.paint(frame, 0, true);
+    crate::theme::paint_basic_frame(frame, Rect::new(r.x, r.y, r.width, 30.min(r.height)), true);
     aero::window_border(frame, r, 5);
     label(
         frame,

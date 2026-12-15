@@ -72,7 +72,7 @@ impl WindowService {
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             session: Session::new(1),
-            compositor: Compositor::new(width, height, true),
+            compositor: Compositor::new(width, height),
             clients: Vec::new(),
             links: Vec::new(),
         }

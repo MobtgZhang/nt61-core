@@ -305,6 +305,10 @@ def check_shell_ui(qmp, out, screen):
         qmp.call("human-monitor-command", **{"command-line": "sendkey " + name})
         time.sleep(0.35)
 
+    def pixel(image, x, y):
+        start = len(image) - width * height * 3 + (y * width + x) * 3
+        return image[start:start + 3]
+
     def capture(name, expect=None):
         path = out / (name + ".ppm")
         previous = None
@@ -318,9 +322,7 @@ def check_shell_ui(qmp, out, screen):
             current = path.read_bytes()
             if expect is not None:
                 x, y, predicate = expect
-                pixels = current[-width * height * 3:]
-                offset = (y * width + x) * 3
-                if not predicate(pixels[offset:offset + 3]):
+                if not predicate(pixel(current, x, y)):
                     stable = 0
                     previous = None
                     continue
@@ -339,9 +341,12 @@ def check_shell_ui(qmp, out, screen):
     key("esc")
     move(width // 2, 160)
     base = capture("shell-desktop")
+    wallpaper = pixel(base, 300, 220)
+    bare_desktop = (300, 220, lambda rgb: rgb == wallpaper)
+    window_visible = (300, 220, lambda rgb: rgb != wallpaper)
     # Each namespace icon has its own context actions and opens a real page.
     for name, icon_y, property_offset in [
-            ("computer", 12, 70), ("network", 108, 46),
+            ("computer", 12, 94), ("network", 108, 46),
             ("recycle-bin", 204, 70), ("control-panel", 300, 46)]:
         move(44, icon_y + 25)
         hovered = capture("shell-" + name + "-hover")
@@ -353,21 +358,22 @@ def check_shell_ui(qmp, out, screen):
         menu = capture("shell-" + name + "-menu")
         changed(name + " context menu", selected, menu, 8000)
         click(80, icon_y + 25 + 15)
-        opened = capture("shell-" + name + "-open")
+        opened = capture("shell-" + name + "-open", window_visible)
         changed(name + " Open", menu, opened, 20000)
-        click(706, 102)
-        base = capture("shell-" + name + "-closed")
+        open_width = 800 if name == "control-panel" else 600
+        click(130 + open_width - 24, 102)
+        base = capture("shell-" + name + "-closed", bare_desktop)
         changed(name + " window closes", opened, base, 20000)
         click(44, icon_y + 25, "right")
         capture("shell-" + name + "-properties-menu")
         click(80, icon_y + 25 + property_offset)
-        properties = capture("shell-" + name + "-properties")
+        properties = capture("shell-" + name + "-properties", window_visible)
         changed(name + " Properties", base, properties, 20000)
         # Namespace properties now share the actual shell window origin (80,60).
         # System uses an 800px window; the other property pages use 560px.
         properties_width = 800 if name == "computer" else 560
         click(80 + properties_width - 22, 77)
-        base = capture("shell-" + name + "-properties-closed")
+        base = capture("shell-" + name + "-properties-closed", bare_desktop)
         changed(name + " properties closes", properties, base, 20000)
 
     move(44, 37)
@@ -376,10 +382,10 @@ def check_shell_ui(qmp, out, screen):
             qmp.call("input-send-event", events=[
                 {"type": "btn", "data": {"button": "left", "down": down}}])
             time.sleep(0.06)
-    double_clicked = capture("shell-computer-double-click")
+    double_clicked = capture("shell-computer-double-click", window_visible)
     changed("Computer double-click opens", base, double_clicked, 20000)
     click(706, 102)
-    base = capture("shell-double-click-closed")
+    base = capture("shell-double-click-closed", bare_desktop)
 
     # Cursor-only movement must restore its old footprint exactly.
     move(750, 160)
@@ -398,8 +404,9 @@ def check_shell_ui(qmp, out, screen):
     base = cursor_after
     for name, x in [("overflow", width - 174), ("notifications", width - 150),
                     ("network", width - 126), ("volume", width - 102), ("clock", width - 44)]:
+        capture_name = "shell-flyout-" + name
         click(x, height - 20)
-        opened = capture("shell-" + name)
+        opened = capture(capture_name)
         changed(name + " opens", base, opened)
         if name == "volume":
             # A vertical track click and a mute click must repaint inside the panel.
@@ -411,13 +418,13 @@ def check_shell_ui(qmp, out, screen):
             muted = capture("shell-volume-muted")
             changed("volume mute", level, muted, 100)
         click(x, height - 20)
-        closed = capture("shell-" + name + "-closed")
+        closed = capture(capture_name + "-closed")
         changed(name + " closes on second click", opened, closed)
         # Check outside dismissal independently from the toggle.
         click(x, height - 20)
-        capture("shell-" + name + "-reopened")
+        capture(capture_name + "-reopened")
         click(width // 2, 180)
-        dismissed = capture("shell-" + name + "-dismissed")
+        dismissed = capture(capture_name + "-dismissed")
         changed(name + " dismisses outside", opened, dismissed)
         base = dismissed
 
@@ -448,8 +455,22 @@ def check_shell_ui(qmp, out, screen):
     desktop = lambda rgb: max(rgb) > 80 and rgb[2] > rgb[0]
     launched = capture("shell-command-prompt", (300, 220, dark))
     changed("Enter launches search result", search, launched)
+    click(44, 325, "right")
+    capture("shell-overlap-menu")
+    click(80, 340)
+    covered = capture("shell-overlap-covered", (300, 220, lambda rgb: min(rgb) > 160))
+    changed("Control Panel covers Command Prompt", launched, covered, 20000)
+    click(906, 102)
+    console_pixel = pixel(launched, 300, 220)
+    exposed = capture("shell-overlap-exposed", (300, 220, lambda rgb: rgb == console_pixel))
+    console_restored = all(pixel(exposed, x, y) == pixel(launched, x, y)
+                           for y in range(212, 228) for x in range(292, 308))
+    records.append({"name": "closing the upper window restores the covered pixels",
+                    "passed": console_restored})
+    if not console_restored:
+        raise RuntimeError("Closing Control Panel did not restore the covered Command Prompt")
     click(170, height - 20)
-    minimized = capture("shell-minimized", (300, 220, desktop))
+    minimized = capture("shell-minimized", bare_desktop)
     changed("taskbar minimizes active window", launched, minimized)
     click(170, height - 20)
     restored = capture("shell-restored", (300, 220, dark))
