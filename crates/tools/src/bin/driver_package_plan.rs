@@ -2,7 +2,8 @@
 use clap::Parser;
 use nt61_driver_package::registry_apply::{RegistryBinding, RegistryImage};
 use nt61_driver_package::{
-    Architecture, DependencyPlan, Inf, InfSet, InstallPlan, Model, RegistryPlan, Target, Version,
+    Architecture, DependencyPlan, Error, Inf, InfSet, InstallPlan, Model, RegistryPlan, Target,
+    Version,
 };
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::PathBuf};
@@ -82,6 +83,8 @@ struct Report {
     version: Version,
     available_models: usize,
     selected: Vec<Selection>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    excluded_models: Vec<Model>,
     package_authenticated: bool,
     installation_executed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,37 +158,30 @@ fn inspect(args: Args) -> Result<Report, String> {
         return Err("no matching INF model".into());
     }
     let mut selected = Vec::new();
+    let mut excluded_models = Vec::new();
     for model in models {
         let model_ids: Vec<_> = model.ids.iter().map(String::as_str).collect();
-        let plan = inf
-            .plan(
-                &model,
-                target,
-                if args.all_models { &model_ids } else { &ids },
-            )
-            .map_err(|e| format!("DDInstall {}: {e:?}", model.install_section))?;
+        let ids = if args.all_models { &model_ids } else { &ids };
+        let plan = match inf.plan(&model, target, ids) {
+            Ok(plan) => plan,
+            Err(Error::Excluded) if args.all_models => {
+                excluded_models.push(model);
+                continue;
+            }
+            Err(e) => return Err(format!("DDInstall {}: {e:?}", model.install_section)),
+        };
         let dependency_plan = if args.resolve_dependencies {
             Some(
-                set.resolve(
-                    &root_name,
-                    &model,
-                    target,
-                    if args.all_models { &model_ids } else { &ids },
-                )
-                .map_err(|e| format!("dependencies {}: {e:?}", model.install_section))?,
+                set.resolve(&root_name, &model, target, ids)
+                    .map_err(|e| format!("dependencies {}: {e:?}", model.install_section))?,
             )
         } else {
             None
         };
         let registry_plan = if args.resolve_registry {
             Some(
-                set.resolve_registry(
-                    &root_name,
-                    &model,
-                    target,
-                    if args.all_models { &model_ids } else { &ids },
-                )
-                .map_err(|e| format!("registry {}: {e:?}", model.install_section))?,
+                set.resolve_registry(&root_name, &model, target, ids)
+                    .map_err(|e| format!("registry {}: {e:?}", model.install_section))?,
             )
         } else {
             None
@@ -241,7 +237,7 @@ fn inspect(args: Args) -> Result<Report, String> {
         None
     };
     Ok(Report {
-        schema: 4, inf_path: args.inf, include_paths: args.include_infs, target, version, available_models: available.len(), selected,
+        schema: 4, inf_path: args.inf, include_paths: args.include_infs, target, version, available_models: available.len(), selected, excluded_models,
         package_authenticated: false, installation_executed: false,
         registry_hive_export,
         limitations: &[

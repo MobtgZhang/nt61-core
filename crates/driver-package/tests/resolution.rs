@@ -349,7 +349,7 @@ fn invalid_version_and_missing_sections_reject() {
     for (from, to) in [
         ("11/19/2010", "02/29/2011"),
         ("6.1.7601.17514", "6.1.7601.99999"),
-        ("$Windows NT$", "$Chicago$"),
+        ("$Windows NT$", "$Windows$"),
         ("4d36e967", "Gd36e967"),
     ] {
         let bytes = String::from_utf8(fixture("")).unwrap().replace(from, to);
@@ -361,6 +361,47 @@ fn invalid_version_and_missing_sections_reject() {
     assert_eq!(
         inf("[Manufacturer]\nx=missing,NTamd64\n").models(TARGET),
         Err(Error::MissingSection)
+    );
+}
+
+#[test]
+fn inbox_display_inf_forms() {
+    let text = String::from_utf8(fixture(
+        r#"
+[Manufacturer]
+v=m,NTamd64,NTamd64...1
+[m.NTamd64]
+legacy=Legacy,ROOT\OLD
+[m.NTamd64...1]
+adapter=Install,PCI\VEN_1002&DEV_9440&SUBSYS_00011002
+[Install]
+AddReg=SoftwareSettings
+[Install.Services]
+AddService=,2
+[SoftwareSettings]
+HKR,,UserModeDriverGUID,0,{"4242B984-6C36-4FC8-8626-DE5E8B11886D"}
+"#,
+    ))
+    .unwrap()
+    .replace("$Windows NT$", "$CHICAGO$");
+    let inf = Inf::parse(text.as_bytes()).unwrap();
+    assert!(inf.version(TARGET).unwrap().catalog.is_none());
+    let ids = ["PCI\\VEN_1002&DEV_9440&SUBSYS_00011002"];
+    let model = &inf.matching_models(TARGET, &ids).unwrap()[0];
+    assert!(inf
+        .matching_models(TARGET, &["PCI\\VEN_1002&DEV_9440"])
+        .unwrap()
+        .is_empty());
+    let plan = inf.plan(model, TARGET, &ids).unwrap();
+    assert!(plan.services.is_empty());
+    assert!(plan
+        .pending
+        .iter()
+        .any(|p| p.key == "AddService" && p.fields == ["", "2"]));
+    let section = inf.section("SoftwareSettings").unwrap();
+    assert_eq!(
+        inf.fields(&section.entries[0]).unwrap()[4],
+        "{4242B984-6C36-4FC8-8626-DE5E8B11886D}"
     );
 }
 

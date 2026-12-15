@@ -125,7 +125,9 @@ pub struct InstallPlan {
 impl Inf {
     pub fn version(&self, target: Target) -> Result<Version, Error> {
         let signature = self.required("Version", "Signature")?;
-        if !signature.eq_ignore_ascii_case("$Windows NT$") {
+        if !signature.eq_ignore_ascii_case("$Windows NT$")
+            && !signature.eq_ignore_ascii_case("$Chicago$")
+        {
             return Err(Error::InvalidVersion);
         }
         let driver = self
@@ -338,6 +340,16 @@ impl Inf {
                     }
                 }
             } else if key.eq_ignore_ascii_case("AddService") {
+                const SPSVCINST_ASSOCSERVICE: u32 = 0x0000_0002;
+                if fields.len() == 2 && fields[0].is_empty() {
+                    // SetupAPI's null driver binding has no service-install
+                    // section and must not create a service with an empty name.
+                    if number_or_zero(&fields[1])? != SPSVCINST_ASSOCSERVICE {
+                        return Err(Error::Syntax);
+                    }
+                    self.pending(section, entry, plan)?;
+                    continue;
+                }
                 if fields.len() < 3 || fields.len() > 5 {
                     return Err(Error::Syntax);
                 }
@@ -494,8 +506,6 @@ fn decoration_rank(value: &str, target: Target) -> Result<Option<[u32; 4]>, Erro
     for (index, part) in parts[1..].iter().enumerate() {
         if !part.is_empty() {
             version[index] = number(part)?;
-        } else if index < 2 {
-            return Err(Error::Syntax);
         }
     }
     if (version[0], version[1]) > (6, 1) {

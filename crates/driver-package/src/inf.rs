@@ -367,7 +367,20 @@ fn unquote(value: &str) -> Result<String, Error> {
         }
         Ok(out)
     } else if value.contains('"') {
-        Err(Error::Syntax)
+        // The SP1 ATI INF writes a GUID as {"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"}.
+        // Accept this spelling without allowing quotes in an arbitrary bare field.
+        let Some(body) = value
+            .strip_prefix("{\"")
+            .and_then(|s| s.strip_suffix("\"}"))
+        else {
+            return Err(Error::Syntax);
+        };
+        let guid = alloc::format!("{{{body}}}");
+        if super::valid_guid(&guid) {
+            Ok(guid)
+        } else {
+            Err(Error::Syntax)
+        }
     } else {
         Ok(String::from(value))
     }
