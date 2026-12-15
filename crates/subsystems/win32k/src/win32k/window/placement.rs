@@ -1,6 +1,6 @@
 //! Window placement uses the Win32 ABI (44 bytes), including saved restore
 //! bounds. All caller memory is captured before acquiring the window lock.
-use super::{Rect, WindowObject, WindowStyle, WINDOW_MANAGER};
+use super::{paint_clip::drawable, Rect, WindowManager, WindowObject, WindowStyle, WINDOW_MANAGER};
 use crate::arch::common::syscall_frame::SyscallFrame;
 use crate::mm::user_copy::{probe_user_write, read_user_object, write_user_object};
 
@@ -59,7 +59,7 @@ impl WindowObject {
             self.rect = self.normal_rect;
             self.update_client_rect();
         }
-        self.dirty = true;
+        self.invalidate_client();
         true
     }
 
@@ -78,6 +78,28 @@ impl WindowObject {
                 self.normal_rect
             },
         }
+    }
+}
+
+impl WindowManager {
+    fn apply_placement(&mut self, hwnd: u64, placement: Placement) -> bool {
+        let Some(window) = self.get_window_mut(hwnd) else {
+            return false;
+        };
+        let old_bounds = window.rect;
+        let was_drawable = drawable(window);
+        if !window.apply_placement(placement) {
+            return false;
+        }
+        let is_drawable = drawable(window);
+        let moved = window.rect != old_bounds;
+        if was_drawable && (!is_drawable || moved) {
+            self.invalidate_exposed_clients(hwnd, old_bounds);
+        }
+        if is_drawable && (!was_drawable || moved) {
+            self.invalidate_client_subtree(hwnd, None);
+        }
+        true
     }
 }
 
@@ -105,10 +127,11 @@ pub extern "C" fn nt_user_set_window_placement(frame: &SyscallFrame) -> u64 {
     if placement.length != 44 {
         return 0;
     }
-    let mut manager = WINDOW_MANAGER.lock();
-    manager
-        .get_window_mut(frame.args[0])
-        .map_or(0, |window| u64::from(window.apply_placement(placement)))
+    u64::from(
+        WINDOW_MANAGER
+            .lock()
+            .apply_placement(frame.args[0], placement),
+    )
 }
 
 pub extern "C" fn nt_user_get_internal_window_pos(frame: &SyscallFrame) -> u64 {
@@ -152,7 +175,7 @@ pub extern "C" fn nt_user_set_internal_window_pos(frame: &SyscallFrame) -> u64 {
         Some(point)
     };
     let mut manager = WINDOW_MANAGER.lock();
-    let Some(window) = manager.get_window_mut(frame.args[0]) else {
+    let Some(window) = manager.get_window(frame.args[0]) else {
         return 0;
     };
     let mut placement = window.placement();
@@ -165,6 +188,6 @@ pub extern "C" fn nt_user_set_internal_window_pos(frame: &SyscallFrame) -> u64 {
         placement.min_y = y;
     }
     // Native routine returns void. Invalid input leaves the object unchanged.
-    window.apply_placement(placement);
+    manager.apply_placement(frame.args[0], placement);
     0
 }

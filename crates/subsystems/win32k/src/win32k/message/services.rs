@@ -2,7 +2,10 @@
 //! Waiting yields outside USER locks; scheduler event-based sleeping and sent
 //! message callbacks still require integration with the dispatcher.
 
-use super::{with_current_queue, Msg};
+use super::super::window::{
+    input_context::caller_identity, WindowManager, WindowMessage, WINDOW_MANAGER,
+};
+use super::{with_current_queue, MessageQueue, Msg};
 use crate::arch::common::syscall_frame::SyscallFrame;
 use crate::mm::user_copy::{probe_user_write, write_user_object};
 use alloc::vec::Vec;
@@ -49,19 +52,49 @@ impl MessageFilter {
         Ok(filter)
     }
 
-    fn matches(&self, message: &Msg) -> bool {
-        if message.message == 0x12 {
-            return true;
-        }
-        let window_matches = match self.hwnd {
+    fn matches_window(&self, hwnd: u64) -> bool {
+        match self.hwnd {
             0 => true,
-            u64::MAX | 0xffff_ffff => message.hwnd == 0,
-            _ => self.windows.contains(&message.hwnd),
-        };
-        window_matches
-            && ((self.min == 0 && self.max == 0)
-                || (self.min..=self.max).contains(&message.message))
+            u64::MAX | 0xffff_ffff => hwnd == 0,
+            _ => self.windows.contains(&hwnd),
+        }
     }
+
+    fn matches_number(&self, message: u32) -> bool {
+        (self.min == 0 && self.max == 0) || (self.min..=self.max).contains(&message)
+    }
+
+    fn matches(&self, message: &Msg) -> bool {
+        message.message == 0x12
+            || (self.matches_window(message.hwnd) && self.matches_number(message.message))
+    }
+}
+
+fn next_message(
+    manager: &WindowManager,
+    queue: &mut MessageQueue,
+    caller: (u64, u64),
+    filter: &MessageFilter,
+    remove: bool,
+) -> Option<Msg> {
+    if let Some(message) = queue.peek_filtered(|message| filter.matches(message), remove) {
+        return Some(message);
+    }
+    let message = WindowMessage::WmPaint as u32;
+    if !filter.matches_number(message) {
+        return None;
+    }
+    // Fetching a synthesized WM_PAINT does not validate the update region.
+    let hwnd = manager.pending_paint(caller, |hwnd| filter.matches_window(hwnd))?;
+    Some(Msg {
+        hwnd,
+        message,
+        wparam: 0,
+        lparam: 0,
+        time: crate::ke::time::get_tick_count(),
+        pt_x: 0,
+        pt_y: 0,
+    })
 }
 
 fn retrieve(frame: &SyscallFrame, blocking: bool) -> u64 {
@@ -82,9 +115,12 @@ fn retrieve(frame: &SyscallFrame, blocking: bool) -> u64 {
         };
         super::super::raw_input::drain();
         let remove = blocking || frame.args[4] & 1 != 0;
-        let message = with_current_queue(|queue| {
-            queue.peek_filtered(|message| filter.matches(message), remove)
-        });
+        let message = {
+            let manager = WINDOW_MANAGER.lock();
+            with_current_queue(|queue| {
+                next_message(&manager, queue, caller_identity(), &filter, remove)
+            })
+        };
         if let Some(message) = message {
             if write_user_object(frame.args[0], &message).is_err() {
                 super::super::input_services::set_last_error(998);

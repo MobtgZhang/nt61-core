@@ -2,8 +2,8 @@
 //! The DC table guard serializes access, including the interior Cell used by
 //! raster operations which otherwise only borrow the DC immutably.
 
-use super::PointL;
 use super::super::{clipping, objects::Rect, transforms};
+use super::PointL;
 use crate::{arch::common::syscall_frame::SyscallFrame, mm::user_copy};
 use core::cell::Cell;
 
@@ -31,7 +31,7 @@ impl Default for DrawingBounds {
     }
 }
 
-fn union(destination: &mut Rect, input: Rect) {
+pub(super) fn union(destination: &mut Rect, input: Rect) {
     if input.is_empty() {
         return;
     }
@@ -79,9 +79,15 @@ pub extern "C" fn nt_gdi_set_bounds_rect(frame: &SyscallFrame) -> u64 {
     };
     let index = usize::from(flags & WINDOW_MANAGER != 0);
     let mut state = dc.drawing_bounds.0.get();
-    let previous = if state.enabled.contains(&true) { ENABLE } else { DISABLE }
-        | if state.rectangles[0].is_empty() { RESET } else { SET }
-        | (flags & WINDOW_MANAGER);
+    let previous = if state.enabled.contains(&true) {
+        ENABLE
+    } else {
+        DISABLE
+    } | if state.rectangles[0].is_empty() {
+        RESET
+    } else {
+        SET
+    } | (flags & WINDOW_MANAGER);
     if flags & RESET != 0 {
         state.rectangles[index] = Rect::new(0, 0, 0, 0);
         dc.drawing_bounds.0.set(state);
@@ -135,7 +141,10 @@ pub extern "C" fn nt_gdi_get_bounds_rect(frame: &SyscallFrame) -> u64 {
                 rect.bottom = rect.bottom.min(visible.bottom);
                 SET
             };
-            rect = transform_rect(rect, transforms::inverse(transforms::world_to_device(&dc)?)?)?;
+            rect = transform_rect(
+                rect,
+                transforms::inverse(transforms::world_to_device(&dc)?)?,
+            )?;
             status
         };
         user_copy::write_user_object(frame.args[1], &rect).ok()?;

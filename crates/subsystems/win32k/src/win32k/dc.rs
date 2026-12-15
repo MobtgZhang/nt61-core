@@ -38,20 +38,21 @@ extern crate alloc;
 
 use super::region_geometry::Region;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 #[path = "dc/mapping.rs"]
 pub(crate) mod mapping;
 
-#[path = "dc/services.rs"]
-pub mod services;
-#[path = "dc/caps.rs"]
-pub mod caps;
 #[path = "dc/bounds.rs"]
 pub mod bounds;
+#[path = "dc/caps.rs"]
+pub mod caps;
 #[path = "dc/info.rs"]
 pub mod info;
 #[path = "dc/mirror.rs"]
 pub mod mirror;
+#[path = "dc/services.rs"]
+pub mod services;
 
 /// DC type flags
 const DC_TYPE_WINDOW: u32 = 0x00000001;
@@ -264,9 +265,11 @@ impl Default for SavedDcState {
 #[repr(C)]
 pub struct DcObject {
     pub process_id: u64,
+    pub thread_id: u64,
     /// A pixel format can be assigned only once during a DC lifetime.
     pub pixel_format: u32,
     pub drawing_bounds: bounds::DrawingBounds,
+    display_damage: Cell<super::objects::Rect>,
     pub attributes: DcAttributes,
     pub eps_printing: bool,
     pub print_copies: u32,
@@ -285,6 +288,9 @@ pub struct DcObject {
 
     // Window association
     pub hwnd: u64,
+    pub(super) common_dc: bool,
+    pub(super) paint_clip: Option<Region>,
+    pub(super) paint_surface: Option<alloc::sync::Arc<super::window::redirection::Backing>>,
 
     // Surface
     pub surface: u64,
@@ -339,10 +345,13 @@ pub struct DcObject {
 
 impl DcObject {
     pub fn new() -> Self {
+        let (process_id, thread_id) = super::window::input_context::caller_identity();
         Self {
-            process_id: super::window::input_context::caller_identity().0,
+            process_id,
+            thread_id,
             pixel_format: 0,
             drawing_bounds: bounds::DrawingBounds::default(),
+            display_damage: Cell::new(super::objects::Rect::new(0, 0, 0, 0)),
             attributes: DcAttributes::default(),
             eps_printing: false,
             print_copies: 1,
@@ -356,6 +365,9 @@ impl DcObject {
             palette: 0,
             dc_type: DC_TYPE_DISPLAY,
             hwnd: 0,
+            common_dc: false,
+            paint_clip: None,
+            paint_surface: None,
             surface: 0,
             information: None,
             clip_region: 0,
@@ -386,6 +398,26 @@ impl DcObject {
             bounds: crate::libs::win32k::objects::Rect::new(0, 0, 0, 0),
             saved_states: Vec::new(),
         }
+    }
+
+    pub(super) fn record_display_pixel(&self, x: i32, y: i32) {
+        let mut damage = self.display_damage.get();
+        // The rasterizer has already checked these coordinates against the surface.
+        bounds::union(&mut damage, super::objects::Rect::new(x, y, x + 1, y + 1));
+        self.display_damage.set(damage);
+    }
+
+    fn queue_display_damage(&self) {
+        let rect = self.display_damage.take();
+        if rect.is_empty() {
+            return;
+        }
+        crate::hal::common::framebuffer::mark_damage(
+            rect.left as u32,
+            rect.top as u32,
+            (rect.right - rect.left) as u32,
+            (rect.bottom - rect.top) as u32,
+        );
     }
 
     /// Save current DC state
@@ -551,6 +583,10 @@ impl DcHandleTable {
         }
     }
 
+    pub(super) fn create_display(&mut self, surface: u64) -> u64 {
+        self.create(DC_TYPE_DISPLAY, surface)
+    }
+
     /// create a new DC
     pub fn create(&mut self, dc_type: u32, surface: u64) -> u64 {
         if self.next_handle > u32::MAX as u64 || self.entries.try_reserve(1).is_err() {
@@ -617,10 +653,14 @@ impl DcHandleTable {
     }
 
     pub fn count_for_process(&self, process: u64) -> usize {
-        self.entries.iter().flatten().filter(|&&pointer| {
-            // SAFETY: this table guard prevents concurrent destruction.
-            unsafe { (*pointer).process_id == process }
-        }).count()
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|&&pointer| {
+                // SAFETY: this table guard prevents concurrent destruction.
+                unsafe { (*pointer).process_id == process }
+            })
+            .count()
     }
 
     /// Get a DC by handle
@@ -650,6 +690,7 @@ impl DcHandleTable {
                 unsafe {
                     // Release any selected objects
                     let dc = &mut *ptr;
+                    dc.queue_display_damage();
                     let _ = &dc;
                     let _ = &dc;
                     if dc.surface != 0 {
@@ -736,7 +777,7 @@ pub fn gre_create_display_dc() -> u64 {
     let mut table = get_dc_table();
     let _ = &table;
     let _ = &table;
-    table.create(DC_TYPE_DISPLAY | DC_TYPE_WINDOW, surface)
+    table.create_display(surface)
 }
 
 /// create a memory DC
@@ -758,6 +799,27 @@ pub fn gre_delete_dc(dc_handle: u64) -> bool {
     let _ = &table;
     let _ = &table;
     table.delete(dc_handle)
+}
+
+/// Publish framebuffer writes issued on the current thread's display DCs.
+pub(super) fn flush_display() {
+    let (process, thread) = super::window::input_context::caller_identity();
+    {
+        let table = get_dc_table();
+        for &pointer in table.entries.iter().flatten() {
+            // The DC table guard excludes handle destruction and other users of the DC.
+            let dc = unsafe { &*pointer };
+            if (dc.process_id, dc.thread_id) == (process, thread) {
+                dc.queue_display_damage();
+            }
+        }
+    }
+    present_display();
+}
+
+pub(super) fn present_display() {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    crate::drivers::bootvid::present_desktop_frame();
 }
 
 /// Get DC for a bitmap (creates a DC with the bitmap selected)
@@ -947,8 +1009,7 @@ pub fn select_typed_object(
     };
     let object_type = reference.object_type();
     if required.is_some_and(|kind| {
-        kind != object_type
-            && !(kind == GdiObjectType::Pen && object_type == GdiObjectType::ExtPen)
+        kind != object_type && !(kind == GdiObjectType::Pen && object_type == GdiObjectType::ExtPen)
     }) {
         return 0;
     }
@@ -957,7 +1018,8 @@ pub fn select_typed_object(
     if object_type == GdiObjectType::Bitmap && dc.dc_type != DC_TYPE_MEMORY {
         return 0;
     }
-    if object_type == GdiObjectType::Font && !super::font_services::bind_logical_font(object_handle) {
+    if object_type == GdiObjectType::Font && !super::font_services::bind_logical_font(object_handle)
+    {
         return 0;
     }
     let (slot, old) = match object_type {
@@ -968,7 +1030,9 @@ pub fn select_typed_object(
         GdiObjectType::Font => (2, core::mem::replace(&mut dc.font, object_handle)),
         GdiObjectType::Palette => (3, core::mem::replace(&mut dc.palette_handle, object_handle)),
         GdiObjectType::Bitmap => {
-            let Some((size, surface)) = bitmap_binding(object_handle) else { return 0 };
+            let Some((size, surface)) = bitmap_binding(object_handle) else {
+                return 0;
+            };
             dc.surface = surface;
             dc.bounds = super::objects::Rect::new(0, 0, size.cx, size.cy);
             (5, core::mem::replace(&mut dc.bitmap, object_handle))
@@ -1139,9 +1203,7 @@ pub fn gre_set_viewport_org_ex(
         } else {
             x
         };
-        if !(-0x7fffffe..=0x7fffffe).contains(&x)
-            || !(-0x7fffffe..=0x7fffffe).contains(&y)
-        {
+        if !(-0x7fffffe..=0x7fffffe).contains(&x) || !(-0x7fffffe..=0x7fffffe).contains(&y) {
             return false;
         }
         dc.viewport_org = PointL::new(x, y);
@@ -1210,8 +1272,12 @@ pub mod pixel_format;
 
 impl DcObject {
     pub(super) fn set_color_space(&mut self, handle: u64) -> bool {
-        let Some(reference) = super::objects::ObjectReference::acquire(handle) else { return false; };
-        if reference.object_type() != super::objects::GdiObjectType::ColorSpace { return false; }
+        let Some(reference) = super::objects::ObjectReference::acquire(handle) else {
+            return false;
+        };
+        if reference.object_type() != super::objects::GdiObjectType::ColorSpace {
+            return false;
+        }
         self.selected_references[6] = Some(reference);
         self.attributes.color_space = handle;
         true

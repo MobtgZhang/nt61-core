@@ -110,7 +110,10 @@ impl Region {
     /// Scan converters produce sorted, disjoint spans with one-pixel height.
     /// Canonicalize those directly instead of running a quadratic Boolean sweep.
     pub(super) fn from_scanlines(rows: &[Rect]) -> Result<Self, RegionError> {
-        if rows.iter().any(|row| row.top.checked_add(1) != Some(row.bottom)) {
+        if rows
+            .iter()
+            .any(|row| row.top.checked_add(1) != Some(row.bottom))
+        {
             return Err(RegionError::InvalidData);
         }
         Self::from_bands(rows)
@@ -133,7 +136,9 @@ impl Region {
             let start = index;
             while index < rows.len() && rows[index].top == first.top {
                 let rect = rows[index];
-                if !valid_rect(&rect) || rect.is_empty() || rect.bottom != first.bottom
+                if !valid_rect(&rect)
+                    || rect.is_empty()
+                    || rect.bottom != first.bottom
                     || (index > start && rows[index - 1].right >= rect.left)
                 {
                     return Err(RegionError::InvalidData);
@@ -145,7 +150,8 @@ impl Region {
                 && band.iter().enumerate().all(|(offset, rect)| {
                     let previous = result.rects[previous_start + offset];
                     previous.bottom == rect.top
-                        && previous.left == rect.left && previous.right == rect.right
+                        && previous.left == rect.left
+                        && previous.right == rect.right
                 });
             if matches_previous {
                 for rect in &mut result.rects[previous_start..] {
@@ -155,7 +161,10 @@ impl Region {
                 if result.rects.len() + band.len() > MAX_REGION_RECTS {
                     return Err(RegionError::ResourceLimit);
                 }
-                result.rects.try_reserve(band.len()).map_err(|_| RegionError::ResourceLimit)?;
+                result
+                    .rects
+                    .try_reserve(band.len())
+                    .map_err(|_| RegionError::ResourceLimit)?;
                 previous_start = result.rects.len();
                 previous_count = band.len();
                 result.rects.extend_from_slice(band);
@@ -171,6 +180,10 @@ impl Region {
             .map_err(|_| RegionError::ResourceLimit)?;
         rects.extend_from_slice(&self.rects);
         Ok(Self { rects })
+    }
+
+    pub(super) fn into_rectangles(self) -> Vec<Rect> {
+        self.rects
     }
 
     pub fn rectangles(&self) -> &[Rect] {
@@ -197,13 +210,20 @@ impl Region {
                 return self.try_clone();
             }
             let inner = Self::rectangle(Rect::new(
-                bounds.left + width, bounds.top + height,
-                bounds.right - width, bounds.bottom - height,
+                bounds.left + width,
+                bounds.top + height,
+                bounds.right - width,
+                bounds.bottom - height,
             ))?;
             return self.combine(&inner, RegionCombineMode::Difference);
         }
         let mut inner = self.try_clone()?;
-        for (dx, dy) in [(width, height), (-width, height), (-width, -height), (width, -height)] {
+        for (dx, dy) in [
+            (width, height),
+            (-width, height),
+            (-width, -height),
+            (width, -height),
+        ] {
             let mut shifted = self.try_clone()?;
             shifted.offset(dx, dy)?;
             inner = inner.combine(&shifted, RegionCombineMode::Intersection)?;

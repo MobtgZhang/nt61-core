@@ -17,13 +17,12 @@ extern crate alloc;
 pub use super::bitmap::*;
 pub use super::clipboard::services::*;
 pub use super::font_services::{
-    nt_gdi_add_font_mem_resource_ex, nt_gdi_remove_font_mem_resource_ex,
-    nt_gdi_hfont_create,
-    nt_gdi_get_char_abc_widths_w, nt_gdi_get_char_width_info, nt_gdi_get_char_width_w,
-    nt_gdi_get_font_data, nt_gdi_get_font_file_data, nt_gdi_get_font_file_info,
-    nt_gdi_get_font_unicode_ranges, nt_gdi_get_glyph_indices_w,
+    nt_gdi_add_font_mem_resource_ex, nt_gdi_get_char_abc_widths_w, nt_gdi_get_char_width_info,
+    nt_gdi_get_char_width_w, nt_gdi_get_font_data, nt_gdi_get_font_file_data,
+    nt_gdi_get_font_file_info, nt_gdi_get_font_unicode_ranges, nt_gdi_get_glyph_indices_w,
     nt_gdi_get_glyph_indices_w_internal, nt_gdi_get_glyph_outline, nt_gdi_get_kerning_pairs,
     nt_gdi_get_rasterizer_caps, nt_gdi_get_realization_info, nt_gdi_get_text_extent_ex_w,
+    nt_gdi_hfont_create, nt_gdi_remove_font_mem_resource_ex,
 };
 pub use super::user_state::menu_services::*;
 pub use super::window::attributes::nt_user_window_from_physical_point as nt_user_window_from_point;
@@ -41,18 +40,18 @@ pub use super::dc::services::*;
 pub use super::object_enumeration::nt_gdi_enum_objects;
 pub use super::objects::nt_gdi_create_hatch_brush_internal;
 pub use super::objects::nt_gdi_get_stock_object;
-pub use super::palette::*;
 pub use super::palette::halftone::nt_gdi_ht_get_8bpp_format_palette;
 pub use super::palette::halftone::nt_gdi_ht_get_8bpp_mask_palette;
+pub use super::palette::*;
 pub use super::path::services::*;
 pub use super::path::shapes::*;
 pub use super::polygon::services::*;
 pub use super::region::services::*;
 pub use super::retired_services::*;
-pub use super::server_metafile::*;
 pub use super::selection::*;
-pub use super::transforms::*;
+pub use super::server_metafile::*;
 pub use super::transforms::metafile::nt_gdi_convert_metafile_rect;
+pub use super::transforms::*;
 use crate::arch::common::syscall_frame::SyscallFrame;
 
 // Helper functions to call win32k::mod functions (since mod is a keyword)
@@ -795,38 +794,18 @@ pub extern "C" fn nt_gdi_create_client_obj(_frame: &SyscallFrame) -> u64 {
 
 /// NT_USER_GET_DC - Get device context
 pub extern "C" fn nt_user_get_dc(frame: &SyscallFrame) -> u64 {
-    let hwnd = unsafe { get_arg0(frame) };
-    let _ = &hwnd;
-
-    // kprintln!("[win32k] NT_USER_GET_DC: hwnd=0x{:016x}", hwnd);
-
-    // create a display DC
-    let dc = crate::libs::win32k::dc::gre_create_display_dc();
-    let _ = &dc;
-
-    // kprintln!("[win32k] NT_USER_GET_DC: returning DC=0x{:08x}", dc);
-    dc
+    super::paint::get_window_dc(frame.args[0], false).unwrap_or(0)
 }
 
 /// NT_USER_GET_DCEX - Get device context (extended)
 pub extern "C" fn nt_user_get_dcex(frame: &SyscallFrame) -> u64 {
-    let hwnd = unsafe { get_arg0(frame) };
-    let _ = &hwnd;
-    let hrgnclip = unsafe { get_arg1(frame) };
-    let _ = &hrgnclip;
-    let flags = unsafe { get_arg2(frame) } as u32;
-    let _ = &flags;
-
-    // kprintln!("[win32k] NT_USER_GET_DCEX: hwnd=0x{:x}, hrgnclip=0x{:x}, flags=0x{:08x}",
-    //         hwnd, hrgnclip, flags);
-
-    // For now, just create a standard display DC
-    // In a full implementation, we would handle clipping regions and DC flags
-    let dc = crate::libs::win32k::dc::gre_create_display_dc();
-    let _ = &dc;
-
-    // kprintln!("[win32k] NT_USER_GET_DCEX: returning DC=0x{:x}", dc);
-    dc
+    const DCX_WINDOW: u32 = 0x1;
+    const DCX_CACHE: u32 = 0x2;
+    let flags = frame.args[2] as u32;
+    if frame.args[1] != 0 || flags & !(DCX_WINDOW | DCX_CACHE) != 0 {
+        return 0;
+    }
+    super::paint::get_window_dc(frame.args[0], flags & DCX_WINDOW != 0).unwrap_or(0)
 }
 
 /// Capture the counted LARGE_UNICODE_STRING used by native USER services.
@@ -1370,15 +1349,12 @@ pub extern "C" fn nt_user_call_no_param(_frame: &SyscallFrame) -> u64 {
 
 /// NT_USER_CALL_ONE_PARAM - Call with one parameter
 pub extern "C" fn nt_user_call_one_param(frame: &SyscallFrame) -> u64 {
-    let param = unsafe { get_arg0(frame) };
-    let _ = &param;
-    let code = unsafe { get_arg1(frame) };
-    let _ = &code;
-
-    // kprintln!("[win32k] NT_USER_CALL_ONE_PARAM");
-
-    // CallOneParam: return the parameter as the result.
-    param
+    // Win7 SP1 USER32 ReleaseDC flushes the GDI batch, then calls this routine
+    // with the HDC and operation 0x3b.
+    if frame.args[1] as u32 == 0x3b {
+        return u64::from(super::paint::release_common_dc(frame.args[0]));
+    }
+    frame.args[0]
 }
 
 /// NT_USER_CALL_TWO_PARAM - Call with two parameters
@@ -1544,16 +1520,14 @@ pub extern "C" fn nt_user_validate_rgn(_frame: &SyscallFrame) -> u64 {
 /// NT_USER_GET_UPDATE_RECT - Get update rectangle
 pub extern "C" fn nt_user_get_update_rect(frame: &SyscallFrame) -> u64 {
     let hwnd = unsafe { get_arg0(frame) };
-    let _ = &hwnd;
     let rect = unsafe { get_arg1(frame) };
-    let _ = &rect;
-    let erase = unsafe { get_arg2(frame) };
-    let _ = &erase;
-
-    // kprintln!("[win32k] NT_USER_GET_UPDATE_RECT");
-
-    // GetUpdateRect: return 0 (no update rect pending).
-    0
+    let Some(update) = crate::libs::win32k::paint::get_update_rect(hwnd) else {
+        return 0;
+    };
+    if rect != 0 && crate::mm::user_copy::write_user_object(rect, &update).is_err() {
+        return 0;
+    }
+    u64::from(!update.is_empty())
 }
 
 /// NT_USER_GET_UPDATE_RGN - Get update region
@@ -1812,13 +1786,7 @@ pub use super::window::text::nt_user_internal_get_window_text;
 
 /// NT_USER_GET_WINDOW_DC - Get window DC
 pub extern "C" fn nt_user_get_window_dc(frame: &SyscallFrame) -> u64 {
-    let hwnd = unsafe { get_arg0(frame) };
-    let _ = &hwnd;
-
-    // kprintln!("[win32k] NT_USER_GET_WINDOW_DC");
-
-    // GetWindowDC: return a pseudo-DC handle.
-    0x000D_0001
+    super::paint::get_window_dc(frame.args[0], true).unwrap_or(0)
 }
 
 /// NT_USER_SCROLL_DC - Scroll DC
@@ -2136,26 +2104,66 @@ pub extern "C" fn nt_user_validate_timer_callback(_frame: &SyscallFrame) -> u64 
 /// NT_USER_BEGIN_PAINT - Begin paint
 pub extern "C" fn nt_user_begin_paint(frame: &SyscallFrame) -> u64 {
     let hwnd = unsafe { get_arg0(frame) };
-    let _ = &hwnd;
-    let paint = unsafe { get_arg1(frame) };
-    let _ = &paint;
-
-    // kprintln!("[win32k] NT_USER_BEGIN_PAINT");
-
-    // BeginPaint: return a pseudo-DC handle.
-    0x0011_0001
+    let output = unsafe { get_arg1(frame) };
+    if output == 0 {
+        return 0;
+    }
+    let thread = crate::ps::thread::get_current_ethread();
+    if thread.is_null() {
+        return 0;
+    }
+    let x86 = unsafe { (*thread).is_wow64_thread() };
+    let width = if x86 { 4usize } else { 8 };
+    let size = if x86 { 64 } else { 72 };
+    if crate::mm::user_copy::probe_user_write(output, size).is_err() {
+        return 0;
+    }
+    crate::libs::win32k::paint::begin_paint(hwnd, |paint| {
+        let mut bytes = [0u8; 72];
+        bytes[..width].copy_from_slice(&paint.hdc.to_le_bytes()[..width]);
+        bytes[width..width + 4].copy_from_slice(&paint.f_erase.to_le_bytes());
+        for (offset, coordinate) in [
+            paint.rc_paint_left,
+            paint.rc_paint_top,
+            paint.rc_paint_right,
+            paint.rc_paint_bottom,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let offset = width + 4 + offset * 4;
+            bytes[offset..offset + 4].copy_from_slice(&coordinate.to_le_bytes());
+        }
+        bytes[width + 20..width + 24].copy_from_slice(&paint.f_restore.to_le_bytes());
+        bytes[width + 24..width + 28].copy_from_slice(&paint.f_inc_update.to_le_bytes());
+        bytes[width + 28..width + 60].copy_from_slice(&paint.rgb_reserved);
+        crate::mm::user_copy::copy_to_user(output, &bytes[..size]).is_ok()
+    })
+    .unwrap_or(0)
 }
 
 /// NT_USER_END_PAINT - End paint
 pub extern "C" fn nt_user_end_paint(frame: &SyscallFrame) -> u64 {
     let hwnd = unsafe { get_arg0(frame) };
-    let _ = &hwnd;
     let paint = unsafe { get_arg1(frame) };
-    let _ = &paint;
-
-    // kprintln!("[win32k] NT_USER_END_PAINT");
-
-    crate::libs::win32k::paint::end_paint(hwnd, paint) as u64
+    if paint == 0 {
+        return 0;
+    }
+    let thread = crate::ps::thread::get_current_ethread();
+    if thread.is_null() {
+        return 0;
+    }
+    let width = if unsafe { (*thread).is_wow64_thread() } {
+        4
+    } else {
+        8
+    };
+    let mut handle = [0u8; 8];
+    if crate::mm::user_copy::copy_from_user(&mut handle[..width], paint).is_err() {
+        return 0;
+    }
+    let hdc = u64::from_le_bytes(handle);
+    crate::libs::win32k::paint::end_paint(hwnd, hdc) as u64
 }
 
 /// NT_USER_BUILD_HWND_LIST - Build window list
@@ -3161,10 +3169,9 @@ pub use super::raster::{
 // Shared USER state services; each export retains the window lifetime guard.
 pub use super::window::services::*;
 
-/// Drawing is immediate in this GDI backend; there is no deferred batch to
-/// drain. The full fence publishes completed CPU surface writes.
+/// Publish completed CPU drawing to the display device.
 pub extern "C" fn nt_gdi_flush(_frame: &SyscallFrame) -> u64 {
-    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    super::dc::flush_display();
     1
 }
 

@@ -3,6 +3,9 @@
 //! Implements the painting subsystem including BeginPaint, EndPaint,
 //! invalidate_rect, and coordinate transformations.
 
+use super::region_geometry::{Region, RegionCombineMode, RegionError};
+use super::window::{Rect, WindowObject, WINDOW_MANAGER};
+
 // =============================================================================
 // Coordinate Systems
 // =============================================================================
@@ -28,15 +31,15 @@ pub struct PAINTSTRUCT {
     /// handle to the device context
     pub hdc: u64,
     /// Whether the background needs erasing
-    pub f_erase: bool,
+    pub f_erase: u32,
     /// Rectangle that needs updating
     pub rc_paint_left: i32,
     pub rc_paint_top: i32,
     pub rc_paint_right: i32,
     pub rc_paint_bottom: i32,
     /// Reserved
-    pub f_restore: bool,
-    pub f_inc_update: bool,
+    pub f_restore: u32,
+    pub f_inc_update: u32,
     pub rgb_reserved: [u8; 32],
 }
 
@@ -293,116 +296,186 @@ pub fn rect_dp_to_lp(hdc: u64, rect: &mut crate::libs::win32k::window::Rect) -> 
 // BeginPaint / EndPaint
 // =============================================================================
 
-/// BeginPaint result with PAINTSTRUCT
-#[derive(Debug, Clone, Copy)]
-pub struct BeginPaintResult {
-    pub hdc: u64,
-    pub paint_struct: PAINTSTRUCT,
-}
-
-/// BeginPaint - Prepare a window for painting.
-/// Returns a DC with the update region selected and the clipping region set.
-pub fn begin_paint(hwnd: u64) -> Option<BeginPaintResult> {
-    // kprintln!("[win32k] BeginPaint: hwnd={:#x}", hwnd);
-
-    // Get the window's DC
-    let hdc = crate::libs::win32k::dc::gre_create_display_dc();
-    let _ = &hdc;
-    let _ = &hdc;
-    if hdc == 0 {
-        // kprintln!("[win32k] BeginPaint: failed to create DC");
+/// Publish the paint DC and validate the update only after publication succeeds.
+pub fn begin_paint(hwnd: u64, publish: impl FnOnce(&PAINTSTRUCT) -> bool) -> Option<u64> {
+    use super::dc;
+    let (process, thread) = super::window::input_context::caller_identity();
+    let mut wm = WINDOW_MANAGER.lock();
+    let window = wm.get_window(hwnd)?;
+    if (window.process_id, window.thread_id) != (process, thread) {
+        return None;
+    }
+    let clip = update_region(window).ok()?;
+    let paint_rect = clip.bounds();
+    let hdc = window_dc(&mut wm, hwnd, clip, false, false)?;
+    let window = wm.get_window_mut(hwnd)?;
+    let paint_struct = PAINTSTRUCT {
+        hdc,
+        f_erase: u32::from(window.erase_pending && !paint_rect.is_empty()),
+        rc_paint_left: paint_rect.left,
+        rc_paint_top: paint_rect.top,
+        rc_paint_right: paint_rect.right,
+        rc_paint_bottom: paint_rect.bottom,
+        f_restore: 0,
+        f_inc_update: 0,
+        rgb_reserved: [0; 32],
+    };
+    if !publish(&paint_struct) {
+        dc::gre_delete_dc(hdc);
         return None;
     }
 
-    // Get window rectangle
-    let window_rect = crate::libs::win32k::window::get_window_rect_internal(hwnd)?;
-    let _ = &window_rect;
-    let _ = &window_rect;
-    let client_rect = crate::libs::win32k::window::get_client_rect_internal(hwnd)?;
-    let _ = &client_rect;
-    let _ = &client_rect;
-
-    let paint_struct = PAINTSTRUCT {
-        hdc,
-        f_erase: true, // Assume background needs erasing
-        rc_paint_left: client_rect.left,
-        rc_paint_top: client_rect.top,
-        rc_paint_right: client_rect.right,
-        rc_paint_bottom: client_rect.bottom,
-        f_restore: false,
-        f_inc_update: false,
-        rgb_reserved: [0; 32],
-    };
-    let _ = &paint_struct;
-
-    // kprintln!("[win32k] BeginPaint: hdc={:#x}, rect=({},{})-({},{})",
-    //         hdc, client_rect.left, client_rect.top, client_rect.right, client_rect.bottom);
-
-    Some(BeginPaintResult { hdc, paint_struct })
+    window.dirty = false;
+    window.dirty_rects.clear();
+    window.erase_pending = false;
+    Some(hdc)
 }
 
-/// EndPaint - End a paint operation.
-/// Releases the DC and validates the update region.
-pub fn end_paint(hwnd: u64, hdc: u64) -> bool {
-    // kprintln!("[win32k] EndPaint: hwnd={:#x}, hdc={:#x}", hwnd, hdc);
-
-    // Release the DC
-    let _ = crate::libs::win32k::dc::gre_delete_dc(hdc);
-
-    // Mark update region as validated
-    let mut wm = crate::libs::win32k::window::WINDOW_MANAGER.lock();
-    if let Some(window) = wm.get_window_mut(hwnd) {
-        window.dirty = false;
-        window.dirty_rects.clear();
+fn window_dc(
+    wm: &mut super::window::WindowManager,
+    hwnd: u64,
+    mut clip: Region,
+    whole_window: bool,
+    common_dc: bool,
+) -> Option<u64> {
+    let mut origin = wm.client_screen_origin(Some(hwnd))?;
+    if whole_window {
+        let window = wm.get_window(hwnd)?;
+        origin.0 -= i64::from(window.client_rect.left);
+        origin.1 -= i64::from(window.client_rect.top);
     }
+    let redirected = wm.redirected_paint_target(hwnd).ok()?;
+    let (surface, backing) = if let Some((bounds, backing)) = redirected {
+        origin.0 -= i64::from(bounds.left);
+        origin.1 -= i64::from(bounds.top);
+        (backing.as_gdi_surface(), Some(backing))
+    } else {
+        (super::surface::get_primary_surface() as u64, None)
+    };
+    let (x, y) = (i32::try_from(origin.0).ok()?, i32::try_from(origin.1).ok()?);
+    clip.offset(x, y).ok()?;
+    let clip = wm
+        .clip_paint_region(hwnd, origin, clip, backing.is_none(), whole_window)
+        .ok()?;
+    let mut table = super::dc::get_dc_table();
+    let hdc = table.create_display(surface);
+    let dc = table.get(hdc)?;
+    dc.hwnd = hwnd;
+    dc.common_dc = common_dc;
+    dc.viewport_org.x = x;
+    dc.viewport_org.y = y;
+    dc.paint_clip = Some(clip);
+    dc.paint_surface = backing;
+    Some(hdc)
+}
 
-    true
+pub fn get_window_dc(hwnd: u64, whole_window: bool) -> Option<u64> {
+    if hwnd == 0 {
+        let mut table = super::dc::get_dc_table();
+        let hdc = table.create_display(super::surface::get_primary_surface() as u64);
+        table.get(hdc)?.common_dc = true;
+        return Some(hdc);
+    }
+    let mut wm = WINDOW_MANAGER.lock();
+    let window = wm.get_window(hwnd)?;
+    let bounds = if whole_window {
+        Rect::new(0, 0, window.rect.width(), window.rect.height())
+    } else {
+        window.client_bounds()
+    };
+    window_dc(&mut wm, hwnd, Region::rectangle(bounds).ok()?, whole_window, true)
+}
+
+/// Release a paint DC belonging to this window and caller.
+pub fn end_paint(hwnd: u64, hdc: u64) -> bool {
+    release_dc(hdc, Some(hwnd))
+}
+
+pub fn release_common_dc(hdc: u64) -> bool {
+    release_dc(hdc, None)
+}
+
+fn release_dc(hdc: u64, paint_hwnd: Option<u64>) -> bool {
+    let (process, thread) = super::window::input_context::caller_identity();
+    let mut table = super::dc::get_dc_table();
+    let Some(dc) = table.get(hdc) else {
+        return false;
+    };
+    let matches = match paint_hwnd {
+        Some(hwnd) => !dc.common_dc && dc.hwnd == hwnd && dc.paint_clip.is_some(),
+        None => dc.common_dc,
+    };
+    if !matches || (dc.process_id, dc.thread_id) != (process, thread) {
+        return false;
+    }
+    let screen_target = dc.paint_surface.is_none();
+    let released = table.delete(hdc);
+    drop(table);
+    if released && screen_target {
+        super::dc::present_display();
+    }
+    released
+}
+
+fn update_region(window: &WindowObject) -> Result<Region, RegionError> {
+    if !window.dirty {
+        return Ok(Region::default());
+    }
+    let client = Region::rectangle(window.client_bounds())?;
+    if window.dirty_rects.is_empty() {
+        return Ok(client);
+    }
+    Region::from_rectangles(&window.dirty_rects)?.combine(&client, RegionCombineMode::Intersection)
+}
+
+/// Return the client-coordinate bounds of a pending update.
+pub fn get_update_rect(hwnd: u64) -> Option<Rect> {
+    let wm = WINDOW_MANAGER.lock();
+    Some(update_region(wm.get_window(hwnd)?).ok()?.bounds())
 }
 
 // =============================================================================
 // invalidate_rect / validate_rect
 // =============================================================================
 
-/// invalidate_rect - Add a rectangle to the update region.
-/// Causes WmPaint to be posted.
+/// Add to the region that drives the window's pending WM_PAINT.
 pub fn invalidate_rect(
     hwnd: u64,
     rect: Option<crate::libs::win32k::window::Rect>,
     erase: bool,
 ) -> bool {
-    // kprintln!("[win32k] invalidate_rect: hwnd={:#x}, rect={:?}, erase={}",
-    //         hwnd, rect, erase);
-
-    // Add the rectangle to the window's dirty list
-    crate::libs::win32k::window::invalidate_rect_internal(hwnd, rect);
-
-    // If erase is requested, mark for background erase
-    if erase {
-        // Would set a flag to erase background in WmPaint
-    }
-
-    // Post WmPaint if not already posted
-    crate::libs::win32k::message::post_message(hwnd, 0x000F, 0, 0);
-
-    true
+    crate::libs::win32k::window::invalidate_rect_with_erase_internal(hwnd, rect, erase)
 }
 
 /// validate_rect - Remove a rectangle from the update region.
 /// Prevents WmPaint from being generated for this area.
 pub fn validate_rect(hwnd: u64, rect: Option<crate::libs::win32k::window::Rect>) -> bool {
-    // kprintln!("[win32k] validate_rect: hwnd={:#x}, rect={:?}", hwnd, rect);
-
-    // In a full implementation, this would remove the rect from the update region
-    // For now, just mark the window as not dirty
-    if rect.is_none() {
-        // Validate entire window
-        let mut wm = crate::libs::win32k::window::WINDOW_MANAGER.lock();
-        if let Some(window) = wm.get_window_mut(hwnd) {
-            window.dirty = false;
-            window.dirty_rects.clear();
-        }
+    let mut wm = WINDOW_MANAGER.lock();
+    let Some(window) = wm.get_window_mut(hwnd) else {
+        return false;
+    };
+    if !window.dirty {
+        return true;
     }
-
+    if let Some(rect) = rect {
+        let Some(rect) = rect.intersect(&window.client_bounds()) else {
+            return true;
+        };
+        let remaining = update_region(window).and_then(|existing| {
+            existing.combine(&Region::rectangle(rect)?, RegionCombineMode::Difference)
+        });
+        let Ok(remaining) = remaining else {
+            return false;
+        };
+        window.dirty_rects = remaining.into_rectangles();
+        window.dirty = !window.dirty_rects.is_empty();
+    } else {
+        window.dirty = false;
+        window.dirty_rects.clear();
+    }
+    if !window.dirty {
+        window.erase_pending = false;
+    }
     true
 }
 
@@ -452,7 +525,123 @@ pub fn redraw_window(
     true
 }
 
-use crate::libs::win32k::window::Rect;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libs::win32k::window::{WindowStyle, WINDOW_MANAGER};
+
+    fn window(style: u32) -> u64 {
+        WINDOW_MANAGER
+            .lock()
+            .create_window(&[], &[], style, 0, 50, 70, 120, 100, None, 0, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn begin_paint_publishes_before_validation_and_end_paint_releases_its_dc() {
+        let hwnd = window(WindowStyle::VISIBLE);
+        assert!(validate_rect(hwnd, None));
+        invalidate_rect(hwnd, Some(Rect::new(12, 18, 32, 38)), false);
+        let pending = get_update_rect(hwnd).unwrap();
+        assert_eq!(pending, Rect::new(12, 18, 32, 38));
+
+        let mut failed_publish = false;
+        assert!(begin_paint(hwnd, |_| {
+            failed_publish = true;
+            false
+        })
+        .is_none());
+        assert!(failed_publish);
+        assert_eq!(get_update_rect(hwnd).unwrap(), pending);
+
+        let mut observed = None;
+        let hdc = begin_paint(hwnd, |structure| {
+            observed = Some(*structure);
+            true
+        })
+        .unwrap();
+        let structure = observed.unwrap();
+        assert_eq!(structure.hdc, hdc);
+        assert_eq!(
+            Rect::new(
+                structure.rc_paint_left,
+                structure.rc_paint_top,
+                structure.rc_paint_right,
+                structure.rc_paint_bottom,
+            ),
+            pending
+        );
+        assert_eq!(structure.f_erase, 0);
+        assert!(get_update_rect(hwnd).unwrap().is_empty());
+        let next_update = Rect::new(3, 4, 5, 6);
+        assert!(invalidate_rect(hwnd, Some(next_update), true));
+        assert!(end_paint(hwnd, hdc));
+        assert!(!end_paint(hwnd, hdc));
+        assert_eq!(get_update_rect(hwnd), Some(next_update));
+        assert!(crate::libs::win32k::window::destroy_window_internal(hwnd));
+    }
+
+    #[test]
+    fn partial_validation_preserves_client_relative_region_and_erase_request() {
+        let hwnd = WINDOW_MANAGER.lock().create_window(
+            &[], &[], WindowStyle::VISIBLE | WindowStyle::CAPTION | WindowStyle::BORDER,
+            0, 1050, 1070, 120, 100, None, 0, 0,
+        ).unwrap();
+        assert_eq!(
+            WINDOW_MANAGER.lock().get_client_rect(hwnd).unwrap(),
+            Rect::new(2, 22, 118, 98)
+        );
+        assert!(validate_rect(hwnd, None));
+        invalidate_rect(hwnd, Some(Rect::new(-5, 3, 15, 12)), true);
+        invalidate_rect(hwnd, Some(Rect::new(20, 25, 30, 30)), false);
+        invalidate_rect(hwnd, Some(Rect::new(40, 35, 55, 50)), true);
+        assert_eq!(get_update_rect(hwnd).unwrap(), Rect::new(0, 3, 55, 50));
+        assert!(validate_rect(hwnd, Some(Rect::new(0, 0, 19, 60))));
+        assert_eq!(get_update_rect(hwnd).unwrap(), Rect::new(20, 25, 55, 50));
+
+        let mut observed = None;
+        let hdc = begin_paint(hwnd, |structure| {
+            observed = Some(*structure);
+            true
+        })
+        .unwrap();
+        assert_eq!(observed.unwrap().f_erase, 1);
+        {
+            let dc = crate::libs::win32k::dc::get_dc(hdc).unwrap();
+            let clip = dc.paint_clip.as_ref().unwrap();
+            assert_eq!(
+                clip.rectangles(),
+                &[Rect::new(1072, 1117, 1082, 1122), Rect::new(1092, 1127, 1107, 1142)]
+            );
+        }
+        assert!(end_paint(hwnd, hdc));
+        assert!(crate::libs::win32k::window::destroy_window_internal(hwnd));
+    }
+
+    #[test]
+    fn begin_paint_does_not_overwrite_a_covering_window_and_repaints_after_close() {
+        let (lower, upper) = {
+            let mut manager = WINDOW_MANAGER.lock();
+            let style = WindowStyle::VISIBLE;
+            let lower = manager.create_window(&[], &[], style, 0, 2000, 2000, 100, 100, None, 0, 0).unwrap();
+            let upper = manager.create_window(&[], &[], style, 0, 2050, 2000, 100, 100, None, 0, 0).unwrap();
+            (lower, upper)
+        };
+        assert!(invalidate_rect(lower, None, false));
+        for (left, right) in [(2000, 2050), (2050, 2100)] {
+            let hdc = begin_paint(lower, |_| true).unwrap();
+            assert_eq!(
+                super::super::dc::get_dc(hdc).unwrap().paint_clip.as_ref().unwrap().rectangles(),
+                &[Rect::new(left, 2000, right, 2100)],
+            );
+            assert!(end_paint(lower, hdc));
+            if right == 2050 {
+                assert!(crate::libs::win32k::window::destroy_window_internal(upper));
+            }
+        }
+        assert!(crate::libs::win32k::window::destroy_window_internal(lower));
+    }
+}
 
 // =============================================================================
 // Coordinate Conversion Helpers

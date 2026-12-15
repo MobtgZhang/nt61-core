@@ -105,6 +105,7 @@ fn window_filters_include_descendants_and_thread_only_filter_excludes_windows() 
     let _serial = SERVICES.lock().unwrap();
     let _identity = Identity::enter(982, 982);
     let parent = create_window(None, WindowStyle::VISIBLE, 0);
+    assert!(crate::paint::validate_rect(parent, None));
     let child = create_window(Some(parent), WindowStyle::CHILD, 0);
     let grandchild = create_window(Some(child), WindowStyle::CHILD, 0);
     let other = create_window(None, 0, 0);
@@ -120,6 +121,82 @@ fn window_filters_include_descendants_and_thread_only_filter_excludes_windows() 
     assert!(WINDOW_MANAGER.lock().destroy_window(parent));
     assert!(peek(parent, 0, 0, false).is_none());
     message::release_thread(982);
+}
+
+#[test]
+fn paint_is_generated_after_posted_messages_and_persists_until_validated() {
+    use crate::{
+        paint::{invalidate_rect, validate_rect},
+        window::{Rect, WindowMessage},
+    };
+    let _serial = SERVICES.lock().unwrap();
+    let _identity = Identity::enter(986, 986);
+    let parent = create_window(None, 0, 0);
+    let child = create_window(Some(parent), WindowStyle::VISIBLE | WindowStyle::CHILD, 0);
+    let paint = WindowMessage::WmPaint as u32;
+    assert!(peek(parent, paint, paint, true).is_none());
+
+    assert!(WINDOW_MANAGER.lock().show_window(parent, true));
+    assert!(validate_rect(parent, None));
+    assert!(validate_rect(child, None));
+    let first = Rect::new(0, 0, 4, 4);
+    let second = Rect::new(2, 2, 8, 8);
+    assert!(invalidate_rect(child, Some(first), false));
+    assert!(invalidate_rect(child, Some(second), false));
+    assert_eq!(call(nt_user_post_message, &[child, 0x400, 0, 0]), 1);
+    let posted = peek(child, 0, 0, true).unwrap();
+    assert_eq!((posted.hwnd, posted.message), (child, 0x400));
+    assert!(peek(child, 0x400, 0x400, true).is_none());
+    assert!(peek(u64::MAX, paint, paint, true).is_none());
+
+    for remove in [false, true, true] {
+        let message = peek(parent, paint, paint, remove).unwrap();
+        assert_eq!((message.hwnd, message.message), (child, paint));
+    }
+    assert!(validate_rect(child, Some(first)));
+    assert_eq!(peek(child, paint, paint, true).unwrap().hwnd, child);
+    assert!(validate_rect(child, None));
+    assert!(peek(parent, paint, paint, true).is_none());
+    assert!(WINDOW_MANAGER.lock().destroy_window(parent));
+    message::release_thread(986);
+}
+
+#[test]
+fn exposing_a_parent_or_sibling_invalidates_the_childs_own_update_region() {
+    use crate::{
+        paint::{get_update_rect, validate_rect},
+        window::{Rect, WindowMessage},
+    };
+    let _serial = SERVICES.lock().unwrap();
+    let _identity = Identity::enter(987, 987);
+    let root = create_window(None, WindowStyle::VISIBLE | WindowStyle::CLIP_CHILDREN, 0);
+    let child = create_window(Some(root), WindowStyle::VISIBLE | WindowStyle::CHILD, 0);
+    let sibling = create_window(Some(root), WindowStyle::VISIBLE | WindowStyle::CHILD, 0);
+    let cover = create_window(None, WindowStyle::VISIBLE, 0);
+    {
+        let mut windows = WINDOW_MANAGER.lock();
+        assert!(windows.set_window_pos(root, 4000, 4000, 120, 80));
+        assert!(windows.set_window_pos(child, 10, 10, 40, 40));
+        assert!(windows.set_window_pos(sibling, 30, 12, 10, 5));
+        assert!(windows.set_window_pos(cover, 4014, 4012, 8, 8));
+    }
+    for hwnd in [root, child, sibling, cover] {
+        assert!(validate_rect(hwnd, None));
+    }
+    assert!(WINDOW_MANAGER.lock().show_window(cover, false));
+    let paint = WindowMessage::WmPaint as u32;
+    assert_eq!(peek(child, paint, paint, true).unwrap().hwnd, child);
+    assert_eq!(get_update_rect(child), Some(Rect::new(4, 2, 12, 10)));
+    assert_eq!(get_update_rect(sibling), Some(Rect::default()));
+    assert!(validate_rect(child, None));
+    assert!(validate_rect(root, None));
+
+    assert!(WINDOW_MANAGER.lock().destroy_window(sibling));
+    assert_eq!(get_update_rect(root), Some(Rect::new(30, 12, 40, 17)));
+    assert_eq!(get_update_rect(child), Some(Rect::new(20, 2, 30, 7)));
+    assert!(WINDOW_MANAGER.lock().destroy_window(cover));
+    assert!(WINDOW_MANAGER.lock().destroy_window(root));
+    message::release_thread(987);
 }
 
 #[test]

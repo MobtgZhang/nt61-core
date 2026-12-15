@@ -22,7 +22,11 @@ pub fn visible_region(dc: &DcObject) -> Result<Region, RegionError> {
     // The DC guard owns access to the binding. Display surfaces are borrowed;
     // a selected bitmap's ObjectReference pins its view and pixel allocation.
     let surface = unsafe { &*surface };
-    Region::rectangle(Rect::new(0, 0, surface.width, surface.height))
+    let bounds = Region::rectangle(Rect::new(0, 0, surface.width, surface.height))?;
+    match &dc.paint_clip {
+        Some(clip) => bounds.combine(clip, Mode::Intersection),
+        None => Ok(bounds),
+    }
 }
 
 pub fn effective_region(dc: &DcObject) -> Result<Region, RegionError> {

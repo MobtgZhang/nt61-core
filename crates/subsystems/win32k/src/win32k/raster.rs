@@ -10,25 +10,25 @@ use super::clipping;
 use super::dc::{DcObject, PointL};
 use super::objects::{self, GdiBrush, GdiObjectType, Rect};
 use super::region_geometry::{Region, RegionCombineMode};
-use super::surface::{GdiSurface, PIXEL_FORMAT_32BPP, PIXEL_FORMAT_32BPP_ARGB};
+use super::surface::{GdiSurface, PIXEL_FORMAT_32BPP, PIXEL_FORMAT_32BPP_ARGB, SURFACE_FLAG_DEVICE};
 use alloc::vec::Vec;
 
 const MAX_CAPTURE_PIXELS: usize = 16 * 1024 * 1024;
 
-#[path = "raster/extended.rs"]
-pub mod extended;
-#[path = "raster/stretch.rs"]
-pub mod stretch;
 #[path = "raster/alpha.rs"]
 pub mod alpha;
+#[path = "raster/dib.rs"]
+pub mod dib;
+#[path = "raster/extended.rs"]
+pub mod extended;
 #[path = "raster/mask.rs"]
 pub mod mask;
 #[path = "raster/parallelogram.rs"]
 pub mod parallelogram;
-#[path = "raster/dib.rs"]
-pub mod dib;
 #[path = "raster/pattern.rs"]
 pub mod pattern;
+#[path = "raster/stretch.rs"]
+pub mod stretch;
 
 fn bound_surface(dc: &DcObject) -> Option<&GdiSurface> {
     let pointer = dc.drawing_surface();
@@ -67,6 +67,9 @@ fn write_pixel(dc: &DcObject, surface: &GdiSurface, x: i32, y: i32, color: u32) 
             pointer.write_unaligned(color);
         }
         dc.drawing_bounds.record_pixel(x, y);
+        if surface.flags & SURFACE_FLAG_DEVICE != 0 {
+            dc.record_display_pixel(x, y);
+        }
     }
 }
 
@@ -84,7 +87,10 @@ pub(crate) struct CoveragePainter<'a> {
 
 impl<'a> CoveragePainter<'a> {
     pub(crate) fn new(dc: &'a DcObject) -> Option<Self> {
-        Some(Self { dc, surface: bound_surface(dc)? })
+        Some(Self {
+            dc,
+            surface: bound_surface(dc)?,
+        })
     }
 
     pub(crate) fn fill(&mut self, region: &Region, color: u32) {
@@ -98,9 +104,16 @@ impl<'a> CoveragePainter<'a> {
         }
     }
 
-    pub(crate) fn paint(&mut self, clip: &Region, origin: PointL,
-        width: usize, height: usize, stride: usize, coverage: &[u8], color: u32)
-    {
+    pub(crate) fn paint(
+        &mut self,
+        clip: &Region,
+        origin: PointL,
+        width: usize,
+        height: usize,
+        stride: usize,
+        coverage: &[u8],
+        color: u32,
+    ) {
         let color = swap_red_blue(color);
         for rect in clip.rectangles() {
             let left = i64::from(rect.left).max(i64::from(origin.x));
@@ -111,15 +124,22 @@ impl<'a> CoveragePainter<'a> {
                 for x in left..right {
                     let row = (y - i64::from(origin.y)) as usize;
                     let column = (x - i64::from(origin.x)) as usize;
-                    let Some(&alpha) = coverage.get(row * stride + column) else { continue };
+                    let Some(&alpha) = coverage.get(row * stride + column) else {
+                        continue;
+                    };
                     let alpha = u32::from(alpha).min(64);
-                    if alpha == 0 { continue; }
-                    let Some(destination) = read_pixel(self.surface, x as i32, y as i32) else { continue };
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let Some(destination) = read_pixel(self.surface, x as i32, y as i32) else {
+                        continue;
+                    };
                     let mut output = destination & 0xff00_0000;
                     for shift in [0, 8, 16] {
                         let foreground = (color >> shift) & 255;
                         let background = (destination >> shift) & 255;
-                        output |= ((foreground * alpha + background * (64 - alpha) + 32) / 64) << shift;
+                        output |=
+                            ((foreground * alpha + background * (64 - alpha) + 32) / 64) << shift;
                     }
                     write_pixel(self.dc, self.surface, x as i32, y as i32, output);
                 }
@@ -138,11 +158,18 @@ struct BrushSample {
 
 impl BrushSample {
     fn solid(color: u32) -> Self {
-        Self { foreground: color, background: None, hatch: None, origin: PointL::default() }
+        Self {
+            foreground: color,
+            background: None,
+            hatch: None,
+            origin: PointL::default(),
+        }
     }
 
     fn at(self, x: i32, y: i32) -> Option<u32> {
-        let Some(style) = self.hatch else { return Some(self.foreground) };
+        let Some(style) = self.hatch else {
+            return Some(self.foreground);
+        };
         let x = (i64::from(x) - i64::from(self.origin.x)).rem_euclid(8);
         let y = (i64::from(y) - i64::from(self.origin.y)).rem_euclid(8);
         let foreground = match style {
@@ -154,15 +181,23 @@ impl BrushSample {
             5 => x == y || (x + y) % 8 == 7,
             _ => return None,
         };
-        if foreground { Some(self.foreground) } else { self.background }
+        if foreground {
+            Some(self.foreground)
+        } else {
+            self.background
+        }
     }
 }
 
 fn brush_sample(dc: &DcObject, handle: u64) -> Option<Option<BrushSample>> {
-    if handle == 0 { return Some(Some(BrushSample::solid(0xffffff))); }
+    if handle == 0 {
+        return Some(Some(BrushSample::solid(0xffffff)));
+    }
     objects::with_handle_table(|table| {
         let entry = table.get(handle)?;
-        if entry.get_type()? != GdiObjectType::Brush || entry.obj_ptr == 0 { return None; }
+        if entry.get_type()? != GdiObjectType::Brush || entry.obj_ptr == 0 {
+            return None;
+        }
         // SAFETY: the object table guard pins and serializes the brush.
         let brush = unsafe { &*(entry.obj_ptr as *const GdiBrush) };
         sample_brush(dc, brush)
@@ -173,7 +208,9 @@ fn sample_brush(dc: &DcObject, brush: &GdiBrush) -> Option<Option<BrushSample>> 
     let foreground = swap_red_blue(brush.color);
     match brush.style {
         value if value == objects::BrushStyle::Null as u32 => Some(None),
-        value if value == objects::BrushStyle::Solid as u32 => Some(Some(BrushSample::solid(foreground))),
+        value if value == objects::BrushStyle::Solid as u32 => {
+            Some(Some(BrushSample::solid(foreground)))
+        }
         value if value == objects::BrushStyle::Hatched as u32 && (0..=5).contains(&brush.hatch) => {
             Some(Some(BrushSample {
                 foreground,
@@ -350,8 +387,10 @@ pub fn bit_blt(
                 };
                 index += 1;
                 if let (Some(source), Some(dest), Some(pattern)) = (
-                    sample, read_pixel(destination_surface, x, y), pattern.and_then(|brush| brush.at(x, y)))
-                {
+                    sample,
+                    read_pixel(destination_surface, x, y),
+                    pattern.and_then(|brush| brush.at(x, y)),
+                ) {
                     write_pixel(
                         destination,
                         destination_surface,
@@ -370,7 +409,12 @@ pub fn paint_region(dc: &DcObject, geometry: &Region, color: u32, operation: u32
     paint_sampled_region(dc, geometry, BrushSample::solid(color), operation)
 }
 
-fn paint_sampled_region(dc: &DcObject, geometry: &Region, brush: BrushSample, operation: u32) -> bool {
+fn paint_sampled_region(
+    dc: &DcObject,
+    geometry: &Region,
+    brush: BrushSample,
+    operation: u32,
+) -> bool {
     let Ok(clip) = clipping::effective_region(dc) else {
         return false;
     };
@@ -439,11 +483,15 @@ pub extern "C" fn nt_gdi_fill_rgn(frame: &SyscallFrame) -> u64 {
     let Some(dc) = super::dc::get_dc(frame.args[0]) else {
         return 0;
     };
-    let Some(brush) = brush_sample(&dc, frame.args[2]) else { return 0 };
+    let Some(brush) = brush_sample(&dc, frame.args[2]) else {
+        return 0;
+    };
     let Some(region) = logical_region(&dc, &region) else {
         return 0;
     };
-    brush.map_or(true, |brush| paint_sampled_region(&dc, &region, brush, super::gdi_ops::PATCOPY)) as u64
+    brush.map_or(true, |brush| {
+        paint_sampled_region(&dc, &region, brush, super::gdi_ops::PATCOPY)
+    }) as u64
 }
 
 pub extern "C" fn nt_gdi_invert_rgn(frame: &SyscallFrame) -> u64 {
@@ -505,14 +553,21 @@ pub(super) fn pen_color(handle: u64) -> Option<Option<u32>> {
     }
     objects::with_handle_table(|table| {
         let entry = table.get(handle)?;
-        if !matches!(entry.get_type()?, GdiObjectType::Pen | GdiObjectType::ExtPen) || entry.obj_ptr == 0 {
+        if !matches!(
+            entry.get_type()?,
+            GdiObjectType::Pen | GdiObjectType::ExtPen
+        ) || entry.obj_ptr == 0
+        {
             return None;
         }
         let pen = unsafe { &*(entry.obj_ptr as *const objects::GdiPen) };
         if pen.style & 0xf == objects::PenStyle::Null as u32 {
             return Some(None);
         }
-        if pen.style & 0xf != objects::PenStyle::Solid as u32 || pen.width > 1 || pen.brush_style != 0 {
+        if pen.style & 0xf != objects::PenStyle::Solid as u32
+            || pen.width > 1
+            || pen.brush_style != 0
+        {
             return None;
         }
         Some(Some(swap_red_blue(pen.color)))
@@ -751,12 +806,17 @@ pub(super) fn paint_path(
     let Some(surface) = bound_surface(dc) else {
         return false;
     };
-    for (region, brush) in [(&fill_region, brush), (&outline, pen.map(BrushSample::solid))] {
+    for (region, brush) in [
+        (&fill_region, brush),
+        (&outline, pen.map(BrushSample::solid)),
+    ] {
         if let Some(brush) = brush {
             for rect in region.rectangles() {
                 for y in rect.top..rect.bottom {
                     for x in rect.left..rect.right {
-                        if let (Some(old), Some(color)) = (read_pixel(surface, x, y), brush.at(x, y)) {
+                        if let (Some(old), Some(color)) =
+                            (read_pixel(surface, x, y), brush.at(x, y))
+                        {
                             write_pixel(dc, surface, x, y, rop3(old, 0, color, operation));
                         }
                     }

@@ -15,18 +15,22 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-#[path = "window/services.rs"]
-pub mod services;
-#[path = "window/placement.rs"]
-pub mod placement;
 #[path = "window/attributes.rs"]
 pub mod attributes;
-#[path = "window/input_context.rs"]
-pub(crate) mod input_context;
-#[path = "window/coordinates.rs"]
-pub mod coordinates;
 #[path = "window/classes.rs"]
 pub mod class_services;
+#[path = "window/coordinates.rs"]
+pub mod coordinates;
+#[path = "window/input_context.rs"]
+pub(crate) mod input_context;
+#[path = "window/placement.rs"]
+pub mod placement;
+#[path = "window/paint_clip.rs"]
+mod paint_clip;
+#[path = "window/redirection.rs"]
+pub mod redirection;
+#[path = "window/services.rs"]
+pub mod services;
 
 #[path = "window/native_state.rs"]
 pub mod native_state;
@@ -301,6 +305,8 @@ pub struct WindowObject {
     pub foreground: bool,
     pub dirty: bool,
     pub dirty_rects: Vec<Rect>,
+    pub(super) erase_pending: bool,
+    redirection: Option<alloc::sync::Arc<redirection::Backing>>,
     pub wndproc: u64,
     pub user_data: u64,
     pub control_id: u32,
@@ -349,6 +355,8 @@ impl WindowObject {
             foreground: false,
             dirty: false,
             dirty_rects: Vec::new(),
+            erase_pending: false,
+            redirection: None,
             wndproc: 0,
             user_data: 0,
             control_id: 0,
@@ -368,20 +376,40 @@ impl WindowObject {
         self.rect.top = y;
         self.rect.right = x.saturating_add(width.max(0));
         self.rect.bottom = y.saturating_add(height.max(0));
-        self.dirty = true;
         self.update_client_rect();
+        self.invalidate_client();
+    }
+
+    pub(super) fn invalidate_client(&mut self) {
+        self.dirty = true;
+        self.dirty_rects.clear();
+        self.erase_pending = true;
+    }
+
+    pub(super) fn client_bounds(&self) -> Rect {
+        Rect::new(0, 0, self.client_rect.width(), self.client_rect.height())
     }
 
     pub fn update_client_rect(&mut self) {
-        let caption = if self.style & WindowStyle::CAPTION != 0 { 20 } else { 0 };
-        let border = if self.style & WindowStyle::BORDER != 0 { 2 } else { 0 };
+        let caption = if self.style & WindowStyle::CAPTION != 0 {
+            20
+        } else {
+            0
+        };
+        let border = if self.style & WindowStyle::BORDER != 0 {
+            2
+        } else {
+            0
+        };
         let width = self.rect.right.saturating_sub(self.rect.left).max(0);
         let height = self.rect.bottom.saturating_sub(self.rect.top).max(0);
         self.client_rect = Rect {
             left: border.min(width),
             top: (caption + border).min(height),
             right: width.saturating_sub(border).max(border.min(width)),
-            bottom: height.saturating_sub(border).max((caption + border).min(height)),
+            bottom: height
+                .saturating_sub(border)
+                .max((caption + border).min(height)),
         };
     }
 }
@@ -553,12 +581,22 @@ impl WindowManager {
         window.ex_style = ex_style;
         window.set_rect(x, y, width, height);
         window.normal_rect = window.rect;
-        if let Some(class) = self.classes.iter().flatten().find(|class| class_services::same_class_name(&class.name, &window.class_name)) {
-            window.extra.try_reserve_exact(class.wnd_extra as usize).ok()?;
+        if let Some(class) = self
+            .classes
+            .iter()
+            .flatten()
+            .find(|class| class_services::same_class_name(&class.name, &window.class_name))
+        {
+            window
+                .extra
+                .try_reserve_exact(class.wnd_extra as usize)
+                .ok()?;
             window.extra.resize(class.wnd_extra as usize, 0);
             window.class_atom = class.atom;
             window.instance = class.instance;
-            if window.wndproc == 0 { window.wndproc = class.wndproc; }
+            if window.wndproc == 0 {
+                window.wndproc = class.wndproc;
+            }
         }
         if style & WindowStyle::CHILD != 0 {
             window.parent = parent;
@@ -566,7 +604,9 @@ impl WindowManager {
             // CreateWindow's hWndParent denotes an owner for top-level windows.
             window.owner = parent;
         }
-        if wndproc != 0 { window.wndproc = wndproc; }
+        if wndproc != 0 {
+            window.wndproc = wndproc;
+        }
         window.control_id = control_id;
         window.visible = style & 0x10000000 != 0;
         window.enabled = style & 0x08000000 == 0;
@@ -585,7 +625,9 @@ impl WindowManager {
             index
         } else {
             if self.windows.try_reserve(1).is_err() {
-                if let Some(parent) = parent { self.get_window_mut(parent)?.children.retain(|h| *h != hwnd); }
+                if let Some(parent) = parent {
+                    self.get_window_mut(parent)?.children.retain(|h| *h != hwnd);
+                }
                 return None;
             }
             let index = self.windows.len();
@@ -639,11 +681,23 @@ impl WindowManager {
         }
         // Children/owned popups must lose their handles before their parents.
         for hwnd in pending.into_iter().rev() {
+            if let Some(bounds) = self.get_window(hwnd)
+                .filter(|window| paint_clip::drawable(window))
+                .map(|window| window.rect)
+            {
+                self.invalidate_exposed_clients(hwnd, bounds);
+            }
             crate::libs::win32k::clipboard::detach_window(hwnd);
-            if self.shell_window == hwnd { self.shell_window = 0; }
-            if self.shell_list_view == hwnd { self.shell_list_view = 0; }
+            if self.shell_window == hwnd {
+                self.shell_window = 0;
+            }
+            if self.shell_list_view == hwnd {
+                self.shell_list_view = 0;
+            }
             for context in &mut self.contexts {
-                if context.ime_window == hwnd { context.ime_window = 0; }
+                if context.ime_window == hwnd {
+                    context.ime_window = 0;
+                }
             }
             self.z_order.retain(|handle| *handle != hwnd);
             let Some(index) = self.hwnd_index.remove(&hwnd) else {
@@ -675,18 +729,24 @@ impl WindowManager {
     pub fn show_window(&mut self, hwnd: u64, show: bool) -> bool {
         if let Some(window) = self.get_window_mut(hwnd) {
             let was_visible = window.visible;
-            let _ = &was_visible;
-            let _ = &was_visible;
+            let exposed = (!show && paint_clip::drawable(window))
+                .then_some(window.rect);
             window.visible = show;
-            if show { window.style |= WindowStyle::VISIBLE; }
-            else { window.style &= !WindowStyle::VISIBLE; }
-            window.dirty = true;
+            if show {
+                window.style |= WindowStyle::VISIBLE;
+            } else {
+                window.style &= !WindowStyle::VISIBLE;
+            }
+            window.invalidate_client();
 
             if show && !was_visible {
+                self.invalidate_client_subtree(hwnd, None);
                 self.post_message(hwnd, WindowMessage::WmShowwindow as u32, 1, 0);
-                self.post_message(hwnd, WindowMessage::WmPaint as u32, 0, 0);
             } else if !show && was_visible {
                 self.post_message(hwnd, WindowMessage::WmShowwindow as u32, 0, 0);
+            }
+            if let Some(bounds) = exposed {
+                self.invalidate_exposed_clients(hwnd, bounds);
             }
 
             // kprintln!("[win32k] show_window: hwnd={:#x}, show={}", hwnd, show);
@@ -700,9 +760,8 @@ impl WindowManager {
     pub fn set_window_pos(&mut self, hwnd: u64, x: i32, y: i32, width: i32, height: i32) -> bool {
         if let Some(window) = self.get_window_mut(hwnd) {
             let old_rect = window.rect;
-            let _ = &old_rect;
-            let _ = &old_rect;
             window.set_rect(x, y, width, height);
+            let exposed = window.rect != old_rect && paint_clip::drawable(window);
 
             if window.visible {
                 self.post_message(hwnd, WindowMessage::WmMove as u32, x as u64, y as i64);
@@ -712,7 +771,10 @@ impl WindowManager {
                     width as u64,
                     height as i64,
                 );
-                self.post_message(hwnd, WindowMessage::WmPaint as u32, 0, 0);
+            }
+            if exposed {
+                self.invalidate_exposed_clients(hwnd, old_rect);
+                self.invalidate_client_subtree(hwnd, None);
             }
 
             // kprintln!("[win32k] SetWindowPos: hwnd={:#x}, ({},{}) {}x{}",
@@ -735,12 +797,24 @@ impl WindowManager {
 
     /// Post a message to a window's message queue.
     pub fn count_for_process(&self, process: u64) -> usize {
-        self.windows.iter().flatten().filter(|window| window.process_id == process).count()
+        self.windows
+            .iter()
+            .flatten()
+            .filter(|window| window.process_id == process)
+            .count()
     }
 
     pub fn post_message(&mut self, hwnd: u64, msg: u32, wparam: u64, lparam: i64) -> bool {
-        let Some(window) = self.get_window(hwnd) else { return false; };
-        crate::libs::win32k::message::post_thread_message(window.thread_id, hwnd, msg, wparam, lparam)
+        let Some(window) = self.get_window(hwnd) else {
+            return false;
+        };
+        crate::libs::win32k::message::post_thread_message(
+            window.thread_id,
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+        )
     }
 
     /// Send a message directly to a window procedure.
@@ -752,49 +826,15 @@ impl WindowManager {
         }
     }
 
-    /// Blit a window's client area to the framebuffer. Called from
-    /// `update_window` after the dirty state is consumed.
-    fn blit_window(&self, hwnd: u64) {
-        let Some(window) = self.get_window(hwnd) else {
-            return;
-        };
-        if !window.visible {
-            return;
-        }
-        let primary = crate::libs::win32k::surface::get_primary_surface();
-        if primary.is_null() {
-            return;
-        }
-        let surface = unsafe { &*primary };
-        let color = self.class_background_color(hwnd).unwrap_or(0);
-        // COLORREF is 0x00BBGGRR; the primary framebuffer stores B,G,R,A.
-        let fb_pitch = surface.pitch as usize;
-        let bpp = 4usize;
-        for y in window.client_rect.top..window.client_rect.bottom.min(surface.height) {
-            if y < 0 {
-                continue;
-            }
-            let row = unsafe { surface.bits.add(y as usize * fb_pitch) };
-            for x in window.client_rect.left..window.client_rect.right.min(surface.width) {
-                if x < 0 {
-                    continue;
-                }
-                let offset = (x as usize) * bpp;
-                unsafe {
-                    row.add(offset).write_volatile((color >> 16) as u8);
-                    row.add(offset + 1).write_volatile((color >> 8) as u8);
-                    row.add(offset + 2).write_volatile(color as u8);
-                    row.add(offset + 3).write_volatile(0xFF);
-                }
-            }
-        }
-    }
-
     /// Class backgrounds share system color state with GetSysColor and the
     /// immortal system brushes, including COLOR_* + 1 symbolic backgrounds.
     pub fn class_background_color(&self, hwnd: u64) -> Option<u32> {
         let window = self.get_window(hwnd)?;
-        let class = self.classes.iter().flatten().find(|class| class.atom == window.class_atom)?;
+        let class = self
+            .classes
+            .iter()
+            .flatten()
+            .find(|class| class.atom == window.class_atom)?;
         super::system_colors::background_color(class.h_brbackground)
     }
 
@@ -805,23 +845,56 @@ impl WindowManager {
     pub fn system_colors_changed(&mut self) {
         for window in self.windows.iter_mut().flatten() {
             if window.parent.is_none() {
-                call_wnd_proc(window.wndproc, window.hwnd, WindowMessage::WmSyscolorchange as u32, 0, 0);
+                call_wnd_proc(
+                    window.wndproc,
+                    window.hwnd,
+                    WindowMessage::WmSyscolorchange as u32,
+                    0,
+                    0,
+                );
             }
-            window.dirty = true;
-            window.dirty_rects.push(window.client_rect);
+            window.invalidate_client();
+            if window.dirty_rects.try_reserve(1).is_ok() {
+                window.dirty_rects.push(window.client_bounds());
+            }
         }
     }
 
     /// Invalidate a window's client area.
     pub fn invalidate_rect(&mut self, hwnd: u64, rect: Option<Rect>) {
-        if let Some(window) = self.get_window_mut(hwnd) {
-            window.dirty = true;
-            if let Some(r) = rect {
-                window.dirty_rects.push(r);
-            } else {
-                window.dirty_rects.push(window.client_rect);
+        self.invalidate_rect_with_erase(hwnd, rect, true);
+    }
+
+    /// Invalidate a window's client area and preserve the caller's erase request.
+    pub(super) fn invalidate_rect_with_erase(
+        &mut self,
+        hwnd: u64,
+        rect: Option<Rect>,
+        erase: bool,
+    ) -> bool {
+        let Some(window) = self.get_window_mut(hwnd) else {
+            return false;
+        };
+        match rect {
+            None => window.dirty_rects.clear(),
+            Some(rect) => {
+                let Some(rect) = rect.intersect(&window.client_bounds()) else {
+                    return true;
+                };
+                if !window.dirty || !window.dirty_rects.is_empty() {
+                    if window.dirty_rects.len() < super::region_geometry::MAX_REGION_RECTS
+                        && window.dirty_rects.try_reserve(1).is_ok()
+                    {
+                        window.dirty_rects.push(rect);
+                    } else {
+                        window.dirty_rects.clear();
+                    }
+                }
             }
         }
+        window.dirty = true;
+        window.erase_pending |= erase;
+        true
     }
 
     /// Update a window (send WmPaint).
@@ -837,15 +910,7 @@ impl WindowManager {
         let _ = &should_update;
 
         if should_update {
-            // Get mutable reference and perform the update
-            if let Some(window) = self.get_window_mut(hwnd) {
-                window.dirty = false;
-                window.dirty_rects.clear();
-            }
-            self.blit_window(hwnd);
-            // Post the message after clearing state
-            self.post_message(hwnd, WindowMessage::WmPaint as u32, 0, 0);
-            true
+            self.post_message(hwnd, WindowMessage::WmPaint as u32, 0, 0)
         } else {
             false
         }
@@ -1118,6 +1183,12 @@ pub fn is_window_enabled_internal(hwnd: u64) -> bool {
 pub fn invalidate_rect_internal(hwnd: u64, rect: Option<Rect>) {
     let mut wm = WINDOW_MANAGER.lock();
     wm.invalidate_rect(hwnd, rect)
+}
+
+pub fn invalidate_rect_with_erase_internal(hwnd: u64, rect: Option<Rect>, erase: bool) -> bool {
+    WINDOW_MANAGER
+        .lock()
+        .invalidate_rect_with_erase(hwnd, rect, erase)
 }
 
 /// Update window.

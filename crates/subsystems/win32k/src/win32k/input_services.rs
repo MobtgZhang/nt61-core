@@ -10,10 +10,10 @@ use crate::mm::user_copy::{copy_to_user, read_user_object, write_user_object};
 
 #[path = "input_services/history.rs"]
 pub mod history;
-#[path = "input_services/layout.rs"]
-pub mod layout;
 #[path = "input_services/keyboard.rs"]
 pub mod keyboard;
+#[path = "input_services/layout.rs"]
+pub mod layout;
 
 struct InputState {
     clip: Option<Rect>,
@@ -262,8 +262,9 @@ pub extern "C" fn nt_user_get_thread_state(frame: &SyscallFrame) -> u64 {
         3 => 0, // No IME server window exists for the built-in US layout.
         4 => manager.default_input_context(process, thread).unwrap_or(0),
         5 => {
+            let paint_pending = manager.pending_paint((process, thread), |_| true).is_some();
             drop(manager);
-            u64::from(super::message::with_current_queue(|queue| {
+            u64::from(paint_pending || super::message::with_current_queue(|queue| {
                 queue.peek_has_messages()
             }))
         }

@@ -9,6 +9,8 @@ mod menu_service_cases;
 pub mod user_state;
 #[path = "../src/win32k/window.rs"]
 pub mod window;
+#[path = "../src/win32k/paint.rs"]
+pub mod paint;
 mod window_cases;
 
 #[path = "../src/win32k/clipboard.rs"]
@@ -118,7 +120,8 @@ pub mod polygon;
 mod libs {
     pub mod win32k {
         pub use crate::{
-            clipboard, dc, input_services, objects, surface, system_colors, system_metrics, window,
+            clipboard, dc, gdi_ops, input_services, objects, surface, system_colors, system_metrics,
+            window,
         };
         pub mod message {
             pub use crate::message::{MessageQueue, Msg};
@@ -154,6 +157,10 @@ mod hal {
             }
             std::thread_local! {
                 pub static TEST_DISPLAY: core::cell::Cell<(u32,u32)> = const { core::cell::Cell::new((0,0)) };
+                pub static DAMAGE: core::cell::RefCell<Vec<[u32; 4]>> = const { core::cell::RefCell::new(Vec::new()) };
+            }
+            pub fn mark_damage(x: u32, y: u32, width: u32, height: u32) {
+                DAMAGE.with_borrow_mut(|damage| damage.push([x, y, width, height]));
             }
             pub fn info() -> Info {
                 let (width, height) = TEST_DISPLAY.with(|display| display.get());
@@ -165,6 +172,67 @@ mod hal {
             }
         }
     }
+}
+
+mod drivers {
+    pub mod bootvid {
+        std::thread_local! {
+            pub static PRESENTED: core::cell::RefCell<Vec<[u32; 4]>> = const { core::cell::RefCell::new(Vec::new()) };
+        }
+        pub fn present_desktop_frame() -> bool {
+            let damage = crate::hal::common::framebuffer::DAMAGE.take();
+            PRESENTED.with_borrow_mut(|presented| presented.extend(damage));
+            true
+        }
+    }
+}
+
+#[test]
+fn native_gdi_publishes_clipped_device_writes_on_flush_and_end_paint() {
+    use drivers::bootvid::PRESENTED;
+    use objects::Rect;
+    use surface::{GdiSurface, PIXEL_FORMAT_32BPP, SURFACE_FLAG_DEVICE};
+    use window::{WindowStyle, WINDOW_MANAGER};
+
+    let hwnd = WINDOW_MANAGER
+        .lock()
+        .create_window(&[], &[], WindowStyle::VISIBLE, 0, 2, 3, 6, 5, None, 0, 0)
+        .unwrap();
+    assert!(paint::validate_rect(hwnd, None));
+    assert!(paint::invalidate_rect(hwnd, Some(Rect::new(1, 1, 4, 3)), false));
+    let mut pixels = [0u32; 100];
+    let device = GdiSurface {
+        width: 10,
+        height: 10,
+        format: PIXEL_FORMAT_32BPP,
+        pitch: 40,
+        bits: pixels.as_mut_ptr().cast(),
+        flags: SURFACE_FLAG_DEVICE,
+        owner_pid: 0,
+        ref_count: 1,
+    };
+    let hdc = paint::begin_paint(hwnd, |_| true).unwrap();
+    {
+        let mut dc = dc::get_dc(hdc).unwrap();
+        dc.surface = core::ptr::from_ref(&device) as u64;
+        assert!(!raster::set_pixel(&dc, 0, 0, 0xff));
+        assert!(raster::set_pixel(&dc, 1, 1, 0xff));
+        assert!(raster::set_pixel(&dc, 3, 2, 0xff));
+    }
+    assert!(PRESENTED.take().is_empty());
+    dc::flush_display();
+    assert_eq!(PRESENTED.take(), vec![[3, 4, 3, 2]]);
+    dc::flush_display();
+    assert!(PRESENTED.take().is_empty());
+    {
+        let dc = dc::get_dc(hdc).unwrap();
+        assert!(raster::set_pixel(&dc, 2, 2, 0xff));
+    }
+    assert!(paint::end_paint(hwnd, hdc));
+    assert_eq!(PRESENTED.take(), vec![[4, 5, 1, 1]]);
+    assert_eq!(pixels[32], 0);
+    assert_eq!(pixels[54], 0xff0000);
+    assert!(window::destroy_window_internal(hwnd));
 }
 
 mod ke {
@@ -1485,6 +1553,11 @@ mod ps {
         pub struct Thread {
             pub client_id: ClientId,
             pub kthread: Kthread,
+        }
+        impl Thread {
+            pub fn is_wow64_thread(&self) -> bool {
+                false
+            }
         }
         std::thread_local! {
             pub static IDENTITY: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((1, 1)) };
