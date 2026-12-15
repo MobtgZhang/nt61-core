@@ -5,6 +5,35 @@ use super::*;
 mod file_dialog;
 pub(super) use file_dialog::{dispatch_dialog, shell_item_from_path, DIALOG_BASE, DIALOG_END};
 
+pub(super) const METHOD_STUB_SIZE: usize = 16;
+
+pub(super) fn method_stubs(
+    image: &mut GuestImage,
+    first: u32,
+    argument_counts: impl Iterator<Item = u8>,
+) -> Result<u64, u32> {
+    let x86 = image.thread.context.mode == DecodeMode::X86;
+    let mut code = Vec::new();
+    for (index, count) in argument_counts.enumerate() {
+        let offset = code.len();
+        code.push(0xb8);
+        code.extend_from_slice(&(catalog::GATEWAY_BASE | (first + index as u32)).to_le_bytes());
+        if x86 {
+            code.extend_from_slice(&[0x8d, 0x54, 0x24, 0x04, 0xcd, 0x2e, 0xc2, count * 4, 0]);
+        } else {
+            code.extend_from_slice(&[0x4c, 0x8b, 0xd1, 0x0f, 0x05, 0xc3]);
+        }
+        code.resize(offset + METHOD_STUB_SIZE, 0xcc);
+    }
+    let length = code.len() as u64;
+    let stubs = allocate(image, 0, length, READ | WRITE).map_err(|_| 0x8007_000eu32)?;
+    if !image.memory.write_virt(stubs, &code) || protect(image, stubs, length, 0x20).is_err() {
+        let _ = free(image, stubs);
+        return Err(0x8000_4005);
+    }
+    Ok(stubs)
+}
+
 #[derive(Default)]
 pub(super) struct State {
     mta: Option<Mta>,
@@ -32,7 +61,9 @@ struct Apartment {
 pub(super) fn cleanup_thread(image: &mut GuestImage) {
     if let Some(apartment) = image.win32.local.com.apartment.take() {
         if !apartment.sta {
-            let Some(mta) = image.win32.com.mta.as_mut() else { return; };
+            let Some(mta) = image.win32.com.mta.as_mut() else {
+                return;
+            };
             if mta.participants > 1 {
                 mta.participants -= 1;
                 return;
@@ -46,16 +77,27 @@ pub(super) fn cleanup_thread(image: &mut GuestImage) {
 }
 
 pub(super) fn invoke(
-    image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn super::GuestServices,
+    image: &mut GuestImage,
+    name: &str,
+    a: &[u64],
+    services: &mut dyn super::GuestServices,
 ) -> Result<u64, ApiError> {
     match name {
         "CoInitialize" | "CoInitializeEx" | "OleInitialize" => {
             let ole = name == "OleInitialize";
-            let flags = if name == "CoInitializeEx" { a[1] as u32 } else { 2 };
-            if a[0] != 0 || flags & !0x0e != 0 { return Ok(0x80070057); }
+            let flags = if name == "CoInitializeEx" {
+                a[1] as u32
+            } else {
+                2
+            };
+            if a[0] != 0 || flags & !0x0e != 0 {
+                return Ok(0x80070057);
+            }
             let sta = flags & 2 != 0;
             if let Some(apartment) = image.win32.local.com.apartment.as_mut() {
-                if apartment.sta != sta { return Ok(0x80010106); }
+                if apartment.sta != sta {
+                    return Ok(0x80010106);
+                }
                 let Some(count) = apartment.references.checked_add(1) else {
                     return Ok(0x8007000e);
                 };
@@ -64,7 +106,11 @@ pub(super) fn invoke(
                 apartment.ole_references += u32::from(ole);
                 return Ok(u64::from(already_initialized));
             }
-            let existing_mta = if sta { None } else { image.win32.com.mta.as_mut() };
+            let existing_mta = if sta {
+                None
+            } else {
+                image.win32.com.mta.as_mut()
+            };
             let context = if let Some(mta) = existing_mta {
                 let Some(count) = mta.participants.checked_add(1) else {
                     return Ok(0x8007000e);
@@ -77,25 +123,36 @@ pub(super) fn invoke(
                     Err(_) => return Ok(0x8007000e),
                 };
                 if !sta {
-                    image.win32.com.mta = Some(Mta { context, participants: 1 });
+                    image.win32.com.mta = Some(Mta {
+                        context,
+                        participants: 1,
+                    });
                 }
                 context
             };
             image.win32.local.com.apartment = Some(Apartment {
-                sta, references: 1, ole_references: u32::from(ole), context,
+                sta,
+                references: 1,
+                ole_references: u32::from(ole),
+                context,
             });
             Ok(0)
         }
         "CoUninitialize" | "OleUninitialize" => {
             if let Some(apartment) = image.win32.local.com.apartment.as_mut() {
                 if name == "OleUninitialize" {
-                    if apartment.ole_references == 0 { return Ok(0); }
+                    if apartment.ole_references == 0 {
+                        return Ok(0);
+                    }
                     apartment.ole_references -= 1;
                 } else if apartment.references == apartment.ole_references {
                     return Ok(0);
                 }
-                if apartment.references > 1 { apartment.references -= 1; }
-                else { cleanup_thread(image); }
+                if apartment.references > 1 {
+                    apartment.references -= 1;
+                } else {
+                    cleanup_thread(image);
+                }
             }
             // This export is void; zero here is only the interpreter's return
             // register convention, never an HRESULT success assertion.
@@ -106,7 +163,11 @@ pub(super) fn invoke(
                 return Ok(0x800401f0);
             };
             let token = apartment.context;
-            let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+            let width = if image.thread.context.mode == DecodeMode::X86 {
+                4
+            } else {
+                8
+            };
             put(&mut image.memory, a[0], token, width).map_err(|_| ApiError::MemoryFault)?;
             Ok(0)
         }
@@ -114,14 +175,21 @@ pub(super) fn invoke(
         "CLSIDFromString" => clsid_from_string(image, a[0], a[1], services),
         "StringFromGUID2" => string_from_guid(&mut image.memory, a[0], a[1], a[2] as i32),
         "SysAllocString" => {
-            if a[0] == 0 { return Ok(0); }
+            if a[0] == 0 {
+                return Ok(0);
+            }
             let units = wide_z_bytes(&mut image.memory, a[0])?;
             let length = units.len() - 2;
             allocate_bstr(image, length, &units[..length])
         }
         "SysAllocStringLen" => {
-            let Some(length) = (a[1] as u32).checked_mul(2).map(|length| length as usize)
-                .filter(|length| *length <= MAX_BUFFER) else { return Ok(0); };
+            let Some(length) = (a[1] as u32)
+                .checked_mul(2)
+                .map(|length| length as usize)
+                .filter(|length| *length <= MAX_BUFFER)
+            else {
+                return Ok(0);
+            };
             let contents = if a[0] == 0 || length == 0 {
                 Vec::new()
             } else {
@@ -130,7 +198,9 @@ pub(super) fn invoke(
             allocate_bstr(image, length, &contents)
         }
         "SysStringLen" => {
-            if a[0] == 0 { return Ok(0); }
+            if a[0] == 0 {
+                return Ok(0);
+            }
             let prefix = a[0].checked_sub(4).ok_or(ApiError::MemoryFault)?;
             Ok(word(&mut image.memory, prefix, 4).map_err(|_| ApiError::MemoryFault)? / 2)
         }
@@ -160,7 +230,9 @@ fn iid_from_string(memory: &mut dyn GuestMemory, input: u64, output: u64) -> Res
     } else {
         let mut text = [0u16; 38];
         for (index, unit) in text.iter_mut().enumerate() {
-            let address = input.checked_add(2 * index as u64).ok_or(ApiError::MemoryFault)?;
+            let address = input
+                .checked_add(2 * index as u64)
+                .ok_or(ApiError::MemoryFault)?;
             *unit = word(memory, address, 2).map_err(|_| ApiError::MemoryFault)? as u16;
             if *unit == 0 {
                 return Ok(E_INVALIDARG);
@@ -188,7 +260,10 @@ fn iid_from_string(memory: &mut dyn GuestMemory, input: u64, output: u64) -> Res
 }
 
 fn clsid_from_string(
-    image: &mut GuestImage, input: u64, output: u64, services: &mut dyn super::GuestServices,
+    image: &mut GuestImage,
+    input: u64,
+    output: u64,
+    services: &mut dyn super::GuestServices,
 ) -> Result<u64, ApiError> {
     const E_INVALIDARG: u64 = 0x8007_0057;
     const CO_E_CLASSSTRING: u64 = 0x8004_01f3;
@@ -202,13 +277,20 @@ fn clsid_from_string(
         let encoded = if bytes.starts_with(&[b'{', 0]) {
             bytes.as_slice()
         } else {
-            let units: Vec<_> = bytes[..bytes.len() - 2].chunks_exact(2)
-                .map(|unit| u16::from_le_bytes([unit[0], unit[1]])).collect();
+            let units: Vec<_> = bytes[..bytes.len() - 2]
+                .chunks_exact(2)
+                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .collect();
             let Ok(prog_id) = alloc::string::String::from_utf16(&units) else {
                 return Ok(CO_E_CLASSSTRING);
             };
-            let view = if image.thread.context.mode == DecodeMode::X86 { 32 } else { 64 };
-            let Some(resolved) = super::advapi::shared_class_id(image, services, &prog_id, view) else {
+            let view = if image.thread.context.mode == DecodeMode::X86 {
+                32
+            } else {
+                64
+            };
+            let Some(resolved) = super::advapi::shared_class_id(image, services, &prog_id, view)
+            else {
                 return Ok(CO_E_CLASSSTRING);
             };
             value = resolved;
@@ -222,7 +304,8 @@ fn clsid_from_string(
         for (unit, bytes) in units.iter_mut().zip(encoded.chunks_exact(2)) {
             *unit = u16::from_le_bytes([bytes[0], bytes[1]]);
         }
-        if units[0] != u16::from(b'{') || units[37] != u16::from(b'}')
+        if units[0] != u16::from(b'{')
+            || units[37] != u16::from(b'}')
             || parse_iid_fields(&units, &mut guid) != guid.len()
         {
             return Ok(CO_E_CLASSSTRING);
@@ -234,7 +317,12 @@ fn clsid_from_string(
     Ok(0)
 }
 
-fn string_from_guid(memory: &mut dyn GuestMemory, input: u64, output: u64, capacity: i32) -> Result<u64, ApiError> {
+fn string_from_guid(
+    memory: &mut dyn GuestMemory,
+    input: u64,
+    output: u64,
+    capacity: i32,
+) -> Result<u64, ApiError> {
     if capacity < 39 || output == 0 {
         return Ok(0);
     }
@@ -251,9 +339,17 @@ fn string_from_guid(memory: &mut dyn GuestMemory, input: u64, output: u64, capac
 fn parse_iid_fields(text: &[u16; 38], iid: &mut [u8; 16]) -> usize {
     let mut written = 0;
     for (start, end, hyphen) in [
-        (1, 9, true), (10, 14, true), (15, 19, true), (20, 22, false),
-        (22, 24, true), (25, 27, false), (27, 29, false), (29, 31, false),
-        (31, 33, false), (33, 35, false), (35, 37, false),
+        (1, 9, true),
+        (10, 14, true),
+        (15, 19, true),
+        (20, 22, false),
+        (22, 24, true),
+        (25, 27, false),
+        (27, 29, false),
+        (29, 31, false),
+        (31, 33, false),
+        (33, 35, false),
+        (35, 37, false),
     ] {
         let mut field = 0u32;
         let mut complete = true;
@@ -290,10 +386,7 @@ fn clear_variant(image: &mut GuestImage, variant: u64) -> Result<u64, ApiError> 
 
     let kind = word(&mut image.memory, variant, 2).map_err(|_| ApiError::MemoryFault)? as u16;
     let base = kind & !(VT_ARRAY | VT_BYREF);
-    if !matches!(base, 0..=14 | 16..=23 | 36)
-        || (kind != base && base <= 1)
-        || kind == 12
-    {
+    if !matches!(base, 0..=14 | 16..=23 | 36) || (kind != base && base <= 1) || kind == 12 {
         return Ok(DISP_E_BADVARTYPE);
     }
     if !image.memory.probe_write(variant, 2) {
@@ -304,9 +397,14 @@ fn clear_variant(image: &mut GuestImage, variant: u64) -> Result<u64, ApiError> 
             return Ok(E_NOTIMPL);
         }
         if base == 8 {
-            let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+            let width = if image.thread.context.mode == DecodeMode::X86 {
+                4
+            } else {
+                8
+            };
             let payload = variant.checked_add(8).ok_or(ApiError::MemoryFault)?;
-            let pointer = word(&mut image.memory, payload, width).map_err(|_| ApiError::MemoryFault)?;
+            let pointer =
+                word(&mut image.memory, payload, width).map_err(|_| ApiError::MemoryFault)?;
             release_bstr(image, pointer)?;
         }
     }
@@ -318,7 +416,12 @@ fn release_bstr(image: &mut GuestImage, pointer: u64) -> Result<(), ApiError> {
     if pointer == 0 {
         return Ok(());
     }
-    let index = image.win32.com.strings.iter().position(|&owned| owned == pointer)
+    let index = image
+        .win32
+        .com
+        .strings
+        .iter()
+        .position(|&owned| owned == pointer)
         .ok_or(ApiError::MemoryFault)?;
     free(image, pointer - 4).map_err(|_| ApiError::MemoryFault)?;
     image.win32.com.strings.swap_remove(index);
@@ -326,7 +429,9 @@ fn release_bstr(image: &mut GuestImage, pointer: u64) -> Result<(), ApiError> {
 }
 
 fn allocate_bstr(image: &mut GuestImage, length: usize, contents: &[u8]) -> Result<u64, ApiError> {
-    if image.win32.com.strings.try_reserve(1).is_err() { return Ok(0); }
+    if image.win32.com.strings.try_reserve(1).is_err() {
+        return Ok(0);
+    }
     let Ok(base) = allocate(image, 0, length as u64 + 6, READ | WRITE) else {
         return Ok(0);
     };
@@ -342,15 +447,25 @@ fn allocate_bstr(image: &mut GuestImage, length: usize, contents: &[u8]) -> Resu
     Ok(pointer)
 }
 pub(super) fn create_instance(image: &mut GuestImage, args: &[u64]) -> Result<u64, ApiError> {
-    let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+    let width = if image.thread.context.mode == DecodeMode::X86 {
+        4
+    } else {
+        8
+    };
     if args[4] == 0 || put(&mut image.memory, args[4], 0, width).is_err() {
-        return Err(ApiError::Hresult(0x80004003, "invalid COM interface output"));
+        return Err(ApiError::Hresult(
+            0x80004003,
+            "invalid COM interface output",
+        ));
     }
     if image.win32.local.com.apartment.is_none() {
         return Err(ApiError::Hresult(0x800401f0, "COM apartment uninitialized"));
     }
     if args[0] == 0 || args[3] == 0 {
-        return Err(ApiError::Hresult(0x80004003, "invalid COM class or interface ID"));
+        return Err(ApiError::Hresult(
+            0x80004003,
+            "invalid COM class or interface ID",
+        ));
     }
     if let Some(result) = file_dialog::create_instance(image, args) {
         return result;

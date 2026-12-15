@@ -38,6 +38,8 @@ mod font_enum;
 mod format_message;
 #[path = "win32/function_table.rs"]
 mod function_table;
+#[path = "win32/graphics_runtime.rs"]
+mod graphics_runtime;
 #[path = "win32/gui.rs"]
 mod gui;
 #[path = "win32/iocp.rs"]
@@ -149,6 +151,7 @@ pub struct Runtime {
     advapi: advapi::State,
     tokens: advapi::token::State,
     com: com::State,
+    graphics_runtime: graphics_runtime::State,
     eventlog: eventlog::State,
     directory: directory::State,
     toolhelp: toolhelp::State,
@@ -220,6 +223,7 @@ impl Runtime {
             advapi: advapi::State::new(),
             tokens: advapi::token::State::default(),
             com: com::State::default(),
+            graphics_runtime: graphics_runtime::State::default(),
             eventlog: eventlog::State::default(),
             directory: directory::State::default(),
             toolhelp: toolhelp::State::default(),
@@ -1069,6 +1073,9 @@ pub fn dispatch(
     if (com::DIALOG_BASE..com::DIALOG_END).contains(&id) {
         return com::dispatch_dialog(image, id, services);
     }
+    if (graphics_runtime::METHOD_BASE..graphics_runtime::METHOD_END).contains(&id) {
+        return graphics_runtime::dispatch_method(image, id);
+    }
     let api = catalog::resolve(id).ok_or(StopReason::UnsupportedApi { id })?;
     image.win32.last_api = Some(id);
     image.win32.local.last_api = Some(id);
@@ -1394,6 +1401,18 @@ fn invoke(
     services: &mut dyn GuestServices,
 ) -> Result<u64, ApiError> {
     match (api.dll, api.name) {
+        ("dwmapi.dll", "DwmIsCompositionEnabled") => {
+            if a[0] == 0 {
+                const E_INVALIDARG: u64 = 0x8007_0057;
+                return Ok(E_INVALIDARG);
+            }
+            // Guest sessions use the Basic desktop until a session
+            // compositor is connected to the guest USER/GDI runtime.
+            put(&mut image.memory, a[0], 0, 4).map_err(|_| ApiError::MemoryFault)?;
+            return Ok(0);
+        }
+        ("dwmapi.dll", "DwmDefWindowProc") => return Ok(0),
+        ("dxgi.dll" | "d3d10_1.dll", _) => return graphics_runtime::invoke(image, api.name, a),
         ("rpcrt4.dll", _) => return rpc::invoke(image, services, api.name, a),
         ("ktmw32.dll", "CreateTransaction") => {
             return Err(nt61_abi::error::ERROR_NOT_SUPPORTED.into())

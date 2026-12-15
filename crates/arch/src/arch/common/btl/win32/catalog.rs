@@ -36,6 +36,46 @@ pub struct Api {
 }
 pub const APIS: &[Api] = &[
     Api {
+        id: 5244,
+        dll: "dwmapi.dll",
+        name: "DwmDefWindowProc",
+        arguments: 5,
+        x86_arguments: 5,
+        cdecl: false,
+    },
+    Api {
+        id: 5245,
+        dll: "dxgi.dll",
+        name: "CreateDXGIFactory",
+        arguments: 2,
+        x86_arguments: 2,
+        cdecl: false,
+    },
+    Api {
+        id: 5246,
+        dll: "dxgi.dll",
+        name: "CreateDXGIFactory1",
+        arguments: 2,
+        x86_arguments: 2,
+        cdecl: false,
+    },
+    Api {
+        id: 5247,
+        dll: "d3d10_1.dll",
+        name: "D3D10CreateBlob",
+        arguments: 2,
+        x86_arguments: 2,
+        cdecl: false,
+    },
+    Api {
+        id: 5243,
+        dll: "dwmapi.dll",
+        name: "DwmIsCompositionEnabled",
+        arguments: 1,
+        x86_arguments: 1,
+        cdecl: false,
+    },
+    Api {
         id: 5228,
         dll: "user32.dll",
         name: "GetWindowLongA",
@@ -9154,6 +9194,25 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
         )
     } else if find(dll, name).is_none() {
         (U, "No catalog entry or runtime implementation")
+    } else if dll.eq_ignore_ascii_case("dwmapi.dll") {
+        match name {
+            "DwmIsCompositionEnabled" => (
+                L,
+                "Windows 7 Basic session; writes the four-byte composition BOOL",
+            ),
+            "DwmDefWindowProc" => (L, "Windows 7 Basic session; leaves handling to the caller"),
+            _ => (U, "No DWM session compositor connected"),
+        }
+    } else if dll.eq_ignore_ascii_case("dxgi.dll") {
+        (
+            L,
+            "DXGI 1.0/1.1 factory identity and empty WDDM adapter enumeration in Basic sessions",
+        )
+    } else if dll.eq_ignore_ascii_case("d3d10_1.dll") {
+        (
+            L,
+            "ID3D10Blob with bounded writable guest storage and COM lifetime",
+        )
     } else if dll.eq_ignore_ascii_case("rpcrt4.dll") {
         match name {
             "UuidCreate" => (H, "Version 4 UUID from host entropy, without a predictable fallback"),

@@ -170,9 +170,9 @@ pub const USER32_EXPORTS: &[(&str, u32)] = &[
     ("SetCapture", 2157),
     ("ReleaseCapture", 2129),
     ("GetForegroundWindow", 1812),
-    ("GetProcessWindowStation", 1823),
-    ("GetThreadDesktop", 1862),
-    ("GetUserObjectInformationW", 1907),
+    ("GetProcessWindowStation", 1871),
+    ("GetThreadDesktop", 1897),
+    ("GetUserObjectInformationW", 1906),
     ("SetForegroundWindow", 2178),
     ("OpenWindowStationW", 2074),
     ("CreateDesktopW", 1603),
@@ -803,10 +803,13 @@ pub const RUNTIME_DLLS: &[&str] = &[
     "ktmw32.dll",
     "propsys.dll",
     "wintrust.dll",
+    "dwmapi.dll",
+    "dxgi.dll",
+    "d3d10_1.dll",
 ];
 // Preserve the existing preferred image bases when adding guest DLLs.
 const RUNTIME_DLL_SLOTS: [u64; RUNTIME_DLLS.len()] = [
-    1, 0, 10, 11, 12, 9, 3, 2, 13, 4, 5, 8, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+    1, 0, 10, 11, 12, 9, 3, 2, 13, 4, 5, 8, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
 ];
 
 /// A source-owned facade export backed by an existing checked runtime handler.
@@ -1039,6 +1042,15 @@ fn runtime_ordinal(dll: &str, name: &str, x64: bool, private_index: usize) -> u1
         ("wintrust.dll", "WTHelperProvDataFromStateData", _) => return 93,
         ("wintrust.dll", "WinVerifyTrust", _) => return 116,
         ("wintrust.dll", "WinVerifyTrustEx", _) => return 117,
+        ("dwmapi.dll", "DwmIsCompositionEnabled", _) => return 144,
+        ("dwmapi.dll", "DwmDefWindowProc", _) => return 116,
+        ("dxgi.dll", "CreateDXGIFactory", true) | ("dxgi.dll", "CreateDXGIFactory1", false) => {
+            return 14
+        }
+        ("dxgi.dll", "CreateDXGIFactory", false) | ("dxgi.dll", "CreateDXGIFactory1", true) => {
+            return 15
+        }
+        ("d3d10_1.dll", "D3D10CreateBlob", _) => return 3,
         _ => {}
     }
     reference_module(dll, x64)

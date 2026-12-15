@@ -121,6 +121,18 @@ impl Program {
         self.indirect.push((slot, self.code.len()));
         self.code.extend_from_slice(&[0; 4]);
     }
+    fn com_method(&mut self, method: u8, args: &[Arg], store: Option<u32>) {
+        self.args(args);
+        if self.x64 {
+            self.code.extend_from_slice(&[0x48, 0x8b, 0x01]); // mov rax, [rcx]
+        } else {
+            self.code.extend_from_slice(&[0x8b, 0x04, 0x24, 0x8b, 0x00]); // mov eax, [esp]; mov eax, [eax]
+        }
+        self.code.extend_from_slice(&[0xff, 0x50, method * if self.x64 { 8 } else { 4 }]);
+        if let Some(offset) = store {
+            self.store(offset);
+        }
+    }
     fn cdecl_call(&mut self, dll: &'static str, name: &'static str, args: &[Arg], store: Option<u32>) {
         self.call(dll, name, args, store);
         if !self.x64 {
@@ -571,6 +583,148 @@ fn run_to_end(image: &mut GuestImage) -> ImageRunResult {
         }
     }
     panic!("guest failed to finish");
+}
+
+#[test]
+fn dwm_composition_query_matches_basic_session_in_both_abis() {
+    use Arg::Value;
+    for x64 in [false, true] {
+        let dll = "dwmapi.dll";
+        let api = "DwmIsCompositionEnabled";
+        let bytes = win32_dlls::build_runtime_dll(dll, x64).unwrap();
+        let pe = fs::pe_read::parse(&bytes).unwrap();
+        assert_eq!(pe.exports_by_name[api], pe.exports_by_ordinal[&144]);
+
+        let kernel = "kernel32.dll";
+        let sentinel = 0x1234_abcd;
+        let mut program = Program::new(x64);
+        for offset in [0x100, 0x104, 0x108] {
+            program.data32(offset, sentinel);
+        }
+        program.call(kernel, "SetLastError", &[Value(123)], None);
+        program.call(dll, api, &[Value(0)], None);
+        program.require_result(0x8007_0057);
+        program.call(dll, api, &[Value(program.address(0x104))], None);
+        program.require_result(0);
+        program.require_data32(0x100, sentinel);
+        program.require_data32(0x104, 0);
+        program.require_data32(0x108, sentinel);
+        program.call(dll, "DwmDefWindowProc", &[Value(0), Value(0x84), Value(0), Value(0), Value(program.address(0x100))], None);
+        program.require_result(0);
+        program.require_data32(0x100, sentinel);
+        program.require_data32(0x104, 0);
+        program.call(kernel, "GetLastError", &[], None);
+        program.require_result(123);
+        program.call(kernel, "ExitProcess", &[Value(37)], None);
+
+        let mut image =
+            GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37));
+    }
+}
+
+#[test]
+fn dxgi_factory_enumerates_the_basic_session_and_preserves_com_identity() {
+    use Arg::{Slot, Value};
+    let dll = "dxgi.dll";
+    for x64 in [false, true] {
+        let bytes = win32_dlls::build_runtime_dll(dll, x64).unwrap();
+        let pe = fs::pe_read::parse(&bytes).unwrap();
+        assert_eq!(pe.exports_by_name["CreateDXGIFactory"], pe.exports_by_ordinal[&if x64 { 14 } else { 15 }]);
+        assert_eq!(pe.exports_by_name["CreateDXGIFactory1"], pe.exports_by_ordinal[&if x64 { 15 } else { 14 }]);
+        assert!(!pe.exports_by_name.contains_key("CreateDXGIFactory2"));
+
+        let mut program = Program::new(x64);
+        // Public GUIDs stored in the Windows memory order.
+        program.data[0x200..0x210].copy_from_slice(&[0x78, 0xae, 0x0a, 0x77, 0x6f, 0xf2, 0xba, 0x4d, 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
+        program.data[0x218] = 0xc0; // IID_IUnknown
+        program.data[0x21f] = 0x46;
+        program.data32(0x120, 0x1234abcd);
+        program.data32(0x124, 0x2345bcde);
+        program.data32(0x128, 0x3456cdef);
+        let factory = Value(program.address(0x100));
+        let iid_factory1 = Value(program.address(0x200));
+        let iid_iunknown = Value(program.address(0x210));
+        let unknown = Value(program.address(0x110));
+        let adapter = Value(program.address(0x120));
+        program.call(dll, "CreateDXGIFactory", &[iid_factory1, factory], None);
+        program.require_result(0x8000_4002);
+        program.require_data32(0x100, 0);
+        program.call(dll, "CreateDXGIFactory1", &[iid_factory1, factory], None);
+        program.require_result(0);
+        program.com_method(0, &[Slot(0x100), iid_iunknown, unknown], None);
+        program.require_result(0);
+        program.com_method(13, &[Slot(0x100)], None);
+        program.require_result(1);
+        for method in [7, 12] {
+            program.com_method(method, &[Slot(0x100), Value(0), adapter], None);
+            program.require_result(0x887a_0002);
+            program.require_data32(0x120, 0);
+            program.require_data32(0x124, if x64 { 0 } else { 0x2345bcde });
+            program.require_data32(0x128, 0x3456cdef);
+        }
+        program.com_method(2, &[Slot(0x110)], None);
+        program.require_result(1);
+        program.com_method(2, &[Slot(0x100)], None);
+        program.require_result(0);
+        program.call("kernel32.dll", "ExitProcess", &[Value(37)], None);
+        let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37));
+        let width = if x64 { 8 } else { 4 };
+        let pointer = result_word(&mut image, 0x100, width);
+        assert_ne!(pointer, 0);
+        assert_eq!(pointer, result_word(&mut image, 0x110, width));
+        assert_eq!(image.memory.read_virt(pointer, &mut [0]), 0);
+    }
+}
+
+#[test]
+fn d3d10_blob_exposes_writable_storage_through_its_sp1_vtable() {
+    use Arg::{Slot, Value};
+    let dll = "d3d10_1.dll";
+    let api = "D3D10CreateBlob";
+    for x64 in [false, true] {
+        let bytes = win32_dlls::build_runtime_dll(dll, x64).unwrap();
+        let pe = fs::pe_read::parse(&bytes).unwrap();
+        assert_eq!(pe.exports_by_name[api], pe.exports_by_ordinal[&3]);
+
+        let mut program = Program::new(x64);
+        program.data[0x200..0x210].copy_from_slice(&[0x08, 0xfb, 0xa5, 0x8b, 0x95, 0x51, 0xe2, 0x40, 0xac, 0x58, 0x0d, 0x98, 0x9c, 0x3a, 0x01, 0x02]);
+        let blob = Value(program.address(0x100));
+        let iid_blob = Value(program.address(0x200));
+        let queried = Value(program.address(0x110));
+        program.call(dll, api, &[Value(1), Value(0)], None);
+        program.require_result(0x8876_086c);
+        program.call(dll, api, &[Value(64 * 1024 * 1024 + 1), blob], None);
+        program.require_result(0x8007_000e);
+        program.call(dll, api, &[Value(4097), blob], None);
+        program.require_result(0);
+        program.com_method(0, &[Slot(0x100), iid_blob, queried], None);
+        program.require_result(0);
+        program.com_method(4, &[Slot(0x110)], None);
+        program.require_result(4097);
+        program.com_method(3, &[Slot(0x110)], Some(0x120));
+        // The final byte crosses the first page of the returned buffer.
+        program.code.extend_from_slice(&[0xc6, 0x80, 0, 0x10, 0, 0, 0x5a]);
+        program.code.extend_from_slice(&[0x0f, 0xb6, 0x80, 0, 0x10, 0, 0]);
+        program.require_result(0x5a);
+        program.com_method(2, &[Slot(0x110)], None);
+        program.require_result(1);
+        program.com_method(2, &[Slot(0x100)], None);
+        program.require_result(0);
+        program.call("kernel32.dll", "ExitProcess", &[Value(37)], None);
+
+        let mut image = GuestImage::load_linked(&program.finish(), &mut RuntimeLibraries { x64 }).unwrap();
+        assert_eq!(run_to_end(&mut image), ImageRunResult::Exited(37));
+        let width = if x64 { 8 } else { 4 };
+        let object = result_word(&mut image, 0x100, width);
+        assert_ne!(object, 0);
+        assert_eq!(object, result_word(&mut image, 0x110, width));
+        let buffer = result_word(&mut image, 0x120, width);
+        assert_ne!(buffer, 0);
+        assert_eq!(image.memory.read_virt(buffer, &mut [0]), 0);
+        assert_eq!(image.memory.read_virt(object, &mut [0]), 0);
+    }
 }
 
 #[test]
