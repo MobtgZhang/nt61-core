@@ -11,6 +11,7 @@ mod color;
 mod render;
 pub use color::{ColorDialog, BASIC_COLORS};
 pub use render::{bounds, draw};
+pub(crate) use render::{cancel_button as color_cancel, draw_color_dialog, ok_button as color_ok};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorTarget {
@@ -153,8 +154,8 @@ pub fn open_font(app: &mut ApplicationSession) {
 }
 pub fn open_print(app: &mut ApplicationSession) {
     let selection = matches!(&app.state, AppState::Document(d) if d.selection().is_some());
-    let mut xps = app.guest_dialog.is_none()
-        && matches!(app.id, super::AppId::Notepad | super::AppId::Paint);
+    let mut xps =
+        app.guest_dialog.is_none() && matches!(app.id, super::AppId::Notepad | super::AppId::Paint);
     if cfg!(target_os = "none") && xps {
         use nt61_abi::session_bridge::{FEATURE_XPS_SERVICES, OPTIONAL_WINDOWS_FEATURES};
         xps = matches!(

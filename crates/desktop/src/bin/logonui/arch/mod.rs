@@ -54,4 +54,6 @@ pub struct DesktopMouseState {
 }
 
 /// Monotonic milliseconds shared with the shell animation clock.
-pub fn ticks() -> u64 { syscall5(0x0307, 0, 0, 0, 0, 0) }
+pub fn ticks() -> u64 {
+    syscall5(0x0307, 0, 0, 0, 0, 0)
+}

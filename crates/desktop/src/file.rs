@@ -4,10 +4,12 @@ use alloc::vec::Vec;
 use nt61_abi::desktop_bridge as abi;
 
 /// One filesystem operation, returning bytes or an explicit NTSTATUS.
-#[derive(Clone,Copy,Debug)]
-pub struct Backend(pub fn(u32,&str,&[u8])->Result<Vec<u8>,u32>);
+#[derive(Clone, Copy, Debug)]
+pub struct Backend(pub fn(u32, &str, &[u8]) -> Result<Vec<u8>, u32>);
 impl PartialEq for Backend {
-    fn eq(&self,other:&Self)->bool {core::ptr::fn_addr_eq(self.0,other.0)}
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::fn_addr_eq(self.0, other.0)
+    }
 }
 impl Eq for Backend {}
 
@@ -67,7 +69,9 @@ pub struct VolumeSpace {
 }
 impl VolumeSpace {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != 16 { return None; }
+        if bytes.len() != 16 {
+            return None;
+        }
         let total = u64::from_le_bytes(bytes[..8].try_into().ok()?);
         let free = u64::from_le_bytes(bytes[8..].try_into().ok()?);
         (total > 0 && free <= total).then_some(Self { total, free })
@@ -79,12 +83,28 @@ impl VolumeSpace {
 
 /// Win32 shell component rules (NTFS itself also supports other namespaces).
 pub(crate) fn valid_component(name: &str) -> bool {
-    if name.is_empty() || name.encode_utf16().count()>255 || name.ends_with([' ','.'])
-        || name.chars().any(|c| c<' ' || matches!(c,'\\'|'/'|':'|'*'|'?'|'"'|'<'|'>'|'|')) {return false;}
-    let stem=name.split('.').next().unwrap_or("").trim_end_matches(' ');
-    if ["CON","PRN","AUX","NUL"].iter().any(|v|stem.eq_ignore_ascii_case(v)){return false;}
-    !(stem.get(..3).is_some_and(|prefix|prefix.eq_ignore_ascii_case("COM")||prefix.eq_ignore_ascii_case("LPT"))
-        && matches!(stem.get(3..),Some("1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³")))
+    if name.is_empty()
+        || name.encode_utf16().count() > 255
+        || name.ends_with([' ', '.'])
+        || name
+            .chars()
+            .any(|c| c < ' ' || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    if ["CON", "PRN", "AUX", "NUL"]
+        .iter()
+        .any(|v| stem.eq_ignore_ascii_case(v))
+    {
+        return false;
+    }
+    !(stem.get(..3).is_some_and(|prefix| {
+        prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT")
+    }) && matches!(
+        stem.get(3..),
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    ))
 }
 
 impl FileSystem {
@@ -125,132 +145,242 @@ impl FileSystem {
 
     /// Mount only after an actual directory request succeeds. A failed mount
     /// leaves no invented Windows/Users hierarchy behind.
-    pub fn mounted(backend:Backend)->Result<Self,u32>{
-        let mut files=Self::new();files.backend=Some(backend);files.load_directory(1)?;files.refresh_volume_space();Ok(files)
+    pub fn mounted(backend: Backend) -> Result<Self, u32> {
+        let mut files = Self::new();
+        files.backend = Some(backend);
+        files.load_directory(1)?;
+        files.refresh_volume_space();
+        Ok(files)
     }
     pub fn refresh_volume_space(&mut self) {
-        self.volume_space = self.backend
+        self.volume_space = self
+            .backend
             .and_then(|backend| (backend.0)(abi::VOLUME_SPACE, "C:\\", &[]).ok())
             .and_then(|bytes| VolumeSpace::decode(&bytes));
     }
-    pub fn is_mounted(&self)->bool{self.backend.is_some()}
+    pub fn is_mounted(&self) -> bool {
+        self.backend.is_some()
+    }
     /// Persist completed file operations; an in-memory filesystem needs no I/O.
-    pub fn flush(&mut self)->Result<(),u32>{
-        if self.backend.is_some(){self.request(abi::FLUSH,"C:\\",&[])?;}
+    pub fn flush(&mut self) -> Result<(), u32> {
+        if self.backend.is_some() {
+            self.request(abi::FLUSH, "C:\\", &[])?;
+        }
         Ok(())
     }
-    fn request(&mut self,operation:u32,path:&str,data:&[u8])->Result<Vec<u8>,u32>{
-        let backend=self.backend.ok_or(abi::STATUS_NOT_SUPPORTED)?;
-        let result=(backend.0)(operation,path,data);
-        self.last_error=result.as_ref().err().copied();result
+    fn request(&mut self, operation: u32, path: &str, data: &[u8]) -> Result<Vec<u8>, u32> {
+        let backend = self.backend.ok_or(abi::STATUS_NOT_SUPPORTED)?;
+        let result = (backend.0)(operation, path, data);
+        self.last_error = result.as_ref().err().copied();
+        result
     }
-    fn child_path(&self,parent:u32,name:&str)->Option<String>{
-        if !valid_component(name) || !self.node(parent).is_some_and(|n| !n.deleted && n.kind==NodeKind::Directory) {return None;}
-        Some(alloc::format!("{}\\{name}",self.path(parent)?.trim_end_matches('\\')))
+    fn child_path(&self, parent: u32, name: &str) -> Option<String> {
+        if !valid_component(name)
+            || !self
+                .node(parent)
+                .is_some_and(|n| !n.deleted && n.kind == NodeKind::Directory)
+        {
+            return None;
+        }
+        Some(alloc::format!(
+            "{}\\{name}",
+            self.path(parent)?.trim_end_matches('\\')
+        ))
     }
-    pub fn load_directory(&mut self,id:u32)->Result<(),u32>{
-        if self.backend.is_none()||self.loaded_directories.contains(&id){return Ok(());}
+    pub fn load_directory(&mut self, id: u32) -> Result<(), u32> {
+        if self.backend.is_none() || self.loaded_directories.contains(&id) {
+            return Ok(());
+        }
         self.refresh_directory(id)
     }
-    pub fn refresh_directory(&mut self,id:u32)->Result<(),u32>{
-        if self.backend.is_none(){return Ok(());}
-        let path=self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
-        let bytes=self.request(abi::LIST,&path,&[])?;
-        let entries=decode_directory(&bytes).inspect_err(|status|self.last_error=Some(*status))?;
+    pub fn refresh_directory(&mut self, id: u32) -> Result<(), u32> {
+        if self.backend.is_none() {
+            return Ok(());
+        }
+        let path = self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
+        let bytes = self.request(abi::LIST, &path, &[])?;
+        let entries =
+            decode_directory(&bytes).inspect_err(|status| self.last_error = Some(*status))?;
         // A missing or replaced directory invalidates its entire cached tree.
         // Otherwise recreating its name can revive children from the old tree.
         // Do this only after the complete provider response has been validated.
-        let removed:Vec<_>=self.nodes.iter().filter(|node|node.parent==id && !node.deleted)
-            .filter(|node| !entries.iter().any(|(name,kind,_)|
-                node.name.eq_ignore_ascii_case(name) && node.kind==*kind))
-            .map(|node|node.id).collect();
-        for child in removed {self.invalidate_cached_subtree(child);}
-        for node in self.nodes.iter_mut().filter(|node|node.parent==id){node.deleted=true;}
-        for (name,kind,size) in entries{
-            if let Some(node)=self.nodes.iter_mut().find(|node|node.parent==id&&node.name.eq_ignore_ascii_case(&name)){
-                if node.size!=Some(size) || node.kind!=kind {node.contents.clear();}
-                node.deleted=false;node.name=name;node.kind=kind;node.size=Some(size);
-            }else{let child=self.create_node(&name,kind,id);if let Some(node)=self.node_mut(child){node.size=Some(size);}}
+        let removed: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|node| node.parent == id && !node.deleted)
+            .filter(|node| {
+                !entries.iter().any(|(name, kind, _)| {
+                    node.name.eq_ignore_ascii_case(name) && node.kind == *kind
+                })
+            })
+            .map(|node| node.id)
+            .collect();
+        for child in removed {
+            self.invalidate_cached_subtree(child);
         }
-        if !self.loaded_directories.contains(&id){self.loaded_directories.push(id);}
+        for node in self.nodes.iter_mut().filter(|node| node.parent == id) {
+            node.deleted = true;
+        }
+        for (name, kind, size) in entries {
+            if let Some(node) = self
+                .nodes
+                .iter_mut()
+                .find(|node| node.parent == id && node.name.eq_ignore_ascii_case(&name))
+            {
+                if node.size != Some(size) || node.kind != kind {
+                    node.contents.clear();
+                }
+                node.deleted = false;
+                node.name = name;
+                node.kind = kind;
+                node.size = Some(size);
+            } else {
+                let child = self.create_node(&name, kind, id);
+                if let Some(node) = self.node_mut(child) {
+                    node.size = Some(size);
+                }
+            }
+        }
+        if !self.loaded_directories.contains(&id) {
+            self.loaded_directories.push(id);
+        }
         Ok(())
     }
-    fn invalidate_cached_subtree(&mut self,id:u32){
-        let mut removed=alloc::vec![id];
-        let mut cursor=0;
-        while cursor<removed.len(){
-            let parent=removed[cursor];
-            for node in &self.nodes{
-                if node.parent==parent && !removed.contains(&node.id){removed.push(node.id);}
+    fn invalidate_cached_subtree(&mut self, id: u32) {
+        let mut removed = alloc::vec![id];
+        let mut cursor = 0;
+        while cursor < removed.len() {
+            let parent = removed[cursor];
+            for node in &self.nodes {
+                if node.parent == parent && !removed.contains(&node.id) {
+                    removed.push(node.id);
+                }
             }
-            cursor+=1;
+            cursor += 1;
         }
-        for node in &mut self.nodes{
-            if removed.contains(&node.id){node.deleted=true;node.contents.clear();}
+        for node in &mut self.nodes {
+            if removed.contains(&node.id) {
+                node.deleted = true;
+                node.contents.clear();
+            }
         }
-        self.loaded_directories.retain(|id|!removed.contains(id));
-        self.clipboard.retain(|id|!removed.contains(id));
+        self.loaded_directories.retain(|id| !removed.contains(id));
+        self.clipboard.retain(|id| !removed.contains(id));
     }
-    pub fn load_file(&mut self,id:u32)->Result<(),u32>{
-        if self.backend.is_none(){return Ok(());}
-        let path=self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
-        let bytes=self.request(abi::READ,&path,&[])?;
-        let node=self.node_mut(id).ok_or(abi::STATUS_NOT_FOUND)?;node.size=Some(bytes.len() as u64);node.contents=bytes;
+    pub fn load_file(&mut self, id: u32) -> Result<(), u32> {
+        if self.backend.is_none() {
+            return Ok(());
+        }
+        let path = self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
+        let bytes = self.request(abi::READ, &path, &[])?;
+        let node = self.node_mut(id).ok_or(abi::STATUS_NOT_FOUND)?;
+        node.size = Some(bytes.len() as u64);
+        node.contents = bytes;
         Ok(())
     }
     /// Read media without retaining every full-resolution image in the node cache.
-    pub fn read_bytes(&mut self,path:&str)->Result<Vec<u8>,u32>{
-        if self.backend.is_some(){return self.request(abi::READ,path,&[]);}
-        let id=self.resolve(path).ok_or(abi::STATUS_NOT_FOUND)?;
-        self.node(id).map(|n|n.contents.clone()).ok_or(abi::STATUS_NOT_FOUND)
+    pub fn read_bytes(&mut self, path: &str) -> Result<Vec<u8>, u32> {
+        if self.backend.is_some() {
+            return self.request(abi::READ, path, &[]);
+        }
+        let id = self.resolve(path).ok_or(abi::STATUS_NOT_FOUND)?;
+        self.node(id)
+            .map(|n| n.contents.clone())
+            .ok_or(abi::STATUS_NOT_FOUND)
     }
-    pub fn read_media(&mut self,id:u32)->Result<Vec<u8>,u32>{
-        const LIMIT:usize=32*1024*1024;
-        let node=self.node(id).ok_or(abi::STATUS_NOT_FOUND)?;
-        if node.size.unwrap_or(node.contents.len() as u64)>LIMIT as u64{return Err(abi::STATUS_INVALID_PARAMETER);}
-        if self.backend.is_none(){return Ok(node.contents.clone());}
-        let path=self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;let mut bytes=Vec::new();
+    pub fn read_media(&mut self, id: u32) -> Result<Vec<u8>, u32> {
+        const LIMIT: usize = 32 * 1024 * 1024;
+        let node = self.node(id).ok_or(abi::STATUS_NOT_FOUND)?;
+        if node.size.unwrap_or(node.contents.len() as u64) > LIMIT as u64 {
+            return Err(abi::STATUS_INVALID_PARAMETER);
+        }
+        if self.backend.is_none() {
+            return Ok(node.contents.clone());
+        }
+        let path = self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
+        let mut bytes = Vec::new();
         loop {
-            let mut input=(bytes.len() as u64).to_le_bytes().to_vec();input.extend(65536u32.to_le_bytes());
-            let chunk=self.request(abi::READ_AT,&path,&input)?;
-            if chunk.len()>65536||bytes.len()+chunk.len()>LIMIT{return Err(abi::STATUS_INVALID_PARAMETER);}
-            let done=chunk.len()<65536;bytes.extend(chunk);if done {return Ok(bytes);}
+            let mut input = (bytes.len() as u64).to_le_bytes().to_vec();
+            input.extend(65536u32.to_le_bytes());
+            let chunk = self.request(abi::READ_AT, &path, &input)?;
+            if chunk.len() > 65536 || bytes.len() + chunk.len() > LIMIT {
+                return Err(abi::STATUS_INVALID_PARAMETER);
+            }
+            let done = chunk.len() < 65536;
+            bytes.extend(chunk);
+            if done {
+                return Ok(bytes);
+            }
         }
     }
-    pub fn save(&mut self,id:u32,bytes:&[u8])->Result<(),u32>{
-        if self.backend.is_some(){
-            let path=self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
-            self.request(abi::WRITE,&path,bytes)?;
+    pub fn save(&mut self, id: u32, bytes: &[u8]) -> Result<(), u32> {
+        if self.backend.is_some() {
+            let path = self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
+            self.request(abi::WRITE, &path, bytes)?;
         }
-        let node=self.node_mut(id).ok_or(abi::STATUS_NOT_FOUND)?;node.size=Some(bytes.len() as u64);node.contents=bytes.to_vec();Ok(())
+        let node = self.node_mut(id).ok_or(abi::STATUS_NOT_FOUND)?;
+        node.size = Some(bytes.len() as u64);
+        node.contents = bytes.to_vec();
+        Ok(())
     }
     /// Resolve each component lazily against the mounted directory provider.
-    pub fn resolve(&mut self,path:&str)->Option<u32>{
-        if path.contains('\0') || (path.contains(':') && !path.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("C:"))) { return None; }
-        let path=path.strip_prefix("C:").or_else(||path.strip_prefix("c:")).unwrap_or(path);
-        let mut id=1;
-        for part in path.split(['\\','/']).filter(|part|!part.is_empty()){
-            if part=="." { continue; }
-            if part==".." { id=self.node(id)?.parent; if id==0 {return None;} continue; }
-            if self.node(id)?.kind!=NodeKind::Directory {return None;}
+    pub fn resolve(&mut self, path: &str) -> Option<u32> {
+        if path.contains('\0')
+            || (path.contains(':') && !path.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("C:")))
+        {
+            return None;
+        }
+        let path = path
+            .strip_prefix("C:")
+            .or_else(|| path.strip_prefix("c:"))
+            .unwrap_or(path);
+        let mut id = 1;
+        for part in path.split(['\\', '/']).filter(|part| !part.is_empty()) {
+            if part == "." {
+                continue;
+            }
+            if part == ".." {
+                id = self.node(id)?.parent;
+                if id == 0 {
+                    return None;
+                }
+                continue;
+            }
+            if self.node(id)?.kind != NodeKind::Directory {
+                return None;
+            }
             self.load_directory(id).ok()?;
-            if !self.children(id).iter().any(|node|node.name.eq_ignore_ascii_case(part)) {
+            if !self
+                .children(id)
+                .iter()
+                .any(|node| node.name.eq_ignore_ascii_case(part))
+            {
                 self.refresh_directory(id).ok()?;
             }
-            id=self.children(id).into_iter().find(|node|node.name.eq_ignore_ascii_case(part))?.id;
+            id = self
+                .children(id)
+                .into_iter()
+                .find(|node| node.name.eq_ignore_ascii_case(part))?
+                .id;
         }
         Some(id)
     }
 
-    pub fn load_shell_resources(&mut self){
-        if self.resources_attempted || self.backend.is_none(){return;}
-        self.resources_attempted=true;
-        let backend=self.backend.unwrap();
-        let loaded=crate::shell_resources::ShellIcons::load(|path,offset,length|{
-            let mut input=offset.to_le_bytes().to_vec();input.extend_from_slice(&(length as u32).to_le_bytes());
-            (backend.0)(abi::READ_AT,path,&input)
+    pub fn load_shell_resources(&mut self) {
+        if self.resources_attempted || self.backend.is_none() {
+            return;
+        }
+        self.resources_attempted = true;
+        let backend = self.backend.unwrap();
+        let loaded = crate::shell_resources::ShellIcons::load(|path, offset, length| {
+            let mut input = offset.to_le_bytes().to_vec();
+            input.extend_from_slice(&(length as u32).to_le_bytes());
+            (backend.0)(abi::READ_AT, path, &input)
         });
-        match loaded{Ok(icons)=>self.shell_icons=Some(alloc::sync::Arc::new(icons)),Err(status)=>self.resource_error=Some(status)}
+        match loaded {
+            Ok(icons) => self.shell_icons = Some(alloc::sync::Arc::new(icons)),
+            Err(status) => self.resource_error = Some(status),
+        }
     }
 
     pub fn root_id(&self) -> u32 {
@@ -264,8 +394,10 @@ impl FileSystem {
             .unwrap_or(self.root_id())
     }
 
-    pub fn iter_children(&self, parent:u32)->impl Iterator<Item=&FileNode> {
-        self.nodes.iter().filter(move |node|node.parent==parent&&!node.deleted)
+    pub fn iter_children(&self, parent: u32) -> impl Iterator<Item = &FileNode> {
+        self.nodes
+            .iter()
+            .filter(move |node| node.parent == parent && !node.deleted)
     }
     pub fn children(&self, parent: u32) -> Vec<&FileNode> {
         self.nodes
@@ -301,27 +433,44 @@ impl FileSystem {
     }
 
     fn prepare_create(&mut self, parent: u32, name: &str) -> Option<String> {
-        self.last_error=None;
-        let Some(path)=self.child_path(parent,name) else {self.last_error=Some(abi::STATUS_INVALID_PARAMETER);return None;};
-        if self.backend.is_some() && self.load_directory(parent).is_err(){return None;}
-        if self.iter_children(parent).any(|n|n.name.eq_ignore_ascii_case(name)) {
-            self.last_error=Some(abi::STATUS_OBJECT_NAME_COLLISION);return None;
+        self.last_error = None;
+        let Some(path) = self.child_path(parent, name) else {
+            self.last_error = Some(abi::STATUS_INVALID_PARAMETER);
+            return None;
+        };
+        if self.backend.is_some() && self.load_directory(parent).is_err() {
+            return None;
+        }
+        if self
+            .iter_children(parent)
+            .any(|n| n.name.eq_ignore_ascii_case(name))
+        {
+            self.last_error = Some(abi::STATUS_OBJECT_NAME_COLLISION);
+            return None;
         }
         Some(path)
     }
 
     pub fn mkdir(&mut self, parent: u32, name: &str) -> u32 {
-        let Some(path)=self.prepare_create(parent,name) else {return 0;};
-        if self.backend.is_some() && self.request(abi::MKDIR,&path,&[]).is_err(){return 0;}
+        let Some(path) = self.prepare_create(parent, name) else {
+            return 0;
+        };
+        if self.backend.is_some() && self.request(abi::MKDIR, &path, &[]).is_err() {
+            return 0;
+        }
         self.create_node(name, NodeKind::Directory, parent)
     }
 
     pub fn touch(&mut self, parent: u32, name: &str, contents: &[u8]) -> u32 {
-        let Some(path)=self.prepare_create(parent,name) else {return 0;};
-        if self.backend.is_some() && self.request(abi::CREATE,&path,contents).is_err(){return 0;}
+        let Some(path) = self.prepare_create(parent, name) else {
+            return 0;
+        };
+        if self.backend.is_some() && self.request(abi::CREATE, &path, contents).is_err() {
+            return 0;
+        }
         let id = self.create_node(name, NodeKind::File, parent);
         if let Some(node) = self.node_mut(id) {
-            node.size=Some(contents.len() as u64);
+            node.size = Some(contents.len() as u64);
             node.contents.extend_from_slice(contents);
         }
         id
@@ -336,15 +485,32 @@ impl FileSystem {
     }
 
     pub fn rename(&mut self, id: u32, name: &str) -> bool {
-        let Some(node)=self.node(id).filter(|node|!node.deleted).cloned() else{return false;};
-        if id==1 || self.child_path(node.parent,name).is_none() || self.children(node.parent).iter().any(|n|n.id!=id&&n.name.eq_ignore_ascii_case(name)){
-            self.last_error=Some(abi::STATUS_INVALID_PARAMETER);return false;
+        let Some(node) = self.node(id).filter(|node| !node.deleted).cloned() else {
+            return false;
+        };
+        if id == 1
+            || self.child_path(node.parent, name).is_none()
+            || self
+                .children(node.parent)
+                .iter()
+                .any(|n| n.id != id && n.name.eq_ignore_ascii_case(name))
+        {
+            self.last_error = Some(abi::STATUS_INVALID_PARAMETER);
+            return false;
         }
-        if self.backend.is_some(){
-            let Some(source)=self.path(id)else{return false;};let destination=self.child_path(node.parent,name).unwrap();
-            if self.request(abi::RENAME,&source,destination.as_bytes()).is_err(){return false;}
+        if self.backend.is_some() {
+            let Some(source) = self.path(id) else {
+                return false;
+            };
+            let destination = self.child_path(node.parent, name).unwrap();
+            if self
+                .request(abi::RENAME, &source, destination.as_bytes())
+                .is_err()
+            {
+                return false;
+            }
         }
-        self.last_error=None;
+        self.last_error = None;
         self.node_mut(id)
             .map(|node| node.name = String::from(name))
             .is_some()
@@ -361,7 +527,9 @@ impl FileSystem {
     }
 
     pub fn paste_from_clipboard(&mut self, destination: u32) -> Vec<u32> {
-        if self.backend.is_some(){return self.paste_mounted(destination);}
+        if self.backend.is_some() {
+            return self.paste_mounted(destination);
+        }
         let clipboard = self.clipboard.clone();
         match self.clipboard_mode {
             ClipboardMode::Cut => {
@@ -388,7 +556,9 @@ impl FileSystem {
             self.last_error = Some(abi::STATUS_NOT_SUPPORTED);
             return copied;
         }
-        if self.load_directory(destination).is_err() { return copied; }
+        if self.load_directory(destination).is_err() {
+            return copied;
+        }
         for source in self.clipboard.clone() {
             if !self.valid_destination(source, destination) {
                 self.last_error = Some(abi::STATUS_INVALID_PARAMETER);
@@ -403,47 +573,84 @@ impl FileSystem {
                 break;
             }
             let mut name = node.name.clone();
-            if self.children(destination).iter().any(|entry| entry.name.eq_ignore_ascii_case(&name)) {
-                let (stem, extension) = node.name.rsplit_once('.')
+            if self
+                .children(destination)
+                .iter()
+                .any(|entry| entry.name.eq_ignore_ascii_case(&name))
+            {
+                let (stem, extension) = node
+                    .name
+                    .rsplit_once('.')
                     .filter(|(stem, _)| !stem.is_empty())
                     .map(|(stem, ext)| (stem, alloc::format!(".{ext}")))
                     .unwrap_or((&node.name, String::new()));
                 let mut number = 1;
                 loop {
-                    name = if number == 1 { alloc::format!("{stem} - Copy{extension}") }
-                        else { alloc::format!("{stem} - Copy ({number}){extension}") };
-                    if !self.children(destination).iter().any(|entry| entry.name.eq_ignore_ascii_case(&name)) { break; }
+                    name = if number == 1 {
+                        alloc::format!("{stem} - Copy{extension}")
+                    } else {
+                        alloc::format!("{stem} - Copy ({number}){extension}")
+                    };
+                    if !self
+                        .children(destination)
+                        .iter()
+                        .any(|entry| entry.name.eq_ignore_ascii_case(&name))
+                    {
+                        break;
+                    }
                     number += 1;
                 }
             }
-            if self.load_file(source).is_err() { break; }
+            if self.load_file(source).is_err() {
+                break;
+            }
             let bytes = self.node(source).unwrap().contents.clone();
             let id = self.touch(destination, &name, &bytes);
-            if id == 0 { break; }
+            if id == 0 {
+                break;
+            }
             copied.push(id);
         }
         copied
     }
 
     fn valid_destination(&self, source: u32, destination: u32) -> bool {
-        if source == self.root_id() { return false; }
-        let Some(target) = self.node(destination) else { return false; };
-        if target.kind != NodeKind::Directory || target.deleted { return false; }
+        if source == self.root_id() {
+            return false;
+        }
+        let Some(target) = self.node(destination) else {
+            return false;
+        };
+        if target.kind != NodeKind::Directory || target.deleted {
+            return false;
+        }
         let mut parent = destination;
         // Bound the walk even if malformed state was supplied by a caller.
         for _ in 0..=self.nodes.len() {
-            if parent == source { return false; }
-            if parent == 0 { return true; }
-            let Some(node) = self.node(parent) else { return false; };
+            if parent == source {
+                return false;
+            }
+            if parent == 0 {
+                return true;
+            }
+            let Some(node) = self.node(parent) else {
+                return false;
+            };
             parent = node.parent;
         }
         false
     }
 
     fn copy_one(&mut self, source: u32, destination: u32) -> Option<u32> {
-        if !self.valid_destination(source, destination) { return None; }
+        if !self.valid_destination(source, destination) {
+            return None;
+        }
         let node = self.node(source).filter(|node| !node.deleted)?.clone();
-        let name = if node.parent == destination { String::from("Copy of ") + &node.name } else { node.name.clone() };
+        let name = if node.parent == destination {
+            String::from("Copy of ") + &node.name
+        } else {
+            node.name.clone()
+        };
         let id = self.copy_tree(source, destination)?;
         self.node_mut(id)?.name = name;
         Some(id)
@@ -454,28 +661,47 @@ impl FileSystem {
         let children: Vec<u32> = self.children(source).iter().map(|node| node.id).collect();
         let id = self.next_id;
         self.next_id += 1;
-        self.nodes.push(FileNode { id, parent: destination, ..node });
-        for child in children { self.copy_tree(child, id)?; }
+        self.nodes.push(FileNode {
+            id,
+            parent: destination,
+            ..node
+        });
+        for child in children {
+            self.copy_tree(child, id)?;
+        }
         Some(id)
     }
 
     /// Permanent removal is distinct from the recycle-bin operation.
-    pub fn remove(&mut self,id:u32)->Result<(),u32>{
-        if id==1{return Err(abi::STATUS_ACCESS_DENIED);}
-        let node=self.node(id).filter(|n|!n.deleted).cloned().ok_or(abi::STATUS_NOT_FOUND)?;
-        if self.backend.is_some(){
-            let path=self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
-            self.request(abi::REMOVE,&path,&[])?;
-        }else if node.kind==NodeKind::Directory && self.iter_children(id).next().is_some(){
-            self.last_error=Some(0xc0000101);return Err(0xc0000101);
+    pub fn remove(&mut self, id: u32) -> Result<(), u32> {
+        if id == 1 {
+            return Err(abi::STATUS_ACCESS_DENIED);
         }
-        self.node_mut(id).unwrap().deleted=true;
-        self.clipboard.retain(|v|*v!=id);Ok(())
+        let node = self
+            .node(id)
+            .filter(|n| !n.deleted)
+            .cloned()
+            .ok_or(abi::STATUS_NOT_FOUND)?;
+        if self.backend.is_some() {
+            let path = self.path(id).ok_or(abi::STATUS_NOT_FOUND)?;
+            self.request(abi::REMOVE, &path, &[])?;
+        } else if node.kind == NodeKind::Directory && self.iter_children(id).next().is_some() {
+            self.last_error = Some(0xc0000101);
+            return Err(0xc0000101);
+        }
+        self.node_mut(id).unwrap().deleted = true;
+        self.clipboard.retain(|v| *v != id);
+        Ok(())
     }
 
     pub fn recycle(&mut self, id: u32, now: u64) -> bool {
-        if self.backend.is_some(){self.last_error=Some(abi::STATUS_NOT_SUPPORTED);return false;}
-        if id == self.root_id() { return false; }
+        if self.backend.is_some() {
+            self.last_error = Some(abi::STATUS_NOT_SUPPORTED);
+            return false;
+        }
+        if id == self.root_id() {
+            return false;
+        }
         let original_path = self.path(id);
         self.node_mut(id)
             .map(|node| {
@@ -487,17 +713,32 @@ impl FileSystem {
     }
 
     pub fn recycle_permanently(&mut self, id: u32) -> bool {
-        if self.backend.is_some(){self.last_error=Some(abi::STATUS_NOT_SUPPORTED);return false;}
-        if id == self.root_id() || self.node(id).is_none() { return false; }
-        let children: Vec<u32> = self.nodes.iter().filter(|node| node.parent == id).map(|node| node.id).collect();
-        for child in children { self.recycle_permanently(child); }
+        if self.backend.is_some() {
+            self.last_error = Some(abi::STATUS_NOT_SUPPORTED);
+            return false;
+        }
+        if id == self.root_id() || self.node(id).is_none() {
+            return false;
+        }
+        let children: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|node| node.parent == id)
+            .map(|node| node.id)
+            .collect();
+        for child in children {
+            self.recycle_permanently(child);
+        }
         self.nodes.retain(|node| node.id != id);
         self.clipboard.retain(|node| *node != id);
         true
     }
 
     pub fn restore(&mut self, id: u32) -> bool {
-        if self.backend.is_some(){self.last_error=Some(abi::STATUS_NOT_SUPPORTED);return false;}
+        if self.backend.is_some() {
+            self.last_error = Some(abi::STATUS_NOT_SUPPORTED);
+            return false;
+        }
         self.node_mut(id)
             .map(|node| {
                 node.deleted = false;
@@ -508,8 +749,13 @@ impl FileSystem {
     }
 
     pub fn restore_to(&mut self, id: u32, parent: u32) -> bool {
-        if self.backend.is_some(){self.last_error=Some(abi::STATUS_NOT_SUPPORTED);return false;}
-        if !self.valid_destination(id, parent) { return false; }
+        if self.backend.is_some() {
+            self.last_error = Some(abi::STATUS_NOT_SUPPORTED);
+            return false;
+        }
+        if !self.valid_destination(id, parent) {
+            return false;
+        }
         let Some(node) = self.node_mut(id) else {
             return false;
         };
@@ -558,7 +804,9 @@ impl FileSystem {
         let mut parts = Vec::new();
         let mut current = self.node(id)?;
         loop {
-            if current.deleted || parts.len() >= self.nodes.len() { return None; }
+            if current.deleted || parts.len() >= self.nodes.len() {
+                return None;
+            }
             parts.push(current.name.clone());
             if current.parent == 0 {
                 break;
@@ -592,7 +840,9 @@ impl FileSystem {
     }
 
     fn move_one(&mut self, source: u32, destination: u32) -> Option<u32> {
-        if !self.valid_destination(source, destination) { return None; }
+        if !self.valid_destination(source, destination) {
+            return None;
+        }
         let Some(node) = self.node(source).cloned() else {
             return None;
         };
@@ -622,19 +872,45 @@ impl FileSystem {
 }
 
 /// Validate the complete wire response before altering cached nodes.
-fn decode_directory(mut bytes:&[u8])->Result<Vec<(String,NodeKind,u64)>,u32>{
-    let mut entries=Vec::new();
-    while !bytes.is_empty(){
-        if bytes.len()<abi::ENTRY_HEADER{return Err(abi::STATUS_INVALID_PARAMETER);}
-        let n=u32::from_le_bytes(bytes[..4].try_into().map_err(|_|abi::STATUS_INVALID_PARAMETER)?)as usize;
-        let flags=u32::from_le_bytes(bytes[4..8].try_into().map_err(|_|abi::STATUS_INVALID_PARAMETER)?);
-        let size=u64::from_le_bytes(bytes[8..16].try_into().map_err(|_|abi::STATUS_INVALID_PARAMETER)?);
-        bytes=&bytes[abi::ENTRY_HEADER..];
-        if n==0||n>abi::MAX_PATH||n>bytes.len(){return Err(abi::STATUS_INVALID_PARAMETER);}
-        let name=core::str::from_utf8(&bytes[..n]).map_err(|_|abi::STATUS_INVALID_PARAMETER)?;
-        if name.contains(['\\','/','\0'])||matches!(name,"."|".."){return Err(abi::STATUS_INVALID_PARAMETER);}
-        entries.push((name.into(),if flags&abi::DIRECTORY!=0{NodeKind::Directory}else{NodeKind::File},size));
-        bytes=&bytes[n..];
+fn decode_directory(mut bytes: &[u8]) -> Result<Vec<(String, NodeKind, u64)>, u32> {
+    let mut entries = Vec::new();
+    while !bytes.is_empty() {
+        if bytes.len() < abi::ENTRY_HEADER {
+            return Err(abi::STATUS_INVALID_PARAMETER);
+        }
+        let n = u32::from_le_bytes(
+            bytes[..4]
+                .try_into()
+                .map_err(|_| abi::STATUS_INVALID_PARAMETER)?,
+        ) as usize;
+        let flags = u32::from_le_bytes(
+            bytes[4..8]
+                .try_into()
+                .map_err(|_| abi::STATUS_INVALID_PARAMETER)?,
+        );
+        let size = u64::from_le_bytes(
+            bytes[8..16]
+                .try_into()
+                .map_err(|_| abi::STATUS_INVALID_PARAMETER)?,
+        );
+        bytes = &bytes[abi::ENTRY_HEADER..];
+        if n == 0 || n > abi::MAX_PATH || n > bytes.len() {
+            return Err(abi::STATUS_INVALID_PARAMETER);
+        }
+        let name = core::str::from_utf8(&bytes[..n]).map_err(|_| abi::STATUS_INVALID_PARAMETER)?;
+        if name.contains(['\\', '/', '\0']) || matches!(name, "." | "..") {
+            return Err(abi::STATUS_INVALID_PARAMETER);
+        }
+        entries.push((
+            name.into(),
+            if flags & abi::DIRECTORY != 0 {
+                NodeKind::Directory
+            } else {
+                NodeKind::File
+            },
+            size,
+        ));
+        bytes = &bytes[n..];
     }
     Ok(entries)
 }
@@ -693,7 +969,9 @@ mod tests {
             (abi::LIST, "C:" | "C:\\") => Ok(listing("Documents", true)),
             (abi::LIST, "C:\\Documents") => Ok(listing("note.txt", false)),
             (abi::READ, "C:\\Documents\\note.txt") => Ok(b"actual disk bytes".to_vec()),
-            (abi::CREATE, "C:\\Documents\\note - Copy.txt") if input == b"actual disk bytes" => Ok(Vec::new()),
+            (abi::CREATE, "C:\\Documents\\note - Copy.txt") if input == b"actual disk bytes" => {
+                Ok(Vec::new())
+            }
             (abi::WRITE | abi::CREATE, _) => Err(abi::STATUS_ACCESS_DENIED),
             _ => Err(abi::STATUS_NOT_FOUND),
         }
@@ -708,7 +986,10 @@ mod tests {
         let copied = files.paste_from_clipboard(parent);
         assert_eq!(copied.len(), 1);
         assert_eq!(files.node(copied[0]).unwrap().name, "note - Copy.txt");
-        assert_eq!(files.node(copied[0]).unwrap().contents, b"actual disk bytes");
+        assert_eq!(
+            files.node(copied[0]).unwrap().contents,
+            b"actual disk bytes"
+        );
         assert!(files.paste_from_clipboard(parent).is_empty());
         assert_eq!(files.last_error, Some(abi::STATUS_ACCESS_DENIED));
         assert_eq!(files.children(parent).len(), 2);
@@ -723,8 +1004,14 @@ mod tests {
             bytes.push(0); // a truncated second header must reject the entire listing
             Ok(bytes)
         }));
-        assert_eq!(files.refresh_directory(1), Err(abi::STATUS_INVALID_PARAMETER));
-        assert_eq!(files.children(1).into_iter().cloned().collect::<Vec<_>>(), before);
+        assert_eq!(
+            files.refresh_directory(1),
+            Err(abi::STATUS_INVALID_PARAMETER)
+        );
+        assert_eq!(
+            files.children(1).into_iter().cloned().collect::<Vec<_>>(),
+            before
+        );
         assert_eq!(files.last_error, Some(abi::STATUS_INVALID_PARAMETER));
     }
 
@@ -744,7 +1031,10 @@ mod tests {
         let folder = files.node(child).unwrap().parent;
         files.backend = Some(Backend(|_, _, _| Ok(Vec::new())));
         files.refresh_directory(1).unwrap();
-        assert!(files.children(folder).is_empty(), "deleted subtree must not expose cached children");
+        assert!(
+            files.children(folder).is_empty(),
+            "deleted subtree must not expose cached children"
+        );
         assert!(files.children(child).is_empty());
         assert!(files.path(old).is_none());
         files.backend = Some(Backend(|operation, path, _| match (operation, path) {
@@ -756,29 +1046,46 @@ mod tests {
         files.refresh_directory(1).unwrap();
         assert!(files.resolve("C:\\folder\\child\\old.txt").is_none());
         assert!(files.resolve("C:\\folder\\child\\new.txt").is_some());
-        assert!(files.path(old).is_none(), "recreating a parent cannot revive deleted children");
+        assert!(
+            files.path(old).is_none(),
+            "recreating a parent cannot revive deleted children"
+        );
     }
 
     #[test]
     fn create_and_rename_validate_names_and_preserve_existing_files() {
-        let mut fs=FileSystem::new();
-        let id=fs.touch(1,"note.txt",b"original");
-        for name in ["NOTE.txt","../escape","a:b","bad?","trailing.","NUL.txt","COM1","", "bad\0name"] {
-            assert_eq!(fs.touch(1,name,b"replacement"),0,"{name:?}");
+        let mut fs = FileSystem::new();
+        let id = fs.touch(1, "note.txt", b"original");
+        for name in [
+            "NOTE.txt",
+            "../escape",
+            "a:b",
+            "bad?",
+            "trailing.",
+            "NUL.txt",
+            "COM1",
+            "",
+            "bad\0name",
+        ] {
+            assert_eq!(fs.touch(1, name, b"replacement"), 0, "{name:?}");
         }
-        assert_eq!(fs.node(id).unwrap().contents,b"original");
-        assert!(!fs.rename(id,"bad|name"));
-        assert_eq!(fs.children(1).len(),1);
-        assert_eq!(fs.mkdir(id,"child"),0);
+        assert_eq!(fs.node(id).unwrap().contents, b"original");
+        assert!(!fs.rename(id, "bad|name"));
+        assert_eq!(fs.children(1).len(), 1);
+        assert_eq!(fs.mkdir(id, "child"), 0);
     }
 
     #[test]
     fn stale_child_ids_cannot_access_deleted_ancestors_or_path_cycles() {
-        let mut fs=FileSystem::new();let folder=fs.mkdir(1,"folder");let child=fs.touch(folder,"note.txt",b"body");
-        fs.node_mut(folder).unwrap().deleted=true;
-        assert_eq!(fs.path(child),None);assert_eq!(fs.child_path(folder,"new.txt"),None);
-        fs.node_mut(folder).unwrap().deleted=false;fs.node_mut(folder).unwrap().parent=folder;
-        assert_eq!(fs.path(child),None);
+        let mut fs = FileSystem::new();
+        let folder = fs.mkdir(1, "folder");
+        let child = fs.touch(folder, "note.txt", b"body");
+        fs.node_mut(folder).unwrap().deleted = true;
+        assert_eq!(fs.path(child), None);
+        assert_eq!(fs.child_path(folder, "new.txt"), None);
+        fs.node_mut(folder).unwrap().deleted = false;
+        fs.node_mut(folder).unwrap().parent = folder;
+        assert_eq!(fs.path(child), None);
     }
 
     #[test]
@@ -873,7 +1180,14 @@ mod volume_space_tests {
         assert!(VolumeSpace::decode(&bytes[..15]).is_none());
         bytes[8..].copy_from_slice(&1001u64.to_le_bytes());
         assert!(VolumeSpace::decode(&bytes).is_none());
-        assert!(VolumeSpace::decode(&[0;16]).is_none());
-        assert_eq!(VolumeSpace { total: u64::MAX, free: 0 }.used_width(u32::MAX), u32::MAX);
+        assert!(VolumeSpace::decode(&[0; 16]).is_none());
+        assert_eq!(
+            VolumeSpace {
+                total: u64::MAX,
+                free: 0
+            }
+            .used_width(u32::MAX),
+            u32::MAX
+        );
     }
 }

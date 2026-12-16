@@ -68,14 +68,21 @@ impl ResizeEdge {
 
 impl WindowState {
     fn close_only_caption(&self) -> bool {
-        self.folder_picker || self.message_box
-            || self.resource_dialog_style.is_some_and(|style| style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) == 0)
+        self.folder_picker
+            || self.message_box
+            || self
+                .resource_dialog_style
+                .is_some_and(|style| style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) == 0)
     }
 
     pub fn caption_control_enabled(&self, index: usize) -> bool {
         match index {
-            0 => self.resource_dialog_style.is_none_or(|style| style & WS_MINIMIZEBOX != 0),
-            1 => self.resource_dialog_style.is_none_or(|style| style & WS_MAXIMIZEBOX != 0),
+            0 => self
+                .resource_dialog_style
+                .is_none_or(|style| style & WS_MINIMIZEBOX != 0),
+            1 => self
+                .resource_dialog_style
+                .is_none_or(|style| style & WS_MAXIMIZEBOX != 0),
             2 => self.caption_close_enabled,
             _ => false,
         }
@@ -94,7 +101,12 @@ impl WindowState {
         // The close button ends at the inner right frame. The group attaches
         // to the top frame, rather than floating at the title text baseline.
         let width = if self.close_only_caption() { 44 } else { 102 };
-        Rect::new(self.x + self.width - FRAME_BORDER - width as i32, self.y + 1, width, 20)
+        Rect::new(
+            self.x + self.width - FRAME_BORDER - width as i32,
+            self.y + 1,
+            width,
+            20,
+        )
     }
 
     pub fn caption_controls(&self) -> [Rect; 3] {
@@ -116,8 +128,9 @@ impl WindowState {
         self.caption_controls()
             .iter()
             .enumerate()
-            .find(|(index, bounds)| self.caption_control_enabled(*index)
-                && bounds.width != 0 && bounds.contains(x, y))
+            .find(|(index, bounds)| {
+                self.caption_control_enabled(*index) && bounds.width != 0 && bounds.contains(x, y)
+            })
             .map(|(index, _)| index as u8)
     }
 
@@ -125,7 +138,9 @@ impl WindowState {
         if self.minimized
             || self.maximized
             || self.message_box
-            || self.resource_dialog_style.is_some_and(|style| style & WS_THICKFRAME == 0)
+            || self
+                .resource_dialog_style
+                .is_some_and(|style| style & WS_THICKFRAME == 0)
             || (self.folder_picker && self.folder_picker_minimum.is_none())
             || !self.bounds().contains(x, y)
             || self.caption_control_at(x, y).is_some()

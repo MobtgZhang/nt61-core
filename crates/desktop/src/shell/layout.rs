@@ -82,37 +82,91 @@ impl ShellLayout {
     pub fn start(self) -> Rect {
         let width = START_MENU_WIDTH.min(self.width.saturating_sub(4));
         let height = START_MENU_HEIGHT.min(self.height.saturating_sub(TASKBAR_HEIGHT + 12));
-        Rect::new(2, self.taskbar_top() - height as i32, width, height)
+        Rect::new(0, self.taskbar_top() - height as i32, width, height)
     }
     pub fn left_width(self) -> u32 {
         START_LEFT_WIDTH.min(self.start().width * START_LEFT_WIDTH / START_MENU_WIDTH)
     }
-    pub fn program(self, index: usize) -> Rect {
+    pub fn program_pane(self) -> Rect {
         let s = self.start();
-        let row = 38.min(s.height.saturating_sub(90) / 4);
         Rect::new(
-            s.x + 8,
-            s.y + 12 + index as i32 * row as i32,
+            8,
+            s.y + 8,
+            self.left_width().saturating_sub(7),
+            s.height.saturating_sub(16),
+        )
+    }
+    pub fn start_bounds(self, task_list: bool) -> Rect {
+        let mut bounds = self.start();
+        if task_list {
+            bounds.width = (bounds.width + 80).min(self.width.saturating_sub(4));
+        }
+        bounds
+    }
+    pub fn start_task(self, index: usize) -> Rect {
+        let bounds = self.start_bounds(true);
+        Rect::new(
+            self.left_width() as i32 + 13, bounds.y + 34 + index as i32 * 22,
+            bounds.width.saturating_sub(self.left_width() + 23), 22,
+        )
+    }
+    pub fn program_rows(self, compact: bool) -> usize {
+        if compact {
+            (self.start().height.saturating_sub(103) / 19).max(1) as usize
+        } else {
+            9
+        }
+    }
+    pub fn program(self, index: usize, compact: bool) -> Rect {
+        let s = self.start();
+        let row = if compact { 19 } else { START_ITEM_HEIGHT.min(s.height.saturating_sub(93) / 9) };
+        Rect::new(
+            s.x + 10,
+            s.y + 9 + index as i32 * row as i32,
             self.left_width().saturating_sub(16),
             row,
         )
     }
     pub fn link(self, index: usize) -> Rect {
         let s = self.start();
-        let row = 38.min(s.height.saturating_sub(122) / 7);
+        let top = s.height.min(485) * 74 / 485;
+        let row = 35.min(s.height.saturating_sub(top + 61) / 10);
         Rect::new(
-            s.x + self.left_width() as i32 + 6,
-            s.y + 80 + index as i32 * row as i32,
+            s.x + self.left_width() as i32 + 8,
+            s.y + top as i32 + index as i32 * row as i32 + if index >= 6 { 6 } else if index >= 4 { 3 } else { 0 },
             s.width.saturating_sub(self.left_width() + 16),
             row,
         )
     }
-    pub fn program_page(self,next:bool)->Rect {let s=self.start();let w=(self.left_width().saturating_sub(16))/2;Rect::new(s.x+8+if next {w as i32}else{0},s.y+s.height as i32-116,w,28)}
+    pub fn program_scrollbar(self) -> Rect {
+        let pane = self.program_pane();
+        Rect::new(
+            pane.x + pane.width as i32 - 17,
+            pane.y + 2,
+            15,
+            self.program_rows(true) as u32 * 19,
+        )
+    }
+    pub fn program_scroll_arrow(self, next: bool) -> Rect {
+        let track = self.program_scrollbar();
+        Rect::new(track.x, track.y + if next { track.height as i32 - 15 } else { 0 }, track.width, 15)
+    }
+    pub fn program_scroll_track(self) -> Rect {
+        let bar = self.program_scrollbar();
+        Rect::new(bar.x, bar.y + 15, bar.width, bar.height.saturating_sub(30))
+    }
+    pub fn program_scroll_thumb(self, rows: usize, count: usize, offset: usize) -> Rect {
+        let track = self.program_scroll_track();
+        let height = (track.height * rows as u32 / count.max(1) as u32).clamp(16.min(track.height), track.height);
+        let travel = (track.height - height) as usize;
+        let y = track.y + (travel * offset / count.saturating_sub(rows).max(1)) as i32;
+        Rect::new(track.x + 1, y, track.width - 2, height)
+    }
     pub fn all_programs(self) -> Rect {
         let s = self.start();
         Rect::new(
-            s.x + 8,
-            s.y + s.height as i32 - 78,
+            s.x + 10,
+            self.taskbar_top() - START_ALL_PROGRAMS_BOTTOM_OFFSET as i32,
             self.left_width().saturating_sub(16),
             30,
         )
@@ -120,18 +174,21 @@ impl ShellLayout {
     pub fn search(self) -> Rect {
         let s = self.start();
         Rect::new(
-            s.x + 12,
-            s.y + s.height as i32 - 36,
-            self.left_width().saturating_sub(24),
+            s.x + 21,
+            self.taskbar_top() - START_POWER_BOTTOM_OFFSET as i32,
+            self.left_width().saturating_sub(37),
             SEARCH_HEIGHT,
         )
     }
     pub fn shutdown(self) -> Rect {
         let s = self.start();
         Rect::new(
-            s.x + self.left_width() as i32 + 12,
-            s.y + s.height as i32 - 36,
-            POWER_BUTTON_WIDTH.min(s.width.saturating_sub(self.left_width() + 24 + POWER_ARROW_WIDTH)),
+            s.x + self.left_width() as i32 + 8,
+            self.taskbar_top() - START_POWER_BOTTOM_OFFSET as i32,
+            POWER_BUTTON_WIDTH.min(
+                s.width
+                    .saturating_sub(self.left_width() + 16 + POWER_ARROW_WIDTH),
+            ),
             POWER_BUTTON_HEIGHT,
         )
     }
@@ -146,7 +203,7 @@ impl ShellLayout {
             Flyout::Network => (300, 208, self.tray(2)),
             Flyout::Volume => (160, 264, self.tray(3)),
             Flyout::Clock => (310, 316, self.clock()),
-            Flyout::Power => (180, 212, self.power_arrow()),
+            Flyout::Power => (112, 136, self.power_arrow()),
         };
         let width = width.min(self.width);
         let height = height.min(self.height.saturating_sub(TASKBAR_HEIGHT + 4));
@@ -169,6 +226,12 @@ impl ShellLayout {
             width,
             height,
         )
+    }
+    pub fn start_power_row(self, index: usize) -> Rect {
+        let bounds = self.flyout(Flyout::Power);
+        Rect::new(bounds.x + 3, bounds.y + 1 + index as i32 * 20
+            + if index >= 4 { 14 } else if index >= 3 { 7 } else { 0 },
+            bounds.width.saturating_sub(6), 20)
     }
     pub fn volume_track(self) -> Rect {
         let b = self.flyout(Flyout::Volume);

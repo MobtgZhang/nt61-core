@@ -18,7 +18,10 @@ pub(super) fn confirmation() -> wire::Packet {
     packet.values[0] = wire::TASK_DIALOG;
     packet.values[4..7].copy_from_slice(&[0x08, DELETE_FILES, DELETE_FILES]);
     packet.set_string(0, "Disk Cleanup");
-    packet.set_string(1, "Are you sure you want to permanently delete these files?");
+    packet.set_string(
+        1,
+        "Are you sure you want to permanently delete these files?",
+    );
     packet.set_string(3, "Delete Files");
     packet
 }

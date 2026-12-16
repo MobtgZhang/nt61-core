@@ -8,6 +8,7 @@ use crate::{
 };
 use alloc::{string::String, vec::Vec};
 
+mod categories;
 mod credentials;
 mod firewall_rules;
 mod maintenance;
@@ -29,6 +30,12 @@ pub enum Page {
     Firewall,
     CredentialManager,
     FirewallRules,
+    DevicesAndPrinters,
+    ManageAccounts,
+    AccountPicture,
+    AccountPassword,
+    DesktopBackground,
+    Unavailable(&'static str),
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
@@ -102,7 +109,15 @@ impl Browser {
         self.cursor + 1 < self.history.len()
     }
     pub fn visit(&mut self, title: &str, kind: WindowKind) {
-        if self.current().kind == kind && self.current().query.is_empty() {
+        let view = if kind == WindowKind::ControlPage(Page::AllItems) {
+            View::LargeIcons
+        } else {
+            View::Category
+        };
+        self.visit_with_view(title, kind, view);
+    }
+    fn visit_with_view(&mut self, title: &str, kind: WindowKind, view: View) {
+        if self.current().kind == kind && self.current().view == view && self.current().query.is_empty() {
             return;
         }
         self.history.truncate(self.cursor + 1);
@@ -111,11 +126,7 @@ impl Browser {
             title: title.into(),
             scroll: 0,
             query: String::new(),
-            view: if kind == WindowKind::ControlPage(Page::AllItems) {
-                View::LargeIcons
-            } else {
-                View::Category
-            },
+            view,
         });
         if self.history.len() > 128 {
             self.history.remove(0);
@@ -218,7 +229,8 @@ pub fn breadcrumbs(
         WindowKind::ControlCategory(_) | WindowKind::ControlPage(Page::AllItems) => {
             kinds.push(kind)
         }
-        WindowKind::UserAccounts => kinds.push(WindowKind::ControlCategory(5)),
+        WindowKind::UserAccounts => kinds.push(WindowKind::ControlCategory(4)),
+        WindowKind::Personalization => kinds.extend([WindowKind::ControlCategory(5), kind]),
         _ => kinds.extend([WindowKind::ControlPage(Page::AllItems), kind]),
     }
     let mut parts: Vec<_> = kinds.into_iter().map(Window).collect();
@@ -334,128 +346,103 @@ macro_rules! link {
 }
 pub const SHORTCUTS: [&[Link]; 8] = [
     &[
-        link!(strings::REVIEW_YOUR_COMPUTER_S_STATUS, WindowKind::ControlPage(Page::ActionCenter)),
-        link!(strings::WINDOWS_FIREWALL, WindowKind::ControlPage(Page::Firewall)),
         link!(
-            strings::BACK_UP_YOUR_COMPUTER,
-            WindowKind::ControlCategory(0)
+            strings::REVIEW_YOUR_COMPUTER_S_STATUS,
+            WindowKind::ControlPage(Page::ActionCenter)
         ),
-        link!(
-            strings::FIND_AND_FIX_PROBLEMS,
-            WindowKind::ControlCategory(0)
-        ),
+        link!(strings::BACK_UP_YOUR_COMPUTER, WindowKind::Application(AppId::BackupAndRestore)),
+        link!(strings::FIND_AND_FIX_PROBLEMS, WindowKind::ControlPage(Page::Unavailable("Troubleshooting"))),
     ],
     &[
-        link!(
-            strings::VIEW_NETWORK_STATUS_AND_TASKS,
-            WindowKind::ShellSettings(Flyout::Network)
-        ),
-        link!(
-            strings::CHOOSE_HOMEGROUP_AND_SHARING_OPTIONS,
-            WindowKind::ShellSettings(Flyout::Network)
-        ),
+        link!("Connect to the Internet", WindowKind::ControlPage(Page::Unavailable("Internet Options"))),
+        link!(strings::VIEW_NETWORK_STATUS_AND_TASKS, WindowKind::ShellSettings(Flyout::Network)),
+        link!(strings::CHOOSE_HOMEGROUP_AND_SHARING_OPTIONS, WindowKind::ControlPage(Page::Unavailable("HomeGroup"))),
     ],
     &[
-        link!(
-            strings::VIEW_DEVICES_AND_PRINTERS,
-            WindowKind::Application(AppId::DeviceManager)
-        ),
-        link!(
-            strings::ADD_A_DEVICE,
-            WindowKind::Application(AppId::DeviceManager)
-        ),
-        link!(strings::CONNECT_TO_A_PROJECTOR, WindowKind::DisplaySettings),
-        link!(
-            strings::ADJUST_COMMONLY_USED_MOBILITY_SETTINGS,
-            WindowKind::ControlCategory(2)
-        ),
+        link!(strings::VIEW_DEVICES_AND_PRINTERS, WindowKind::ControlPage(Page::DevicesAndPrinters)),
+        link!(strings::ADD_A_DEVICE, WindowKind::ControlPage(Page::Unavailable("Add a device"))),
     ],
     &[link!(
         strings::UNINSTALL_A_PROGRAM,
         WindowKind::ControlPage(Page::ProgramsAndFeatures)
     )],
     &[
-        link!(
-            strings::ADD_OR_REMOVE_USER_ACCOUNTS,
-            WindowKind::UserAccounts
-        ),
-        link!(
-            strings::SET_UP_PARENTAL_CONTROLS_FOR_ANY_USER,
-            WindowKind::UserAccounts
-        ),
+        link!(strings::ADD_OR_REMOVE_USER_ACCOUNTS, WindowKind::ControlPage(Page::ManageAccounts)),
+        link!(strings::SET_UP_PARENTAL_CONTROLS_FOR_ANY_USER, WindowKind::ControlPage(Page::Unavailable("Parental Controls"))),
     ],
     &[
         link!(strings::CHANGE_THE_THEME, WindowKind::Personalization),
-        link!(
-            strings::CHANGE_DESKTOP_BACKGROUND,
-            WindowKind::Personalization
-        ),
-        link!(
-            strings::ADJUST_SCREEN_RESOLUTION,
-            WindowKind::DisplaySettings
-        ),
+        link!(strings::CHANGE_DESKTOP_BACKGROUND, WindowKind::ControlPage(Page::DesktopBackground)),
+        link!(strings::ADJUST_SCREEN_RESOLUTION, WindowKind::DisplaySettings),
     ],
     &[
-        link!(
-            strings::CHANGE_KEYBOARDS_OR_OTHER_INPUT_METHODS,
-            WindowKind::ControlCategory(6)
-        ),
-        link!(
-            strings::CHANGE_DISPLAY_LANGUAGE,
-            WindowKind::ControlCategory(6)
-        ),
+        link!(strings::CHANGE_KEYBOARDS_OR_OTHER_INPUT_METHODS, WindowKind::ControlPage(Page::Unavailable("Region and Language"))),
+        link!(strings::CHANGE_DISPLAY_LANGUAGE, WindowKind::ControlPage(Page::Unavailable("Region and Language"))),
     ],
     &[
-        link!(
-            strings::LET_WINDOWS_SUGGEST_SETTINGS,
-            WindowKind::Application(AppId::EaseOfAccessCenter)
-        ),
-        link!(
-            strings::OPTIMIZE_VISUAL_DISPLAY,
-            WindowKind::ControlPage(Page::TextSize)
-        ),
+        link!(strings::LET_WINDOWS_SUGGEST_SETTINGS, WindowKind::Application(AppId::EaseOfAccessCenter)),
+        link!(strings::OPTIMIZE_VISUAL_DISPLAY, WindowKind::Application(AppId::EaseOfAccessCenter)),
     ],
 ];
+// Default English Ultimate installation, in the order used by both icon views.
 pub const ITEMS: &[Link] = &[
-    link!(strings::SYSTEM, WindowKind::System),
-    link!(strings::SCREEN_RESOLUTION, WindowKind::DisplaySettings),
-    link!(strings::DISPLAY, WindowKind::ControlPage(Page::TextSize)),
-    link!(strings::PERSONALIZATION, WindowKind::Personalization),
-    link!(strings::USER_ACCOUNTS, WindowKind::UserAccounts),
+    link!("Action Center", WindowKind::ControlPage(Page::ActionCenter)),
+    link!("Administrative Tools", WindowKind::ComputerManagement),
+    link!("AutoPlay", WindowKind::ControlPage(Page::Unavailable("AutoPlay"))),
+    link!("Backup and Restore", WindowKind::Application(AppId::BackupAndRestore)),
+    link!("BitLocker Drive Encryption", WindowKind::ControlPage(Page::Unavailable("BitLocker Drive Encryption"))),
+    link!("Color Management", WindowKind::ControlPage(Page::Unavailable("Color Management"))),
+    link!("Credential Manager", WindowKind::ControlPage(Page::CredentialManager)),
+    link!("Date and Time", WindowKind::ShellSettings(Flyout::Clock)),
+    link!("Default Programs", WindowKind::Application(AppId::DefaultPrograms)),
+    link!("Desktop Gadgets", WindowKind::ControlPage(Page::Unavailable("Desktop Gadgets"))),
+    link!("Device Manager", WindowKind::Application(AppId::DeviceManager)),
+    link!("Devices and Printers", WindowKind::ControlPage(Page::DevicesAndPrinters)),
+    link!("Display", WindowKind::ControlPage(Page::TextSize)),
+    link!("Ease of Access Center", WindowKind::Application(AppId::EaseOfAccessCenter)),
+    link!("Folder Options", WindowKind::ControlPage(Page::Unavailable("Folder Options"))),
+    link!("Fonts", WindowKind::ControlPage(Page::Unavailable("Fonts"))),
+    link!("Getting Started", WindowKind::Application(AppId::GettingStarted)),
+    link!("HomeGroup", WindowKind::ControlPage(Page::Unavailable("HomeGroup"))),
+    link!("Indexing Options", WindowKind::ControlPage(Page::Unavailable("Indexing Options"))),
+    link!("Internet Options", WindowKind::ControlPage(Page::Unavailable("Internet Options"))),
+    link!("Keyboard", WindowKind::ControlPage(Page::Unavailable("Keyboard"))),
+    link!("Location and Other Sensors", WindowKind::ControlPage(Page::Unavailable("Location and Other Sensors"))),
+    link!("Mouse", WindowKind::ControlPage(Page::Unavailable("Mouse"))),
+    link!("Network and Sharing Center", WindowKind::ShellSettings(Flyout::Network)),
+    link!("Notification Area Icons", WindowKind::ShellSettings(Flyout::Overflow)),
+    link!("Parental Controls", WindowKind::ControlPage(Page::Unavailable("Parental Controls"))),
+    link!("Performance Information and Tools", WindowKind::ControlPage(Page::Unavailable("Performance Information and Tools"))),
+    link!("Personalization", WindowKind::Personalization),
+    link!("Phone and Modem", WindowKind::ControlPage(Page::Unavailable("Phone and Modem"))),
+    link!("Power Options", WindowKind::ControlPage(Page::Unavailable("Power Options"))),
     link!("Programs and Features", WindowKind::ControlPage(Page::ProgramsAndFeatures)),
-    link!(strings::ACTION_CENTER, WindowKind::ControlPage(Page::ActionCenter)),
-    link!(strings::WINDOWS_FIREWALL, WindowKind::ControlPage(Page::Firewall)),
-    link!("Advanced firewall rules", WindowKind::ControlPage(Page::FirewallRules)),
-    link!(strings::CREDENTIAL_MANAGER, WindowKind::ControlPage(Page::CredentialManager)),
-    link!(strings::SOUND, WindowKind::SoundSettings),
-    link!(
-        strings::DEVICE_MANAGER,
-        WindowKind::Application(AppId::DeviceManager)
-    ),
-    link!(
-        strings::NETWORK_AND_SHARING_CENTER,
-        WindowKind::ShellSettings(Flyout::Network)
-    ),
-    link!(
-        strings::DEFAULT_PROGRAMS,
-        WindowKind::Application(AppId::DefaultPrograms)
-    ),
-    link!(
-        strings::EASE_OF_ACCESS_CENTER,
-        WindowKind::Application(AppId::EaseOfAccessCenter)
-    ),
-    link!(
-        strings::DATE_AND_TIME,
-        WindowKind::ShellSettings(Flyout::Clock)
-    ),
-    link!(
-        strings::ADMINISTRATIVE_TOOLS,
-        WindowKind::ComputerManagement
-    ),
+    link!("Recovery", WindowKind::Application(AppId::SystemRestore)),
+    link!("Region and Language", WindowKind::ControlPage(Page::Unavailable("Region and Language"))),
+    link!("RemoteApp and Desktop Connections", WindowKind::ControlPage(Page::Unavailable("RemoteApp and Desktop Connections"))),
+    link!("Sound", WindowKind::SoundSettings),
+    link!("Speech Recognition", WindowKind::ControlPage(Page::Unavailable("Speech Recognition"))),
+    link!("Sync Center", WindowKind::ControlPage(Page::Unavailable("Sync Center"))),
+    link!("System", WindowKind::System),
+    link!("Taskbar and Start Menu", WindowKind::ControlPage(Page::Unavailable("Taskbar and Start Menu"))),
+    link!("Troubleshooting", WindowKind::ControlPage(Page::Unavailable("Troubleshooting"))),
+    link!("User Accounts", WindowKind::UserAccounts),
+    link!("Windows CardSpace", WindowKind::ControlPage(Page::Unavailable("Windows CardSpace"))),
+    link!("Windows Defender", WindowKind::ControlPage(Page::Unavailable("Windows Defender"))),
+    link!("Windows Firewall", WindowKind::ControlPage(Page::Firewall)),
+    link!("Windows Update", WindowKind::ControlPage(Page::Unavailable("Windows Update"))),
 ];
 const TASKS: &[Link] = &[
-    link!("Turn Windows features on or off", WindowKind::Application(AppId::WindowsFeatures)),
-    link!("Change User Account Control settings", WindowKind::Application(AppId::UacSettings)),
+    link!(strings::SCREEN_RESOLUTION, WindowKind::DisplaySettings),
+    link!("Advanced firewall rules", WindowKind::ControlPage(Page::FirewallRules)),
+    link!(
+        "Turn Windows features on or off",
+        WindowKind::Application(AppId::WindowsFeatures)
+    ),
+    link!(
+        "Change User Account Control settings",
+        WindowKind::Application(AppId::UacSettings)
+    ),
 ];
 pub fn title(kind: WindowKind) -> &'static str {
     match kind {
@@ -467,6 +454,12 @@ pub fn title(kind: WindowKind) -> &'static str {
         WindowKind::System => strings::SYSTEM,
         WindowKind::DisplaySettings => strings::SCREEN_RESOLUTION,
         WindowKind::ControlPage(Page::AllItems) => strings::ALL_CONTROL_PANEL_ITEMS,
+        WindowKind::ControlPage(Page::DevicesAndPrinters) => "Devices and Printers",
+        WindowKind::ControlPage(Page::ManageAccounts) => "Manage Accounts",
+        WindowKind::ControlPage(Page::AccountPicture) => "Change Your Picture",
+        WindowKind::ControlPage(Page::AccountPassword) => "Change Your Password",
+        WindowKind::ControlPage(Page::DesktopBackground) => "Desktop Background",
+        WindowKind::ControlPage(Page::Unavailable(label)) => label,
         WindowKind::ControlPage(Page::Properties(_)) => strings::SYSTEM_PROPERTIES,
         WindowKind::ControlPage(Page::DisplayAdvanced) => strings::DISPLAY_ADAPTER_PROPERTIES,
         WindowKind::ControlPage(Page::TextSize) => strings::DISPLAY,
@@ -531,6 +524,26 @@ impl ShellModel {
         if self.control_browser(id).is_none() {
             return false;
         }
+        let account_page = match destination {
+            WindowKind::ControlPage(Page::ManageAccounts) => Some(AccountPage::Accounts),
+            WindowKind::ControlPage(Page::AccountPicture) => Some(AccountPage::Pictures),
+            WindowKind::ControlPage(Page::AccountPassword) => Some(AccountPage::Password),
+            _ => None,
+        };
+        let background = destination == WindowKind::ControlPage(Page::DesktopBackground);
+        let destination = if account_page.is_some() {
+            WindowKind::UserAccounts
+        } else if background {
+            WindowKind::Personalization
+        } else {
+            destination
+        };
+        let from_personalization = self.control_browser(id).is_some_and(|browser| {
+            browser.current().kind == WindowKind::Personalization && browser.current().query.is_empty()
+        });
+        if destination != WindowKind::Personalization && from_personalization {
+            self.personalization.cancel();
+        }
         if let WindowKind::Application(
             app @ (AppId::MemoryDiagnostic
             | AppId::Services
@@ -562,14 +575,22 @@ impl ShellModel {
             self.display.close_requested = false;
         }
         if destination == WindowKind::UserAccounts {
-            self.account_settings.open(AccountPage::Accounts);
+            self.account_settings.open(AccountPage::Home);
             self.account_settings.refresh();
+            match account_page {
+                Some(AccountPage::Pictures) => self.account_settings.open_own_picture(),
+                Some(AccountPage::Password) => self.account_settings.open_own_password(),
+                Some(page) => self.account_settings.open(page),
+                None if from_personalization => self.account_settings.open_own_picture(),
+                None => {}
+            }
         }
         if destination == WindowKind::SoundSettings {
             self.refresh_audio();
         }
         if destination == WindowKind::Personalization {
             self.personalization.open(&mut self.files);
+            if background { self.personalization.open_background(); }
         }
         if destination == WindowKind::ShellSettings(Flyout::Network) {
             self.network_settings.refresh();
@@ -614,6 +635,12 @@ impl ShellModel {
     }
     pub fn control_history(&mut self, id: u32, forward: bool) -> bool {
         if !forward
+            && self.control_browser(id).is_some_and(|b| b.current().kind == WindowKind::Personalization && b.current().query.is_empty())
+            && self.personalization.back()
+        {
+            return true;
+        }
+        if !forward
             && self.control_browser(id).is_some_and(|browser| {
                 browser.current().kind == WindowKind::UserAccounts
                     && browser.current().query.is_empty()
@@ -633,12 +660,16 @@ impl ShellModel {
         } {
             return true;
         }
-        if browser.current().kind == WindowKind::DisplaySettings {
+        let previous_kind = browser.current().kind;
+        if previous_kind == WindowKind::DisplaySettings {
             self.display.open = false;
             self.revert_display();
             if self.display.previous.is_some() {
                 return true;
             }
+        }
+        if previous_kind == WindowKind::Personalization {
+            self.personalization.cancel();
         }
         let Some(browser) = self.control_browser_mut(id) else {
             return false;
@@ -727,6 +758,16 @@ impl ShellModel {
             }
             return true;
         }
+        if browser.current().kind == WindowKind::Personalization && browser.current().query.is_empty() {
+            let previous_icons = self.personalization.desktop_icon_mask();
+            let handled = self.application_body(id).is_some_and(|body| {
+                self.personalization.gallery_key(body, key)
+            });
+            if previous_icons != self.personalization.desktop_icon_mask() {
+                self.refresh_system_desktop_icons();
+            }
+            return handled;
+        }
         if matches!(
             browser.current().kind,
             WindowKind::ControlPage(Page::Properties(_))
@@ -774,9 +815,7 @@ impl ShellModel {
                     maintenance::Data::Credentials(credentials) => {
                         credentials.key(key, &mut browser.message)
                     }
-                    maintenance::Data::FirewallRules(rules) => {
-                        rules.key(key, &mut browser.message)
-                    }
+                    maintenance::Data::FirewallRules(rules) => rules.key(key, &mut browser.message),
                     _ => false,
                 };
                 if handled {
@@ -871,18 +910,14 @@ impl ShellModel {
                 if let Some(index) =
                     (0..3).find(|i| Rect::new(r.x, r.y + 25 + i * 26, r.width, 26).contains(x, y))
                 {
+                    let (kind, view) = match index {
+                        0 => (WindowKind::ControlPanel, View::Category),
+                        1 => (WindowKind::ControlPage(Page::AllItems), View::LargeIcons),
+                        _ => (WindowKind::ControlPage(Page::AllItems), View::SmallIcons),
+                    };
                     if let Some(browser) = self.control_browser_mut(id) {
-                        browser.current_mut().view = match index {
-                            0 => View::Category,
-                            1 => View::LargeIcons,
-                            _ => View::SmallIcons,
-                        };
+                        browser.visit_with_view(title(kind), kind, view);
                         browser.view_open = false;
-                        browser.current_mut().scroll = 0;
-                        if index == 0 {
-                            browser.current_mut().kind = WindowKind::ControlPanel;
-                            browser.current_mut().title = strings::CONTROL_PANEL.into();
-                        }
                     }
                     self.sync_control_visit(id);
                     return true;
@@ -926,21 +961,34 @@ impl ShellModel {
                 }
                 true
             }
-            WindowKind::ControlCategory(_) | WindowKind::ComputerManagement => {
+            WindowKind::ControlCategory(category) => {
+                let font = self.fonts.get(paint::FONT).unwrap();
+                if let Some((_, destination, _)) = category_sidebar(b, &font).into_iter()
+                    .find(|(row, _, _)| row.contains(x, y))
+                {
+                    return self.navigate_control(id, destination);
+                }
+                if let Some((_, link, _)) = category_rows(page, category as usize, &font)
+                    .into_iter().find(|(row, _, _)| row.contains(x, y))
+                {
+                    return self.navigate_control(id, link.kind);
+                }
+                true
+            }
+            WindowKind::ComputerManagement => {
                 if Rect::new(page.x + 14, page.y + 12, 150, 24).contains(x, y) {
                     return self.navigate_control(id, WindowKind::ControlPanel);
-                }
-                if matches!(kind, WindowKind::ControlCategory(_)) {
-                    for i in 0..8 {
-                        if Rect::new(page.x + 14, page.y + 58 + i * 30, 156, 24).contains(x, y) {
-                            return self.navigate_control(id, WindowKind::ControlCategory(i as u8));
-                        }
-                    }
                 }
                 for (i, (_, destination)) in ShellModel::namespace_links(kind).iter().enumerate() {
                     if category_item_rect(page, i).contains(x, y) {
                         return self.navigate_control(id, *destination);
                     }
+                }
+                true
+            }
+            WindowKind::ControlPage(Page::DevicesAndPrinters) => {
+                if devices_manager_link(page).contains(x, y) {
+                    return self.navigate_control(id, WindowKind::Application(AppId::DeviceManager));
                 }
                 true
             }
@@ -1038,7 +1086,9 @@ impl ShellModel {
                 }
                 true
             }
-            WindowKind::ControlPage(kind @ (Page::ProgramsAndFeatures | Page::ActionCenter | Page::Firewall)) => {
+            WindowKind::ControlPage(
+                kind @ (Page::ProgramsAndFeatures | Page::ActionCenter | Page::Firewall),
+            ) => {
                 if let Some(destination) = maintenance::click(kind, page, x, y) {
                     return self.navigate_control(id, destination);
                 }
@@ -1082,7 +1132,8 @@ impl ShellModel {
                         _ => false,
                     };
                     if handled {
-                        browser.current_mut().scroll = scroll.min(browser.data.height().saturating_sub(b.height));
+                        browser.current_mut().scroll =
+                            scroll.min(browser.data.height().saturating_sub(b.height));
                         return true;
                     }
                 }
@@ -1108,6 +1159,55 @@ impl ShellModel {
         self.sync_control_visit(id);
     }
 }
+pub(super) fn category_sidebar(
+    b: Rect, font: &crate::graphics::font::FontLib,
+) -> [(Rect, WindowKind, &'static str); 9] {
+    let mut y = b.y + 13;
+    core::array::from_fn(|i| {
+        let (destination, label) = if i == 0 {
+            (WindowKind::ControlPanel, strings::CONTROL_PANEL_HOME)
+        } else {
+            (WindowKind::ControlCategory((i - 1) as u8), CATEGORIES[i - 1])
+        };
+        let height = (paint::wrapped_lines(font, label, 170, 12) * 13 + 8).max(24);
+        let row = Rect::new(b.x + 13, y, 170, height);
+        y += if i == 0 { 32 } else { height as i32 };
+        (row, destination, label)
+    })
+}
+
+pub(super) fn category_rows(
+    b: Rect,
+    category: usize,
+    font: &crate::graphics::font::FontLib,
+) -> Vec<(Rect, Link, bool)> {
+    let mut rows = Vec::new();
+    let left = b.x + 234;
+    let right = b.x + b.width as i32 - 10;
+    let width = (right - left).max(1) as u32;
+    let mut y = b.y + 16;
+    for section in categories::SECTIONS.get(category).into_iter().flat_map(|sections| *sections) {
+        rows.push((Rect::new(left, y, width, 20), section.heading, true));
+        y += 20;
+        let mut x = left;
+        for task in section.tasks {
+            let task_width = font.measure(task.text, 12).map_or(width, |m| m.width + 1).min(width);
+            if x > left && x + task_width as i32 > right {
+                y += 17;
+                x = left;
+            }
+            rows.push((Rect::new(x, y, task_width, 17), *task, false));
+            x += task_width as i32 + 20;
+        }
+        y += 26;
+    }
+    rows
+}
+
+pub(super) fn devices_manager_link(b: Rect) -> Rect {
+    Rect::new(b.x + 24, b.y + 110, b.width.saturating_sub(48), 26)
+}
+
 pub fn category_item_rect(b: Rect, index: usize) -> Rect {
     Rect::new(
         b.x + 196,
@@ -1116,15 +1216,24 @@ pub fn category_item_rect(b: Rect, index: usize) -> Rect {
         56,
     )
 }
+fn item_columns(width: u32, view: View) -> u32 {
+    let minimum = if view == View::SmallIcons { 194 } else { 215 };
+    (width.saturating_sub(42) / minimum).clamp(1, 3)
+}
+
+fn item_row_height(view: View) -> u32 {
+    if view == View::SmallIcons { 25 } else { 50 }
+}
+
 pub fn item_rect(b: Rect, index: usize, view: View) -> Rect {
-    let columns = if b.width >= 600 { 3 } else { 2 };
-    let h = if view == View::SmallIcons { 36 } else { 68 };
-    let w = b.width.saturating_sub(48) / columns;
+    let columns = item_columns(b.width, view);
+    let row_height = item_row_height(view);
+    let w = b.width.saturating_sub(42) / columns;
     Rect::new(
-        b.x + 24 + (index as u32 % columns * w) as i32,
-        b.y + 66 + (index as u32 / columns * h) as i32,
-        w,
-        h - 4,
+        b.x + 17 + (index as u32 % columns * w) as i32,
+        b.y + 84 + (index as u32 / columns * row_height) as i32,
+        w.saturating_sub(6),
+        row_height,
     )
 }
 pub fn filtered_items(query: &str) -> impl Iterator<Item = &'static Link> + '_ {
@@ -1166,14 +1275,11 @@ pub fn visit_height(visit: &Visit, width: u32, font: &crate::graphics::font::Fon
         || visit.kind == WindowKind::ControlPage(Page::AllItems)
         || visit.kind == WindowKind::ControlPanel && visit.view != View::Category
     {
-        let columns = if width >= 600 { 3 } else { 2 };
-        return 76
+        let columns = item_columns(width.saturating_sub(16), visit.view);
+        return 84
             + (filtered_items(&visit.query).count() as u32).div_ceil(columns)
-                * if visit.view == View::SmallIcons {
-                    36
-                } else {
-                    68
-                };
+                * item_row_height(visit.view)
+            + 18;
     }
     if visit.kind == WindowKind::ControlPanel {
         let b = Rect::new(0, 0, width.saturating_sub(16), 0);
@@ -1185,6 +1291,11 @@ pub fn visit_height(visit: &Visit, width: u32, font: &crate::graphics::font::Fon
             })
             .max()
             .unwrap_or(392);
+    }
+    if let WindowKind::ControlCategory(category) = visit.kind {
+        let b = Rect::new(0, 0, width.saturating_sub(16), 0);
+        return category_rows(b, category as usize, font).last()
+            .map_or(270, |(row, _, _)| (row.y as u32 + row.height + 18).max(270));
     }
     // Existing interactive applets own their scrolling and should receive their full client area.
     if matches!(

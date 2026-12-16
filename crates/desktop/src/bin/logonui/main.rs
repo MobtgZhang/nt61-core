@@ -103,7 +103,7 @@ impl Layout {
             password_width: (height * 225 / 768).max(200),
             password_height,
             password_y: height * 61 / 100,
-            bottom_y: height.saturating_sub(password_height + height / 28),
+            bottom_y: nt61_desktop::session::secure_button_y(height) as u32,
         }
     }
 }
@@ -120,7 +120,7 @@ struct LogonAssets {
     ease: Image,
     power: LogonPowerButtons,
     menu_fonts: font_view::FontPack,
-    welcome_fonts: font_view::FontPack,
+    progress_font: alloc::rc::Rc<nt61_desktop::graphics::font::FontLib>,
     wallpaper: Surface,
     login_background: Surface,
 }
@@ -174,10 +174,7 @@ fn logonui_main() -> ! {
         .first()
         .map(|a| a.name.clone())
         .unwrap_or_else(|| USER_NAME.into());
-    if picker.accounts.len() == 1 {
-        if let Some(screen) = assets.as_mut() {
-            screen.set_account(&picker.accounts[0], framebuffer.width, framebuffer.height);
-        }
+    if picker.accounts.is_empty() {
         picker.screen = nt61_desktop::session::Screen::Credentials;
     }
     if picker.screen == nt61_desktop::session::Screen::Users {
@@ -248,11 +245,7 @@ fn logonui_main() -> ! {
                 screen.transition_frame(
                     &mut frame,
                     &framebuffer,
-                    if action == nt61_desktop::shell::PowerAction::Restart {
-                        "Restarting..."
-                    } else {
-                        "Shutting down..."
-                    },
+                    "Shutting down...",
                     0,
                 );
                 present_surface_with(&frame, &mut frame_rgba);
@@ -304,7 +297,9 @@ fn logonui_main() -> ! {
             if picker.screen == nt61_desktop::session::Screen::Credentials {
                 selected_user = picker.user.clone();
                 credentials.clear();
-                authentication_failed = false;
+                authentication_failed = intent == nt61_desktop::session::Intent::Authenticate
+                    && !sign_in(&selected_user, "", assets.as_ref(), &mut frame,
+                        &framebuffer, &mut frame_rgba);
                 notice = None;
                 arch::debug_str("[LOGONUI] credentials ready\r\n");
                 if let Some(account) = picker.accounts.iter().find(|a| a.name == selected_user) {
@@ -321,7 +316,7 @@ fn logonui_main() -> ! {
                         &framebuffer,
                         &mut frame,
                         &credentials,
-                        false,
+                        authentication_failed,
                         &controls,
                         false,
                     );
@@ -332,7 +327,7 @@ fn logonui_main() -> ! {
             }
             continue;
         }
-        if key_pending && key == 27 && !power_menu.open && picker.accounts.len() > 1 {
+        if key_pending && key == 27 && !power_menu.open && !picker.accounts.is_empty() {
             picker.select_users();
             if let Some(screen) = assets.as_ref() {
                 draw_account_picker(screen, &picker, &mut frame);
@@ -414,6 +409,9 @@ fn logonui_main() -> ! {
             let before = power_menu.clone();
             power_action = power_menu.key(key);
             popup_redraw = before != power_menu;
+            if key == 27 && !power_menu.open {
+                key_redraw = controls.set_focus(CONTROL_PASSWORD).is_some();
+            }
         } else if key_pending {
             key_redraw = match controls.route_key(key) {
                 Some(ControlEvent::Submit | ControlEvent::Activated(CONTROL_SUBMIT)) => {
@@ -453,34 +451,10 @@ fn logonui_main() -> ! {
 
         if submit {
             let password = credentials.as_str().unwrap_or(" ");
-            let authenticated =
-                nt61_desktop::platform::services::logon(&selected_user, password).is_ok();
+            let _ = sign_in(
+                &selected_user, password, assets.as_ref(), &mut frame, &framebuffer, &mut frame_rgba,
+            );
             credentials.clear();
-            if authenticated {
-                if let Some(screen) = assets.as_ref() {
-                    let started = arch::ticks();
-                    let mut next_frame = started;
-                    loop {
-                        let now = arch::ticks();
-                        if now < next_frame {
-                            core::hint::spin_loop();
-                            continue;
-                        }
-                        screen.welcome_frame(
-                            &mut frame,
-                            &framebuffer,
-                            ((now - started) / 50) as usize,
-                        );
-                        present_surface_with(&frame, &mut frame_rgba);
-                        if now.saturating_sub(started) >= 240 {
-                            break;
-                        }
-                        next_frame = now.saturating_add(50).min(started.saturating_add(240));
-                    }
-                }
-                arch::debug_str("[LOGONUI] welcome frame ready\r\n");
-                arch::exit_process(0);
-            }
             authentication_failed = true;
             notice = None;
             redraw = true;
@@ -633,6 +607,25 @@ fn build_login_controls(width: u32, _height: u32, layout: &Layout) -> ControlTre
     tree
 }
 
+fn sign_in(
+    user: &str,
+    password: &str,
+    assets: Option<&LogonAssets>,
+    frame: &mut Surface,
+    framebuffer: &arch::DesktopFramebufferInfo,
+    rgba: &mut [u8],
+) -> bool {
+    if nt61_desktop::platform::services::logon(user, password).is_err() {
+        return false;
+    }
+    if let Some(screen) = assets {
+        screen.transition_frame(frame, framebuffer, "Welcome", 0);
+        present_surface_with(frame, rgba);
+    }
+    arch::debug_str("[LOGONUI] welcome frame ready\r\n");
+    arch::exit_process(0)
+}
+
 fn draw_account_picker(
     assets: &LogonAssets,
     session: &nt61_desktop::session::Session,
@@ -646,7 +639,9 @@ fn draw_account_picker(
             let x = bounds.x + (bounds.width.saturating_sub(assets.fonts.measure(text)) / 2) as i32;
             assets.fonts.draw_color(frame, text, x, bounds.y, color);
         },
-        |frame, text, bounds, color| assets.fonts.draw_centered(frame, text, bounds, color),
+        |frame, text, bounds, color| {
+            assets.menu_fonts.draw_color(frame, text, bounds.x, bounds.y, color);
+        },
     );
 }
 impl LogonAssets {
@@ -710,7 +705,7 @@ impl LogonAssets {
         arch::debug_str("[LOGONUI] asset ease ok\r\n");
         let power = LogonPowerButtons::load()?;
         let menu_fonts = font_view::FontPack::with_library(12, &library)?;
-        let welcome_fonts = font_view::FontPack::with_library(28, &library)?;
+        let progress_font = library.get(nt61_desktop::control_browser::paint::FONT).ok()?;
         arch::debug_str("[LOGONUI] asset power ok\r\n");
         let wallpaper = decoded_wallpaper();
         let wallpaper = wallpaper?;
@@ -735,7 +730,7 @@ impl LogonAssets {
             ease,
             power,
             menu_fonts,
-            welcome_fonts,
+            progress_font,
             login_background: background.clone(),
             wallpaper: background,
         };
@@ -917,18 +912,8 @@ impl LogonAssets {
 
         self.draw_centered_labelled(frame, &self.user_name, width, layout.user_y);
 
-        let brand_width = (350 * height / 768).clamp(280, 438).min(width);
-        self.draw_image(
-            frame,
-            &self.brand,
-            width.saturating_sub(brand_width) / 2,
-            layout.bottom_y,
-            brand_width,
-        );
-    }
-
-    fn welcome_frame(&self, frame: &mut Surface, fb: &arch::DesktopFramebufferInfo, phase: usize) {
-        self.transition_frame(frame, fb, "Welcome", phase);
+        let brand = nt61_desktop::session::secure_brand_bounds(width, height);
+        self.draw_image(frame, &self.brand, brand.x as u32, brand.y as u32, brand.width);
     }
 
     fn transition_frame(
@@ -939,28 +924,9 @@ impl LogonAssets {
         phase: usize,
     ) {
         frame.copy_from(&self.wallpaper);
-        let text_width = self.welcome_fonts.measure(text);
-        let x = fb.width.saturating_sub(text_width + 32) / 2;
-        let y = (fb.height / 2) as i32;
-        self.welcome_fonts
-            .draw_onto(frame, text, x as i32, y, font_view::Ink::White);
-        const BUSY: &[u8] = include_bytes!("../../../assets/windows7/logon-buttons/busy-20.rgba");
-        let offset = phase % (BUSY.len() / 1600) * 1600;
-        blit_rgba(
-            frame,
-            &BUSY[offset..offset + 1600],
-            80,
-            Rect::new((x + text_width + 12) as i32, y + 7, 20, 20),
-        );
-        let layout = Layout::new(fb.width, fb.height);
-        let brand_width = (350 * fb.height / 768).clamp(280, 438).min(fb.width);
-        self.draw_image(
-            frame,
-            &self.brand,
-            fb.width.saturating_sub(brand_width) / 2,
-            layout.bottom_y,
-            brand_width,
-        );
+        nt61_desktop::session::draw_progress_message(frame, &self.progress_font, text, phase);
+        let brand = nt61_desktop::session::secure_brand_bounds(fb.width, fb.height);
+        self.draw_image(frame, &self.brand, brand.x as u32, brand.y as u32, brand.width);
     }
 
     fn draw_image(&self, frame: &mut Surface, image: &Image, x: u32, y: u32, target_width: u32) {

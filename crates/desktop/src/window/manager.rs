@@ -543,9 +543,7 @@ mod tests {
         assert_eq!(message.kind, WM_LBUTTONDOWN);
         assert_eq!(session.pop_message().unwrap().window, top);
         session.destroy_window(top);
-        assert!(
-            !session.queue.iter().any(|message| message.window == top)
-        );
+        assert!(!session.queue.iter().any(|message| message.window == top));
     }
 
     #[test]

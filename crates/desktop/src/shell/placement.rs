@@ -55,7 +55,8 @@ impl WindowState {
         let frame_x = super::layout::MAXIMIZED_FRAME_X as i32;
         let frame_y = super::layout::MAXIMIZED_FRAME_Y as i32;
         (self.x, self.y, self.width, self.height) = (
-            -frame_x, -frame_y,
+            -frame_x,
+            -frame_y,
             (width as i32).saturating_add(2 * frame_x),
             (height as i32).saturating_add(2 * frame_y),
         );
@@ -64,7 +65,12 @@ impl WindowState {
 
 impl ShellModel {
     pub(super) fn toggle_window_maximize(&mut self, id: u32, width: u32, height: u32) {
-        if let Some(window) = self.taskbar.windows.iter_mut().find(|w| w.id == id && !w.folder_picker && !w.message_box) {
+        if let Some(window) = self
+            .taskbar
+            .windows
+            .iter_mut()
+            .find(|w| w.id == id && !w.folder_picker && !w.message_box)
+        {
             if window.maximized {
                 window.restore_normal_placement();
             } else {
@@ -74,25 +80,43 @@ impl ShellModel {
     }
 
     pub fn window_shortcut(&mut self, shortcut: WindowShortcut) {
-        let Some(id) = self.selected_window else { return };
-        let Some(window) = self.taskbar.windows.iter_mut().find(|w| w.id == id && !w.minimized && !w.folder_picker && !w.message_box) else {
+        let Some(id) = self.selected_window else {
+            return;
+        };
+        let Some(window) = self
+            .taskbar
+            .windows
+            .iter_mut()
+            .find(|w| w.id == id && !w.minimized && !w.folder_picker && !w.message_box)
+        else {
             return;
         };
         match shortcut {
             WindowShortcut::Left | WindowShortcut::Right => {
-                let side = if shortcut == WindowShortcut::Left { SnapSide::Left } else { SnapSide::Right };
+                let side = if shortcut == WindowShortcut::Left {
+                    SnapSide::Left
+                } else {
+                    SnapSide::Right
+                };
                 match window.snapped {
                     Some(previous) if previous != side => window.restore_normal_placement(),
-                    Some(_) => self.snap_window(id, self.viewport.0, match side {
-                        SnapSide::Left => SnapSide::Right,
-                        SnapSide::Right => SnapSide::Left,
-                    }),
+                    Some(_) => self.snap_window(
+                        id,
+                        self.viewport.0,
+                        match side {
+                            SnapSide::Left => SnapSide::Right,
+                            SnapSide::Right => SnapSide::Left,
+                        },
+                    ),
                     None => self.snap_window(id, self.viewport.0, side),
                 }
             }
             WindowShortcut::Up => {
                 if !window.maximized {
-                    window.maximize(self.viewport.0, self.viewport.1.saturating_sub(TASKBAR_HEIGHT));
+                    window.maximize(
+                        self.viewport.0,
+                        self.viewport.1.saturating_sub(TASKBAR_HEIGHT),
+                    );
                 }
             }
             WindowShortcut::Down => {
@@ -100,7 +124,10 @@ impl ShellModel {
                     window.restore_normal_placement();
                 } else {
                     window.minimized = true;
-                    self.selected_window = self.taskbar.windows.iter()
+                    self.selected_window = self
+                        .taskbar
+                        .windows
+                        .iter()
                         .filter(|w| !w.minimized && w.id != id)
                         .max_by_key(|w| self.window_z_order(w.id))
                         .map(|w| w.id);

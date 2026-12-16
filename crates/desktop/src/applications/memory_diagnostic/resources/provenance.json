@@ -1,0 +1,14 @@
+{
+  "source": "Windows 7 SP1 Ultimate x64 zh-CN (6.1.7601.17514)",
+  "module": "Windows/System32/MdSched.exe",
+  "sha256": "d909466452583bbc8227ed9943cf373084e6000be2c530cf81ac38ed19a9e1d0",
+  "rt_group_icon": 5000,
+  "rt_icon_by_size": {
+    "16": 13,
+    "24": 12,
+    "32": 11,
+    "48": 10,
+    "256": 9
+  },
+  "command-arrow.rgba": "16 px command-link glyph, normalized from Windows Memory Diagnostic reference capture"
+}

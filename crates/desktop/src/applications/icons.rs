@@ -19,11 +19,23 @@ pub fn rgba(id: AppId) -> &'static [u8] {
     match id {
         AppId::PhotoViewer => &super::system_icons::PHOTO_RGBA,
         AppId::DeviceManager | AppId::IscsiInitiator => &super::system_icons::DEVICE_RGBA,
-        AppId::ComputerManagement | AppId::ActionCenter | AppId::Firewall | AppId::FirewallRules | AppId::CredentialManager | AppId::LocalGroupPolicyEditor | AppId::ComponentServices | AppId::BackupAndRestore | AppId::SystemRestore | AppId::RemoteAssistance => include_bytes!("computer_management/resources/icon-64.rgba"),
+        AppId::ComputerManagement
+        | AppId::ActionCenter
+        | AppId::Firewall
+        | AppId::FirewallRules
+        | AppId::CredentialManager
+        | AppId::LocalGroupPolicyEditor
+        | AppId::ComponentServices
+        | AppId::BackupAndRestore
+        | AppId::SystemRestore
+        | AppId::RemoteAssistance => include_bytes!("computer_management/resources/icon-64.rgba"),
         AppId::DirectXDiagnostic => include_bytes!("directx_diagnostic/resources/icon-64.rgba"),
         AppId::PerformanceMonitor => include_bytes!("performance_monitor/resources/icon-64.rgba"),
         AppId::MemoryDiagnostic => include_bytes!("memory_diagnostic/resources/icon-64.rgba"),
-        AppId::Services | AppId::PrintManagement | AppId::TaskScheduler | AppId::LocalSecurityPolicy => include_bytes!("services/resources/icon-64.rgba"),
+        AppId::Services
+        | AppId::PrintManagement
+        | AppId::TaskScheduler
+        | AppId::LocalSecurityPolicy => include_bytes!("services/resources/icon-64.rgba"),
         AppId::EventViewer => include_bytes!("event_viewer/resources/icon-64.rgba"),
         AppId::MediaPlayer | AppId::SoundRecorder => &super::media_player::icon::RGBA,
         AppId::Calculator => include_bytes!("calculator/resources/icon.rgba"),
@@ -43,7 +55,9 @@ pub fn rgba(id: AppId) -> &'static [u8] {
         AppId::Minesweeper => include_bytes!("minesweeper/resources/icon.rgba"),
         AppId::GettingStarted => include_bytes!("getting_started/resources/icon.rgba"),
         AppId::Help => include_bytes!("help/resources/icon.rgba"),
-        AppId::DefaultPrograms | AppId::ProgramsAndFeatures | AppId::WindowsFeatures => include_bytes!("default_programs/resources/icon.rgba"),
+        AppId::DefaultPrograms | AppId::ProgramsAndFeatures | AppId::WindowsFeatures => {
+            include_bytes!("default_programs/resources/icon.rgba")
+        }
         AppId::GamesExplorer => include_bytes!("games_explorer/resources/icon.rgba"),
         AppId::Solitaire => include_bytes!("games/solitaire/resources/icon-64.rgba"),
         AppId::SpiderSolitaire => include_bytes!("games/spider_solitaire/resources/icon-64.rgba"),
@@ -52,15 +66,23 @@ pub fn rgba(id: AppId) -> &'static [u8] {
         AppId::Chess => include_bytes!("games/chess/resources/icon-64.rgba"),
         AppId::Mahjong => include_bytes!("games/mahjong/resources/icon-64.rgba"),
         AppId::Notepad | AppId::PowerShellIse => include_bytes!("notepad/resources/icon-64.rgba"),
-        AppId::Explorer | AppId::WindowsEasyTransfer => include_bytes!("explorer/resources/icon.rgba"),
-        AppId::CommandPrompt | AppId::PowerShell => include_bytes!("command_prompt/resources/icon.rgba"),
+        AppId::Explorer | AppId::WindowsEasyTransfer => {
+            include_bytes!("explorer/resources/icon.rgba")
+        }
+        AppId::CommandPrompt | AppId::PowerShell => {
+            include_bytes!("command_prompt/resources/icon.rgba")
+        }
         AppId::ResourceMonitor => include_bytes!("resource_monitor/resources/icon.rgba"),
         AppId::MobilityCenter => include_bytes!("system_information/resources/icon.rgba"),
         AppId::EaseOfAccessCenter => include_bytes!("ease_of_access_center/resources/icon.rgba"),
         AppId::DiskCleanup => include_bytes!("disk_cleanup/resources/icon-32.rgba"),
         AppId::UacSettings => include_bytes!("explorer/resources/shell/shield-16.rgba"),
-        AppId::SystemConfiguration | AppId::RegistryEditor | AppId::OdbcAdministrator => include_bytes!("system_configuration/resources/icon-32.rgba"),
-        AppId::DiskPart | AppId::DiskManagement | AppId::DiskDefragmenter | AppId::RepairDisc => include_bytes!("diskpart/resources/icon.rgba"),
+        AppId::SystemConfiguration | AppId::RegistryEditor | AppId::OdbcAdministrator => {
+            include_bytes!("system_configuration/resources/icon-32.rgba")
+        }
+        AppId::DiskPart | AppId::DiskManagement | AppId::DiskDefragmenter | AppId::RepairDisc => {
+            include_bytes!("diskpart/resources/icon.rgba")
+        }
         AppId::BcdEdit => include_bytes!("bcdedit/resources/icon.rgba"),
     }
 }
@@ -136,14 +158,26 @@ fn sized(id: AppId, size: u32) -> (&'static [u8], u32) {
             _ => (&super::system_icons::DEVICE_RGBA, 64),
         },
         AppId::MediaPlayer | AppId::SoundRecorder => (&super::media_player::icon::RGBA, 64),
-        AppId::ComputerManagement | AppId::ActionCenter | AppId::Firewall | AppId::FirewallRules | AppId::CredentialManager | AppId::LocalGroupPolicyEditor | AppId::ComponentServices | AppId::BackupAndRestore | AppId::SystemRestore | AppId::RemoteAssistance => native_icon!("computer_management", size),
+        AppId::ComputerManagement
+        | AppId::ActionCenter
+        | AppId::Firewall
+        | AppId::FirewallRules
+        | AppId::CredentialManager
+        | AppId::LocalGroupPolicyEditor
+        | AppId::ComponentServices
+        | AppId::BackupAndRestore
+        | AppId::SystemRestore
+        | AppId::RemoteAssistance => native_icon!("computer_management", size),
         AppId::DirectXDiagnostic => native_icon!("directx_diagnostic", size),
         AppId::PerformanceMonitor => match size {
             0..=16 => (super::performance_monitor::ICON, 16),
             _ => (rgba(id), 64),
         },
         AppId::MemoryDiagnostic => native_icon!("memory_diagnostic", size),
-        AppId::Services | AppId::PrintManagement | AppId::TaskScheduler | AppId::LocalSecurityPolicy => native_icon!("services", size),
+        AppId::Services
+        | AppId::PrintManagement
+        | AppId::TaskScheduler
+        | AppId::LocalSecurityPolicy => native_icon!("services", size),
         AppId::EventViewer => native_icon!("event_viewer", size),
         AppId::Calculator => native_icon!("calculator", size),
         AppId::Paint => native_icon!("paint", size),
@@ -160,12 +194,17 @@ fn sized(id: AppId, size: u32) -> (&'static [u8], u32) {
             0..=16 => (include_bytes!("steps_recorder/resources/icon-16.rgba"), 16),
             17..=32 => (rgba(id), 32),
             33..=48 => (include_bytes!("steps_recorder/resources/icon-48.rgba"), 48),
-            _ => (include_bytes!("steps_recorder/resources/icon-256.rgba"), 256),
+            _ => (
+                include_bytes!("steps_recorder/resources/icon-256.rgba"),
+                256,
+            ),
         },
         AppId::Minesweeper => native_icon!("minesweeper", size),
         AppId::GettingStarted => native_icon!("getting_started", size),
         AppId::Help => native_icon!("help", size),
-        AppId::DefaultPrograms | AppId::ProgramsAndFeatures | AppId::WindowsFeatures => native_icon!("default_programs", size),
+        AppId::DefaultPrograms | AppId::ProgramsAndFeatures | AppId::WindowsFeatures => {
+            native_icon!("default_programs", size)
+        }
         AppId::GamesExplorer => native_icon!("games_explorer", size),
         AppId::Solitaire => game_icon!("solitaire", size),
         AppId::SpiderSolitaire => game_icon!("spider_solitaire", size),
@@ -184,11 +223,17 @@ fn sized(id: AppId, size: u32) -> (&'static [u8], u32) {
             _ => (rgba(id), 32),
         },
         AppId::UacSettings => (rgba(id), 16),
-        AppId::SystemConfiguration | AppId::RegistryEditor | AppId::OdbcAdministrator => match size {
-            0..=16 => (include_bytes!("system_configuration/resources/icon-16.rgba"), 16),
+        AppId::SystemConfiguration | AppId::RegistryEditor | AppId::OdbcAdministrator => match size
+        {
+            0..=16 => (
+                include_bytes!("system_configuration/resources/icon-16.rgba"),
+                16,
+            ),
             _ => (rgba(id), 32),
         },
-        AppId::DiskPart | AppId::DiskManagement | AppId::DiskDefragmenter | AppId::RepairDisc => native_icon!("diskpart", size),
+        AppId::DiskPart | AppId::DiskManagement | AppId::DiskDefragmenter | AppId::RepairDisc => {
+            native_icon!("diskpart", size)
+        }
         AppId::BcdEdit => native_icon!("bcdedit", size),
     }
 }

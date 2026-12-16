@@ -95,15 +95,18 @@ impl TreeView {
         };
         let id = self.next_id;
         self.next_id = id.checked_add(1)?;
-        self.items.insert(index, TreeItem {
-            id,
-            parent,
-            text: text.into(),
-            data,
-            expanded: false,
-            checked: false,
-            has_children: false,
-        });
+        self.items.insert(
+            index,
+            TreeItem {
+                id,
+                parent,
+                text: text.into(),
+                data,
+                expanded: false,
+                checked: false,
+                has_children: false,
+            },
+        );
         Some(id)
     }
     pub fn set_text(&mut self, id: u64, text: &str) -> bool {

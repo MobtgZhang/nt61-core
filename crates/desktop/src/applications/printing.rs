@@ -33,11 +33,17 @@ fn paper(app: &ApplicationSession) -> (f32, f32, [f32; 4]) {
     if page.landscape {
         core::mem::swap(&mut width, &mut height);
     }
-    let margins = page.margins.each_ref().map(|s| s.parse::<f32>().unwrap_or(20.0) * 72.0 / 25.4);
+    let margins = page
+        .margins
+        .each_ref()
+        .map(|s| s.parse::<f32>().unwrap_or(20.0) * 72.0 / 25.4);
     (width, height, margins)
 }
 
-fn selected_text<'a>(app: &'a ApplicationSession, options: &PrintDialog) -> Result<&'a str, String> {
+fn selected_text<'a>(
+    app: &'a ApplicationSession,
+    options: &PrintDialog,
+) -> Result<&'a str, String> {
     let AppState::Document(document) = &app.state else {
         return Err("This application has no printable text.".into());
     };
@@ -68,7 +74,12 @@ fn page_order(
     let start = selected.start;
     let count = selected.len();
     Ok((0..count * copies).map(move |index| {
-        start + if collate { index % count } else { index / copies }
+        start
+            + if collate {
+                index % count
+            } else {
+                index / copies
+            }
     }))
 }
 

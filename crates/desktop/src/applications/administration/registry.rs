@@ -213,12 +213,17 @@ pub(crate) fn installed_programs() -> Result<Vec<(String, String)>, u32> {
             };
             if values.iter().any(|value| {
                 value.name.eq_ignore_ascii_case("SystemComponent")
-                    && value.kind == 4 && value.data.as_slice() == 1u32.to_le_bytes()
+                    && value.kind == 4
+                    && value.data.as_slice() == 1u32.to_le_bytes()
             }) {
                 continue;
             }
-            let string = |name: &str| values.iter().find(|value| value.name.eq_ignore_ascii_case(name))
-                .and_then(Value::string);
+            let string = |name: &str| {
+                values
+                    .iter()
+                    .find(|value| value.name.eq_ignore_ascii_case(name))
+                    .and_then(Value::string)
+            };
             if let Some(name) = string("DisplayName").filter(|name| !name.is_empty()) {
                 programs.push((name, string("Publisher").unwrap_or_default()));
             }

@@ -90,12 +90,20 @@ fn action_center_opens_system_restore_without_leaving_the_page() {
     let mut shell = ShellModel::new(Theme::aero());
     let action_center = WindowKind::ControlPage(Page::ActionCenter);
     let id = shell.open_window_with_kind("Action Center", 40, 40, 800, 580, action_center);
-    let window = shell.taskbar.windows.iter().find(|window| window.id == id).unwrap();
+    let window = shell
+        .taskbar
+        .windows
+        .iter()
+        .find(|window| window.id == id)
+        .unwrap();
     let bounds = body(window);
     let link = maintenance::restore_link(maintenance::body(content(bounds)));
 
     assert!(shell.control_click(id, bounds, link.x + 4, link.y + 4));
-    assert_eq!(shell.control_browser(id).unwrap().current().kind, action_center);
+    assert_eq!(
+        shell.control_browser(id).unwrap().current().kind,
+        action_center
+    );
     assert!(shell
         .taskbar
         .windows
@@ -109,7 +117,12 @@ fn advanced_firewall_rules_open_from_the_firewall_page_and_run() {
     let firewall = WindowKind::ControlPage(Page::Firewall);
     let advanced = WindowKind::ControlPage(Page::FirewallRules);
     let id = shell.open_window_with_kind("Windows Firewall", 40, 40, 800, 580, firewall);
-    let window = shell.taskbar.windows.iter().find(|window| window.id == id).unwrap();
+    let window = shell
+        .taskbar
+        .windows
+        .iter()
+        .find(|window| window.id == id)
+        .unwrap();
     let bounds = body(window);
     let page = content(bounds);
 
@@ -122,7 +135,10 @@ fn advanced_firewall_rules_open_from_the_firewall_page_and_run() {
     for command in ["wf.msc", "mmc.exe wf.msc"] {
         let app = crate::applications::catalog::resolve(command).unwrap();
         let direct = shell.launch_application(app);
-        assert_eq!(shell.control_browser(direct).unwrap().current().kind, advanced);
+        assert_eq!(
+            shell.control_browser(direct).unwrap().current().kind,
+            advanced
+        );
     }
 }
 
@@ -138,7 +154,12 @@ fn category_sidebar_and_management_links_navigate_in_place() {
         WindowKind::ControlCategory(0),
     );
     let page = content(body(&shell.taskbar.windows[0]));
-    shell.handle_window_control_click(id, page.x + 30, page.y + 58 + 5 * 30 + 5, 1024, 728);
+    let font = shell.fonts.get(paint::FONT).unwrap();
+    let sidebar = category_sidebar(page, &font);
+    assert!(sidebar.windows(2).all(|pair| pair[0].0.y + pair[0].0.height as i32 <= pair[1].0.y));
+    let (row, destination, _) = sidebar[6];
+    shell.handle_window_control_click(id, row.x + 5, row.y + 5, 1024, 728);
+    assert_eq!(destination, WindowKind::ControlCategory(5));
     assert_eq!(
         shell.taskbar.windows[0].kind,
         WindowKind::ControlCategory(5)
@@ -250,6 +271,11 @@ fn category_view_from_all_items_returns_to_category_page() {
     );
     let b = body(&shell.taskbar.windows[0]);
     let r = view_rect(content(b));
+    shell.handle_window_control_click(id, r.x + 5, r.y + 5, 1024, 728);
+    shell.handle_window_control_click(id, r.x + 5, r.y + 82, 1024, 728);
+    let browser = shell.control_browser(id).unwrap();
+    assert_eq!(browser.current().view, View::SmallIcons);
+    assert_eq!(browser.history[browser.cursor - 1].view, View::LargeIcons);
     shell.handle_window_control_click(id, r.x + 5, r.y + 5, 1024, 728);
     shell.handle_window_control_click(id, r.x + 5, r.y + 30, 1024, 728);
     assert_eq!(shell.taskbar.windows[0].kind, WindowKind::ControlPanel);

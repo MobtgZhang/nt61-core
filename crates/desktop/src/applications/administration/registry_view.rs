@@ -146,7 +146,9 @@ impl RegistryView {
                 .find(|item| item.parent == Some(parent) && item.text == **name)
                 .map(|item| item.id);
             next_sibling = existing.or_else(|| {
-                let id = self.tree.insert_before(Some(parent), name, 0, next_sibling)?;
+                let id = self
+                    .tree
+                    .insert_before(Some(parent), name, 0, next_sibling)?;
                 self.tree.set_has_children(id, true);
                 Some(id)
             });

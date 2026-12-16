@@ -158,7 +158,9 @@ pub extern "C" fn kernel_entry() -> ! {
             let down = mouse.buttons & 1 != 0 && previous & 1 == 0;
             let right = mouse.buttons & 2 != 0 && previous & 2 == 0;
             if down || right {
-                dirty |= model.record_desktop_click(&frame, cursor, right && !down, ticks).is_some();
+                dirty |= model
+                    .record_desktop_click(&frame, cursor, right && !down, ticks)
+                    .is_some();
             }
             if mouse.wheel != 0 {
                 if let Some(target) = model.window_hit_test(mouse.x, mouse.y) {
@@ -230,8 +232,11 @@ pub extern "C" fn kernel_entry() -> ! {
             if model.applications.iter().any(|app| {
                 matches!(
                     app.id,
-                    AppId::TaskManager | AppId::SystemInformation | AppId::ResourceMonitor
-                        | AppId::DirectXDiagnostic | AppId::PerformanceMonitor
+                    AppId::TaskManager
+                        | AppId::SystemInformation
+                        | AppId::ResourceMonitor
+                        | AppId::DirectXDiagnostic
+                        | AppId::PerformanceMonitor
                 )
             }) {
                 model.sample_task_manager();

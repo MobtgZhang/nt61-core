@@ -78,7 +78,12 @@ fn main() {
             .expect("MIPS64EL user image linker script");
         println!("cargo:rerun-if-changed={}", path.display());
         for binary in ["explorer", "logonui", "application-host"] {
-            for arg in ["-static", "-no-pie", "--build-id=none", "-zmax-page-size=4096"] {
+            for arg in [
+                "-static",
+                "-no-pie",
+                "--build-id=none",
+                "-zmax-page-size=4096",
+            ] {
                 println!("cargo:rustc-link-arg-bin={binary}={arg}");
             }
             println!("cargo:rustc-link-arg-bin={binary}=-T{}", path.display());
@@ -113,6 +118,9 @@ fn main() {
         ("START_MENU_HEIGHT", "start_menu.height"),
         ("START_LEFT_WIDTH", "start_menu.left_pane_width"),
         ("SEARCH_HEIGHT", "start_menu.search_height"),
+        ("START_ITEM_HEIGHT", "start_menu.item_height"),
+        ("START_POWER_BOTTOM_OFFSET", "start_menu.power_bottom_offset"),
+        ("START_ALL_PROGRAMS_BOTTOM_OFFSET", "start_menu.all_programs_bottom_offset"),
         ("POWER_BUTTON_WIDTH", "start_menu.power_button_width"),
         ("POWER_ARROW_WIDTH", "start_menu.power_arrow_width"),
         ("POWER_BUTTON_HEIGHT", "start_menu.power_button_height"),

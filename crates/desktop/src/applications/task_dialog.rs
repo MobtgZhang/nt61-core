@@ -49,9 +49,12 @@ impl TaskDialog {
         if buttons.is_empty() {
             buttons.push((1, String::from("OK")));
         }
-        let selected = buttons.iter().position(|(id, _)| *id == default).unwrap_or(0);
-        let can_cancel = flags & wire::TASK_DIALOG_CAN_CANCEL != 0
-            || buttons.iter().any(|(id, _)| *id == 2);
+        let selected = buttons
+            .iter()
+            .position(|(id, _)| *id == default)
+            .unwrap_or(0);
+        let can_cancel =
+            flags & wire::TASK_DIALOG_CAN_CANCEL != 0 || buttons.iter().any(|(id, _)| *id == 2);
         let buttons: Vec<_> = buttons
             .into_iter()
             .map(|(id, title)| {
@@ -59,34 +62,58 @@ impl TaskDialog {
                 Some((id, title, width))
             })
             .collect::<Option<_>>()?;
-        let button_row = buttons.iter().map(|(_, _, width)| width + BUTTON_GAP).sum::<u32>()
-            - BUTTON_GAP + 2 * MARGIN;
+        let button_row = buttons
+            .iter()
+            .map(|(_, _, width)| width + BUTTON_GAP)
+            .sum::<u32>()
+            - BUTTON_GAP
+            + 2 * MARGIN;
         if button_row > limit {
             return None;
         }
         let instruction = String::from(packet.string(1)?);
         let content = String::from(packet.string(2)?);
-        let desired_width = font.measure(&instruction, 17)?.width
-            .max(font.measure(&content, 12)?.width) + 2 * MARGIN;
-        let width = desired_width.clamp(240.min(limit), 420.min(limit)).max(button_row);
+        let desired_width = font
+            .measure(&instruction, 17)?
+            .width
+            .max(font.measure(&content, 12)?.width)
+            + 2 * MARGIN;
+        let width = desired_width
+            .clamp(240.min(limit), 420.min(limit))
+            .max(button_row);
         let mut content_top = MARGIN;
         if !instruction.is_empty() {
             content_top += text_height(font, &instruction, 17, width - 2 * MARGIN, 22)? + 6;
         }
-        let message_height = content_top + if content.is_empty() {
-            MARGIN
-        } else {
-            text_height(font, &content, 12, width - 2 * MARGIN, 16)? + MARGIN
-        };
-        Some((Self {
-            owner: None, instruction, content, buttons, selected, can_cancel,
-            pressed: None, hot: None, content_top, message_height,
-        }, width))
+        let message_height = content_top
+            + if content.is_empty() {
+                MARGIN
+            } else {
+                text_height(font, &content, 12, width - 2 * MARGIN, 16)? + MARGIN
+            };
+        Some((
+            Self {
+                owner: None,
+                instruction,
+                content,
+                buttons,
+                selected,
+                can_cancel,
+                pressed: None,
+                hot: None,
+                content_top,
+                message_height,
+            },
+            width,
+        ))
     }
 
     fn button(&self, body: Rect, index: usize) -> Rect {
-        let width_from_right = self.buttons[index..].iter()
-            .map(|(_, _, width)| width + BUTTON_GAP).sum::<u32>() - BUTTON_GAP;
+        let width_from_right = self.buttons[index..]
+            .iter()
+            .map(|(_, _, width)| width + BUTTON_GAP)
+            .sum::<u32>()
+            - BUTTON_GAP;
         Rect::new(
             body.x + (body.width - MARGIN - width_from_right) as i32,
             body.y + (self.message_height + (FOOTER - BUTTON_HEIGHT) / 2) as i32,
@@ -115,9 +142,14 @@ impl TaskDialog {
         self.pressed.is_some()
     }
 
-    pub(super) fn pointer(&mut self, body: Rect, x: i32, y: i32, down: bool, held: bool)
-        -> (bool, AppAction)
-    {
+    pub(super) fn pointer(
+        &mut self,
+        body: Rect,
+        x: i32,
+        y: i32,
+        down: bool,
+        held: bool,
+    ) -> (bool, AppAction) {
         let hit = (0..self.buttons.len()).find(|&index| self.button(body, index).contains(x, y));
         let changed = self.hot != hit;
         self.hot = hit;
@@ -147,20 +179,48 @@ impl TaskDialog {
         let text_x = body.x + MARGIN as i32;
         let text_width = body.width.saturating_sub(2 * MARGIN);
         if !self.instruction.is_empty() {
-            wrapped_label(font, frame, &self.instruction,
-                Rect::new(text_x, body.y + MARGIN as i32, text_width, self.content_top - MARGIN),
-                0xff003399, 17, 22);
+            wrapped_label(
+                font,
+                frame,
+                &self.instruction,
+                Rect::new(
+                    text_x,
+                    body.y + MARGIN as i32,
+                    text_width,
+                    self.content_top - MARGIN,
+                ),
+                0xff003399,
+                17,
+                22,
+            );
         }
         if !self.content.is_empty() {
-            wrapped_label(font, frame, &self.content,
-                Rect::new(text_x, body.y + self.content_top as i32, text_width,
-                    self.message_height - self.content_top),
-                0xff000000, 12, 16);
+            wrapped_label(
+                font,
+                frame,
+                &self.content,
+                Rect::new(
+                    text_x,
+                    body.y + self.content_top as i32,
+                    text_width,
+                    self.message_height - self.content_top,
+                ),
+                0xff000000,
+                12,
+                16,
+            );
         }
         for (index, (_, title, _)) in self.buttons.iter().enumerate() {
             super::guest_window::draw_dialog_button(
-                frame, self.button(body, index), font, title, true, self.selected == index,
-                self.pressed == Some(index) && self.hot == Some(index), self.hot == Some(index), 12,
+                frame,
+                self.button(body, index),
+                font,
+                title,
+                true,
+                self.selected == index,
+                self.pressed == Some(index) && self.hot == Some(index),
+                self.hot == Some(index),
+                12,
             );
         }
     }
@@ -176,7 +236,9 @@ fn text_height(font: &FontLib, text: &str, size: u32, width: u32, line: u32) -> 
             if fit.len() == rest.len() {
                 break;
             }
-            let end = fit.rfind(char::is_whitespace).filter(|&end| end != 0)
+            let end = fit
+                .rfind(char::is_whitespace)
+                .filter(|&end| end != 0)
                 .unwrap_or_else(|| fit.len().max(rest.chars().next().unwrap().len_utf8()));
             rest = rest[end..].trim_start();
             rows += 1;
@@ -203,15 +265,34 @@ impl ShellModel {
         if height > work_height {
             return None;
         }
-        let anchor = self.taskbar.windows.iter().find(|win| Some(win.id) == owner);
-        let x = anchor.map_or((work_width - width) / 2, |win| win.x + (win.width - width) / 2);
-        let y = anchor.map_or((work_height - height) / 2, |win| win.y + (win.height - height) / 2);
-        let app_id = owner.and_then(|id| self.application(id)).map_or(AppId::Notepad, |app| app.id);
+        let anchor = self
+            .taskbar
+            .windows
+            .iter()
+            .find(|win| Some(win.id) == owner);
+        let x = anchor.map_or((work_width - width) / 2, |win| {
+            win.x + (win.width - width) / 2
+        });
+        let y = anchor.map_or((work_height - height) / 2, |win| {
+            win.y + (win.height - height) / 2
+        });
+        let app_id = owner
+            .and_then(|id| self.application(id))
+            .map_or(AppId::Notepad, |app| app.id);
         let id = self.open_window_with_kind(
-            title, x.clamp(0, work_width - width), y.clamp(0, work_height - height),
-            width, height, WindowKind::Application(app_id),
+            title,
+            x.clamp(0, work_width - width),
+            y.clamp(0, work_height - height),
+            width,
+            height,
+            WindowKind::Application(app_id),
         );
-        let window = self.taskbar.windows.iter_mut().find(|win| win.id == id).unwrap();
+        let window = self
+            .taskbar
+            .windows
+            .iter_mut()
+            .find(|win| win.id == id)
+            .unwrap();
         window.message_box = true;
         window.caption_close_enabled = dialog.can_cancel;
         let mut app = ApplicationSession::new(id, app_id, 0);
@@ -235,7 +316,11 @@ mod tests {
         let windows = shell.files.mkdir(shell.files.root_id(), "Windows");
         let dump = shell.files.touch(windows, "MEMORY.DMP", b"sample dump");
         let owner = shell.launch_application(AppId::DiskCleanup);
-        let app = shell.applications.iter_mut().find(|app| app.window_id == owner).unwrap();
+        let app = shell
+            .applications
+            .iter_mut()
+            .find(|app| app.window_id == owner)
+            .unwrap();
         let AppState::DiskCleanup(cleanup) = &mut app.state else {
             panic!("expected Disk Cleanup");
         };
@@ -244,8 +329,15 @@ mod tests {
 
         let modal = shell.guest_modal_for(owner).expect("owned task dialog");
         assert_eq!(shell.selected_window, Some(modal));
-        assert!(shell.taskbar_windows().all(|(_, window)| window.id != modal));
-        let window = shell.taskbar.windows.iter().find(|window| window.id == owner).unwrap();
+        assert!(shell
+            .taskbar_windows()
+            .all(|(_, window)| window.id != modal));
+        let window = shell
+            .taskbar
+            .windows
+            .iter()
+            .find(|window| window.id == owner)
+            .unwrap();
         let (x, y) = (window.x + 40, window.y + 14);
         assert!(shell.handle_window_control_click(owner, x, y, 1024, 728));
         assert!(!shell.begin_window_drag(owner, x, y));
@@ -261,7 +353,9 @@ mod tests {
         assert!(!shell.files.node(dump).unwrap().deleted);
 
         assert!(shell.application_key(owner, 13));
-        let modal = shell.guest_modal_for(owner).expect("confirmation can be reopened");
+        let modal = shell
+            .guest_modal_for(owner)
+            .expect("confirmation can be reopened");
         assert!(shell.application_key(modal, 13));
         assert!(shell.application(modal).is_none());
         assert!(shell.application(owner).is_none());

@@ -91,7 +91,14 @@ pub fn button(f: &mut Surface, b: Rect, value: &str, enabled: bool, font: &FontL
     );
     font.draw_centered_line(f, value, b, 12, if enabled { TEXT } else { 0xFF999999 });
 }
-fn chrome(browser: &Browser, f: &mut Surface, b: Rect, font: &FontLib, account_page: AccountPage) {
+fn chrome(
+    browser: &Browser,
+    f: &mut Surface,
+    b: Rect,
+    font: &FontLib,
+    account_page: AccountPage,
+    personalization_subpage: bool,
+) {
     f.blend_rect(Rect::new(b.x, b.y, b.width, TOOLBAR), 0xA0EFF5FA);
     let has_account_parent = browser.current().kind == WindowKind::UserAccounts
         && matches!(
@@ -105,7 +112,7 @@ fn chrome(browser: &Browser, f: &mut Surface, b: Rect, font: &FontLib, account_p
         f,
         back(b),
         false,
-        browser.can_back() || has_account_parent,
+        browser.can_back() || has_account_parent || personalization_subpage,
         false,
         false,
     );
@@ -272,36 +279,47 @@ pub fn draw(
         || matches!(visit.kind, WindowKind::ControlPage(Page::AllItems))
         || visit.kind == WindowKind::ControlPanel && visit.view != View::Category
     {
-        heading(
+        label(
             &font,
             f,
-            page,
             if visit.query.is_empty() {
-                strings::ALL_CONTROL_PANEL_ITEMS
+                strings::ADJUST_YOUR_COMPUTER_S_SETTINGS
             } else {
                 strings::SEARCH_RESULTS
             },
+            Rect::new(page.x + 17, page.y + 20, page.width.saturating_sub(200), 25),
+            0xFF003399,
+            16,
         );
+        f.fill_rect(page.x + 10, page.y + 60, page.width.saturating_sub(20), 1, 0xFFD7E4F2);
         let mut any = false;
         for (i, item) in filtered_items(&visit.query).enumerate() {
             any = true;
             let r = item_rect(page, i, visit.view);
-            let size = if visit.view == View::SmallIcons {
-                16
+            let small = visit.view == View::SmallIcons;
+            let size = if small { 16 } else { 32 };
+            let icon = Rect::new(r.x, r.y + ((r.height - size) / 2) as i32, size, size);
+            if visit.query.is_empty() {
+                reference_item_icon(f, i, icon);
             } else {
-                32
-            };
-            item_icon(f, item.kind, Rect::new(r.x, r.y + 8, size, size));
-            t(
+                item_icon(f, item.kind, icon);
+            }
+            let row = if small { 15 } else { 20 };
+            let label_width = r.width.saturating_sub(size + 12);
+            let line_count = wrapped_lines(&font, item.text, label_width, if small { 12 } else { 16 });
+            wrapped_label(
+                &font,
                 f,
                 item.text,
                 Rect::new(
-                    r.x + size as i32 + 8,
-                    r.y + 12,
-                    r.width.saturating_sub(size + 12),
-                    22,
+                    r.x + size as i32 + if small { 4 } else { 11 },
+                    r.y + (r.height.saturating_sub(row * line_count) / 2) as i32,
+                    label_width,
+                    r.height,
                 ),
-                BLUE,
+                0xFF008000,
+                if small { 12 } else { 16 },
+                row,
             );
         }
         if !any {
@@ -326,51 +344,26 @@ pub fn draw(
                 }
             }
             WindowKind::ControlCategory(index) => {
-                f.fill_rect(page.x, page.y, 174, page.height, 0xFFEAF1FB);
-                t(
-                    f,
-                    strings::CONTROL_PANEL_HOME,
-                    Rect::new(page.x + 14, page.y + 12, 150, 24),
-                    BLUE,
-                );
-                for (i, cat) in CATEGORIES.iter().enumerate() {
-                    t(
-                        f,
-                        cat,
-                        Rect::new(page.x + 14, page.y + 58 + i as i32 * 30, 156, 24),
-                        if index as usize == i { TEXT } else { BLUE },
-                    );
+                f.fill_rect(c.x, c.y, 200, c.height, 0xFFEAF1FB);
+                for (row, destination, title) in category_sidebar(c, &font) {
+                    let current = destination == visit.kind;
+                    if current {
+                        f.fill_rect(row.x - 6, row.y + 7, 4, 4, 0xFF123762);
+                    }
+                    wrapped_label(&font, f, title, row, if current { TEXT } else { BLUE }, 12, 13);
                 }
-                label(
-                    &font,
-                    f,
-                    title(visit.kind),
-                    Rect::new(
-                        page.x + 196,
-                        page.y + 22,
-                        page.width.saturating_sub(210),
-                        28,
-                    ),
-                    0xFF003399,
-                    16,
-                );
-                for (i, (_, kind)) in ShellModel::namespace_links(visit.kind).iter().enumerate() {
-                    let r = category_item_rect(page, i);
-                    item_icon(f, *kind, Rect::new(r.x, r.y + 4, 36, 36));
-                    label(
-                        &font,
-                        f,
-                        title(*kind),
-                        Rect::new(r.x + 48, r.y + 3, r.width.saturating_sub(50), 24),
-                        0xFF008000,
-                        15,
-                    );
-                    t(
-                        f,
-                        category_description(*kind),
-                        Rect::new(r.x + 48, r.y + 29, r.width.saturating_sub(50), 22),
-                        TEXT,
-                    );
+                for (row, link, heading) in category_rows(page, index as usize, &font) {
+                    if heading {
+                        let icon = Rect::new(row.x - 40, row.y + 2, 32, 32);
+                        if let Some(index) = ITEMS.iter().position(|item| item.text == link.text) {
+                            reference_item_icon(f, index, icon);
+                        } else {
+                            item_icon(f, link.kind, icon);
+                        }
+                    }
+                    label(&font, f, link.text, row,
+                        if heading { 0xFF008000 } else { BLUE },
+                        if heading { 15 } else { 12 });
                 }
             }
             WindowKind::System => crate::applications::explorer::system::draw_scrolled(
@@ -385,7 +378,13 @@ pub fn draw(
             WindowKind::DisplaySettings => {
                 crate::display_settings::draw(&model.display, f, page, model.display.now, &font, t)
             }
-            WindowKind::ControlPage(Page::ProgramsAndFeatures | Page::ActionCenter | Page::Firewall | Page::CredentialManager | Page::FirewallRules) => {
+            WindowKind::ControlPage(
+                Page::ProgramsAndFeatures
+                | Page::ActionCenter
+                | Page::Firewall
+                | Page::CredentialManager
+                | Page::FirewallRules,
+            ) => {
                 maintenance::draw(&browser.data, &browser.message, model, f, page, &font);
             }
             WindowKind::ControlPage(kind) => draw_page(model, kind, f, page, &font),
@@ -396,7 +395,7 @@ pub fn draw(
                 crate::sound_settings::draw(&model.sound_settings, f, c, &english)
             }
             WindowKind::Personalization => {
-                crate::personalization::draw(&model.personalization, f, c, &english)
+                crate::personalization::draw(&model.personalization, f, c, &font)
             }
             WindowKind::ShellSettings(Flyout::Network) => {
                 crate::network_settings::draw(&model.network_settings, f, c, &english)
@@ -439,7 +438,15 @@ pub fn draw(
     }
     // Page clipping never permits content to overpaint the navigation bar.
     f.set_draw_clip(Some(clip));
-    chrome(browser, f, b, &font, model.account_settings.page);
+    chrome(
+        browser,
+        f,
+        b,
+        &font,
+        model.account_settings.page,
+        visit.kind == WindowKind::Personalization
+            && model.personalization.subpage_open(),
+    );
     if matches!(
         visit.kind,
         WindowKind::ControlPanel | WindowKind::ControlPage(Page::AllItems)
@@ -467,19 +474,23 @@ pub fn draw(
     }
     f.set_draw_clip(Some(previous));
 }
-fn category_description(kind: WindowKind) -> &'static str {
-    match kind {
-        WindowKind::ControlPage(Page::Firewall) => "Check or change IPv4 firewall protection.",
-        WindowKind::ControlPage(Page::CredentialManager) => "View and remove credentials for this sign-in session.",
-        WindowKind::System => strings::VIEW_SYSTEM_INFORMATION_AND_ADVANCED_SETTINGS,
-        WindowKind::DisplaySettings => strings::CHANGE_THE_RESOLUTION_OF_YOUR_DISPLAY,
-        WindowKind::Personalization => strings::CHANGE_YOUR_THEME_BACKGROUND_AND_WINDOW_COLOR,
-        WindowKind::Application(AppId::DeviceManager) => strings::VIEW_HARDWARE_DEVICES_AND_DRIVERS,
-        WindowKind::UserAccounts => strings::CHANGE_ACCOUNT_TYPES_PASSWORDS_AND_PICTURES,
-        WindowKind::SoundSettings => strings::CONFIGURE_PLAYBACK_DEVICES_AND_SYSTEM_SOUNDS,
-        _ => strings::OPEN_THIS_CONTROL_PANEL_ITEM,
+fn reference_item_icon(f: &mut Surface, index: usize, r: Rect) {
+    const SMALL: &[u8; 45 * 16 * 16 * 3] =
+        include_bytes!("../../assets/windows7/icons/control-panel-16.rgb");
+    const LARGE: &[u8; 45 * 32 * 32 * 3] =
+        include_bytes!("../../assets/windows7/icons/control-panel-32.rgb");
+    let (atlas, size): (&[u8], usize) = if r.width == 16 { (SMALL, 16) } else { (LARGE, 32) };
+    let bytes_per_icon = size * size * 3;
+    let pixels = &atlas[index * bytes_per_icon..][..bytes_per_icon];
+    for y in 0..r.height {
+        for x in 0..r.width {
+            let offset = (y as usize * size + x as usize) * 3;
+            let color = u32::from_be_bytes([255, pixels[offset], pixels[offset + 1], pixels[offset + 2]]);
+            f.set_pixel((r.x + x as i32) as u32, (r.y + y as i32) as u32, color);
+        }
     }
 }
+
 fn item_icon(f: &mut Surface, kind: WindowKind, r: Rect) {
     match kind {
         WindowKind::System => theme::large_icon(f, "Computer", r),
@@ -487,7 +498,9 @@ fn item_icon(f: &mut Surface, kind: WindowKind, r: Rect) {
             theme::control_category(f, 5, r)
         }
         WindowKind::Personalization => theme::control_category(f, 5, r),
-        WindowKind::UserAccounts | WindowKind::ControlPage(Page::CredentialManager) => theme::control_category(f, 4, r),
+        WindowKind::UserAccounts | WindowKind::ControlPage(Page::CredentialManager) => {
+            theme::control_category(f, 4, r)
+        }
         WindowKind::ShellSettings(Flyout::Network) => theme::control_category(f, 1, r),
         WindowKind::Application(app) => crate::applications::icons::draw(f, app, r),
         WindowKind::SoundSettings => theme::control_category(f, 2, r),
@@ -794,7 +807,10 @@ fn draw_page(model: &ShellModel, page: Page, f: &mut Surface, b: Rect, font: &Fo
                 0xFF666666,
             );
         }
-        Page::ProgramsAndFeatures | Page::ActionCenter | Page::Firewall | Page::CredentialManager => {}
+        Page::ProgramsAndFeatures
+        | Page::ActionCenter
+        | Page::Firewall
+        | Page::CredentialManager => {}
         Page::ResolutionHelp => {
             heading(font, f, b, strings::WHAT_DISPLAY_SETTINGS_SHOULD_I_CHOOSE);
             t(
@@ -827,6 +843,21 @@ fn draw_page(model: &ShellModel, page: Page, f: &mut Surface, b: Rect, font: &Fo
                 );
             }
         }
+        Page::DevicesAndPrinters => {
+            heading(font, f, b, "Devices and Printers");
+            t(f, "Devices", Rect::new(b.x + 24, b.y + 62, 260, 20), BLUE);
+            theme::large_icon(f, "Computer", Rect::new(b.x + 26, b.y + 84, 22, 22));
+            t(f, "Computer", Rect::new(b.x + 58, b.y + 86, 260, 20), TEXT);
+            t(f, "Device Manager", devices_manager_link(b), BLUE);
+            t(f, "Printers and Faxes", Rect::new(b.x + 24, b.y + 154, 260, 20), BLUE);
+            t(f, "No printers are installed.", Rect::new(b.x + 24, b.y + 178, 260, 20), TEXT);
+        }
+        Page::Unavailable(title) => {
+            heading(font, f, b, title);
+            t(f, "This setting is unavailable in NT61.",
+                Rect::new(b.x + 24, b.y + 65, b.width.saturating_sub(48), 24), TEXT);
+        }
+        Page::ManageAccounts | Page::AccountPicture | Page::AccountPassword | Page::DesktopBackground => {}
         Page::AllItems | Page::FirewallRules => {}
     }
 }

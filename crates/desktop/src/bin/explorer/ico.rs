@@ -78,9 +78,13 @@ pub(crate) fn directory_entries(bytes: &[u8]) -> Result<Vec<DirectoryEntry>, Dec
             bit_count,
             payload,
             hotspot: if type_id == 2 {
-                (read_u16(bytes, header_offset + 4).ok_or(DecodeError::Truncated)?,
-                 read_u16(bytes, header_offset + 6).ok_or(DecodeError::Truncated)?)
-            } else { (0, 0) },
+                (
+                    read_u16(bytes, header_offset + 4).ok_or(DecodeError::Truncated)?,
+                    read_u16(bytes, header_offset + 6).ok_or(DecodeError::Truncated)?,
+                )
+            } else {
+                (0, 0)
+            },
         });
     }
     Ok(entries)
@@ -90,17 +94,30 @@ pub(crate) fn decode_bmp(payload: &[u8]) -> Result<Image, DecodeError> {
     let header_size = read_u32(payload, 0).ok_or(DecodeError::Truncated)? as usize;
     let word = |offset| read_u16(payload, offset).ok_or(DecodeError::Truncated);
     let dword = |offset| read_u32(payload, offset).ok_or(DecodeError::Truncated);
-    let (width, stored_height, planes, bit_count, palette_stride, colors_used) =
-        match header_size {
-            12 => (u32::from(word(4)?), u32::from(word(6)?), word(8)?, word(10)?, 3, 0),
-            40 | 52 | 56 | 108 | 124 => {
-                if dword(16)? != 0 {
-                    return Err(DecodeError::Unsupported);
-                }
-                (dword(4)?, dword(8)?, word(12)?, word(14)?, 4, dword(32)? as usize)
+    let (width, stored_height, planes, bit_count, palette_stride, colors_used) = match header_size {
+        12 => (
+            u32::from(word(4)?),
+            u32::from(word(6)?),
+            word(8)?,
+            word(10)?,
+            3,
+            0,
+        ),
+        40 | 52 | 56 | 108 | 124 => {
+            if dword(16)? != 0 {
+                return Err(DecodeError::Unsupported);
             }
-            _ => return Err(DecodeError::Unsupported),
-        };
+            (
+                dword(4)?,
+                dword(8)?,
+                word(12)?,
+                word(14)?,
+                4,
+                dword(32)? as usize,
+            )
+        }
+        _ => return Err(DecodeError::Unsupported),
+    };
     if !(1..=256).contains(&width)
         || !(2..=512).contains(&stored_height)
         || stored_height % 2 != 0
@@ -117,7 +134,11 @@ pub(crate) fn decode_bmp(payload: &[u8]) -> Result<Image, DecodeError> {
         24 | 32 => 0,
         _ => return Err(DecodeError::Unsupported),
     };
-    let palette_colors = if colors_used == 0 { palette_limit } else { colors_used };
+    let palette_colors = if colors_used == 0 {
+        palette_limit
+    } else {
+        colors_used
+    };
     if palette_colors > palette_limit {
         return Err(DecodeError::Unsupported);
     }
@@ -224,8 +245,13 @@ pub fn decode_ico_preferred(bytes: &[u8], preferred_size: u32) -> Result<Image, 
 }
 
 #[allow(dead_code)]
-pub fn decode_cur_preferred(bytes: &[u8], preferred_size: u32) -> Result<(Image, (u16, u16)), DecodeError> {
-    if read_u16(bytes, 2) != Some(2) { return Err(DecodeError::Unsupported); }
+pub fn decode_cur_preferred(
+    bytes: &[u8],
+    preferred_size: u32,
+) -> Result<(Image, (u16, u16)), DecodeError> {
+    if read_u16(bytes, 2) != Some(2) {
+        return Err(DecodeError::Unsupported);
+    }
     decode_preferred(bytes, preferred_size)
 }
 

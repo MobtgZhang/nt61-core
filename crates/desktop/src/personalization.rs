@@ -1,8 +1,9 @@
-//! Desktop Background: installed pictures, live preview and profile settings.
+//! Personalization settings, theme previews and the Desktop Background picker.
 use crate::{
     file::{FileSystem, NodeKind},
-    graphics::{Rect, Surface},
+    graphics::{font::FontLib, Rect, Surface},
     platform::services,
+    shell::WindowKind,
     theme::ThemeKind,
 };
 use alloc::{format, string::String, vec::Vec};
@@ -11,7 +12,11 @@ use zune_jpeg::{
     JpegDecoder,
 };
 
-pub const DEFAULT_PATH: &str = "C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg";
+mod gallery;
+pub(crate) mod desktop_icons;
+mod window_color;
+
+pub const DEFAULT_PATH: &str = nt61_abi::session_bridge::DEFAULT_WALLPAPER;
 pub const POSITIONS: &[&str] = &["Fill", "Fit", "Stretch", "Tile", "Center"];
 #[derive(Clone, Copy)]
 struct ThemePreset {
@@ -69,6 +74,9 @@ const VISUAL_STYLES: &[(ThemeKind, &str)] = &[
     (ThemeKind::Basic, "Windows 7 Basic"),
     (ThemeKind::Classic, "Windows Classic"),
     (ThemeKind::HighContrast, "High Contrast Black"),
+    (ThemeKind::HighContrastOne, "High Contrast #1"),
+    (ThemeKind::HighContrastTwo, "High Contrast #2"),
+    (ThemeKind::HighContrastWhite, "High Contrast White"),
 ];
 const FONT_CHOICES: &[(&str, &str)] = &[
     ("Open Sans", "C:\\Windows\\Fonts\\OpenSans-Regular.ttf"),
@@ -104,7 +112,7 @@ impl Preference {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (&position, path) = bytes.split_first()?;
         let path = core::str::from_utf8(path).ok()?;
-        if position > 4 || path.is_empty() || path.len() > 260 || path.contains('\0') {
+        if position > 4 || path.len() > 260 || path.contains('\0') {
             return None;
         }
         Some(Self {
@@ -132,14 +140,23 @@ pub struct Settings {
     pub pictures: Vec<Picture>,
     pub background_page: bool,
     pub font_page: bool,
+    icon_selection: Option<desktop_icons::Editor>,
+    icon_mask: u8,
+    colors: Option<[u32; nt61_abi::session_bridge::SYSTEM_COLOR_COUNT]>,
+    appearance: Option<window_color::Editor>,
     pub font_revision: u64,
     pub selected_font: usize,
     pub first: usize,
     pub position_open: bool,
     pub revision: u64,
     pub message: String,
-    pub theme_thumbnail: Option<Surface>,
-    pub selected_theme: usize,
+    desktop_preview: Option<Surface>,
+    preview_preference: Option<Preference>,
+    preset_previews: Vec<Option<Surface>>,
+    selected_theme: Option<usize>,
+    gallery_scroll: Option<u32>,
+    scrollbar_grab: Option<i32>,
+    open: bool,
     pub visual_style: usize,
 }
 impl Settings {
@@ -147,7 +164,22 @@ impl Settings {
         VISUAL_STYLES[self.visual_style].0
     }
 
+    pub fn system_colors(&self) -> &[u32; nt61_abi::session_bridge::SYSTEM_COLOR_COUNT] {
+        self.colors.as_ref().unwrap_or_else(|| self.theme_kind().system_colors())
+    }
+
+    pub fn theme_tokens(&self) -> crate::theme::ThemeTokens {
+        crate::theme::ThemeTokens::for_palette(self.theme_kind(), self.system_colors())
+    }
+
     pub fn load(&mut self) {
+        self.icon_mask = services::session("desktop-icons-get", &[])
+            .ok()
+            .and_then(|bytes| match bytes.as_slice() {
+                &[mask] if mask & !desktop_icons::MASK == 0 => Some(mask),
+                _ => None,
+            })
+            .unwrap_or(desktop_icons::UNCONFIGURED);
         self.visual_style = services::session("visual-style-get", &[])
             .ok()
             .and_then(|bytes| match bytes.as_slice() {
@@ -155,6 +187,9 @@ impl Settings {
                 _ => None,
             })
             .unwrap_or(0);
+        self.colors = services::session("colors-get", &[])
+            .ok()
+            .and_then(|bytes| nt61_abi::session_bridge::decode_system_colors(&bytes));
         match services::session("wallpaper-get", &[]) {
             Ok(bytes) => match Preference::decode(&bytes) {
                 Some(p) => {
@@ -171,21 +206,19 @@ impl Settings {
     pub fn open(&mut self, files: &mut FileSystem) {
         self.background_page = false;
         self.font_page = false;
+        self.icon_selection = None;
+        self.appearance = None;
         self.position_open = false;
         self.current = self.saved.clone();
-        self.theme_thumbnail = files
-            .read_bytes(&self.current.path)
-            .ok()
-            .and_then(|b| decode_jpeg(&b))
-            .map(|image| {
-                let mut thumb = Surface::new(150, 86);
-                render(&image, &mut thumb, self.current.position);
-                thumb
-            });
+        self.open = true;
+        self.gallery_scroll = None;
+        self.scrollbar_grab = None;
         self.selected_theme = THEMES
             .iter()
-            .position(|theme| theme.wallpaper.eq_ignore_ascii_case(&self.current.path))
-            .unwrap_or(0);
+            .enumerate()
+            .skip(1)
+            .find(|(_, theme)| theme.wallpaper.eq_ignore_ascii_case(&self.current.path))
+            .map(|(index, _)| index);
         if let Ok(path) = services::session("font-name-get", &[]) {
             if let Ok(path) = core::str::from_utf8(&path) {
                 self.selected_font = FONT_CHOICES
@@ -239,7 +272,24 @@ impl Settings {
     /// Decode just one visible thumbnail per event-loop turn. Keep at most one
     /// page in memory instead of retaining every full-size installed JPEG.
     pub fn work(&mut self, files: &mut FileSystem) -> bool {
+        if !self.open || self.font_page || self.icon_selection.is_some() || self.appearance.is_some() {
+            return false;
+        }
         if !self.background_page {
+            if self.preview_preference.as_ref() != Some(&self.saved) {
+                self.desktop_preview = if self.saved.path.is_empty() {
+                    None
+                } else {
+                    thumbnail(files, &self.saved.path, self.saved.position)
+                };
+                self.preview_preference = Some(self.saved.clone());
+                return true;
+            }
+            if let Some(theme) = THEMES.get(self.preset_previews.len()) {
+                self.preset_previews
+                    .push(thumbnail(files, theme.wallpaper, 0));
+                return true;
+            }
             return false;
         }
         let end = (self.first + PAGE_SIZE).min(self.pictures.len());
@@ -270,7 +320,132 @@ impl Settings {
         }
         self.position_open = false;
         self.background_page = false;
+        self.font_page = false;
+        self.icon_selection = None;
+        self.appearance = None;
+        self.scrollbar_grab = None;
+        self.open = false;
     }
+    pub fn back(&mut self) -> bool {
+        if !self.subpage_open() {
+            return false;
+        }
+        self.cancel();
+        self.open = true;
+        self.message.clear();
+        true
+    }
+
+    pub(crate) fn open_background(&mut self) {
+        self.background_page = true;
+    }
+
+    pub(crate) fn subpage_open(&self) -> bool {
+        self.background_page || self.font_page || self.icon_selection.is_some() || self.appearance.is_some()
+    }
+
+    pub fn desktop_icon_mask(&self) -> u8 {
+        self.icon_mask
+    }
+
+    fn scroll(&self, layout: gallery::Layout) -> u32 {
+        self.gallery_scroll
+            .unwrap_or_else(|| layout.initial_scroll())
+            .min(layout.scroll_limit())
+    }
+
+    pub fn scroll_gallery(&mut self, b: Rect, x: i32, y: i32, amount: i32) -> bool {
+        let layout = gallery::Layout::new(b);
+        if self.subpage_open() || !layout.inside(x, y) {
+            return false;
+        }
+        let previous = self.scroll(layout);
+        let next = previous
+            .saturating_add_signed(amount)
+            .min(layout.scroll_limit());
+        self.gallery_scroll = Some(next);
+        previous != next
+    }
+
+    pub(crate) fn captures_pointer(&self) -> bool {
+        self.scrollbar_grab.is_some() || self.appearance.as_ref().is_some_and(window_color::Editor::dragging)
+    }
+
+    pub(crate) fn pointer(&mut self, b: Rect, x: i32, y: i32, held: bool) -> bool {
+        if let Some(editor) = &mut self.appearance {
+            return editor.pointer(b, x, y, held);
+        }
+        let Some(grab) = self.scrollbar_grab else {
+            return false;
+        };
+        if !held {
+            self.scrollbar_grab = None;
+            return false;
+        }
+        let layout = gallery::Layout::new(b);
+        let next = layout.drag_scrollbar(grab, y);
+        let changed = self.scroll(layout) != next;
+        self.gallery_scroll = Some(next);
+        changed
+    }
+
+    pub(crate) fn gallery_key(&mut self, b: Rect, key: u8) -> bool {
+        use crate::applications::explorer::input::{DOWN, END, HOME, PAGE_DOWN, PAGE_UP, UP};
+        if let Some(editor) = self.icon_selection {
+            return self.desktop_icons_key(editor, key);
+        }
+        if let Some(editor) = &mut self.appearance {
+            match editor.key(key) {
+                window_color::Action::Apply(close) => self.apply_colors(close),
+                window_color::Action::Close => { self.back(); }
+                window_color::Action::None => {}
+            }
+            return true;
+        }
+        if key == 27 {
+            return self.back();
+        }
+        if self.subpage_open() {
+            return false;
+        }
+        let layout = gallery::Layout::new(b);
+        let previous = self.scroll(layout);
+        let page = layout.page_step() as i32;
+        let next = match key {
+            HOME => 0,
+            END => layout.scroll_limit(),
+            UP => previous.saturating_sub(36),
+            DOWN => previous.saturating_add(36),
+            PAGE_UP => previous.saturating_add_signed(-page),
+            PAGE_DOWN => previous.saturating_add_signed(page),
+            _ => return false,
+        };
+        self.gallery_scroll = Some(next.min(layout.scroll_limit()));
+        true
+    }
+
+    fn background_label(&self) -> &str {
+        if self.saved.path.is_empty() {
+            "Solid Color"
+        } else if self.saved.path.eq_ignore_ascii_case(DEFAULT_PATH) {
+            "Harmony"
+        } else {
+            "Picture"
+        }
+    }
+
+    fn preset_preview(&self, index: usize) -> Option<&Surface> {
+        self.preset_previews.get(index).and_then(Option::as_ref)
+    }
+
+    fn selected_preset(&self) -> Option<usize> {
+        if self.visual_style == 0 {
+            self.selected_theme
+        } else {
+            None
+        }
+    }
+
     fn page(&mut self, next: bool) {
         self.first = if next {
             (self.first + PAGE_SIZE)
@@ -282,12 +457,24 @@ impl Settings {
             p.thumbnail = None;
         }
     }
-    /// Returns true when Save or Cancel asks the shell to close the window.
-    pub fn click(&mut self, b: Rect, x: i32, y: i32) -> bool {
+    /// Return a Control Panel destination when a link leaves Personalization.
+    pub fn click(&mut self, b: Rect, x: i32, y: i32) -> Option<WindowKind> {
+        if let Some(editor) = &mut self.appearance {
+            match editor.click(b, x, y) {
+                window_color::Action::Apply(close) => self.apply_colors(close),
+                window_color::Action::Close => { self.back(); }
+                window_color::Action::None => {}
+            }
+            return None;
+        }
+        if let Some(editor) = self.icon_selection {
+            self.click_desktop_icons(b, x, y, editor);
+            return None;
+        }
         if self.font_page {
             if font_back(b).contains(x, y) {
                 self.font_page = false;
-                return false;
+                return None;
             }
             for (i, (_, path)) in FONT_CHOICES.iter().enumerate() {
                 if font_choice(b, i).contains(x, y) {
@@ -302,40 +489,62 @@ impl Settings {
                                 format!("Cannot change the system font (0x{status:08X}).");
                         }
                     }
-                    return false;
+                    return None;
                 }
             }
-            return false;
+            return None;
         }
         if !self.background_page {
-            for (i, &(_, name)) in VISUAL_STYLES.iter().enumerate() {
-                if style_tile(b, i).contains(x, y) {
-                    match services::session("visual-style-set", &[i as u8]) {
-                        Ok(_) => {
-                            self.visual_style = i;
-                            self.message.clear();
-                        }
-                        Err(status) => {
-                            self.message = format!("Cannot apply {name} (0x{status:08X}).");
-                        }
+            use gallery::Hit;
+            let layout = gallery::Layout::new(b);
+            let mut scroll = self.scroll(layout);
+            self.scrollbar_grab = layout.scrollbar_grab(scroll, x, y);
+            if self.scrollbar_grab.is_some() {
+                return None;
+            }
+            let hit = layout.click(&mut scroll, x, y);
+            self.gallery_scroll = Some(scroll);
+            match hit {
+                Some(Hit::Style(i)) => match services::session("visual-style-set", &[i as u8]) {
+                    Ok(_) => {
+                        self.visual_style = i;
+                        self.colors = None;
+                        self.current = Preference {
+                            path: if i == 0 {
+                                DEFAULT_PATH.into()
+                            } else {
+                                String::new()
+                            },
+                            position: 0,
+                        };
+                        self.saved = self.current.clone();
+                        self.revision += 1;
+                        self.selected_theme = None;
+                        self.message.clear();
                     }
-                    return false;
+                    Err(status) => {
+                        self.message =
+                            format!("Cannot apply {} (0x{status:08X}).", VISUAL_STYLES[i].1)
+                    }
+                },
+                Some(Hit::Preset(i)) => self.apply_theme(i),
+                Some(Hit::Background) => {
+                    self.background_page = true;
+                    self.message.clear();
                 }
-            }
-            for (i, _) in THEMES.iter().enumerate() {
-                if theme_tile(b, i).contains(x, y) {
-                    self.apply_theme(i);
-                    return false;
+                Some(Hit::WindowColor) => {
+                    self.appearance = Some(window_color::Editor::new(*self.system_colors()));
+                    self.message.clear();
                 }
+                Some(Hit::DesktopIcons) => {
+                    self.icon_selection = Some(desktop_icons::Editor::new(self.icon_mask));
+                    self.message.clear();
+                }
+                Some(Hit::Fonts) => self.font_page = true,
+                Some(Hit::Navigate(destination)) => return Some(destination),
+                None => {}
             }
-            if background_link(b).contains(x, y) {
-                self.background_page = true;
-            }
-            if font_link(b).contains(x, y) {
-                self.font_page = true;
-                self.message.clear();
-            }
-            return false;
+            return None;
         }
         if self.position_open {
             self.position_open = false;
@@ -343,29 +552,34 @@ impl Settings {
                 if position_item(b, i).contains(x, y) {
                     self.current.position = i as u8;
                     self.revision += 1;
-                    return false;
+                    return None;
                 }
             }
-            return false;
+            return None;
         }
         if cancel_button(b).contains(x, y) {
-            self.cancel();
-            return true;
+            self.back();
+            return None;
         }
         if save_button(b).contains(x, y) {
+            if self.current.path.is_empty() && self.saved.path.is_empty() {
+                self.back();
+                return None;
+            }
             match services::session("wallpaper-set", &self.current.encode()) {
                 Ok(_) => {
                     self.saved = self.current.clone();
-                    self.message.clear();
-                    return true;
+                    self.selected_theme = None;
+                    self.back();
+                    return None;
                 }
                 Err(s) => self.message = format!("Cannot save desktop background (0x{s:08X})."),
             }
-            return false;
+            return None;
         }
         if position_box(b).contains(x, y) {
             self.position_open = true;
-            return false;
+            return None;
         }
         for i in 0..PAGE_SIZE {
             if picture_box(b, i).contains(x, y) {
@@ -374,7 +588,7 @@ impl Settings {
                     self.revision += 1;
                     self.message.clear();
                 }
-                return false;
+                return None;
             }
         }
         if previous_button(b).contains(x, y) {
@@ -383,7 +597,7 @@ impl Settings {
         if next_button(b).contains(x, y) {
             self.page(true);
         }
-        false
+        None
     }
     fn apply_theme(&mut self, index: usize) {
         let Some(theme) = THEMES.get(index).copied() else {
@@ -402,18 +616,43 @@ impl Settings {
                     position: 0,
                 };
                 self.saved = self.current.clone();
-                self.selected_theme = index;
+                self.selected_theme = Some(index);
+                self.visual_style = 0;
+                self.colors = None;
                 self.revision += 1;
-                self.message = format!(
-                    "{} theme applied. Sound scheme: {}.",
-                    theme.name, theme.sound_name
-                );
+                self.message.clear();
             }
             Err(status) => {
                 self.message = format!("Cannot apply {} theme (0x{status:08X}).", theme.name);
             }
         }
     }
+
+    fn apply_colors(&mut self, close: bool) {
+        let Some(editor) = &self.appearance else {
+            return;
+        };
+        let colors = editor.colors;
+        if &colors != self.system_colors() {
+            let bytes: Vec<u8> = colors.into_iter().flat_map(u32::to_le_bytes).collect();
+            if let Err(status) = services::session("colors-set", &bytes) {
+                self.message = format!("Cannot apply the window colors (0x{status:08X}).");
+                return;
+            }
+            self.colors = Some(colors);
+            self.revision += 1;
+            self.message.clear();
+        }
+        if close {
+            self.back();
+        }
+    }
+}
+
+fn thumbnail(files: &mut FileSystem, path: &str, position: u8) -> Option<Surface> {
+    let image = decode_jpeg(&files.read_bytes(path).ok()?)?;
+    let mut surface = Surface::try_new(96, 61)?;
+    render(&image, &mut surface, position).then_some(surface)
 }
 
 pub fn decode_jpeg(bytes: &[u8]) -> Option<crate::png::Image> {
@@ -492,9 +731,6 @@ pub fn render(image: &crate::png::Image, target: &mut Surface, position: u8) -> 
     }
     true
 }
-fn background_link(b: Rect) -> Rect {
-    Rect::new(b.x + 24, b.y + b.height as i32 - 68, 180, 44)
-}
 fn position_box(b: Rect) -> Rect {
     Rect::new(b.x + 24, b.y + b.height as i32 - 94, 144, 26)
 }
@@ -532,21 +768,6 @@ fn picture_box(b: Rect, i: usize) -> Rect {
         100,
     )
 }
-fn theme_tile(b: Rect, i: usize) -> Rect {
-    Rect::new(
-        b.x + 24 + (i % 3) as i32 * 168,
-        b.y + 92 + (i / 3) as i32 * 78,
-        160,
-        68,
-    )
-}
-fn style_tile(b: Rect, i: usize) -> Rect {
-    let tile = theme_tile(b, i);
-    Rect::new(tile.x, b.y + 274, tile.width, 40)
-}
-fn font_link(b: Rect) -> Rect {
-    Rect::new(b.x + 220, b.y + b.height as i32 - 68, 90, 44)
-}
 fn font_choice(b: Rect, i: usize) -> Rect {
     Rect::new(b.x + 24, b.y + 72 + i as i32 * 48, 360, 38)
 }
@@ -558,13 +779,19 @@ fn font_back(b: Rect) -> Rect {
         28,
     )
 }
-pub fn draw(
-    s: &Settings,
-    f: &mut Surface,
-    b: Rect,
-    mut text: impl FnMut(&mut Surface, &str, Rect, u32),
-) {
+pub fn draw(s: &Settings, f: &mut Surface, b: Rect, font: &FontLib) {
+    let text = |f: &mut Surface, value: &str, r: Rect, color| {
+        crate::control_browser::paint::label(font, f, value, r, color, 12);
+    };
     f.fill_rect(b.x, b.y, b.width, b.height, 0xFFFFFFFF);
+    if let Some(editor) = &s.appearance {
+        editor.draw(f, b, font, s.system_colors(), &s.message);
+        return;
+    }
+    if let Some(editor) = s.icon_selection {
+        desktop_icons::draw(editor, &s.message, f, b, font);
+        return;
+    }
     let blue = 0xFF003399;
     let black = 0xFF111111;
     if s.font_page {
@@ -606,70 +833,7 @@ pub fn draw(
         return;
     }
     if !s.background_page {
-        text(
-            f,
-            "Change the visuals and sounds on your computer",
-            Rect::new(b.x + 24, b.y + 18, b.width - 48, 28),
-            blue,
-        );
-        text(
-            f,
-            "Desktop backgrounds and sounds",
-            Rect::new(b.x + 24, b.y + 62, b.width.saturating_sub(48), 22),
-            black,
-        );
-        for (i, theme) in THEMES.iter().enumerate() {
-            let tile = theme_tile(b, i);
-            f.fill_rect(
-                tile.x,
-                tile.y,
-                tile.width,
-                tile.height,
-                if s.selected_theme == i {
-                    0xFFCDE8FF
-                } else {
-                    0xFFE8EEF4
-                },
-            );
-            text(
-                f,
-                theme.name,
-                Rect::new(tile.x + 10, tile.y + 8, tile.width - 20, 22),
-                black,
-            );
-            text(
-                f,
-                theme.sound_name,
-                Rect::new(tile.x + 10, tile.y + 34, tile.width - 20, 20),
-                0xFF555555,
-            );
-        }
-        text(
-            f,
-            "Basic and High Contrast Themes",
-            Rect::new(b.x + 24, b.y + 248, b.width.saturating_sub(48), 22),
-            black,
-        );
-        for (i, &(_, name)) in VISUAL_STYLES.iter().enumerate() {
-            let tile = style_tile(b, i);
-            let color = if s.visual_style == i { 0xFFCDE8FF } else { 0xFFE8EEF4 };
-            f.fill_rect(tile.x, tile.y, tile.width, tile.height, color);
-            text(f, name, Rect::new(tile.x + 10, tile.y + 11, tile.width - 20, 20), black);
-        }
-        text(f, "Desktop Background", background_link(b), blue);
-        text(f, "Fonts", font_link(b), blue);
-        text(
-            f,
-            "Aero requires a compatible WDDM display adapter.",
-            Rect::new(b.x + 24, b.y + 325, b.width.saturating_sub(48), 22),
-            0xFF555555,
-        );
-        text(
-            f,
-            &s.message,
-            Rect::new(b.x + 24, b.y + 350, b.width.saturating_sub(48), 36),
-            0xFF990000,
-        );
+        gallery::draw(s, f, b, font);
         return;
     }
     text(

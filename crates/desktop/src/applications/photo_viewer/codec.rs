@@ -1,8 +1,8 @@
 //! Bounded image decoding and encoding for the source-built photo viewer.
 use crate::graphics::Surface;
-use alloc::vec::Vec;
 #[cfg(test)]
 use alloc::vec;
+use alloc::vec::Vec;
 const LIMIT: usize = 16 * 1024 * 1024;
 fn dimensions(w: u32, h: u32) -> Result<(), &'static str> {
     if w == 0

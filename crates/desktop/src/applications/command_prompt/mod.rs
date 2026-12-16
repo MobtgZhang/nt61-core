@@ -379,7 +379,9 @@ impl CommandPrompt {
             if let Some(arguments) = telnet::arguments(line) {
                 match telnet::Terminal::start(arguments) {
                     Ok(terminal) => self.telnet = Some(terminal),
-                    Err(status) => self.lines.push(format!("Telnet service failed (0x{status:08X}).")),
+                    Err(status) => self
+                        .lines
+                        .push(format!("Telnet service failed (0x{status:08X}).")),
                 }
                 self.trim_output();
                 return AppAction::None;
@@ -463,7 +465,11 @@ fn desktop_utility(line: &str) -> Option<catalog::AppId> {
         return Some(catalog::AppId::DiskCleanup);
     }
     if let id @ Some(
-        catalog::AppId::ProgramsAndFeatures | catalog::AppId::ActionCenter | catalog::AppId::Firewall | catalog::AppId::CredentialManager | catalog::AppId::FirewallRules,
+        catalog::AppId::ProgramsAndFeatures
+        | catalog::AppId::ActionCenter
+        | catalog::AppId::Firewall
+        | catalog::AppId::CredentialManager
+        | catalog::AppId::FirewallRules,
     ) = catalog::resolve(line)
     {
         return id;
@@ -491,8 +497,13 @@ fn desktop_utility(line: &str) -> Option<catalog::AppId> {
     let id = catalog::resolve(program)?;
     if !arguments.is_empty()
         || !(id.is_administration_utility()
-            || matches!(id, catalog::AppId::SystemConfiguration | catalog::AppId::StepsRecorder
-                | catalog::AppId::UacSettings | catalog::AppId::WindowsFeatures))
+            || matches!(
+                id,
+                catalog::AppId::SystemConfiguration
+                    | catalog::AppId::StepsRecorder
+                    | catalog::AppId::UacSettings
+                    | catalog::AppId::WindowsFeatures
+            ))
     {
         return None;
     }
@@ -505,9 +516,10 @@ fn desktop_utility(line: &str) -> Option<catalog::AppId> {
     {
         return Some(id);
     }
-    let path = program.get(..3).filter(|prefix| {
-        prefix.eq_ignore_ascii_case("C:\\") || prefix.eq_ignore_ascii_case("C:/")
-    }).and_then(|_| program.get(3..))?;
+    let path = program
+        .get(..3)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("C:\\") || prefix.eq_ignore_ascii_case("C:/"))
+        .and_then(|_| program.get(3..))?;
     path.replace('\\', "/")
         .eq_ignore_ascii_case(app.install_path()?)
         .then_some(id)
@@ -516,7 +528,8 @@ fn desktop_utility(line: &str) -> Option<catalog::AppId> {
 fn administration_path_matches(id: catalog::AppId, program: &str) -> bool {
     let executable = id.application().executable;
     if program.eq_ignore_ascii_case(executable)
-        || program.eq_ignore_ascii_case(executable.trim_end_matches(".exe").trim_end_matches(".msc"))
+        || program
+            .eq_ignore_ascii_case(executable.trim_end_matches(".exe").trim_end_matches(".msc"))
     {
         return true;
     }
@@ -537,17 +550,35 @@ mod tests {
     fn mounted_console_recognizes_canonical_administration_utilities() {
         use catalog::AppId::*;
         assert_eq!(desktop_utility("cleanmgr"), Some(DiskCleanup));
-        assert_eq!(desktop_utility(r#""C:\Windows\System32\cleanmgr.exe" /d C:"#), Some(DiskCleanup));
-        assert_eq!(desktop_utility(r"c:\windows\system32\msconfig.exe"), Some(SystemConfiguration));
+        assert_eq!(
+            desktop_utility(r#""C:\Windows\System32\cleanmgr.exe" /d C:"#),
+            Some(DiskCleanup)
+        );
+        assert_eq!(
+            desktop_utility(r"c:\windows\system32\msconfig.exe"),
+            Some(SystemConfiguration)
+        );
         assert_eq!(desktop_utility("cleanmgr /sageset:1"), None);
         assert_eq!(desktop_utility(r"C:\Users\Public\cleanmgr.exe"), None);
         assert_eq!(desktop_utility("cleanmgr | more"), None);
         assert_eq!(desktop_utility("dfrgui"), Some(DiskDefragmenter));
-        assert_eq!(desktop_utility(r"mmc.exe C:\Windows\System32\taskschd.msc"), Some(TaskScheduler));
+        assert_eq!(
+            desktop_utility(r"mmc.exe C:\Windows\System32\taskschd.msc"),
+            Some(TaskScheduler)
+        );
         assert_eq!(desktop_utility(r"mmc.exe C:\Other\taskschd.msc"), None);
-        assert_eq!(desktop_utility(r"C:\Windows\regedit.exe"), Some(RegistryEditor));
-        assert_eq!(catalog::resolve(r#""c:\Windows\System32\Cleanmgr.exe"  /D  C:"#), Some(DiskCleanup));
-        assert_eq!(catalog::resolve(r"C:\Users\Public\cleanmgr.exe /d C:"), None);
+        assert_eq!(
+            desktop_utility(r"C:\Windows\regedit.exe"),
+            Some(RegistryEditor)
+        );
+        assert_eq!(
+            catalog::resolve(r#""c:\Windows\System32\Cleanmgr.exe"  /D  C:"#),
+            Some(DiskCleanup)
+        );
+        assert_eq!(
+            catalog::resolve(r"C:\Users\Public\cleanmgr.exe /d C:"),
+            None
+        );
     }
     #[test]
     fn commands_modify_shared_store_and_resolve_applications() {

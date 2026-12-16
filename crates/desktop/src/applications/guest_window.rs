@@ -1424,10 +1424,7 @@ pub fn execute(shell: &mut ShellModel, p: &mut w::Packet) {
         return;
     }
     if action == w::SYSTEM_COLOR {
-        // The guest desktop currently supports the captured Basic defaults.
-        // Native USER consumers use win32k's mutable system palette; theme and
-        // per-user color updates still need a shared session settings service.
-        let color = nt61_win32_metrics::BASIC_96_COLORS
+        let color = shell.taskbar.theme.kind.system_colors()
             .get(p.values[6] as usize)
             .copied()
             .unwrap_or(0);

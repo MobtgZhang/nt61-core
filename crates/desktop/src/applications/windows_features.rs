@@ -136,7 +136,8 @@ pub struct Dialog {
 
 impl Dialog {
     pub fn refresh(&mut self) {
-        self.installed = match services::transfer(OPTIONAL_WINDOWS_FEATURES, "get", &[]).as_deref() {
+        self.installed = match services::transfer(OPTIONAL_WINDOWS_FEATURES, "get", &[]).as_deref()
+        {
             Ok([enabled]) => Some(*enabled),
             _ => None,
         };
@@ -165,7 +166,9 @@ impl Dialog {
     }
 
     fn apply(&mut self) -> AppAction {
-        let changed = self.installed.map_or(0, |installed| installed ^ self.desired);
+        let changed = self
+            .installed
+            .map_or(0, |installed| installed ^ self.desired);
         if changed == 0 {
             return AppAction::Close;
         }

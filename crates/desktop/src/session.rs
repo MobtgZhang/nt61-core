@@ -45,6 +45,7 @@ pub struct Session {
     pub field: usize,
     pub message: String,
     pub progress: Option<PowerAction>,
+    pub progress_frame: usize,
     pub power_menu: bool,
     pub power_popup: crate::power_menu::PowerMenu,
 }
@@ -67,6 +68,7 @@ impl Clone for Session {
             field: self.field,
             message: self.message.clone(),
             progress: self.progress,
+            progress_frame: self.progress_frame,
             power_menu: self.power_menu,
             power_popup: self.power_popup.clone(),
             ..Self::default()
@@ -122,6 +124,7 @@ impl Default for Session {
             field: 0,
             message: String::new(),
             progress: None,
+            progress_frame: 0,
             power_menu: false,
             power_popup: crate::power_menu::PowerMenu::default(),
         }
@@ -159,6 +162,12 @@ impl Session {
     pub fn show(&mut self, screen: Screen) {
         self.clear_passwords();
         self.screen = screen;
+        self.progress_frame = 0;
+        if matches!(screen, Screen::Security | Screen::Users | Screen::Credentials | Screen::Progress)
+            && self.artwork.is_none()
+        {
+            self.artwork = crate::accounts::Artwork::load();
+        }
         self.expanded = false;
         self.power_menu = false;
         self.power_popup.open = false;
@@ -178,16 +187,18 @@ impl Session {
                 self.message = alloc::format!("Unable to load user accounts (0x{code:08X}).");
             }
         }
-        if self.artwork.is_none() {
-            self.artwork = crate::accounts::Artwork::load();
-        }
     }
-    fn select_account(&mut self, index: usize) {
+    fn select_account(&mut self, index: usize) -> Intent {
         if let Some(account) = self.accounts.get(index) {
+            let password_protected = account.password_protected;
             self.user = account.name.clone();
             self.named_user = true;
             self.show(Screen::Credentials);
+            if !password_protected {
+                return Intent::Authenticate;
+            }
         }
+        Intent::None
     }
     pub fn clear_passwords(&mut self) {
         self.password.clear();
@@ -216,7 +227,7 @@ impl Session {
                         self.selected = (self.selected + self.accounts.len().max(1) - 1)
                             % self.accounts.len().max(1);
                     }
-                    13 | 10 => self.select_account(self.selected),
+                    13 | 10 => return self.select_account(self.selected),
                     27 if !self.logged_off => return Intent::Cancel,
                     _ => {}
                 }
@@ -351,7 +362,7 @@ impl Session {
             self.screen,
             Screen::Security | Screen::Users | Screen::Credentials
         ) {
-            let (main, anchor) = crate::logon_power::LogonPowerButtons::bounds(w, h as i32 - 54);
+            let (main, anchor) = crate::logon_power::LogonPowerButtons::bounds(w, secure_button_y(h));
             if self.power_popup.open {
                 return self
                     .power_popup
@@ -371,8 +382,7 @@ impl Session {
             for (local, i) in range.clone().enumerate() {
                 if crate::accounts::tile(w, h, local, range.len()).contains(x, y) {
                     self.selected = i;
-                    self.select_account(i);
-                    return Intent::None;
+                    return self.select_account(i);
                 }
             }
             if range.start > 0 && crate::accounts::page_button(w, h, false).contains(x, y) {
@@ -600,12 +610,24 @@ pub fn draw_with_button_text(
     if background.is_none() {
         frame.blend_rounded_rect(Rect::new(-200, h as i32 / 2, w + 100, h), h / 2, 0x153CB4E8);
     }
-    text(
-        frame,
-        "Windows 7",
-        Rect::new(w as i32 / 2 - 90, h as i32 - 65, 200, 35),
-        0xFFFFFFFF,
-    );
+    if let Some(art) = &session.artwork {
+        crate::graphics::blit::blit_nine_slice(
+            frame,
+            &art.brand.pixels,
+            (art.brand.width, art.brand.height),
+            secure_brand_bounds(w, h),
+            0,
+        );
+        if matches!(session.screen, Screen::Users | Screen::Credentials) {
+            let button = Rect::new(34, secure_button_y(h), 38, 28);
+            aero::blend_rounded_rect(frame, button, 3, 0xBF073B77);
+            frame.stroke_rounded_rect(button, 3, 1, 0xFFB4CCDF);
+            crate::graphics::blit::blit_rgba(
+                frame, &art.ease.pixels, art.ease.stride(),
+                Rect::new(button.x + 7, button.y + 2, 24, 24),
+            );
+        }
+    }
     match session.screen {
         Screen::Security => {
             let x = w as i32 / 2 - 140;
@@ -647,33 +669,28 @@ pub fn draw_with_button_text(
             for (local, i) in range.clone().enumerate() {
                 let account = &session.accounts[i];
                 let r = crate::accounts::tile(w, h, local, range.len());
-                if i == session.selected {
-                    aero::blend_rounded_rect(frame, r, 6, 0x3878C8FA);
-                }
                 if let Some(art) = &session.artwork {
-                    art.portrait(frame, Rect::new(r.x + 25, r.y, 100, 100), account, true);
+                    let portrait = Rect::new(r.x + 35, r.y, 80, 80);
+                    art.portrait(frame, portrait, account, true);
+                    if i == session.selected {
+                        frame.stroke_rounded_rect(portrait, 8, 1, 0xA07BB2D2);
+                    }
                 }
                 text(
                     frame,
                     &account.name,
-                    Rect::new(r.x + 5, r.y + 108, 140, 24),
+                    Rect::new(r.x + 5, r.y + 79, 140, 18),
                     0xFFFFFFFF,
                 );
                 if account.name.eq_ignore_ascii_case(&session.identity) && !session.logged_off {
                     text(
                         frame,
                         "Logged on",
-                        Rect::new(r.x + 5, r.y + 131, 140, 20),
-                        0xFFDFEFFF,
+                        Rect::new(r.x + 5, r.y + 95, 140, 18),
+                        0xFFFFFFFF,
                     );
                 }
             }
-            text(
-                frame,
-                "Choose a user to log on",
-                Rect::new(w as i32 / 2 - 160, 55, 320, 30),
-                0xFFFFFFFF,
-            );
             for next in [false, true] {
                 if if next {
                     range.end < session.accounts.len()
@@ -788,28 +805,29 @@ pub fn draw_with_button_text(
                 );
             }
         }
-        Screen::Progress => text(
-            frame,
-            match session.progress {
+        Screen::Progress => {
+            let message = match session.progress {
                 Some(
                     PowerAction::Restart
                     | PowerAction::RestartForMemoryDiagnostic
-                    | PowerAction::RestartForSystemRestore(_),
-                ) => "Restarting...",
+                    | PowerAction::RestartForSystemRestore(_)
+                    | PowerAction::ShutDown,
+                ) => "Shutting down...",
                 Some(PowerAction::LogOff) => "Logging off...",
                 Some(PowerAction::Sleep) => "Sleeping...",
-                _ => "Shutting down...",
-            },
-            Rect::new(w as i32 / 2 - 100, h as i32 / 2 - 12, 300, 40),
-            0xFFFFFFFF,
-        ),
+                _ => "Please wait...",
+            };
+            if let Ok(font) = crate::graphics::font::FontLib::ui() {
+                draw_progress_message(frame, &font, message, session.progress_frame);
+            }
+        }
         _ => {}
     }
     if matches!(
         session.screen,
         Screen::Security | Screen::Users | Screen::Credentials
     ) {
-        let (main, arrow) = crate::logon_power::LogonPowerButtons::bounds(w, h as i32 - 54);
+        let (main, arrow) = crate::logon_power::LogonPowerButtons::bounds(w, secure_button_y(h));
         if let Some(art) = &session.artwork {
             art.power.draw(
                 frame,
@@ -826,6 +844,37 @@ pub fn draw_with_button_text(
         session.power_popup.draw(frame, arrow, &text);
     }
 }
+pub fn secure_button_y(height: u32) -> i32 {
+    height.saturating_sub(62) as i32
+}
+
+pub fn secure_brand_bounds(width: u32, height: u32) -> Rect {
+    let brand_width = 350.min(width);
+    Rect::new(
+        ((width - brand_width) / 2) as i32,
+        height.saturating_sub(74) as i32,
+        brand_width,
+        brand_width / 7,
+    )
+}
+
+pub fn draw_progress_message(
+    frame: &mut Surface,
+    font: &crate::graphics::font::FontLib,
+    message: &str,
+    phase: usize,
+) {
+    const BUSY: &[u8] = include_bytes!("../assets/windows7/logon-buttons/busy-20.rgba");
+    const FRAME_BYTES: usize = 20 * 20 * 4;
+    let text_width = font.measure(message, 24).map_or(0, |layout| layout.width);
+    let x = frame.width().saturating_sub(text_width + 30) as i32 / 2;
+    let y = (frame.height() * 2 / 5) as i32;
+    let pixels = &BUSY[(phase % (BUSY.len() / FRAME_BYTES) * FRAME_BYTES)..][..FRAME_BYTES];
+    crate::graphics::blit::blit_rgba(frame, pixels, 80, Rect::new(x, y, 20, 20));
+    let _ = font.draw_text(frame, message, x + 30, y + 1, 24, 0xA013456B);
+    let _ = font.draw_text(frame, message, x + 30, y, 24, 0xFFFFFFFF);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1139,10 +1188,11 @@ impl crate::shell::ShellModel {
         let action = self.session.pending_close?;
         if matches!(
             action,
-            PowerAction::ShutDown | PowerAction::Restart | PowerAction::RestartForMemoryDiagnostic
+            PowerAction::ShutDown
+                | PowerAction::Restart
+                | PowerAction::RestartForMemoryDiagnostic
                 | PowerAction::RestartForSystemRestore(_)
-        )
-            && !self.saved_desktops.is_empty()
+        ) && !self.saved_desktops.is_empty()
         {
             self.session.pending_close = None;
             self.session.closing = None;

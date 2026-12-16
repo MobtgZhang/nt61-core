@@ -1,0 +1,1 @@
+Windows 7 SP1 x64 dxdiag.exe, RT_GROUP_ICON 7000.

@@ -2,7 +2,8 @@
   "reference": "Windows 7 Ultimate SP1 x64, 6.1.7601",
   "inputs": {
     "Windows/System32/ExplorerFrame.dll": "e9ee1e2253445b207b76f5d3073c612ed979a982522c1515e0fe8fa9641ae568",
-    "Windows/Branding/ShellBrd/shellbrd.dll": "be225292abcfb723e19ce115375509e4f60cbcb7ced89c2e07d97fd12d1a2e26"
+    "Windows/Branding/ShellBrd/shellbrd.dll": "be225292abcfb723e19ce115375509e4f60cbcb7ced89c2e07d97fd12d1a2e26",
+    "Windows/System32/pnidui.dll": "01139fc04bc53594296f6a0e16b8d20b940f64bc8119fe7705c03c4947958f39"
   },
   "assets": [
     {
@@ -299,9 +300,9 @@
         48,
         48
       ],
-      "source": "references/windows-ui-assets/Icons/Windows 7/ico/imageres.dll/ICON78_1.ico",
-      "input_sha256": "ec157fc54638de8168db4f3932b21beb63787261e09853badfd34f9ade87317d",
-      "sha256": "7bbb2eb0cc7c45625a44cf4ef0b9a9b74162620df99f740f5fefdbd80d830320"
+      "source": "references/windows-ui-assets/Icons/Windows 7/ico/imageres.dll/ICON195_1.ico",
+      "input_sha256": "31d9be8149ce0f9889ab8cf55efb11d79715dc9d2588df17a35395caf58939b2",
+      "sha256": "8efc5cafe2ad3bd65a374d54c1b2ff957c962259faeb3794f4c3441c2abefd90"
     },
     {
       "name": "control-category-1",
@@ -309,9 +310,9 @@
         48,
         48
       ],
-      "source": "references/windows-ui-assets/Icons/Windows 7/ico/imageres.dll/ICON25_1.ico",
-      "input_sha256": "838a6354c06148d1e320695801da88e4d0b2d799e8f54cb5c2acf01c13f6b026",
-      "sha256": "61f096043ec65a9f0ce7ec7547e306bd281860d768bfb2ecd49082c9ff42035e"
+      "source": "references/windows-ui-assets/Icons/Windows 7/ico/imageres.dll/ICON120_1.ico",
+      "input_sha256": "9d05cd2f61b47b17d82a235d78e377fe69efed2cc61f04b159431f652d081685",
+      "sha256": "48a5c82b0a06bd9d9979580eb4fff88fd98291b2a36b1294f0aa4cc1462688cb"
     },
     {
       "name": "control-category-2",
@@ -319,9 +320,9 @@
         48,
         48
       ],
-      "source": "references/windows-ui-assets/Icons/Windows 7/ico/imageres.dll/ICON26_1.ico",
-      "input_sha256": "0ce52e6b2885cc6481a0504d591a7c72581433f0effeee6594d2174ed5996a7b",
-      "sha256": "8aad782fdbadc83ac38787d7ede00d487cdf9cdaab3ed0f2a99a0238e2fa22a1"
+      "source": "references/windows-ui-assets/Icons/Windows 7/ico/imageres.dll/ICON196_1.ico",
+      "input_sha256": "aa639100a12f4422c2d3d92761060218bb810c848866f4726e55096745011cbc",
+      "sha256": "d9085b8580eacd7648346c67723a8af7e80381f203524079f9b416afb0b2350e"
     },
     {
       "name": "control-category-3",
@@ -372,6 +373,34 @@
       "source": "references/windows-ui-assets/Icons/Windows 7/ico/imageres.dll/ICON86_1.ico",
       "input_sha256": "4987b1611f01991ba6c1498732fb69b87234bd0a8137adea7d761626dcecb319",
       "sha256": "11c265775d6b0ac02b3f6727754c42a5c748040361a820090a4e7c72f30df9ff"
+    },
+    {
+      "name": "system-logo",
+      "size": [
+        157,
+        151
+      ],
+      "source": "shellbrd.dll RT_BITMAP/1050",
+      "input_sha256": "be225292abcfb723e19ce115375509e4f60cbcb7ced89c2e07d97fd12d1a2e26",
+      "sha256": "45b2500172ac99dfccce343768c49308f1d9f260ff9313f637d4b3ca8678cb26"
+    },
+    {
+      "name": "tray-network-connected",
+      "size": [
+        16,
+        16
+      ],
+      "source": "pnidui.dll RT_GROUP_ICON/3048",
+      "sha256": "da4d77ebf339a8c2abe4f97e3a358a7943d00a809043df9c1617bec48cec27a6"
+    },
+    {
+      "name": "tray-network-disconnected",
+      "size": [
+        16,
+        16
+      ],
+      "source": "pnidui.dll RT_GROUP_ICON/3035",
+      "sha256": "592a0e54c561ac27dcd4d2cdeb36fc7906af2713290f2269fbae095ed5049ab1"
     }
   ]
 }

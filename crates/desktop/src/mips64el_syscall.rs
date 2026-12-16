@@ -1,6 +1,13 @@
 use super::{DesktopFramebufferInfo, DesktopMouseState};
 
-pub fn syscall5(number: u32, arg0: usize, arg1: usize, arg2: usize, arg3: usize, arg4: usize) -> u64 {
+pub fn syscall5(
+    number: u32,
+    arg0: usize,
+    arg1: usize,
+    arg2: usize,
+    arg3: usize,
+    arg4: usize,
+) -> u64 {
     let result: u64;
     unsafe {
         core::arch::asm!("syscall", inlateout("$2") number as u64 => result,
@@ -16,18 +23,51 @@ pub fn desktop_info(info: &mut DesktopFramebufferInfo) -> u64 {
 
 #[allow(dead_code)]
 pub fn fill_rect(x: u32, y: u32, width: u32, height: u32, color: u32) -> u64 {
-    syscall5(0x0301, x as usize, y as usize, width as usize, height as usize, color as usize)
+    syscall5(
+        0x0301,
+        x as usize,
+        y as usize,
+        width as usize,
+        height as usize,
+        color as usize,
+    )
 }
 
 #[allow(dead_code)]
 pub unsafe fn draw_text(
-    text: *const u8, length: usize, x: u32, y: u32, foreground: u32, background: u32,
+    text: *const u8,
+    length: usize,
+    x: u32,
+    y: u32,
+    foreground: u32,
+    background: u32,
 ) -> u64 {
-    syscall5(0x0302, text as usize, length, x as usize, y as usize, pack(foreground, background))
+    syscall5(
+        0x0302,
+        text as usize,
+        length,
+        x as usize,
+        y as usize,
+        pack(foreground, background),
+    )
 }
 
-pub unsafe fn draw_rgba(pixels: *const u8, x: u32, y: u32, width: u32, height: u32, stride: usize) -> u64 {
-    syscall5(0x0303, pixels as usize, pack(x, y), pack(width, height), stride, 0)
+pub unsafe fn draw_rgba(
+    pixels: *const u8,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    stride: usize,
+) -> u64 {
+    syscall5(
+        0x0303,
+        pixels as usize,
+        pack(x, y),
+        pack(width, height),
+        stride,
+        0,
+    )
 }
 
 fn pack(high: u32, low: u32) -> usize {

@@ -259,7 +259,9 @@ mod tests {
             draw(&app, &mut frame, bounds, &|_, _, _, _| {});
         }
         assert!(Rc::ptr_eq(&before, &app.notepad.renderer().unwrap()));
-        if let Some(crate::applications::common_dialogs::Dialog::Font(draft)) = &mut app.common_dialog {
+        if let Some(crate::applications::common_dialogs::Dialog::Font(draft)) =
+            &mut app.common_dialog
+        {
             draft.points = "20".into();
         }
         draw(&app, &mut frame, bounds, &|_, _, _, _| {});

@@ -21,10 +21,10 @@ pub mod file;
 pub mod fs;
 pub mod graphics;
 pub mod login;
+pub mod personalization;
 pub mod platform;
 #[path = "bin/explorer/png.rs"]
 pub mod png;
-pub mod personalization;
 // Filesystem-based resource generation belongs to the host tool. Keep std out
 // of the desktop library even when Cargo unifies the tool's feature flags.
 #[cfg(test)]
@@ -47,16 +47,16 @@ mod ico_tests;
 
 pub mod session;
 
-pub mod power_menu;
 pub mod logon_power;
+pub mod power_menu;
 
 pub mod accounts;
 
-pub mod control_panel;
 pub mod control_browser;
+pub mod control_panel;
 
-pub mod sound_settings;
 pub mod network_settings;
+pub mod sound_settings;
 
 #[path = "../../boot-types/src/memory_diagnostic.rs"]
 pub mod memory_result;

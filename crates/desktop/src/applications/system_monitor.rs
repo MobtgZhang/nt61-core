@@ -148,7 +148,11 @@ pub fn decode_services(b: &[u8]) -> Result<Vec<Service>, u32> {
                 word(b, n)? as usize,
                 word(b, n + 4)? as usize,
                 word(b, n + 8)? as usize,
-                if extended { word(b, n + 32)? as usize } else { 0 },
+                if extended {
+                    word(b, n + 32)? as usize
+                } else {
+                    0
+                },
             ];
             if lengths[0] == 0 || lengths.iter().any(|v| *v > MAX_PATH) {
                 return Err(INVALID);

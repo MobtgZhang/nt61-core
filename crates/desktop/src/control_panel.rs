@@ -195,6 +195,22 @@ impl Accounts {
         self.administrator = false;
         self.page = page;
     }
+    pub(crate) fn open_own_picture(&mut self) {
+        self.open_own_page(Page::Pictures);
+    }
+    pub(crate) fn open_own_password(&mut self) {
+        self.open_own_page(Page::Password);
+    }
+    fn open_own_page(&mut self, page: Page) {
+        if let Some(index) = self
+            .rows
+            .iter()
+            .position(|account| account.name.eq_ignore_ascii_case(&self.current_user))
+        {
+            self.selected = index;
+            self.open(page);
+        }
+    }
     pub fn back(&mut self) -> bool {
         let parent = match self.page {
             Page::Create | Page::Details => Page::Accounts,
@@ -646,11 +662,17 @@ pub fn draw(
     };
     if let Some(r) = uac_link(b, state.page) {
         crate::applications::explorer::theme::icon(
-            frame, "Shield", Rect::new(r.x, r.y + 1, 16, 16),
+            frame,
+            "Shield",
+            Rect::new(r.x, r.y + 1, 16, 16),
         );
         label(
-            font, frame, "Change User Account Control settings",
-            Rect::new(r.x + 21, r.y, r.width, r.height), blue, 12,
+            font,
+            frame,
+            "Change User Account Control settings",
+            Rect::new(r.x + 21, r.y, r.width, r.height),
+            blue,
+            12,
         );
     }
     match state.page {

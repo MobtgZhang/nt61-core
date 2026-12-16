@@ -19,7 +19,11 @@ fn decode(mut bytes: &[u8]) -> Option<Vec<Row>> {
         }
         let (description, remaining) = remaining.split_at_checked(length)?;
         let description = core::str::from_utf8(description).ok()?;
-        let mut row = Row::new(description, "SOFTWARE", super::super::event_viewer::date_time(id));
+        let mut row = Row::new(
+            description,
+            "SOFTWARE",
+            super::super::event_viewer::date_time(id),
+        );
         row.restore_id = Some(id);
         rows.push(row);
         bytes = remaining;
@@ -29,7 +33,8 @@ fn decode(mut bytes: &[u8]) -> Option<Vec<Row>> {
 
 pub(super) fn create(description: &str) -> Result<String, String> {
     let description = description.trim();
-    if description.is_empty() || description.len() > RESTORE_DESCRIPTION_LIMIT
+    if description.is_empty()
+        || description.len() > RESTORE_DESCRIPTION_LIMIT
         || description.chars().any(char::is_control)
     {
         return Err("Enter a description of up to 96 bytes.".into());

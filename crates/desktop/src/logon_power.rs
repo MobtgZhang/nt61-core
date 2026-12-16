@@ -70,7 +70,7 @@ impl LogonPowerButtons {
 
     /// 96-DPI AuthUX metrics: 38x28 primary and 20x28 options, joined at the seam.
     pub fn bounds(width: u32, y: i32) -> (Rect, Rect) {
-        let right = width.saturating_sub(24) as i32;
+        let right = width.saturating_sub(34) as i32;
         (
             Rect::new(right - 58, y, 38, 28),
             Rect::new(right - 20, y, 20, 28),

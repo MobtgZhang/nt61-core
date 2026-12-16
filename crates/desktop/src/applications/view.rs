@@ -157,13 +157,19 @@ pub fn buttons(app: &ApplicationSession, b: Rect, env: &Environment) -> Vec<Butt
         AppState::EventViewer(viewer) => return viewer.buttons(b),
         AppState::DirectXDiagnostic(diagnostic) => return diagnostic.buttons(b),
         AppState::PerformanceMonitor(console) => return console.buttons(b),
-        AppState::DiskManagement(_) | AppState::ComputerManagement(_) | AppState::TaskDialog(_)
-        | AppState::SystemConfiguration(_) | AppState::Administration(_) | AppState::RepairDisc(_)
-        | AppState::UacSettings(_) | AppState::WindowsFeatures(_)
+        AppState::DiskManagement(_)
+        | AppState::ComputerManagement(_)
+        | AppState::TaskDialog(_)
+        | AppState::SystemConfiguration(_)
+        | AppState::Administration(_)
+        | AppState::RepairDisc(_)
+        | AppState::UacSettings(_)
+        | AppState::WindowsFeatures(_)
         | AppState::RemoteAssistance(_) => {
             return out;
         }
-        AppState::CommandPrompt(_) | AppState::PowerShell(_)
+        AppState::CommandPrompt(_)
+        | AppState::PowerShell(_)
         | AppState::MediaPlayer(_)
         | AppState::PhotoViewer(_)
         | AppState::DeviceManager(_) => {}
@@ -854,10 +860,18 @@ pub fn click(
         return manager.click(body, x, y, right);
     }
     if let AppState::WindowsFeatures(dialog) = &mut app.state {
-        return if right { AppAction::None } else { dialog.click(body, x, y) };
+        return if right {
+            AppAction::None
+        } else {
+            dialog.click(body, x, y)
+        };
     }
     if let AppState::SystemConfiguration(dialog) = &mut app.state {
-        return if right { AppAction::None } else { dialog.click(body, x, y) };
+        return if right {
+            AppAction::None
+        } else {
+            dialog.click(body, x, y)
+        };
     }
     if app.id == AppId::MediaPlayer {
         return super::media_player::click(app, body, x, y);
@@ -1368,13 +1382,22 @@ pub fn draw<F: Fn(&mut Surface, &str, Rect, u32)>(
     };
     frame.fill_rect(b.x, b.y, b.width, b.height, paper);
     match &app.state {
-        AppState::MemoryDiagnostic(_) | AppState::Services(_) | AppState::EventViewer(_)
-        | AppState::DiskManagement(_) | AppState::ComputerManagement(_)
-        | AppState::DirectXDiagnostic(_) | AppState::PerformanceMonitor(_)
+        AppState::MemoryDiagnostic(_)
+        | AppState::Services(_)
+        | AppState::EventViewer(_)
+        | AppState::DiskManagement(_)
+        | AppState::ComputerManagement(_)
+        | AppState::DirectXDiagnostic(_)
+        | AppState::PerformanceMonitor(_)
         | AppState::DiskCleanup(_)
-        | AppState::SystemConfiguration(_) | AppState::Administration(_) | AppState::UacSettings(_) | AppState::WindowsFeatures(_)
+        | AppState::SystemConfiguration(_)
+        | AppState::Administration(_)
+        | AppState::UacSettings(_)
+        | AppState::WindowsFeatures(_)
         | AppState::StepsRecorder(_)
-        | AppState::TaskDialog(_) | AppState::RepairDisc(_) | AppState::RemoteAssistance(_) => unreachable!(),
+        | AppState::TaskDialog(_)
+        | AppState::RepairDisc(_)
+        | AppState::RemoteAssistance(_) => unreachable!(),
         AppState::PowerShell(host) => {
             host.draw(frame, b, &app.notepad.fonts, &text);
         }

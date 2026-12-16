@@ -3,9 +3,9 @@ use super::{arch, png, Shell};
 use nt61_desktop::shell::layout::ShellLayout;
 use nt61_desktop::{
     compositor::aero,
-    graphics::{Rect, Surface},
+    graphics::{lerp_color, Rect, Surface},
     shell::*,
-    theme::{ThemeKind, ThemeTokens},
+    theme::ThemeKind,
 };
 
 const TEXT: u32 = 0xFF182534;
@@ -35,6 +35,65 @@ fn image(frame: &mut Surface, source: &png::Image, b: Rect) {
     }
 }
 
+fn paint_basic_start_frame(frame: &mut Surface, bounds: Rect, pane: Rect, search: Rect) {
+    // SP1 Basic at 96 DPI. Normalize the frame gradient to the available height.
+    const STOPS: [(u32, u32); 7] = [
+        (0, 0xFF8EA3BB),
+        (53, 0xFF748599),
+        (133, 0xFF525E6C),
+        (234, 0xFF434D58),
+        (324, 0xFF515D6B),
+        (426, 0xFF7F92A7),
+        (480, 0xFFA6BFDB),
+    ];
+    const EDGE: u32 = 0xFF3A434D;
+    frame.blend_rounded_rect(bounds, 7, EDGE);
+    frame.blend_rounded_rect(inset(bounds, 1), 6, 0xFFABBBCC);
+    frame.blend_rounded_rect(inset(bounds, 2), 5, STOPS[0].1);
+    let mut stop = 0;
+    for row in 7..bounds.height {
+        let position = (row - 2) * 480 / bounds.height.saturating_sub(5).max(1);
+        while stop + 2 < STOPS.len() && position >= STOPS[stop + 1].0 {
+            stop += 1;
+        }
+        let (start, top) = STOPS[stop];
+        let (end, bottom) = STOPS[stop + 1];
+        let (rim, color) = match bounds.height - row {
+            1 => (EDGE, EDGE),
+            2 => (0xFFBCCFE4, 0xFFBCCFE4),
+            _ => {
+                let color = lerp_color(
+                    top,
+                    bottom,
+                    (position.min(end) - start) * 255 / (end - start),
+                );
+                (lerp_color(color, 0xFFFFFFFF, 64), color)
+            }
+        };
+        let y = bounds.y + row as i32;
+        frame.fill_rect(bounds.x, y, bounds.width, 1, EDGE);
+        frame.fill_rect(bounds.x + 1, y, bounds.width.saturating_sub(2), 1, rim);
+        frame.fill_rect(bounds.x + 2, y, bounds.width.saturating_sub(4), 1, color);
+    }
+    frame.blend_rounded_rect(pane, 5, 0xFF626B75);
+    let inner = inset(pane, 1);
+    frame.blend_rounded_rect(inner, 4, 0xFFF1F5FB);
+    let footer_top = (search.y - 12).clamp(inner.y, inner.y + inner.height as i32);
+    let program_height = ((footer_top - inner.y) as u32 + 4).min(inner.height);
+    frame.blend_rounded_rect(
+        Rect::new(inner.x, inner.y, inner.width, program_height),
+        4,
+        0xFFFFFFFF,
+    );
+    for (offset, color) in [0xFFCCD9EA, 0xFFD9E3F0, 0xFFE8EEF7]
+        .into_iter()
+        .take((inner.y + inner.height as i32 - footer_top) as usize)
+        .enumerate()
+    {
+        frame.fill_rect(inner.x, footer_top + offset as i32, inner.width, 1, color);
+    }
+}
+
 impl Shell {
     fn item(&self, frame: &mut Surface, b: Rect, id: u32, selected: bool) {
         if selected
@@ -59,6 +118,23 @@ impl Shell {
     fn program_icon(&self, frame: &mut Surface, program: StartProgram, b: Rect) {
         match program {
             StartProgram::Folder(_) => image(frame, &self.folder, b),
+            StartProgram::Unavailable(title) => {
+                const TITLES: &[&str] = &[
+                    "Desktop Gadget Gallery", "Internet Explorer (64-bit)", "Internet Explorer",
+                    "Windows DVD Maker", "Windows Fax and Scan", "Windows Media Center",
+                    "Windows Update", "XPS Viewer", "Connect to a Network Projector",
+                    "Connect to a Projector", "Remote Desktop Connection", "Sync Center",
+                    "Internet Explorer (No Add-ons)", "Private Character Editor", "Task Scheduler",
+                    "Windows Easy Transfer Reports", "Internet Backgammon", "Internet Checkers",
+                    "Internet Spades", "More Games from Microsoft", "Purble Place",
+                ];
+                const ICONS: &[u8; 21 * 16 * 16 * 4] =
+                    include_bytes!("../../../assets/windows7/icons/start-menu-16.rgba");
+                if let Some(index) = TITLES.iter().position(|name| *name == title) {
+                    let icon = &ICONS[index * 1024..][..1024];
+                    nt61_desktop::graphics::blit::blit_rgba(frame, icon, 16 * 4, b);
+                }
+            }
             StartProgram::Application(id) => nt61_desktop::applications::icons::draw(frame, id, b),
             StartProgram::Notepad => nt61_desktop::applications::icons::draw(
                 frame,
@@ -66,6 +142,9 @@ impl Shell {
                 b,
             ),
             StartProgram::Computer => image(frame, &self.computer, b),
+            StartProgram::ControlPanel => {
+                nt61_desktop::applications::explorer::theme::control_category(frame, 0, b)
+            }
             StartProgram::Explorer => image(frame, &self.folder, b),
             StartProgram::CommandPrompt => nt61_desktop::applications::icons::draw(
                 frame,
@@ -76,12 +155,9 @@ impl Shell {
     }
     pub(super) fn draw_namespace_window(&self, frame: &mut Surface, body: Rect, kind: WindowKind) {
         if kind == WindowKind::Personalization {
-            nt61_desktop::personalization::draw(
-                &self.model.personalization,
-                frame,
-                body,
-                |f, t, b, c| self.label(f, t, b, c),
-            );
+            if let Ok(font) = self.model.fonts.get(nt61_desktop::control_browser::paint::FONT) {
+                nt61_desktop::personalization::draw(&self.model.personalization, frame, body, &font);
+            }
             return;
         }
         if kind == WindowKind::SoundSettings {
@@ -232,9 +308,10 @@ impl Shell {
                 "Colors: True Color (32 bit)".into(),
                 "Orientation: Landscape".into(),
             ],
-            WindowKind::Personalization => alloc::vec![
-                alloc::format!("Current theme: {}", self.model.taskbar.theme.name),
-            ],
+            WindowKind::Personalization => alloc::vec![alloc::format!(
+                "Current theme: {}",
+                self.model.taskbar.theme.name
+            ),],
             WindowKind::RecycleBinProperties => alloc::vec![
                 alloc::format!("Recycled items: {}", self.model.files.recycle_bin().len()),
                 "Location: Desktop".into(),
@@ -313,8 +390,12 @@ impl Shell {
     pub(super) fn draw_taskbar(&self, frame: &mut Surface, fb: &arch::DesktopFramebufferInfo) {
         let l = ShellLayout::new(fb.width, fb.height);
         let top = l.taskbar_top();
-        let colors = ThemeTokens::for_theme(self.model.taskbar.theme.kind);
-        colors.paint_taskbar(frame, Rect::new(0, top, fb.width, TASKBAR_HEIGHT), l.tray_left());
+        let colors = self.model.personalization.theme_tokens();
+        colors.paint_taskbar(
+            frame,
+            Rect::new(0, top, fb.width, TASKBAR_HEIGHT),
+            l.tray_left(),
+        );
         let b = l.pinned();
         if self.model.controls.hot() == CONTROL_PIN_EXPLORER {
             aero::superbar_button(frame, b, false);
@@ -448,76 +529,83 @@ impl Shell {
     }
     pub(super) fn draw_start_menu(&self, frame: &mut Surface, fb: &arch::DesktopFramebufferInfo) {
         let l = ShellLayout::new(fb.width, fb.height);
-        let b = l.start();
+        let state = &self.model.start_menu;
+        let b = l.start_bounds(state.getting_started);
         let left = l.left_width();
         let kind = self.model.taskbar.theme.kind;
+        let basic = kind == ThemeKind::Basic;
+        let search = l.search();
         let (edge, panel, menu, menu_text, link_text, radius) = match kind {
-            ThemeKind::Basic => (0xFF434E59, 0xFFD6E5F5, 0xFFFFFFFF, TEXT, TEXT, 7),
-            ThemeKind::Classic => (0xFF808080, 0xFFD4D0C8, 0xFFF0F0F0, 0xFF000000, 0xFF000000, 0),
-            ThemeKind::HighContrast => (0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0),
+            ThemeKind::Basic => (
+                0xFF3A434D, 0xFF434D58, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF, 7,
+            ),
+            ThemeKind::Classic => (
+                0xFF808080, 0xFFD4D0C8, 0xFFF0F0F0, 0xFF000000, 0xFF000000, 0,
+            ),
+            ThemeKind::HighContrast | ThemeKind::HighContrastOne | ThemeKind::HighContrastTwo
+            | ThemeKind::HighContrastWhite => {
+                let colors = self.model.personalization.theme_tokens();
+                (
+                    colors.text_primary, colors.window_background, colors.window_background,
+                    colors.text_primary, colors.text_primary, 0,
+                )
+            }
             ThemeKind::Aero => (0xFF1B3148, 0xFF23405C, 0xFFFFFFFF, TEXT, 0xFFFFFFFF, 8),
         };
-        aero::blend_rounded_rect(frame, b, radius, edge);
-        aero::blend_rounded_rect(frame, inset(b, 1), radius.saturating_sub(1), panel);
-        aero::blend_rect(
-            frame,
-            Rect::new(b.x + 3, b.y + 3, b.width - 6, 1),
-            if kind == ThemeKind::HighContrast { edge } else { 0xA0FFFFFF },
-        );
-        aero::blend_rounded_rect(
-            frame,
-            Rect::new(b.x + 5, b.y + 5, left - 5, b.height - 10),
-            radius.min(4),
-            menu,
-        );
-        let results = self.model.start_menu.visible_programs();
-        let offset = self.model.start_menu.program_offset();
-        for (i, program) in results.iter().enumerate().skip(offset).take(7) {
-            let row = l.program(i - offset);
-            self.item(
-                frame,
-                row,
-                CONTROL_MENU_BASE + i as u32,
-                self.model.start_menu.highlighted == i,
-            );
-            let size = 32.min(row.height.saturating_sub(4));
-            self.program_icon(frame, *program, Rect::new(row.x + 4, row.y + 2, size, size));
-            self.label(
-                frame,
-                program.title(),
-                Rect::new(row.x + 42, row.y + 12, row.width.saturating_sub(48), 16),
-                menu_text,
-            );
+        if basic {
+            paint_basic_start_frame(frame, b, l.program_pane(), search);
+        } else {
+            aero::blend_rounded_rect(frame, b, radius, edge);
+            aero::blend_rounded_rect(frame, inset(b, 1), radius.saturating_sub(1), panel);
+            aero::blend_rounded_rect(frame, l.program_pane(), radius.min(4), menu);
+        }
+        let results = state.program_tree();
+        let compact = state.compact_rows();
+        let rows = l.program_rows(compact);
+        let offset = state.program_offset(rows, results.len());
+        let scrollable = results.len() > rows;
+        for (i, (program, depth)) in results.iter().enumerate().skip(offset).take(rows) {
+            let mut row = l.program(i - offset, compact);
+            if scrollable {
+                row.width = row.width.saturating_sub(15);
+            }
+            let x = row.x + 3 + *depth as i32 * 19;
+            self.item(frame, row, CONTROL_MENU_BASE + i as u32,
+                state.highlighted == i && !state.query.is_empty());
+            let size = if compact { 16 } else { 32 }.min(row.height.saturating_sub(2));
+            let icon = Rect::new(x, row.y + (row.height.saturating_sub(size) / 2) as i32, size, size);
+            if !compact && size == 32 {
+                const ICONS: &[u8; 9 * 32 * 32 * 4] =
+                    include_bytes!("../../../assets/windows7/icons/start-menu-32.rgba");
+                nt61_desktop::graphics::blit::blit_rgba(frame, &ICONS[i * 4096..][..4096], 32 * 4, icon);
+            } else {
+                self.program_icon(frame, *program, icon);
+            }
+            self.label(frame, program.title(),
+                Rect::new(x + size as i32 + 6, row.y + (row.height.saturating_sub(14) / 2) as i32,
+                    (row.x + row.width as i32 - x - size as i32 - 10).max(0) as u32, 16),
+                if program.enabled() || program.title() == "(empty)" { menu_text } else { 0xFF777777 });
+            if i == 0 && !compact {
+                aero::arrow_right(frame, Rect::new(row.x + row.width as i32 - 14, row.y + 15, 5, 8), menu_text);
+            }
         }
         if results.is_empty() {
-            self.label(
-                frame,
-                if self.model.start_menu.query.is_empty() {
-                    "(Empty)"
-                } else {
-                    "No items match your search."
-                },
-                Rect::new(b.x + 18, b.y + 24, left - 30, 18),
-                menu_text,
-            );
+            self.label(frame, "No items match your search.",
+                Rect::new(b.x + 30, b.y + 30, left.saturating_sub(38), 18), menu_text);
         }
-        if results.len() > 7 {
-            for (next, label, id) in [
-                (false, "Previous", CONTROL_PROGRAM_PREV),
-                (true, "More programs", CONTROL_PROGRAM_NEXT),
-            ] {
-                let row = l.program_page(next);
-                self.item(frame, row, id, false);
-                self.label(
-                    frame,
-                    label,
-                    Rect::new(row.x + 5, row.y + 6, row.width.saturating_sub(10), 18),
-                    menu_text,
-                );
+        if scrollable {
+            let scrollbar = l.program_scrollbar();
+            frame.fill_rect(scrollbar.x, scrollbar.y, scrollbar.width, scrollbar.height, 0xFFF0F0F0);
+            let thumb = l.program_scroll_thumb(rows, results.len(), offset);
+            frame.fill_rect(thumb.x, thumb.y, thumb.width, thumb.height, 0xFFBDC6D1);
+            for (next, glyph) in [(false, "▴"), (true, "▾")] {
+                let arrow = l.program_scroll_arrow(next);
+                self.item(frame, arrow, if next { CONTROL_PROGRAM_NEXT } else { CONTROL_PROGRAM_PREV }, false);
+                self.label(frame, glyph, Rect::new(arrow.x + 4, arrow.y, 11, 15), menu_text);
             }
         }
         let a = l.all_programs();
-        frame.fill_rect(a.x, a.y - 3, a.width, 1, 0xFFD6DCE2);
+        frame.fill_rect(a.x + 8, a.y - 1, a.width.saturating_sub(9), 1, 0xFFD6E5F5);
         self.item(frame, a, CONTROL_ALL_PROGRAMS, false);
         let arrow = Rect::new(a.x + 9, a.y + 9, 7, 10);
         if self.model.start_menu.all_programs_view {
@@ -532,36 +620,34 @@ impl Shell {
             } else {
                 "All Programs"
             },
-            Rect::new(a.x + 27, a.y + 8, a.width - 32, 16),
+            Rect::new(a.x + 27, a.y + 8, a.width.saturating_sub(32), 16),
             menu_text,
         );
-        let search = l.search();
         frame.fill_rect(
-            search.x - 1,
-            search.y - 1,
-            search.width + 2,
-            search.height + 2,
+            search.x,
+            search.y,
+            search.width,
+            search.height,
             if self.model.controls.focus() == CONTROL_SEARCH
                 || self.model.controls.hot() == CONTROL_SEARCH
             {
-                0xFF3C7FB1
+                if basic {
+                    0xFF6C6C6C
+                } else {
+                    0xFF3C7FB1
+                }
             } else {
                 0xFF829DB3
             },
         );
-        if self.model.controls.focus() == CONTROL_SEARCH {
-            aero::shadow(
-                frame,
-                Rect::new(
-                    search.x - 1,
-                    search.y - 1,
-                    search.width + 2,
-                    search.height + 2,
-                ),
-                2,
-            );
-        }
-        frame.fill_rect(search.x, search.y, search.width, search.height, menu);
+        let interior = inset(search, 1);
+        frame.fill_rect(
+            interior.x,
+            interior.y,
+            interior.width,
+            interior.height,
+            menu,
+        );
         let text = if self.model.start_menu.query.is_empty() {
             "Search programs and files"
         } else {
@@ -572,17 +658,18 @@ impl Shell {
             text,
             Rect::new(
                 search.x + 5,
-                search.y + 5,
+                search.y + 4,
                 search.width.saturating_sub(26),
                 16,
             ),
-            if self.model.start_menu.query.is_empty() && kind != ThemeKind::HighContrast {
+            if self.model.start_menu.query.is_empty() && !kind.is_high_contrast() {
                 0xFF707070
             } else {
                 menu_text
             },
         );
-        if self.model.controls.focus() == CONTROL_SEARCH {
+        if self.model.controls.focus() == CONTROL_SEARCH && !self.model.start_menu.query.is_empty()
+        {
             let advance = self.fonts.measure(&self.model.start_menu.query);
             let caret_x = search.x + 5 + advance.min(search.width.saturating_sub(30)) as i32;
             frame.fill_rect(caret_x, search.y + 4, 1, 16, menu_text);
@@ -592,7 +679,7 @@ impl Shell {
             frame,
             Rect::new(search.x + search.width as i32 - 17, search.y + 6, 8, 8),
             4,
-            0xFF728897,
+            0xFF236697,
         );
         aero::blend_rounded_rect(
             frame,
@@ -600,68 +687,49 @@ impl Shell {
             3,
             menu,
         );
-        frame.fill_rect(
-            search.x + search.width as i32 - 10,
-            search.y + 13,
-            4,
-            2,
-            0xFF728897,
-        );
-        let avatar_x = b.x + left as i32 + ((b.width - left) / 2) as i32 - 26;
-        let avatar = Rect::new(avatar_x, b.y + 10, 52, 52);
-        aero::shadow(frame, avatar, 3);
-        aero::blend_rounded_rect(frame, avatar, 5, 0xFFAABAC5);
-        aero::blend_rounded_rect(frame, inset(avatar, 1), 4, 0xFFF0F6FC);
-        image(frame, &self.avatar, inset(avatar, 4));
-        aero::blend_rect(
-            frame,
-            Rect::new(avatar.x + 4, avatar.y + 4, 44, 15),
-            0x30FFFFFF,
-        );
-        self.centered(
-            frame,
-            &self.model.session.user,
-            Rect::new(b.x + left as i32, b.y + 65, b.width - left, 16),
-            link_text,
-        );
-        for (i, title) in [
-            "Programs",
-            "Documents",
-            "Pictures",
-            "Music",
-            "Computer",
-            "Control Panel",
-            "Devices and Printers",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let row = l.link(i);
-            if self.model.controls.hot() == CONTROL_START_LINK_BASE + i as u32 {
-                aero::blend_rounded_rect(frame, row, 3, 0x607DAACB);
-                aero::blend_rounded_rect(frame, inset(row, 1), 2, 0x406EACDF);
-            }
-            self.label(
-                frame,
-                title,
-                Rect::new(row.x + 8, row.y + 12, row.width.saturating_sub(27), 16),
-                link_text,
+        for step in 0..4 {
+            frame.fill_rect(
+                search.x + search.width as i32 - 14 - step,
+                search.y + 12 + step,
+                2,
+                1,
+                0xFF236697,
             );
-            if i < 4 {
-                aero::arrow_right(
-                    frame,
-                    Rect::new(row.x + row.width as i32 - 13, row.y + 14, 6, 9),
-                    link_text,
+        }
+        if state.getting_started {
+            const ICONS: &[u8; 9 * 16 * 16 * 4] =
+                include_bytes!("../../../assets/windows7/icons/start-tasks-16.rgba");
+            let panel = Rect::new(left as i32, b.y + 8, b.width.saturating_sub(left + 8), b.height.saturating_sub(62));
+            frame.fill_rect(panel.x, panel.y, panel.width, panel.height, 0xFFF4F7FB);
+            self.label(frame, "Tasks", Rect::new(panel.x + 14, panel.y + 5, panel.width - 20, 18), BLUE);
+            frame.fill_rect(panel.x + 45, panel.y + 12, panel.width.saturating_sub(47), 1, 0xFFB2C3D8);
+            for (index, (label, kind)) in GETTING_STARTED_TASKS.iter().enumerate() {
+                let row = l.start_task(index);
+                self.item(frame, row, CONTROL_START_TASK_BASE + index as u32, false);
+                nt61_desktop::graphics::blit::blit_rgba(
+                    frame, &ICONS[index * 1024..][..1024], 64,
+                    Rect::new(row.x + 3, row.y + 2, 16, 16),
                 );
+                self.label(frame, label, Rect::new(row.x + 25, row.y + 3, row.width.saturating_sub(28), 16),
+                    if kind.is_some() { TEXT } else { 0xFF777777 });
             }
-            if i == 3 {
-                frame.fill_rect(
-                    row.x + 6,
-                    row.y + row.height as i32 - 1,
-                    row.width - 12,
-                    1,
-                    0x607D98B0,
-                );
+        } else {
+            let avatar_x = b.x + left as i32 + ((b.width - left) / 2) as i32 - 28;
+            let avatar = Rect::new(avatar_x, b.y + 7, 56, 56);
+            aero::shadow(frame, avatar, 3);
+            aero::blend_rounded_rect(frame, avatar, 5, 0xFFAABAC5);
+            aero::blend_rounded_rect(frame, inset(avatar, 1), 4, 0xFFF0F6FC);
+            image(frame, &self.avatar, inset(avatar, 4));
+            aero::blend_rect(frame, Rect::new(avatar.x + 4, avatar.y + 4, 48, 15), 0x30FFFFFF);
+            for (i, (title, _)) in START_LINKS.iter().enumerate() {
+                let row = l.link(i);
+                self.item(frame, row, CONTROL_START_LINK_BASE + i as u32, false);
+                self.label(frame, if i == 0 { &self.model.session.user } else { title },
+                    Rect::new(row.x + 8, row.y + (row.height.saturating_sub(15) / 2) as i32,
+                        row.width.saturating_sub(10), 16), link_text);
+                if matches!(i, 3 | 5) {
+                    frame.fill_rect(row.x + 8, row.y + row.height as i32 - 1, row.width - 8, 1, 0x607D98B0);
+                }
             }
         }
         let primary = l.shutdown();
@@ -674,14 +742,25 @@ impl Shell {
         );
         // One frame with a narrow internal seam: the primary command is
         // sized to its label rather than stretched across the entire right pane.
-        aero::blend_rounded_rect(frame, joined, 3, 0xE017293B);
+        aero::blend_rounded_rect(
+            frame,
+            joined,
+            3,
+            if basic { 0xFF606E7E } else { 0xE017293B },
+        );
         let inner = inset(joined, 1);
         for row in 0..inner.height {
-            let color = nt61_desktop::graphics::lerp_color(
-                0xFF819EB3,
-                0xFF354F68,
-                row * 255 / inner.height.max(1),
-            );
+            let color = if basic {
+                let middle = (inner.height / 2).max(1);
+                if row < middle {
+                    lerp_color(0xFFDEE4EB, 0xFF91A2B5, row * 255 / middle)
+                } else {
+                    lerp_color(0xFF7D90A5, 0xFF9AAFC6, (row - middle) * 255 / middle)
+                }
+            } else {
+                let color = lerp_color(0xFF819EB3, 0xFF354F68, row * 255 / inner.height);
+                (color & 0x00FFFFFF) | 0xC0000000
+            };
             let corner = u32::from(row == 0 || row + 1 == inner.height);
             frame.blend_rect(
                 Rect::new(
@@ -690,7 +769,7 @@ impl Shell {
                     inner.width.saturating_sub(corner * 2),
                     1,
                 ),
-                0xC0000000 | (color & 0xFFFFFF),
+                color,
             );
         }
         frame.blend_rect(
@@ -731,27 +810,6 @@ impl Shell {
             0xFFFFFFFF,
         );
         aero::arrow_right(frame, Rect::new(arrow.x + 6, arrow.y + 8, 5, 8), 0xFFFFFFFF);
-        if self.model.start_menu.submenu.is_some() {
-            if let Some(bounds) = self.model.context_submenu_bounds(fb.width, fb.height) {
-                aero::menu_surface(frame, bounds);
-                let group = self.model.start_menu.submenu.unwrap().group;
-                for (i, title) in ShellModel::submenu_items(group).iter().enumerate() {
-                    let row = Rect::new(
-                        bounds.x + 4,
-                        bounds.y + 4 + i as i32 * 28,
-                        bounds.width - 8,
-                        28,
-                    );
-                    self.item(frame, row, CONTROL_SUBMENU_BASE + i as u32, false);
-                    self.label(
-                        frame,
-                        title,
-                        Rect::new(row.x + 8, row.y + 7, row.width - 16, 16),
-                        TEXT,
-                    );
-                }
-            }
-        }
     }
     pub(super) fn draw_flyout(&self, frame: &mut Surface, fb: &arch::DesktopFramebufferInfo) {
         let Some(kind) = self.model.flyout else {
@@ -941,25 +999,16 @@ impl Shell {
                 );
             }
             Flyout::Power => {
-                for (i, title) in [
-                    "Switch user",
-                    "Log off",
-                    "Lock",
-                    "Restart",
-                    "Sleep",
-                    "Shut down",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let row = Rect::new(b.x + 4, b.y + 4 + i as i32 * 34, b.width - 8, 34);
-                    self.item(frame, row, CONTROL_POWER_BASE + i as u32, false);
-                    self.label(
-                        frame,
-                        title,
-                        Rect::new(row.x + 12, row.y + 10, row.width - 24, 16),
-                        TEXT,
-                    );
+                for (i, (title, action)) in START_POWER_ITEMS.iter().enumerate() {
+                    let row = l.start_power_row(i);
+                    if matches!(i, 3 | 4) {
+                        frame.fill_rect(row.x + 21, row.y - 4, row.width - 21, 1, 0xFFD5D5D5);
+                    }
+                    if action.is_some() {
+                        self.item(frame, row, CONTROL_POWER_BASE + i as u32, false);
+                    }
+                    self.label(frame, title, Rect::new(row.x + 22, row.y + 2, row.width - 24, 16),
+                        if action.is_some() { TEXT } else { 0xFF888888 });
                 }
             }
         }

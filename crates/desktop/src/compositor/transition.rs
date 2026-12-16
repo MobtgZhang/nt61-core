@@ -1,16 +1,22 @@
 //! Time-based login fades. Incremental alpha preserves the previous framebuffer
 //! without reading kernel framebuffer memory into Ring 3.
 pub fn opacity(elapsed_ms: u64, duration_ms: u64) -> u8 {
-    if duration_ms == 0 || elapsed_ms >= duration_ms { return 255; }
+    if duration_ms == 0 || elapsed_ms >= duration_ms {
+        return 255;
+    }
     // Smoothstep has zero velocity at both ends.
     let t = elapsed_ms * 255 / duration_ms;
     (t * t * (765 - 2 * t) / (255 * 255)) as u8
 }
 
 pub fn incremental_alpha(previous: u8, next: u8) -> u8 {
-    if next <= previous { return 0; }
+    if next <= previous {
+        return 0;
+    }
     let remaining = 255 - previous as u32;
-    ((next as u32 - previous as u32) * 255).div_ceil(remaining).min(255) as u8
+    ((next as u32 - previous as u32) * 255)
+        .div_ceil(remaining)
+        .min(255) as u8
 }
 
 #[cfg(test)]

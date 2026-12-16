@@ -360,13 +360,25 @@ pub fn resolve(command: &str) -> Option<AppId> {
     {
         return Some(AppId::GettingStarted);
     }
-    if ["control /name Microsoft.ProgramsAndFeatures", "control.exe /name Microsoft.ProgramsAndFeatures", "control appwiz.cpl", "control.exe appwiz.cpl"]
-        .iter().any(|name| command.eq_ignore_ascii_case(name))
+    if [
+        "control /name Microsoft.ProgramsAndFeatures",
+        "control.exe /name Microsoft.ProgramsAndFeatures",
+        "control appwiz.cpl",
+        "control.exe appwiz.cpl",
+    ]
+    .iter()
+    .any(|name| command.eq_ignore_ascii_case(name))
     {
         return Some(AppId::ProgramsAndFeatures);
     }
-    if ["control /name Microsoft.ActionCenter", "control.exe /name Microsoft.ActionCenter", "control wscui.cpl", "control.exe wscui.cpl"]
-        .iter().any(|name| command.eq_ignore_ascii_case(name))
+    if [
+        "control /name Microsoft.ActionCenter",
+        "control.exe /name Microsoft.ActionCenter",
+        "control wscui.cpl",
+        "control.exe wscui.cpl",
+    ]
+    .iter()
+    .any(|name| command.eq_ignore_ascii_case(name))
     {
         return Some(AppId::ActionCenter);
     }
@@ -381,8 +393,12 @@ pub fn resolve(command: &str) -> Option<AppId> {
     {
         return Some(AppId::Firewall);
     }
-    if ["control /name Microsoft.CredentialManager", "control.exe /name Microsoft.CredentialManager"]
-        .iter().any(|name| command.eq_ignore_ascii_case(name))
+    if [
+        "control /name Microsoft.CredentialManager",
+        "control.exe /name Microsoft.CredentialManager",
+    ]
+    .iter()
+    .any(|name| command.eq_ignore_ascii_case(name))
     {
         return Some(AppId::CredentialManager);
     }
@@ -396,8 +412,12 @@ pub fn resolve(command: &str) -> Option<AppId> {
     {
         return Some(AppId::EaseOfAccessCenter);
     }
-    if ["control /name Microsoft.BackupAndRestore", "control.exe /name Microsoft.BackupAndRestore"]
-        .iter().any(|alias| command.eq_ignore_ascii_case(alias))
+    if [
+        "control /name Microsoft.BackupAndRestore",
+        "control.exe /name Microsoft.BackupAndRestore",
+    ]
+    .iter()
+    .any(|alias| command.eq_ignore_ascii_case(alias))
     {
         return Some(AppId::BackupAndRestore);
     }
@@ -409,8 +429,16 @@ pub fn resolve(command: &str) -> Option<AppId> {
         .iter()
         .find(|a| {
             a.title.eq_ignore_ascii_case(command)
-                || (a.id != AppId::DiskCleanup && (a.install_path().is_some() || a.id.is_administration_utility()
-                    || matches!(a.id, AppId::ProgramsAndFeatures | AppId::ActionCenter | AppId::Firewall | AppId::FirewallRules))
+                || (a.id != AppId::DiskCleanup
+                    && (a.install_path().is_some()
+                        || a.id.is_administration_utility()
+                        || matches!(
+                            a.id,
+                            AppId::ProgramsAndFeatures
+                                | AppId::ActionCenter
+                                | AppId::Firewall
+                                | AppId::FirewallRules
+                        ))
                     && (a.executable.eq_ignore_ascii_case(leaf)
                         || a.executable
                             .trim_end_matches(".exe")
@@ -431,14 +459,18 @@ pub(crate) fn is_disk_cleanup_command(command: &str) -> bool {
         }
         (program, rest)
     } else {
-        command.split_once(char::is_whitespace).unwrap_or((command, ""))
+        command
+            .split_once(char::is_whitespace)
+            .unwrap_or((command, ""))
     };
     let app = AppId::DiskCleanup.application();
-    let is_native = program.bytes()
+    let is_native = program
+        .bytes()
         .map(|byte| if byte == b'\\' { b'/' } else { byte })
         .map(|byte| byte.to_ascii_lowercase())
         .eq(b"c:/windows/system32/cleanmgr.exe".iter().copied());
-    if !is_native && !program.eq_ignore_ascii_case(app.executable)
+    if !is_native
+        && !program.eq_ignore_ascii_case(app.executable)
         && !program.eq_ignore_ascii_case("cleanmgr")
     {
         return false;
@@ -446,8 +478,12 @@ pub(crate) fn is_disk_cleanup_command(command: &str) -> bool {
     let mut arguments = arguments.split_whitespace();
     match (arguments.next(), arguments.next(), arguments.next()) {
         (None, None, None) => true,
-        (Some(flag), Some(drive), None) => flag.eq_ignore_ascii_case("/d")
-            && ["C", "C:"].iter().any(|target| drive.eq_ignore_ascii_case(target)),
+        (Some(flag), Some(drive), None) => {
+            flag.eq_ignore_ascii_case("/d")
+                && ["C", "C:"]
+                    .iter()
+                    .any(|target| drive.eq_ignore_ascii_case(target))
+        }
         _ => false,
     }
 }
@@ -508,7 +544,10 @@ pub const DEFERRED: &[(&str, &str)] = &[
         "profile migration and persistent registry",
     ),
     ("Windows Journal", "ink documents and tablet input"),
-    ("PowerShell 2.0 CLR integration and ISE debugger", "CLR and full PowerShell language runtime"),
+    (
+        "PowerShell 2.0 CLR integration and ISE debugger",
+        "CLR and full PowerShell language runtime",
+    ),
     ("Purble Place", "game rules, assets and 3D rendering"),
     (
         "Internet Backgammon / Checkers / Spades",

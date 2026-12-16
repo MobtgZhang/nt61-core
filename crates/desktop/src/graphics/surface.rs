@@ -24,58 +24,106 @@ mod tests {
     #[test]
     fn clipped_span_drawing_matches_scalar_compositing() {
         let mut seed = 0x782E6A19u32;
-        let mut next = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed };
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed
+        };
         for _ in 0..400 {
             let mut original = Surface::new(31, 23);
-            for pixel in &mut original.pixels { *pixel = next(); }
-            let bounds = Rect::new((next() % 70) as i32 - 35, (next() % 60) as i32 - 30,
-                next() % 80, next() % 70);
+            for pixel in &mut original.pixels {
+                *pixel = next();
+            }
+            let bounds = Rect::new(
+                (next() % 70) as i32 - 35,
+                (next() % 60) as i32 - 30,
+                next() % 80,
+                next() % 70,
+            );
             let radius = (next() % 50).min(bounds.width / 2).min(bounds.height / 2);
             let color = [0x00264187, 0x01334568, 0x8046E768, 0xFFA98766][(next() % 4) as usize];
             for rounded in [false, true] {
-                let mut expected = original.clone(); let mut actual = original.clone();
-                for row in 0..bounds.height { for col in 0..bounds.width {
-                    let coverage = if rounded { rounded_coverage(col, row, bounds.width, bounds.height, radius) } else {255};
-                    if coverage == 0 { continue; }
-                    let x = (bounds.x + col as i32) as u32; let y = (bounds.y + row as i32) as u32;
-                    if let Some(old) = expected.pixel(x,y) {
-                        let alpha = (color >> 24) * coverage / 255;
-                        let mut blended = 0xFF00_0000;
-                        for shift in [0,8,16] { blended |= (((color >> shift & 255) * alpha
-                            + (old >> shift & 255) * (255-alpha) + 128) / 255) << shift; }
-                        expected.set_pixel(x,y,blended);
+                let mut expected = original.clone();
+                let mut actual = original.clone();
+                for row in 0..bounds.height {
+                    for col in 0..bounds.width {
+                        let coverage = if rounded {
+                            rounded_coverage(col, row, bounds.width, bounds.height, radius)
+                        } else {
+                            255
+                        };
+                        if coverage == 0 {
+                            continue;
+                        }
+                        let x = (bounds.x + col as i32) as u32;
+                        let y = (bounds.y + row as i32) as u32;
+                        if let Some(old) = expected.pixel(x, y) {
+                            let alpha = (color >> 24) * coverage / 255;
+                            let mut blended = 0xFF00_0000;
+                            for shift in [0, 8, 16] {
+                                blended |= (((color >> shift & 255) * alpha
+                                    + (old >> shift & 255) * (255 - alpha)
+                                    + 128)
+                                    / 255)
+                                    << shift;
+                            }
+                            expected.set_pixel(x, y, blended);
+                        }
                     }
-                }}
-                if rounded { actual.blend_rounded_rect(bounds,radius,color); }
-                else { actual.blend_rect(bounds,color); }
-                assert_eq!(actual,expected,"bounds={bounds:?}, radius={radius}, rounded={rounded}");
+                }
+                if rounded {
+                    actual.blend_rounded_rect(bounds, radius, color);
+                } else {
+                    actual.blend_rect(bounds, color);
+                }
+                assert_eq!(
+                    actual, expected,
+                    "bounds={bounds:?}, radius={radius}, rounded={rounded}"
+                );
             }
-            let mut expected = original.clone(); let mut actual = original;
-            for row in 0..bounds.height { for col in 0..bounds.width {
-                expected.set_pixel((bounds.x + col as i32) as u32,(bounds.y + row as i32) as u32,color);
-            }}
-            actual.fill_rect(bounds.x,bounds.y,bounds.width,bounds.height,color);
-            assert_eq!(actual,expected);
+            let mut expected = original.clone();
+            let mut actual = original;
+            for row in 0..bounds.height {
+                for col in 0..bounds.width {
+                    expected.set_pixel(
+                        (bounds.x + col as i32) as u32,
+                        (bounds.y + row as i32) as u32,
+                        color,
+                    );
+                }
+            }
+            actual.fill_rect(bounds.x, bounds.y, bounds.width, bounds.height, color);
+            assert_eq!(actual, expected);
         }
     }
 
     #[test]
     fn clipped_bulk_copy_preserves_pixels_outside_source() {
-        let mut source = Surface::new(9,7);
-        for (i,pixel) in source.pixels.iter_mut().enumerate() { *pixel = i as u32; }
-        for sx in [-12,-3,0,6,14] { for sy in [-9,-2,0,5,12] {
-            for dx in [-12,-2,0,7,19] { for dy in [-10,-1,0,5,19] {
-                let mut expected = Surface::new(13,11); expected.pixels.fill(0x789ABCDE);
-                let mut actual = expected.clone();
-                for row in 0..15 { for col in 0..17 {
-                    if let Some(pixel) = source.pixel((sx+col) as u32,(sy+row) as u32) {
-                        expected.set_pixel((dx+col) as u32,(dy+row) as u32,pixel);
+        let mut source = Surface::new(9, 7);
+        for (i, pixel) in source.pixels.iter_mut().enumerate() {
+            *pixel = i as u32;
+        }
+        for sx in [-12, -3, 0, 6, 14] {
+            for sy in [-9, -2, 0, 5, 12] {
+                for dx in [-12, -2, 0, 7, 19] {
+                    for dy in [-10, -1, 0, 5, 19] {
+                        let mut expected = Surface::new(13, 11);
+                        expected.pixels.fill(0x789ABCDE);
+                        let mut actual = expected.clone();
+                        for row in 0..15 {
+                            for col in 0..17 {
+                                if let Some(pixel) =
+                                    source.pixel((sx + col) as u32, (sy + row) as u32)
+                                {
+                                    expected.set_pixel((dx + col) as u32, (dy + row) as u32, pixel);
+                                }
+                            }
+                        }
+                        actual.copy_region(&source, Rect::new(sx, sy, 17, 15), dx, dy);
+                        assert_eq!(actual, expected);
                     }
-                }}
-                actual.copy_region(&source,Rect::new(sx,sy,17,15),dx,dy);
-                assert_eq!(actual,expected);
-            }}
-        }}
+                }
+            }
+        }
     }
 
     #[test]
@@ -169,7 +217,9 @@ impl Surface {
 
     pub fn drawing_bounds(&self) -> Rect {
         let full = Rect::new(0, 0, self.width, self.height);
-        self.draw_clip.map_or(full, |clip| full.intersection(&clip).unwrap_or(Rect::new(0, 0, 0, 0)))
+        self.draw_clip.map_or(full, |clip| {
+            full.intersection(&clip).unwrap_or(Rect::new(0, 0, 0, 0))
+        })
     }
 
     pub fn width(&self) -> u32 {
@@ -206,13 +256,18 @@ impl Surface {
         let source_y = i64::from(source_bounds.y) + i64::from(clip.y) - i64::from(y);
         let left_skip = (-source_x).max(0).min(i64::from(clip.width));
         let count = (i64::from(source.width) - source_x).min(i64::from(clip.width)) - left_skip;
-        if count <= 0 { return; }
+        if count <= 0 {
+            return;
+        }
         for row in 0..clip.height {
             let sy = source_y + i64::from(row);
-            if sy < 0 || sy >= i64::from(source.height) { continue; }
+            if sy < 0 || sy >= i64::from(source.height) {
+                continue;
+            }
             let src = sy as usize * source.width as usize + (source_x + left_skip) as usize;
             let dst = (clip.y as usize + row as usize) * self.width as usize
-                + clip.x as usize + left_skip as usize;
+                + clip.x as usize
+                + left_skip as usize;
             self.pixels[dst..dst + count as usize]
                 .copy_from_slice(&source.pixels[src..src + count as usize]);
         }
@@ -227,20 +282,32 @@ impl Surface {
     }
 
     pub fn set_pixel(&mut self, x: u32, y: u32, color: u32) {
-        if x < self.width && y < self.height && self.draw_clip.is_none_or(|clip| clip.contains(x as i32, y as i32)) {
+        if x < self.width
+            && y < self.height
+            && self
+                .draw_clip
+                .is_none_or(|clip| clip.contains(x as i32, y as i32))
+        {
             self.pixels[y as usize * self.width as usize + x as usize] = color;
         }
     }
 
     pub fn blend_pixel(&mut self, x: u32, y: u32, color: u32) {
-        if x < self.width && y < self.height && self.draw_clip.is_none_or(|clip| clip.contains(x as i32, y as i32)) {
+        if x < self.width
+            && y < self.height
+            && self
+                .draw_clip
+                .is_none_or(|clip| clip.contains(x as i32, y as i32))
+        {
             let pixel = &mut self.pixels[y as usize * self.width as usize + x as usize];
             *pixel = composite(*pixel, color);
         }
     }
 
     pub fn blend_rect(&mut self, bounds: Rect, color: u32) {
-        let Some(clip) = self.clip_rect(bounds) else { return; };
+        let Some(clip) = self.clip_rect(bounds) else {
+            return;
+        };
         let stride = self.width as usize;
         for y in clip.y as usize..clip.y as usize + clip.height as usize {
             let start = y * stride + clip.x as usize;
@@ -249,7 +316,9 @@ impl Surface {
     }
 
     pub fn blend_rounded_rect(&mut self, bounds: Rect, radius: u32, color: u32) {
-        let Some(clip) = self.clip_rect(bounds) else { return; };
+        let Some(clip) = self.clip_rect(bounds) else {
+            return;
+        };
         let radius = radius.min(bounds.width / 2).min(bounds.height / 2);
         let first = (i64::from(clip.x) - i64::from(bounds.x)) as u32;
         let last = first + clip.width;
@@ -271,10 +340,14 @@ impl Surface {
                 }
             }
             if middle_start < middle_end {
-                let coverage = rounded_coverage(middle_start, row, bounds.width, bounds.height, radius);
+                let coverage =
+                    rounded_coverage(middle_start, row, bounds.width, bounds.height, radius);
                 if coverage != 0 {
                     let source = (((color >> 24) * coverage / 255) << 24) | (color & 0x00FF_FFFF);
-                    blend_span(&mut pixels[(middle_start - first) as usize..(middle_end - first) as usize], source);
+                    blend_span(
+                        &mut pixels[(middle_start - first) as usize..(middle_end - first) as usize],
+                        source,
+                    );
                 }
             }
         }
@@ -286,15 +359,26 @@ impl Surface {
         let top = i64::from(bounds.y).max(0);
         let right = (i64::from(bounds.x) + i64::from(bounds.width)).min(i64::from(self.width));
         let bottom = (i64::from(bounds.y) + i64::from(bounds.height)).min(i64::from(self.height));
-        let visible = (left < right && top < bottom).then(|| Rect::new(left as i32, top as i32,
-            (right - left) as u32, (bottom - top) as u32))?;
-        match self.draw_clip { Some(clip) => visible.intersection(&clip), None => Some(visible) }
+        let visible = (left < right && top < bottom).then(|| {
+            Rect::new(
+                left as i32,
+                top as i32,
+                (right - left) as u32,
+                (bottom - top) as u32,
+            )
+        })?;
+        match self.draw_clip {
+            Some(clip) => visible.intersection(&clip),
+            None => Some(visible),
+        }
     }
 
     /// Alpha-composite a rounded outline without changing the enclosed pixels.
     pub fn stroke_rounded_rect(&mut self, bounds: Rect, radius: u32, thickness: u32, color: u32) {
         let thickness = thickness.min(bounds.width / 2).min(bounds.height / 2);
-        if thickness == 0 { return; }
+        if thickness == 0 {
+            return;
+        }
         let radius = radius.min(bounds.width / 2).min(bounds.height / 2);
         let inner_width = bounds.width - thickness * 2;
         let inner_height = bounds.height - thickness * 2;
@@ -302,27 +386,43 @@ impl Surface {
             let corner = radius.max(thickness);
             let (left_end, right_start) = if row >= corner && row < bounds.height - corner {
                 (thickness, bounds.width - thickness)
-            } else { (bounds.width, bounds.width) };
+            } else {
+                (bounds.width, bounds.width)
+            };
             for column in (0..left_end).chain(right_start..bounds.width) {
                 let outer = rounded_coverage(column, row, bounds.width, bounds.height, radius);
-                let inner = if column >= thickness && row >= thickness &&
-                    column < bounds.width - thickness && row < bounds.height - thickness {
-                    rounded_coverage(column - thickness, row - thickness,
-                        inner_width, inner_height, radius.saturating_sub(thickness))
-                } else { 0 };
+                let inner = if column >= thickness
+                    && row >= thickness
+                    && column < bounds.width - thickness
+                    && row < bounds.height - thickness
+                {
+                    rounded_coverage(
+                        column - thickness,
+                        row - thickness,
+                        inner_width,
+                        inner_height,
+                        radius.saturating_sub(thickness),
+                    )
+                } else {
+                    0
+                };
                 let coverage = outer.saturating_sub(inner);
                 if coverage != 0 {
                     let alpha = (color >> 24) * coverage / 255;
-                    self.blend_pixel(bounds.x.saturating_add(column as i32) as u32,
+                    self.blend_pixel(
+                        bounds.x.saturating_add(column as i32) as u32,
                         bounds.y.saturating_add(row as i32) as u32,
-                        (alpha << 24) | (color & 0x00FF_FFFF));
+                        (alpha << 24) | (color & 0x00FF_FFFF),
+                    );
                 }
             }
         }
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, width: u32, height: u32, color: u32) {
-        let Some(clip) = self.clip_rect(Rect::new(x, y, width, height)) else { return; };
+        let Some(clip) = self.clip_rect(Rect::new(x, y, width, height)) else {
+            return;
+        };
         let stride = self.width as usize;
         for y in clip.y as usize..clip.y as usize + clip.height as usize {
             let start = y * stride + clip.x as usize;
@@ -453,8 +553,16 @@ impl Surface {
             let first = (left - r).max(i64::from(clip.x));
             let last = (right + r).min(clip_right);
             let middle = y >= top && y < bottom;
-            let left_end = if middle { left.min(last).max(first) } else { last };
-            let right_start = if middle { right.max(first).min(last) } else { last };
+            let left_end = if middle {
+                left.min(last).max(first)
+            } else {
+                last
+            };
+            let right_start = if middle {
+                right.max(first).min(last)
+            } else {
+                last
+            };
             for x in (first..left_end).chain(right_start..last) {
                 let horizontal = ((x + r + 1).min(right) - (x - r).max(left)).max(0);
                 let alpha =
@@ -497,16 +605,24 @@ impl Surface {
 #[inline]
 fn composite(old: u32, color: u32) -> u32 {
     let alpha = color >> 24;
-    if alpha == 255 { return color; }
+    if alpha == 255 {
+        return color;
+    }
     let inv = 255 - alpha;
-    let channel = |shift: u32| (((color >> shift & 255) * alpha
-        + (old >> shift & 255) * inv + 128) / 255) << shift;
+    let channel = |shift: u32| {
+        (((color >> shift & 255) * alpha + (old >> shift & 255) * inv + 128) / 255) << shift
+    };
     0xFF00_0000 | channel(0) | channel(8) | channel(16)
 }
 
 fn blend_span(pixels: &mut [u32], color: u32) {
-    if color >> 24 == 255 { pixels.fill(color); }
-    else { for pixel in pixels { *pixel = composite(*pixel, color); } }
+    if color >> 24 == 255 {
+        pixels.fill(color);
+    } else {
+        for pixel in pixels {
+            *pixel = composite(*pixel, color);
+        }
+    }
 }
 
 pub fn lerp_color(top: u32, bottom: u32, scale: u32) -> u32 {

@@ -551,13 +551,23 @@ fn resource_pe(arch: &str, image_name: &str, entries: &[ResourceEntry]) -> Vec<u
     put_u16(&mut out, optional + 0x2E, 0);
     put_u16(&mut out, optional + 0x30, 6);
     put_u16(&mut out, optional + 0x32, 1);
-    put_u32(&mut out, optional + 0x38,
-        align_up_u32(RSRC_RVA + rsrc_raw_size, SECTION_ALIGNMENT));
+    put_u32(
+        &mut out,
+        optional + 0x38,
+        align_up_u32(RSRC_RVA + rsrc_raw_size, SECTION_ALIGNMENT),
+    );
     put_u32(&mut out, optional + 0x3C, headers_size);
     // Original SP1 x86/x64: SHELL32 is GUI, IMAGERES is CUI.
     // Other architectures reuse these metadata facts only.
-    put_u16(&mut out, optional + 0x44,
-        if image_name.eq_ignore_ascii_case("imageres.dll") { 3 } else { 2 });
+    put_u16(
+        &mut out,
+        optional + 0x44,
+        if image_name.eq_ignore_ascii_case("imageres.dll") {
+            3
+        } else {
+            2
+        },
+    );
     put_u16(&mut out, optional + 0x46, 0x0160);
     if x86 {
         put_u32(&mut out, optional + 0x48, 0x0010_0000);
@@ -580,7 +590,11 @@ fn resource_pe(arch: &str, image_name: &str, entries: &[ResourceEntry]) -> Vec<u
     // loader at an empty, uninitialized IMAGE_EXPORT_DIRECTORY in .rdata.
     put_u32(&mut out, data_directory + 16, RSRC_RVA);
     put_u32(&mut out, data_directory + 20, rsrc.len() as u32);
-    put_u32(&mut out, data_directory + 5 * 8, RDATA_RVA + relocation_offset as u32);
+    put_u32(
+        &mut out,
+        data_directory + 5 * 8,
+        RDATA_RVA + relocation_offset as u32,
+    );
     put_u32(&mut out, data_directory + 5 * 8 + 4, relocation_size);
 
     let sections = section_table_offset as usize;
@@ -660,11 +674,22 @@ pub(crate) fn shell_reader_fixture(name: &str, arch: &str) -> Vec<u8> {
     for pixel in dib[40..40 + 16 * 16 * 4].chunks_exact_mut(4) {
         pixel.copy_from_slice(&[0x56, 0x34, 0x12, 0xff]);
     }
-    let groups: Vec<_> = [2, 4, 109].into_iter().enumerate().map(|(i, id)| IconGroup {
-        id, first_icon_id: i as u16 + 1,
-        images: vec![IconImage { width: 16, height: 16, color_count: 0,
-            planes: 1, bit_count: 32, bytes: dib.clone() }],
-    }).collect();
+    let groups: Vec<_> = [2, 4, 109]
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| IconGroup {
+            id,
+            first_icon_id: i as u16 + 1,
+            images: vec![IconImage {
+                width: 16,
+                height: 16,
+                color_count: 0,
+                planes: 1,
+                bit_count: 32,
+                bytes: dib.clone(),
+            }],
+        })
+        .collect();
     resource_pe(arch, name, &icon_resources(&groups))
 }
 
@@ -679,7 +704,8 @@ mod tests {
         for arch in ["x86_64", "i686"] {
             for (name, expected) in [("shell32.dll", 2), ("imageres.dll", 3)] {
                 let image = resource_pe(arch, name, &[]);
-                let subsystem = u16::from_le_bytes(image[0x98 + 0x44..0x98 + 0x46].try_into().unwrap());
+                let subsystem =
+                    u16::from_le_bytes(image[0x98 + 0x44..0x98 + 0x46].try_into().unwrap());
                 assert_eq!(subsystem, expected, "{arch}/{name}");
             }
         }
@@ -709,17 +735,27 @@ mod tests {
             let raw = (read32(sections + 40 + 20) + rva - rdata_rva) as usize;
             assert_eq!(read32(raw), TEXT_RVA);
             assert_eq!(read32(raw + 4), size);
-            assert_eq!(&image[raw + 8..raw + 12], &[0; 4], "only ABSOLUTE padding, no fixups");
+            assert_eq!(
+                &image[raw + 8..raw + 12],
+                &[0; 4],
+                "only ABSOLUTE padding, no fixups"
+            );
             assert_eq!(read32(directory + 16), RSRC_RVA);
-            assert_eq!(u16::from_le_bytes(image[0x96..0x98].try_into().unwrap()) & 1, 0,
-                "IMAGE_FILE_RELOCS_STRIPPED must be clear");
+            assert_eq!(
+                u16::from_le_bytes(image[0x96..0x98].try_into().unwrap()) & 1,
+                0,
+                "IMAGE_FILE_RELOCS_STRIPPED must be clear"
+            );
         }
     }
 
     #[test]
     fn resource_image_headers_cover_every_section_and_use_pe_field_offsets() {
         let entries = [ResourceEntry {
-            type_id: RT_ICON, id: 1, name: None, bytes: vec![0x5a; 0x4321],
+            type_id: RT_ICON,
+            id: 1,
+            name: None,
+            bytes: vec![0x5a; 0x4321],
         }];
         for arch in ["x86_64", "aarch64", "riscv64", "loongarch64"] {
             let image = resource_pe(arch, "shell32.dll", &entries);
@@ -732,22 +768,33 @@ mod tests {
                 let virtual_size = read32(section + 8);
                 let rva = read32(section + 12);
                 let raw_size = read32(section + 16);
-                assert!(rva + virtual_size.max(raw_size) <= image_size,
-                    "{arch} section {index} exceeds SizeOfImage");
-                if index > 0 { initialized += raw_size; }
+                assert!(
+                    rva + virtual_size.max(raw_size) <= image_size,
+                    "{arch} section {index} exceeds SizeOfImage"
+                );
+                if index > 0 {
+                    initialized += raw_size;
+                }
             }
             assert_eq!(image_size % SECTION_ALIGNMENT, 0);
             assert_eq!(read32(optional + 4), FILE_ALIGNMENT, "SizeOfCode");
             assert_eq!(read32(optional + 8), initialized, "SizeOfInitializedData");
             assert_eq!(read32(optional + 12), 0, "SizeOfUninitializedData");
-            assert_eq!(read32(optional + 16), 0, "resource-only DLL has no executable entry point");
+            assert_eq!(
+                read32(optional + 16),
+                0,
+                "resource-only DLL has no executable entry point"
+            );
         }
     }
 
     #[test]
     fn wow64_resources_use_pe32_headers_and_the_same_resource_payload() {
         let entries = [ResourceEntry {
-            type_id: RT_ICON, id: 1, name: None, bytes: vec![0x5a; 0x4321],
+            type_id: RT_ICON,
+            id: 1,
+            name: None,
+            bytes: vec![0x5a; 0x4321],
         }];
         let native = resource_pe("x86_64", "shell32.dll", &entries);
         for arch in ["x86", "i686"] {
@@ -768,13 +815,21 @@ mod tests {
             assert_eq!(read32(optional + 0x58), 0);
             assert_eq!(read32(optional + 0x5c), 16);
             assert_eq!(read32(optional + 0x70), RSRC_RVA, "PE32 resource directory");
-            assert_eq!(read32(optional + 0x74), resource_section(&entries).len() as u32);
+            assert_eq!(
+                read32(optional + 0x74),
+                resource_section(&entries).len() as u32
+            );
             let section = optional + 224 + 2 * 40;
             assert_eq!(&image[section..section + 5], b".rsrc");
             assert!(read32(section + 12) + read32(section + 16) <= read32(optional + 0x38));
             let raw = read32(section + 20) as usize;
-            let native_raw = u32::from_le_bytes(native[0x188 + 100..0x188 + 104].try_into().unwrap()) as usize;
-            assert_eq!(&image[raw..], &native[native_raw..], "resource identities and bytes match both ABIs");
+            let native_raw =
+                u32::from_le_bytes(native[0x188 + 100..0x188 + 104].try_into().unwrap()) as usize;
+            assert_eq!(
+                &image[raw..],
+                &native[native_raw..],
+                "resource identities and bytes match both ABIs"
+            );
         }
     }
 

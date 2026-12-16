@@ -3,7 +3,6 @@
 use crate::graphics::Surface;
 use alloc::{boxed::Box, string::String, vec::Vec};
 pub mod administration;
-mod repair_disc;
 pub mod associations;
 pub mod calculator;
 pub mod catalog;
@@ -12,9 +11,10 @@ pub mod common_dialogs;
 pub mod document;
 pub mod guest_dialog;
 pub mod guest_window;
-pub mod printing;
 mod powershell;
+pub mod printing;
 mod remote_assistance;
+mod repair_disc;
 pub use wordpad::formats as rich_text;
 pub mod computer_management;
 pub mod device_manager;
@@ -49,8 +49,8 @@ mod system_text;
 pub mod task_dialog;
 pub mod task_manager;
 mod uac_settings;
-mod windows_features;
 pub mod view;
+mod windows_features;
 pub mod wordpad;
 pub(crate) mod shared {
     pub mod scrollbar;
@@ -233,7 +233,9 @@ impl ApplicationSession {
             AppId::SystemConfiguration => AppState::SystemConfiguration(Box::default()),
             AppId::UacSettings => AppState::UacSettings(Default::default()),
             AppId::WindowsFeatures => AppState::WindowsFeatures(Default::default()),
-            id if id.is_administration_utility() => AppState::Administration(Box::new(administration::Console::new(id))),
+            id if id.is_administration_utility() => {
+                AppState::Administration(Box::new(administration::Console::new(id)))
+            }
             AppId::DiskManagement => AppState::DiskManagement(Box::default()),
             AppId::ComputerManagement => AppState::ComputerManagement(Box::default()),
             AppId::DirectXDiagnostic => AppState::DirectXDiagnostic(Box::default()),
@@ -495,9 +497,11 @@ impl ApplicationSession {
             AppState::SoundRecorder(recorder) => recorder.wav().map_or(AppAction::None, |bytes| {
                 AppAction::Save("Recording.wav".into(), bytes)
             }),
-            AppState::StepsRecorder(recorder) => recorder.archive().map_or(AppAction::None, |bytes| {
-                AppAction::Save("Recorded Steps.zip".into(), bytes)
-            }),
+            AppState::StepsRecorder(recorder) => {
+                recorder.archive().map_or(AppAction::None, |bytes| {
+                    AppAction::Save("Recorded Steps.zip".into(), bytes)
+                })
+            }
             _ => AppAction::None,
         }
     }

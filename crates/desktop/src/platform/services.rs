@@ -96,8 +96,12 @@ fn exchange_with(
         128
     } else if operation == nt61_abi::session_bridge::SESSION && path == "wallpaper-get" {
         512
-    } else if operation == nt61_abi::session_bridge::SESSION && path == "visual-style-get" {
+    } else if operation == nt61_abi::session_bridge::SESSION
+        && matches!(path, "visual-style-get" | "desktop-icons-get")
+    {
         1
+    } else if operation == nt61_abi::session_bridge::SESSION && path == "colors-get" {
+        nt61_abi::session_bridge::SYSTEM_COLOR_BYTES
     } else if operation == nt61_abi::session_bridge::SESSION && path == "logon-wallpaper-get" {
         8 * 1024 * 1024
     } else if operation == nt61_abi::session_bridge::SESSION && path == "font-get" {
@@ -361,7 +365,7 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
     if matches!(
         action,
         "user" | "wallpaper-get" | "logon-wallpaper-get" | "font-get" | "font-name-get"
-            | "visual-style-get"
+            | "visual-style-get" | "desktop-icons-get" | "colors-get"
     ) {
         return transfer(nt61_abi::session_bridge::SESSION, action, input);
     }

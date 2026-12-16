@@ -344,7 +344,11 @@ impl Console {
         match operation {
             Refresh => self.refresh(files, user),
             DiscoverPortal if self.command.is_none() => {
-                self.open_form(operation, &["IP address or DNS name", "Port"], vec!["".into(), "3260".into()]);
+                self.open_form(
+                    operation,
+                    &["IP address or DNS name", "Port"],
+                    vec!["".into(), "3260".into()],
+                );
             }
             DiscoverPortal => self.status = "Discovering targets...".into(),
             CreateRestorePoint => self.open_form(
@@ -546,7 +550,9 @@ impl Console {
     }
 
     fn accept(&mut self, files: &mut FileSystem, user: &str) -> AppAction {
-        let Some(form) = self.form.take() else { return AppAction::None };
+        let Some(form) = self.form.take() else {
+            return AppAction::None;
+        };
         let first = form.fields[0].as_str();
         let second = form.fields.get(1).map_or("", String::as_str);
         use Operation::*;
@@ -565,7 +571,9 @@ impl Console {
             }
             return AppAction::None;
         }
-        let point = self.selected.and_then(|index| self.rows.get(index))
+        let point = self
+            .selected
+            .and_then(|index| self.rows.get(index))
             .and_then(|row| row.restore_id);
         let result = match form.operation {
             CreateRestorePoint => restore::create(first),
@@ -605,7 +613,9 @@ impl Console {
             CreateArchive => archive::save(files, first, second),
             RestoreArchive => archive::restore(files, first, second),
             CreateTask => tasks::create(files, user, first, second, &form.fields[2]),
-            EditTask => self.selected.and_then(|index| self.rows.get(index))
+            EditTask => self
+                .selected
+                .and_then(|index| self.rows.get(index))
                 .ok_or_else(|| String::from("Select a task first."))
                 .and_then(|row| tasks::update(files, user, &row.name, Some((first, second)), None)),
             RemoveTask => self
@@ -709,15 +719,25 @@ impl Console {
     }
 
     fn start_discovery(&mut self, host: &str, port: &str) -> Result<(), String> {
-        if host.is_empty() || host.len() > 253 || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) {
+        if host.is_empty()
+            || host.len() > 253
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        {
             return Err("Enter an IPv4 address or DNS name.".into());
         }
-        let port = port.parse::<u16>().ok().filter(|&port| port != 0)
+        let port = port
+            .parse::<u16>()
+            .ok()
+            .filter(|&port| port != 0)
             .ok_or("Enter a port between 1 and 65535.")?;
         let portal = format!("{host}:{port}");
         let bytes = services::transfer(ops::ISCSI_DISCOVER, &portal, &[]).map_err(status)?;
-        self.command = Some(u64::from_le_bytes(bytes.as_slice().try_into()
-            .map_err(|_| "The discovery service returned an invalid job identifier.")?));
+        self.command =
+            Some(u64::from_le_bytes(bytes.as_slice().try_into().map_err(
+                |_| "The discovery service returned an invalid job identifier.",
+            )?));
         self.path = portal;
         Ok(())
     }
@@ -729,7 +749,17 @@ impl Console {
                 self.rows = String::from_utf8_lossy(&result.bytes)
                     .lines()
                     .filter_map(|line| line.split_once('\t'))
-                    .map(|(name, portal)| Row::new(name, "Inactive", if portal.is_empty() { &self.path } else { portal }))
+                    .map(|(name, portal)| {
+                        Row::new(
+                            name,
+                            "Inactive",
+                            if portal.is_empty() {
+                                &self.path
+                            } else {
+                                portal
+                            },
+                        )
+                    })
                     .collect();
                 if self.rows.is_empty() {
                     "No targets were found.".into()
@@ -844,9 +874,15 @@ impl Console {
     fn list_key(&mut self, key: u8, body: Rect, files: &mut FileSystem, user: &str) -> AppAction {
         match key {
             27 => return AppAction::Close,
-            13 if self.id == AppId::IscsiInitiator => self.run(Operation::DiscoverPortal, files, user),
+            13 if self.id == AppId::IscsiInitiator => {
+                self.run(Operation::DiscoverPortal, files, user)
+            }
             13 if self.id == AppId::SystemRestore => self.run(
-                if self.selected.is_some() { Operation::ApplyRestorePoint } else { Operation::CreateRestorePoint },
+                if self.selected.is_some() {
+                    Operation::ApplyRestorePoint
+                } else {
+                    Operation::CreateRestorePoint
+                },
                 files,
                 user,
             ),

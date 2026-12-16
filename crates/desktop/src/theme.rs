@@ -1,5 +1,6 @@
 use crate::graphics::{surface::lerp_color, Rect, Surface};
-use alloc::string::String;
+use alloc::{format, string::String};
+use nt61_win32_metrics::{colorref_to_argb, VISUAL_STYLE_COLORS};
 
 pub fn paint_basic_frame(surface: &mut Surface, bounds: Rect, active: bool) {
     ThemeTokens::windows7_basic().paint_window_frame(surface, bounds, active);
@@ -11,6 +12,30 @@ pub enum ThemeKind {
     Basic,
     Classic,
     HighContrast,
+    HighContrastOne,
+    HighContrastTwo,
+    HighContrastWhite,
+}
+
+impl ThemeKind {
+    pub fn is_high_contrast(self) -> bool {
+        matches!(self, Self::HighContrast | Self::HighContrastOne | Self::HighContrastTwo | Self::HighContrastWhite)
+    }
+
+    pub fn desktop_color(self) -> u32 {
+        colorref_to_argb(self.system_colors()[1])
+    }
+
+    pub fn system_colors(self) -> &'static [u32; 31] {
+        &VISUAL_STYLE_COLORS[match self {
+            Self::Aero | Self::Basic => 0,
+            Self::Classic => 1,
+            Self::HighContrast => 2,
+            Self::HighContrastOne => 3,
+            Self::HighContrastTwo => 4,
+            Self::HighContrastWhite => 5,
+        }]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +69,7 @@ pub struct ThemeTokens {
     taskbar_notification: u32,
     taskbar_border: u32,
     taskbar_highlight: u32,
+    caption_text: [u32; 2],
 }
 
 impl ThemeTokens {
@@ -67,6 +93,7 @@ impl ThemeTokens {
             taskbar_notification: 0xFF8194AA,
             taskbar_border: 0xFF434D58,
             taskbar_highlight: 0xFFCAD9EA,
+            caption_text: [0xFF000000; 2],
         }
     }
 
@@ -75,6 +102,7 @@ impl ThemeTokens {
             window_frame_active: 0xFF4580C4,
             window_frame_inactive: 0xFF6D96C7,
             button_normal: 0xFFF2F2F2,
+            caption_text: [0xFFFFFFFF, 0xFF000000],
             ..Self::windows7_basic()
         }
     }
@@ -98,28 +126,36 @@ impl ThemeTokens {
             taskbar_notification: 0xFFD4D0C8,
             taskbar_border: 0xFFD4D0C8,
             taskbar_highlight: 0xFFFFFFFF,
+            caption_text: [0xFFFFFFFF, 0xFFD4D0C8],
         }
     }
 
     pub fn high_contrast() -> Self {
+        Self::high_contrast_for(ThemeKind::HighContrast)
+    }
+
+    fn high_contrast_for(kind: ThemeKind) -> Self {
+        let palette = kind.system_colors();
+        let color = |index: usize| colorref_to_argb(palette[index]);
         Self {
-            window_background: 0xFF000000,
-            window_frame_active: 0xFFFFFFFF,
-            window_frame_inactive: 0xFF808080,
-            text_primary: 0xFFFFFFFF,
-            button_normal: 0xFF000000,
-            button_hover: 0xFF808080,
-            button_pressed: 0xFF404040,
-            button_disabled: 0xFF202020,
-            highlight: 0xFFFFD700,
+            window_background: color(5),
+            window_frame_active: color(2),
+            window_frame_inactive: color(3),
+            text_primary: color(8),
+            button_normal: color(15),
+            button_hover: color(22),
+            button_pressed: color(16),
+            button_disabled: color(15),
+            highlight: color(13),
             titlebar_height: 30,
             window_corner_radius: 0,
             taskbar_height: 40,
-            taskbar_background: 0xFF000000,
-            taskbar_text: 0xFFFFFFFF,
-            taskbar_notification: 0xFF000000,
-            taskbar_border: 0xFFFFFFFF,
-            taskbar_highlight: 0xFF000000,
+            taskbar_background: color(15),
+            taskbar_text: color(18),
+            taskbar_notification: color(15),
+            taskbar_border: color(6),
+            taskbar_highlight: color(15),
+            caption_text: [color(9), color(19)],
         }
     }
 
@@ -128,8 +164,32 @@ impl ThemeTokens {
             ThemeKind::Aero => Self::aero(),
             ThemeKind::Basic => Self::windows7_basic(),
             ThemeKind::Classic => Self::classic(),
-            ThemeKind::HighContrast => Self::high_contrast(),
+            _ => Self::high_contrast_for(kind),
         }
+    }
+
+    pub fn for_palette(kind: ThemeKind, palette: &[u32; 31]) -> Self {
+        let defaults = kind.system_colors();
+        let mut tokens = Self::for_theme(kind);
+        let override_color = |target: &mut u32, index: usize| {
+            if palette[index] != defaults[index] {
+                *target = colorref_to_argb(palette[index]);
+            }
+        };
+        override_color(&mut tokens.window_background, if kind.is_high_contrast() { 5 } else { 15 });
+        override_color(&mut tokens.window_frame_active, 2);
+        override_color(&mut tokens.window_frame_inactive, 3);
+        override_color(&mut tokens.caption_text[0], 9);
+        override_color(&mut tokens.caption_text[1], 19);
+        override_color(&mut tokens.text_primary, 8);
+        override_color(&mut tokens.button_normal, 15);
+        override_color(&mut tokens.highlight, 13);
+        if kind == ThemeKind::Classic || kind.is_high_contrast() {
+            override_color(&mut tokens.taskbar_background, 15);
+            override_color(&mut tokens.taskbar_notification, 15);
+            override_color(&mut tokens.taskbar_text, 18);
+        }
+        tokens
     }
 
     pub fn paint_window_frame(&self, surface: &mut Surface, bounds: Rect, active: bool) {
@@ -142,15 +202,7 @@ impl ThemeTokens {
     }
 
     pub fn caption_text(&self, active: bool) -> u32 {
-        let background = if active { self.window_frame_active } else { self.window_frame_inactive };
-        let r = (background >> 16) & 255;
-        let g = (background >> 8) & 255;
-        let b = background & 255;
-        if (r * 299 + g * 587 + b * 114) >= 128_000 {
-            0xFF000000
-        } else {
-            0xFFFFFFFF
-        }
+        self.caption_text[usize::from(!active)]
     }
 
     pub fn paint_taskbar(&self, surface: &mut Surface, bounds: Rect, notification_left: i32) {
@@ -190,6 +242,23 @@ impl Theme {
             ThemeKind::Basic => Self::windows7_basic(),
             ThemeKind::Classic => Self::classic(),
             ThemeKind::HighContrast => Self::high_contrast(),
+            ThemeKind::HighContrastOne => Self::high_contrast_variant(kind, "High Contrast #1"),
+            ThemeKind::HighContrastTwo => Self::high_contrast_variant(kind, "High Contrast #2"),
+            ThemeKind::HighContrastWhite => Self::high_contrast_variant(kind, "High Contrast White"),
+        }
+    }
+
+    fn high_contrast_variant(kind: ThemeKind, name: &str) -> Self {
+        let colors = ThemeTokens::for_theme(kind);
+        let hex = |color| format!("#{:06X}", color & 0xFFFFFF);
+        Self {
+            kind,
+            name: String::from(name),
+            base: hex(colors.window_background),
+            frame: hex(colors.window_frame_active),
+            text: hex(colors.text_primary),
+            taskbar: hex(colors.taskbar_background),
+            ..Self::high_contrast()
         }
     }
 
@@ -239,7 +308,7 @@ impl Theme {
             composition: false,
             glass: false,
             base: String::from("#000000"),
-            frame: String::from("#FFFFFF"),
+            frame: String::from("#800080"),
             text: String::from("#FFFFFF"),
             taskbar: String::from("#000000"),
         }

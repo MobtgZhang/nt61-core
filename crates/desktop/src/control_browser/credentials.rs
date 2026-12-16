@@ -113,9 +113,11 @@ impl Credentials {
             *message = "Enter a target and a user name.".into();
             return;
         }
-        let result = form.password.as_str().ok_or(STATUS_INVALID_PARAMETER).and_then(|password| {
-            services::save_session_credential(target, username, password)
-        });
+        let result = form
+            .password
+            .as_str()
+            .ok_or(STATUS_INVALID_PARAMETER)
+            .and_then(|password| services::save_session_credential(target, username, password));
         form.password.clear();
         *message = match result {
             Ok(()) => "Credential saved for this sign-in session.",
@@ -255,7 +257,13 @@ impl Credentials {
             draw_form(form, message, f, page, font);
             return;
         }
-        button(f, add_button(page), "Add credential", self.rows.is_ok(), font);
+        button(
+            f,
+            add_button(page),
+            "Add credential",
+            self.rows.is_ok(),
+            font,
+        );
         for (index, (text, enabled)) in [
             ("Refresh", true),
             ("Previous", self.offset > 0),
@@ -341,15 +349,50 @@ fn draw_form(form: &AddCredential, message: &str, f: &mut Surface, page: Rect, f
     .enumerate()
     {
         let field = form_field(page, index);
-        label(font, f, title, Rect::new(field.x, field.y - 20, field.width, 18), TEXT, 12);
+        label(
+            font,
+            f,
+            title,
+            Rect::new(field.x, field.y - 20, field.width, 18),
+            TEXT,
+            12,
+        );
         f.fill_rect(field.x, field.y, field.width, field.height, 0xffffffff);
-        f.stroke_rounded_rect(field, 2, 1, if index == form.focus { BLUE } else { 0xff8a99a7 });
-        let value = if index == form.focus { format!("{value}|") } else { value.into() };
-        label(font, f, &value, Rect::new(field.x + 5, field.y + 4, field.width.saturating_sub(10), 18), TEXT, 12);
+        f.stroke_rounded_rect(
+            field,
+            2,
+            1,
+            if index == form.focus {
+                BLUE
+            } else {
+                0xff8a99a7
+            },
+        );
+        let value = if index == form.focus {
+            format!("{value}|")
+        } else {
+            value.into()
+        };
+        label(
+            font,
+            f,
+            &value,
+            Rect::new(field.x + 5, field.y + 4, field.width.saturating_sub(10), 18),
+            TEXT,
+            12,
+        );
     }
     button(f, form_button(page, 0), "Save", true, font);
     button(f, form_button(page, 1), "Cancel", true, font);
-    wrapped_label(font, f, message, Rect::new(page.x + 24, page.y + 290, page.width.saturating_sub(48), 36), TEXT, 12, 16);
+    wrapped_label(
+        font,
+        f,
+        message,
+        Rect::new(page.x + 24, page.y + 290, page.width.saturating_sub(48), 36),
+        TEXT,
+        12,
+        16,
+    );
 }
 
 fn add_button(page: Rect) -> Rect {
@@ -357,7 +400,12 @@ fn add_button(page: Rect) -> Rect {
 }
 
 fn form_field(page: Rect, index: usize) -> Rect {
-    Rect::new(page.x + 24, page.y + 107 + index as i32 * 52, page.width.saturating_sub(48).min(340), 25)
+    Rect::new(
+        page.x + 24,
+        page.y + 107 + index as i32 * 52,
+        page.width.saturating_sub(48).min(340),
+        25,
+    )
 }
 
 fn form_button(page: Rect, index: usize) -> Rect {

@@ -69,6 +69,8 @@ pub extern "C" fn kernel_entry() -> ! {
 }
 
 const ICON_CELL: u32 = 96;
+const POWER_PROGRESS_MS: u64 = 250;
+const LOGOFF_WAIT_MS: u64 = 200;
 const WALLPAPER_TOP: u32 = 0x2f5f8f;
 const WALLPAPER_BOTTOM: u32 = 0x12406f;
 
@@ -182,6 +184,7 @@ fn desktop_main() -> ! {
     let mut display_decoder = nt61_desktop::applications::explorer::input::Decoder::default();
     let mut secure_desktop = false;
     let mut committed_power: Option<(nt61_desktop::shell::PowerAction, u64)> = None;
+    let mut logoff_wait_until: Option<u64> = None;
     let mut frame_rgba = alloc::vec![0u8; frame.pixels().len() * 4];
     shell.paint_desktop(&framebuffer, &mut frame);
     fade_desktop(&frame, &mut frame_rgba, 450);
@@ -211,6 +214,7 @@ fn desktop_main() -> ! {
             redraw = true;
         }
         let ticks = arch::shell_ticks();
+        let desktop_icons = shell.model.personalization.desktop_icon_mask();
         let previous_display_second = shell.model.display.now / 1000;
         if shell.model.display_tick(ticks)
             || shell.model.display.previous.is_some() && ticks / 1000 != previous_display_second
@@ -245,8 +249,13 @@ fn desktop_main() -> ! {
                 secure_desktop = secure;
             }
         }
-        if let Some((action, due)) = committed_power.filter(|(_, due)| ticks >= *due) {
-            let _ = due;
+        if logoff_wait_until.is_some_and(|due| ticks >= due) {
+            logoff_wait_until = None;
+            shell.model.session.select_users();
+            shell.desktop_dirty.set(true);
+            redraw = true;
+        }
+        if let Some((action, _)) = committed_power.filter(|(_, due)| ticks >= *due) {
             committed_power = None;
             use nt61_desktop::{platform::services, session::Screen, shell::PowerAction};
             let operation = match action {
@@ -265,7 +274,8 @@ fn desktop_main() -> ! {
                 shell.model.session.logged_off = true;
                 shell.model.session.locked = true;
                 shell.model.session.switching = true;
-                shell.model.session.select_users();
+                shell.model.session.show(Screen::Progress);
+                shell.model.session.progress = None;
             } else if action == PowerAction::RestartForMemoryDiagnostic {
                 use nt61_desktop::applications::AppState;
                 shell.model.session.show(Screen::Desktop);
@@ -461,11 +471,16 @@ fn desktop_main() -> ! {
             }
             let previous_scene = shell.window_geometry();
             if mouse.wheel != 0 {
-                if let Some(id) = shell.model.window_hit_test(cursor_x, cursor_y) {
-                    if shell
-                        .model
-                        .application_wheel(id, cursor_x, cursor_y, mouse.wheel)
-                    {
+                let layout = nt61_desktop::shell::layout::ShellLayout::new(framebuffer.width, framebuffer.height);
+                let menu = &mut shell.model.start_menu;
+                if menu.open && layout.program_pane().contains(cursor_x, cursor_y) {
+                    let rows = layout.program_rows(menu.compact_rows());
+                    if menu.program_wheel(-i32::from(mouse.wheel) * 3, rows) {
+                        shell.model.refresh_controls(framebuffer.width, framebuffer.height);
+                        pointer_full = true;
+                    }
+                } else if let Some(id) = shell.model.window_hit_test(cursor_x, cursor_y) {
+                    if shell.model.application_wheel(id, cursor_x, cursor_y, mouse.wheel) {
                         shell.mark_window_dirty(id);
                         pointer_full = true;
                     }
@@ -478,6 +493,17 @@ fn desktop_main() -> ! {
             } else {
                 Some(PointerAction::Move)
             };
+            if let Some(action) = action {
+                let layout = nt61_desktop::shell::layout::ShellLayout::new(
+                    framebuffer.width, framebuffer.height,
+                );
+                if shell.model.start_menu.program_scroll_pointer(action, cursor_x, cursor_y, layout) {
+                    shell.model.refresh_controls(framebuffer.width, framebuffer.height);
+                    pointer_full = true;
+                    previous_buttons = mouse.buttons;
+                    continue;
+                }
+            }
             // Retain the desktop bitmap for pointer motion. Invalidate below
             // only when a window, application or desktop icon actually changes.
             if mouse.buttons & 2 != 0
@@ -980,6 +1006,10 @@ fn desktop_main() -> ! {
             shell.desktop_dirty.set(true);
             redraw = true;
         }
+        if shell.model.personalization.desktop_icon_mask() != desktop_icons {
+            shell.desktop_dirty.set(true);
+            redraw = true;
+        }
         if shell.font_revision != shell.model.personalization.font_revision {
             shell.font_revision = shell.model.personalization.font_revision;
             if shell.update_font() {
@@ -1002,11 +1032,24 @@ fn desktop_main() -> ! {
         let closing =
             shell.model.session.pending_close.is_some() || shell.model.power_action.is_some();
         if let Some(action) = shell.model.advance_session(ticks) {
-            committed_power = Some((action, ticks.saturating_add(250)));
+            committed_power = Some((action, ticks.saturating_add(POWER_PROGRESS_MS)));
+        }
+        let progress_started = committed_power
+            .map(|(_, due)| due.saturating_sub(POWER_PROGRESS_MS))
+            .or_else(|| logoff_wait_until.map(|due| due.saturating_sub(LOGOFF_WAIT_MS)));
+        if let Some(started) = progress_started {
+            let phase = (ticks.saturating_sub(started) / 50) as usize;
+            if phase != shell.model.session.progress_frame {
+                shell.model.session.progress_frame = phase;
+                redraw = true;
+            }
         }
         if old_identity != shell.model.session.identity {
             shell.model.personalization.load();
+            shell.model.refresh_system_desktop_icons();
             shell.update_font();
+            shell.desktop_dirty.set(true);
+            redraw = true;
         }
         if closing || old_session != shell.model.session.screen {
             shell.desktop_dirty.set(true);
@@ -1073,6 +1116,7 @@ fn desktop_main() -> ! {
             shell.desktop_dirty.set(true);
             redraw = true;
         }
+        let show_cursor = shell.model.session.screen != nt61_desktop::session::Screen::Progress;
         if redraw {
             if let Some(selection) = &snip {
                 selection.draw(&mut frame);
@@ -1103,8 +1147,17 @@ fn desktop_main() -> ! {
                 shell.draw_desktop(&framebuffer, &mut frame, &mut frame_rgba);
             }
             present_surface_region(&frame, &mut frame_rgba, previous_cursor_bounds);
-            shell.draw_cursor(&frame, cursor_x, cursor_y, &mut cursor_rgba);
-        } else if pointer_moved {
+            if show_cursor {
+                shell.draw_cursor(&frame, cursor_x, cursor_y, &mut cursor_rgba);
+            }
+            if shell.model.session.screen == nt61_desktop::session::Screen::Progress
+                && shell.model.session.progress.is_none()
+                && logoff_wait_until.is_none()
+            {
+                // Start the brief transition after the first frame is visible.
+                logoff_wait_until = Some(arch::shell_ticks().saturating_add(LOGOFF_WAIT_MS));
+            }
+        } else if pointer_moved && show_cursor {
             shell.update_cursor(
                 &frame,
                 previous_cursor_bounds,
@@ -1286,30 +1339,7 @@ impl Shell {
                 return None;
             }
         };
-        model.desktop.add(
-            "Computer",
-            nt61_desktop::resources::ImageResource::Computer,
-            12,
-            12,
-        );
-        model.desktop.add(
-            "Network",
-            nt61_desktop::resources::ImageResource::Network,
-            12,
-            108,
-        );
-        model.desktop.add(
-            "Recycle Bin",
-            nt61_desktop::resources::ImageResource::RecycleBin,
-            12,
-            204,
-        );
-        model.desktop.add(
-            "Control Panel",
-            nt61_desktop::resources::ImageResource::ControlPanel,
-            12,
-            300,
-        );
+        model.refresh_system_desktop_icons();
         // Load the default editor face alongside the chrome face. Launching a
         // document and opening Font then reuse the process-local font library.
         model
@@ -1405,7 +1435,7 @@ impl Shell {
         let initial = self.wallpaper_revision == u64::MAX;
         self.wallpaper_revision = self.model.personalization.revision;
         let preference = self.model.personalization.current.clone();
-        if initial || preference.path != self.wallpaper_preference.path {
+        if !preference.path.is_empty() && (initial || preference.path != self.wallpaper_preference.path) {
             let asset = self
                 .model
                 .files
@@ -1447,7 +1477,11 @@ impl Shell {
         let Some(mut wallpaper) = nt61_desktop::graphics::Surface::try_new(width, height) else {
             return;
         };
-        let rendered = if self.wallpaper_preference.position == 0 {
+        let rendered = if self.wallpaper_preference.path.is_empty() {
+            let color = nt61_win32_metrics::colorref_to_argb(self.model.personalization.system_colors()[1]);
+            wallpaper.fill_rect(0, 0, width, height, color);
+            true
+        } else if self.wallpaper_preference.position == 0 {
             cover_image(&self.wallpaper_asset, &mut wallpaper)
         } else {
             nt61_desktop::personalization::render(
@@ -1788,7 +1822,7 @@ impl Shell {
     ) {
         use nt61_desktop::shell::paint::Repaint;
         let environment = self.model.application_environment();
-        let colors = nt61_desktop::theme::ThemeTokens::for_theme(self.model.taskbar.theme.kind);
+        let colors = self.model.personalization.theme_tokens();
         let mut windows: alloc::vec::Vec<_> = self.model.taskbar.windows.iter().collect();
         windows.sort_by_key(|w| self.model.window_z_order(w.id));
         for window in windows {

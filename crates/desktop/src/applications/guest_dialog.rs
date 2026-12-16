@@ -158,12 +158,18 @@ impl ShellModel {
         }
         if kind == w::TASK_DIALOG {
             let owner = self.applications.iter().find_map(|app| {
-                app.guest_window.as_ref()
-                    .filter(|scene| scene.client == packet.values[63] && scene.hwnd == packet.values[60])
+                app.guest_window
+                    .as_ref()
+                    .filter(|scene| {
+                        scene.client == packet.values[63] && scene.hwnd == packet.values[60]
+                    })
                     .map(|_| app.window_id)
             });
             if let Some(id) = self.open_task_dialog(&packet, owner) {
-                self.applications.iter_mut().find(|app| app.window_id == id).unwrap()
+                self.applications
+                    .iter_mut()
+                    .find(|app| app.window_id == id)
+                    .unwrap()
                     .guest_dialog = Some(Request { ticket, packet });
             } else {
                 let mut packet = packet;

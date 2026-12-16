@@ -2,8 +2,14 @@
 use super::*;
 pub fn execute(app: &mut ApplicationSession, c: Command) -> AppAction {
     match c {
-        Command::Font => { super::super::common_dialogs::open_font(app); return AppAction::None; }
-        Command::Page => { super::super::common_dialogs::open_page(app); return AppAction::None; }
+        Command::Font => {
+            super::super::common_dialogs::open_font(app);
+            return AppAction::None;
+        }
+        Command::Page => {
+            super::super::common_dialogs::open_page(app);
+            return AppAction::None;
+        }
         _ => {}
     }
     let AppState::Document(d) = &mut app.state else {
@@ -133,7 +139,9 @@ pub(super) fn edit(field: &mut String, select: &mut bool, key: u8, numeric: bool
     }
 }
 pub fn key(app: &mut ApplicationSession, key: u8) -> AppAction {
-    if app.common_dialog.is_some() { return super::super::common_dialogs::key(app, key); }
+    if app.common_dialog.is_some() {
+        return super::super::common_dialogs::key(app, key);
+    }
     let n = &mut app.notepad;
     if let Some(mut dialog) = n.dialog.take() {
         if key == 27 {

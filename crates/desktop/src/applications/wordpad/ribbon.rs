@@ -263,8 +263,16 @@ pub fn buttons(app: &ApplicationSession, b: Rect) -> Vec<Button> {
                     }),
                 );
             }
-            push(&mut out, b, 276, 174, 220, 26, "More colors...",
-                Ui::WordPad(Command::MoreColors(highlight)));
+            push(
+                &mut out,
+                b,
+                276,
+                174,
+                220,
+                26,
+                "More colors...",
+                Ui::WordPad(Command::MoreColors(highlight)),
+            );
             if highlight {
                 push(
                     &mut out,

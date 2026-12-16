@@ -1,5 +1,5 @@
 use crate::applications::{explorer::Explorer, AppId, ApplicationSession};
-use crate::controls::{ControlEvent, ControlKind, ControlTree};
+use crate::controls::{ControlEvent, ControlKind, ControlTree, PointerAction};
 use crate::graphics::Rect;
 use crate::resources::ImageResource;
 use crate::theme::Theme;
@@ -64,6 +64,7 @@ pub struct DesktopItem {
     pub name: String,
     pub icon: ImageResource,
     pub file_id: Option<u32>,
+    pub(crate) system_icon: Option<usize>,
     pub x: i32,
     pub y: i32,
 }
@@ -137,13 +138,6 @@ pub enum MenuGroup {
     DesktopView,
     DesktopSortBy,
     DesktopNew,
-    StartPrograms,
-    StartDocuments,
-    StartPictures,
-    StartMusic,
-    StartComputer,
-    StartControlPanel,
-    StartDevices,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +179,7 @@ impl DesktopState {
             name: String::from(name),
             icon,
             file_id: None,
+            system_icon: None,
             x,
             y,
         });
@@ -566,6 +561,8 @@ pub enum ProgramCategory {
     Accessories,
     SystemTools,
     EaseOfAccess,
+    TabletPc,
+    PowerShell,
     Games,
     Maintenance,
     Startup,
@@ -576,26 +573,25 @@ impl ProgramCategory {
             Self::Accessories => "Accessories",
             Self::SystemTools => "System Tools",
             Self::EaseOfAccess => "Ease of Access",
+            Self::TabletPc => "Tablet PC",
+            Self::PowerShell => "Windows PowerShell",
             Self::Games => "Games",
             Self::Maintenance => "Maintenance",
             Self::Startup => "Startup",
         }
     }
-    pub fn parent(self) -> Option<Self> {
-        match self {
-            Self::SystemTools | Self::EaseOfAccess => Some(Self::Accessories),
-            _ => None,
-        }
-    }
+
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartProgram {
     Folder(ProgramCategory),
+    Unavailable(&'static str),
     Application(AppId),
     Notepad,
     CommandPrompt,
     Computer,
+    ControlPanel,
     Explorer,
 }
 
@@ -605,9 +601,11 @@ pub struct StartMenu {
     pub selected: Option<StartProgram>,
     pub query: String,
     pub highlighted: usize,
-    pub submenu: Option<SubmenuState>,
+    pub getting_started: bool,
     pub all_programs_view: bool,
-    pub category: Option<ProgramCategory>,
+    expanded_program_folders: Vec<ProgramCategory>,
+    program_scroll: usize,
+    program_scroll_grab: Option<i32>,
 }
 
 impl StartMenu {
@@ -617,9 +615,11 @@ impl StartMenu {
             selected: None,
             query: String::new(),
             highlighted: 0,
-            submenu: None,
+            getting_started: false,
             all_programs_view: false,
-            category: None,
+            expanded_program_folders: Vec::new(),
+            program_scroll: 0,
+            program_scroll_grab: None,
         }
     }
 
@@ -636,9 +636,11 @@ impl StartMenu {
         self.selected = None;
         self.query.clear();
         self.highlighted = 0;
-        self.submenu = None;
+        self.getting_started = false;
         self.all_programs_view = false;
-        self.category = None;
+        self.expanded_program_folders.clear();
+        self.program_scroll = 0;
+        self.program_scroll_grab = None;
     }
 
     pub fn all_programs(&self) -> Vec<StartProgram> {
@@ -691,56 +693,181 @@ impl StartMenu {
             .collect()
     }
 
+    pub fn compact_rows(&self) -> bool {
+        self.all_programs_view || !self.query.is_empty()
+    }
+
     pub fn visible_programs(&self) -> Vec<StartProgram> {
+        self.program_tree().into_iter().map(|(program, _)| program).collect()
+    }
+
+    pub fn program_tree(&self) -> Vec<(StartProgram, usize)> {
+        use StartProgram::{Application as App, Unavailable};
+
         if !self.query.is_empty() {
-            return self.search();
+            return self.search().into_iter().map(|program| (program, 0)).collect();
         }
         if !self.all_programs_view {
-            return self.all_programs().into_iter().take(4).collect();
+            return [
+                App(AppId::GettingStarted),
+                Unavailable("Windows Media Center"),
+                App(AppId::Calculator),
+                App(AppId::StickyNotes),
+                App(AppId::SnippingTool),
+                App(AppId::Paint),
+                Unavailable("Remote Desktop Connection"),
+                App(AppId::Magnifier),
+                App(AppId::Solitaire),
+            ].into_iter().map(|program| (program, 0)).collect();
         }
-        if let Some(category) = self.category {
-            let mut programs: Vec<_> = self
-                .all_programs()
-                .into_iter()
-                .filter(|program| match program {
-                    StartProgram::Application(id) => id.application().category == category.title(),
-                    StartProgram::Computer => category == ProgramCategory::SystemTools,
-                    StartProgram::Notepad
-                    | StartProgram::Explorer
-                    | StartProgram::CommandPrompt => category == ProgramCategory::Accessories,
-                    _ => false,
-                })
-                .collect();
-            if category == ProgramCategory::Accessories {
-                programs.extend([
-                    StartProgram::Folder(ProgramCategory::EaseOfAccess),
-                    StartProgram::Folder(ProgramCategory::SystemTools),
-                ]);
+
+        let mut rows = Vec::new();
+        self.append_program_tree(&mut rows, None, 0);
+        rows
+    }
+
+    fn append_program_tree(
+        &self,
+        rows: &mut Vec<(StartProgram, usize)>,
+        folder: Option<ProgramCategory>,
+        depth: usize,
+    ) {
+        for &program in Self::program_entries(folder) {
+            rows.push((program, depth));
+            if let StartProgram::Folder(child) = program {
+                if self.expanded_program_folders.contains(&child) {
+                    self.append_program_tree(rows, Some(child), depth + 1);
+                }
             }
-            programs.sort_by_key(|p| p.title());
-            programs
-        } else {
-            alloc::vec![
-                StartProgram::Application(AppId::DefaultPrograms),
-                StartProgram::Folder(ProgramCategory::Accessories),
-                StartProgram::Folder(ProgramCategory::Games),
-                StartProgram::Folder(ProgramCategory::Maintenance),
-                StartProgram::Folder(ProgramCategory::Startup)
-            ]
         }
     }
 
-    pub fn program_offset(&self) -> usize {
-        if self.query.is_empty() && !self.all_programs_view {
-            0
-        } else {
-            self.highlighted.saturating_sub(6)
+    fn program_entries(folder: Option<ProgramCategory>) -> &'static [StartProgram] {
+        use ProgramCategory::*;
+        use StartProgram::{Application as App, Folder, Unavailable};
+
+        match folder {
+            None => &[
+                App(AppId::DefaultPrograms),
+                Unavailable("Desktop Gadget Gallery"),
+                Unavailable("Internet Explorer (64-bit)"),
+                Unavailable("Internet Explorer"),
+                Unavailable("Windows DVD Maker"),
+                Unavailable("Windows Fax and Scan"),
+                Unavailable("Windows Media Center"),
+                App(AppId::MediaPlayer),
+                Unavailable("Windows Update"),
+                Unavailable("XPS Viewer"),
+                Folder(Accessories), Folder(Games), Folder(Maintenance), Folder(Startup),
+            ],
+            Some(Accessories) => &[
+                App(AppId::Calculator), StartProgram::CommandPrompt,
+                Unavailable("Connect to a Network Projector"),
+                Unavailable("Connect to a Projector"), App(AppId::GettingStarted),
+                App(AppId::MathInputPanel), StartProgram::Notepad, App(AppId::Paint),
+                Unavailable("Remote Desktop Connection"), App(AppId::Run),
+                App(AppId::SnippingTool), App(AppId::SoundRecorder), App(AppId::StickyNotes),
+                Unavailable("Sync Center"), StartProgram::Explorer, App(AppId::WordPad),
+                Folder(EaseOfAccess), Folder(SystemTools), Folder(TabletPc), Folder(PowerShell),
+            ],
+            Some(SystemTools) => &[
+                App(AppId::CharacterMap), StartProgram::Computer,
+                StartProgram::ControlPanel, App(AppId::DiskCleanup), App(AppId::DiskDefragmenter),
+                Unavailable("Internet Explorer (No Add-ons)"), Unavailable("Private Character Editor"),
+                App(AppId::ResourceMonitor), App(AppId::SystemInformation),
+                App(AppId::SystemRestore), Unavailable("Task Scheduler"),
+                Unavailable("Windows Easy Transfer Reports"), App(AppId::WindowsEasyTransfer),
+            ],
+            Some(EaseOfAccess) => &[
+                App(AppId::EaseOfAccessCenter), App(AppId::Magnifier),
+                Unavailable("Narrator"), App(AppId::OnScreenKeyboard),
+                Unavailable("Windows Speech Recognition"),
+            ],
+            Some(TabletPc) => &[App(AppId::MathInputPanel), Unavailable("Windows Journal")],
+            Some(PowerShell) => &[
+                Unavailable("Windows PowerShell"), Unavailable("Windows PowerShell ISE"),
+                Unavailable("Windows PowerShell (x86)"), Unavailable("Windows PowerShell ISE (x86)"),
+            ],
+            Some(Games) => &[
+                App(AppId::Chess), App(AppId::FreeCell), App(AppId::GamesExplorer),
+                App(AppId::Hearts), Unavailable("Internet Backgammon"),
+                Unavailable("Internet Checkers"), Unavailable("Internet Spades"), App(AppId::Mahjong),
+                App(AppId::Minesweeper), Unavailable("More Games from Microsoft"),
+                Unavailable("Purble Place"), App(AppId::Solitaire),
+                App(AppId::SpiderSolitaire),
+            ],
+            Some(Maintenance) => &[
+                App(AppId::BackupAndRestore), App(AppId::RepairDisc), App(AppId::Help),
+                App(AppId::RemoteAssistance),
+            ],
+            Some(Startup) => &[Unavailable("(empty)")],
         }
+    }
+
+    pub fn program_offset(&self, rows: usize, count: usize) -> usize {
+        self.program_scroll.min(count.saturating_sub(rows))
+    }
+
+    fn reveal_program(&mut self, index: usize, rows: usize) {
+        self.program_scroll = self.program_scroll.clamp(index.saturating_sub(rows - 1), index);
+    }
+
+    pub fn program_wheel(&mut self, delta: i32, rows: usize) -> bool {
+        let max = self.visible_programs().len().saturating_sub(rows);
+        let offset = self.program_scroll.saturating_add_signed(delta as isize).min(max);
+        offset != core::mem::replace(&mut self.program_scroll, offset)
+    }
+
+    pub fn program_scroll_pointer(
+        &mut self, action: PointerAction, x: i32, y: i32, layout: ShellLayout,
+    ) -> bool {
+        let track = layout.program_scroll_track();
+        if !self.open || (self.program_scroll_grab.is_none()
+            && (action != PointerAction::Down || !track.contains(x, y)))
+        {
+            return false;
+        }
+        let rows = layout.program_rows(self.compact_rows());
+        let count = self.visible_programs().len();
+        let max = count.saturating_sub(rows);
+        if max == 0 {
+            self.program_scroll_grab = None;
+            return false;
+        }
+        let offset = self.program_offset(rows, count);
+        let thumb = layout.program_scroll_thumb(rows, count, offset);
+        match action {
+            PointerAction::Down if (thumb.y..thumb.y + thumb.height as i32).contains(&y) => {
+                self.program_scroll_grab = Some(y - thumb.y);
+            }
+            PointerAction::Down => {
+                self.program_scroll = if y < thumb.y {
+                    offset.saturating_sub(rows)
+                } else {
+                    (offset + rows).min(max)
+                };
+            }
+            PointerAction::Move | PointerAction::Up => {
+                if let Some(grab) = self.program_scroll_grab {
+                    let travel = track.height - thumb.height;
+                    let position = (y - grab - track.y).clamp(0, travel as i32) as usize;
+                    self.program_scroll = (position * max + travel as usize / 2) / travel.max(1) as usize;
+                }
+                if action == PointerAction::Up {
+                    self.program_scroll_grab = None;
+                }
+            }
+            PointerAction::Cancel => self.program_scroll_grab = None,
+        }
+        true
     }
 
     pub fn set_query(&mut self, query: &str) {
         self.query = String::from(query);
         self.highlighted = 0;
+        self.program_scroll = 0;
+        self.program_scroll_grab = None;
+        self.getting_started = false;
         self.selected = self.search().first().copied();
     }
 
@@ -749,8 +876,14 @@ impl StartMenu {
         if count == 0 {
             return;
         }
-        let current = self.highlighted as i32 + offset;
-        self.highlighted = current.rem_euclid(count as i32) as usize;
+        let programs = self.visible_programs();
+        let current = self.highlighted as i32;
+        if let Some(next) = (1..=count as i32)
+            .map(|step| (current + step * offset).rem_euclid(count as i32) as usize)
+            .find(|&index| programs[index].enabled())
+        {
+            self.highlighted = next;
+        }
     }
 
     pub fn confirm(&mut self) -> Option<StartProgram> {
@@ -764,13 +897,19 @@ impl StartMenu {
 }
 
 impl StartProgram {
+    pub fn enabled(self) -> bool {
+        !matches!(self, Self::Unavailable(_))
+    }
+
     pub fn title(self) -> &'static str {
         match self {
+            Self::Unavailable(title) => title,
             StartProgram::Folder(category) => category.title(),
             StartProgram::Application(id) => id.application().title,
             StartProgram::Notepad => "Notepad",
             StartProgram::CommandPrompt => "Command Prompt",
             StartProgram::Computer => "Computer",
+            StartProgram::ControlPanel => "Control Panel",
             StartProgram::Explorer => "Windows Explorer",
         }
     }
@@ -795,38 +934,36 @@ mod program_catalog_tests {
         assert!(root.contains(&StartProgram::Folder(ProgramCategory::Startup)));
         assert!(!root.contains(&StartProgram::Folder(ProgramCategory::SystemTools)));
         assert!(!root.contains(&StartProgram::Folder(ProgramCategory::EaseOfAccess)));
-        menu.category = Some(ProgramCategory::Accessories);
+        menu.expanded_program_folders = alloc::vec![ProgramCategory::Accessories];
         let accessories = menu.visible_programs();
         assert!(accessories.contains(&StartProgram::Folder(ProgramCategory::SystemTools)));
         assert!(accessories.contains(&StartProgram::Folder(ProgramCategory::EaseOfAccess)));
         assert!(accessories.contains(&StartProgram::CommandPrompt));
-        menu.category = Some(ProgramCategory::SystemTools);
+        menu.expanded_program_folders.push(ProgramCategory::SystemTools);
         assert!(menu
             .visible_programs()
             .contains(&StartProgram::Application(AppId::ResourceMonitor)));
-        menu.category = Some(ProgramCategory::EaseOfAccess);
+        menu.expanded_program_folders.push(ProgramCategory::EaseOfAccess);
         assert!(menu
             .visible_programs()
             .contains(&StartProgram::Application(AppId::EaseOfAccessCenter)));
-        menu.category = Some(ProgramCategory::Startup);
-        assert!(menu.visible_programs().is_empty());
+        menu.expanded_program_folders.push(ProgramCategory::Startup);
+        assert!(menu.program_tree().ends_with(&[
+            (StartProgram::Folder(ProgramCategory::Startup), 0),
+            (StartProgram::Unavailable("(empty)"), 1),
+        ]));
     }
 
     #[test]
-    fn back_from_nested_folder_returns_to_accessories_before_program_root() {
+    fn back_from_nested_folders_returns_to_the_main_start_menu() {
         let mut shell = ShellModel::new(Theme::aero());
         shell.start_menu.open = true;
         shell.start_menu.all_programs_view = true;
-        shell.start_menu.category = Some(ProgramCategory::SystemTools);
+        shell.start_menu.expanded_program_folders.extend([
+            ProgramCategory::Accessories, ProgramCategory::SystemTools,
+        ]);
         shell.activate_control(CONTROL_ALL_PROGRAMS);
-        assert_eq!(
-            shell.start_menu.category,
-            Some(ProgramCategory::Accessories)
-        );
-        shell.activate_control(CONTROL_ALL_PROGRAMS);
-        assert_eq!(shell.start_menu.category, None);
-        assert!(shell.start_menu.all_programs_view);
-        shell.activate_control(CONTROL_ALL_PROGRAMS);
+        assert!(shell.start_menu.expanded_program_folders.is_empty());
         assert!(!shell.start_menu.all_programs_view);
     }
 }
@@ -1021,7 +1158,7 @@ impl ShellModel {
         if self.flyout.is_some() {
             let id = self.controls.focus();
             if !((CONTROL_FLYOUT_LINK..=CONTROL_TASK_MANAGER_TRAY).contains(&id)
-                || (CONTROL_POWER_BASE..CONTROL_POWER_BASE + 6).contains(&id))
+                || (CONTROL_POWER_BASE..CONTROL_POWER_BASE + START_POWER_ITEMS.len() as u32).contains(&id))
             {
                 self.controls
                     .set_focus(if self.flyout == Some(Flyout::Power) {
@@ -1072,38 +1209,40 @@ impl ShellModel {
         c.add(CONTROL_CLOCK, ControlKind::Button, l.clock());
         c.add(CONTROL_SHOW_DESKTOP, ControlKind::Button, l.peek());
         if self.start_menu.open {
-            c.add(CONTROL_POPUP_BACKGROUND, ControlKind::Panel, l.start());
-            for index in self.start_menu.program_offset()
-                ..self
-                    .start_menu
-                    .visible_programs()
-                    .len()
-                    .min(self.start_menu.program_offset() + 7)
-            {
+            c.add(CONTROL_POPUP_BACKGROUND, ControlKind::Panel,
+                l.start_bounds(self.start_menu.getting_started));
+            let compact = self.start_menu.compact_rows();
+            let rows = l.program_rows(compact);
+            let programs = self.start_menu.visible_programs();
+            let offset = self.start_menu.program_offset(rows, programs.len());
+            let scrollable = programs.len() > rows;
+            for (index, program) in programs.iter().enumerate().skip(offset).take(rows) {
+                let mut bounds = l.program(index - offset, compact);
+                if scrollable {
+                    bounds.width = bounds.width.saturating_sub(15);
+                }
                 c.add(
                     CONTROL_MENU_BASE + index as u32,
-                    ControlKind::Button,
-                    l.program(index - self.start_menu.program_offset()),
+                    if program.enabled() { ControlKind::Button } else { ControlKind::Panel },
+                    bounds,
                 );
             }
-            for index in 0..7 {
-                c.add(
-                    CONTROL_START_LINK_BASE + index as u32,
-                    ControlKind::Button,
-                    l.link(index),
-                );
+            if self.start_menu.getting_started {
+                for (i, (_, kind)) in GETTING_STARTED_TASKS.iter().enumerate() {
+                    c.add(CONTROL_START_TASK_BASE + i as u32,
+                        if kind.is_some() { ControlKind::Button } else { ControlKind::Panel },
+                        l.start_task(i));
+                }
+            } else {
+                for (i, (_, kind)) in START_LINKS.iter().enumerate() {
+                    if kind.is_some() {
+                        c.add(CONTROL_START_LINK_BASE + i as u32, ControlKind::Button, l.link(i));
+                    }
+                }
             }
-            if self.start_menu.visible_programs().len() > 7 {
-                c.add(
-                    CONTROL_PROGRAM_PREV,
-                    ControlKind::Button,
-                    l.program_page(false),
-                );
-                c.add(
-                    CONTROL_PROGRAM_NEXT,
-                    ControlKind::Button,
-                    l.program_page(true),
-                );
+            if scrollable {
+                c.add(CONTROL_PROGRAM_PREV, ControlKind::Button, l.program_scroll_arrow(false));
+                c.add(CONTROL_PROGRAM_NEXT, ControlKind::Button, l.program_scroll_arrow(true));
             }
             c.add(CONTROL_ALL_PROGRAMS, ControlKind::Button, l.all_programs());
             c.add(CONTROL_SEARCH, ControlKind::Edit, l.search());
@@ -1125,7 +1264,7 @@ impl ShellModel {
             }
         }
         if let Some(bounds) = self.context_submenu_bounds(width, height) {
-            let state = self.context_submenu.or(self.start_menu.submenu).unwrap();
+            let state = self.context_submenu.unwrap();
             c.add(CONTROL_POPUP_BACKGROUND, ControlKind::Panel, bounds);
             for index in 0..Self::submenu_items(state.group).len() {
                 if !Self::submenu_item_enabled(state.group, index) {
@@ -1186,12 +1325,11 @@ impl ShellModel {
                     );
                 }
                 Flyout::Power => {
-                    for index in 0..6 {
-                        c.add(
-                            CONTROL_POWER_BASE + index,
-                            ControlKind::Button,
-                            Rect::new(b.x + 4, b.y + 4 + index as i32 * 34, b.width - 8, 34),
-                        );
+                    for (index, (_, action)) in START_POWER_ITEMS.iter().enumerate() {
+                        if action.is_some() {
+                            c.add(CONTROL_POWER_BASE + index as u32, ControlKind::Button,
+                                l.start_power_row(index));
+                        }
                     }
                 }
                 _ => {}
@@ -1263,21 +1401,14 @@ impl ShellModel {
             CONTROL_CLOCK => self.toggle_flyout(Flyout::Clock),
             CONTROL_POWER_ARROW => self.toggle_flyout(Flyout::Power),
             CONTROL_PROGRAM_PREV | CONTROL_PROGRAM_NEXT => {
-                let count = self.start_menu.visible_programs().len();
-                let offset = self.start_menu.program_offset();
-                self.start_menu.highlighted = if id == CONTROL_PROGRAM_NEXT {
-                    (offset + 13).min(count.saturating_sub(1))
-                } else {
-                    offset.saturating_sub(7)
-                };
+                let rows = ShellLayout::new(self.viewport.0, self.viewport.1)
+                    .program_rows(self.start_menu.compact_rows());
+                self.start_menu.program_wheel(if id == CONTROL_PROGRAM_NEXT { 1 } else { -1 }, rows);
                 true
             }
             CONTROL_ALL_PROGRAMS => {
-                if let Some(category) = self.start_menu.category {
-                    self.start_menu.category = category.parent();
-                } else {
-                    self.start_menu.all_programs_view = !self.start_menu.all_programs_view;
-                }
+                self.start_menu.all_programs_view = !self.start_menu.all_programs_view;
+                self.start_menu.expanded_program_folders.clear();
                 self.start_menu.set_query("");
                 true
             }
@@ -1326,20 +1457,15 @@ impl ShellModel {
                 self.toggle_desktop();
                 true
             }
-            id if (CONTROL_POWER_BASE..CONTROL_POWER_BASE + 6).contains(&id) => {
-                self.power_action = Some(match id - CONTROL_POWER_BASE {
-                    0 => PowerAction::SwitchUser,
-                    1 => PowerAction::LogOff,
-                    2 => PowerAction::Lock,
-                    3 => PowerAction::Restart,
-                    4 => PowerAction::Sleep,
-                    _ => PowerAction::ShutDown,
-                });
-                true
+            id if (CONTROL_POWER_BASE..CONTROL_POWER_BASE + START_POWER_ITEMS.len() as u32).contains(&id) => {
+                self.power_action = START_POWER_ITEMS[(id - CONTROL_POWER_BASE) as usize].1;
+                self.power_action.is_some()
             }
-            id if (CONTROL_START_LINK_BASE..CONTROL_START_LINK_BASE + 7).contains(&id) => {
+            id if (CONTROL_START_LINK_BASE..CONTROL_START_LINK_BASE + START_LINKS.len() as u32).contains(&id) => {
                 self.activate_start_link((id - CONTROL_START_LINK_BASE) as usize)
             }
+            id if (CONTROL_START_TASK_BASE..CONTROL_START_TASK_BASE + GETTING_STARTED_TASKS.len() as u32)
+                .contains(&id) => self.activate_getting_started_task((id - CONTROL_START_TASK_BASE) as usize),
             id if (CONTROL_SUBMENU_BASE..CONTROL_SUBMENU_BASE + 100).contains(&id) => {
                 self.activate_context_submenu((id - CONTROL_SUBMENU_BASE) as usize)
             }
@@ -1354,7 +1480,7 @@ impl ShellModel {
                     .visible_programs()
                     .get((id - CONTROL_MENU_BASE) as usize)
                     .copied();
-                if let Some(program) = program {
+                if let Some(program) = program.filter(|p| p.enabled()) {
                     self.start_menu.selected = Some(program);
                     self.launch_selected_start_program();
                     true
@@ -1465,7 +1591,10 @@ impl ShellModel {
     }
 
     pub fn popup_contains(&self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        (self.start_menu.open && ShellLayout::new(width, height).start().contains(x, y))
+        (self.start_menu.open
+            && ShellLayout::new(width, height)
+                .start_bounds(self.start_menu.getting_started)
+                .contains(x, y))
             || self
                 .context_menu_bounds(width, height)
                 .is_some_and(|b| b.contains(x, y))
@@ -1478,19 +1607,16 @@ impl ShellModel {
     }
 
     pub fn update_menu_hover(&mut self, id: u32, width: u32, height: u32) -> bool {
-        if (CONTROL_START_LINK_BASE..CONTROL_START_LINK_BASE + 7).contains(&id) {
-            let index = (id - CONTROL_START_LINK_BASE) as usize;
-            if index < 4 {
-                let l = ShellLayout::new(width, height);
-                let b = l.start();
-                let row = l.link(index);
-                let group = Self::start_submenu_group(index).unwrap();
-                if self.start_menu.submenu.is_some_and(|s| s.group == group) {
-                    return false;
-                }
-                return self.open_start_submenu(index, b.x + b.width as i32 - 4, row.y);
+        if self.start_menu.open {
+            if id == CONTROL_MENU_BASE && !self.start_menu.compact_rows() {
+                return !core::mem::replace(&mut self.start_menu.getting_started, true);
             }
-            return self.start_menu.submenu.take().is_some();
+            if (CONTROL_START_TASK_BASE..CONTROL_START_TASK_BASE + GETTING_STARTED_TASKS.len() as u32)
+                .contains(&id) || id == CONTROL_POPUP_BACKGROUND
+            {
+                return false;
+            }
+            return core::mem::take(&mut self.start_menu.getting_started);
         }
         if (CONTROL_CONTEXT_MENU_BASE..CONTROL_CONTEXT_MENU_BASE + 100).contains(&id) {
             let index = (id - CONTROL_CONTEXT_MENU_BASE) as usize;
@@ -1509,11 +1635,6 @@ impl ShellModel {
                 );
             }
             return self.context_submenu.take().is_some();
-        }
-        if (CONTROL_MENU_BASE..CONTROL_MENU_BASE + 100).contains(&id)
-            || (CONTROL_SEARCH..=CONTROL_POWER_ARROW).contains(&id)
-        {
-            return self.start_menu.submenu.take().is_some();
         }
         false
     }
@@ -1579,7 +1700,7 @@ impl ShellModel {
     }
 
     pub fn start_menu_bounds(&self, framebuffer_width: u32, framebuffer_height: u32) -> Rect {
-        ShellLayout::new(framebuffer_width, framebuffer_height).start()
+        ShellLayout::new(framebuffer_width, framebuffer_height).start_bounds(self.start_menu.getting_started)
     }
 
     pub fn context_menu_bounds(
@@ -1640,10 +1761,7 @@ impl ShellModel {
         framebuffer_width: u32,
         framebuffer_height: u32,
     ) -> Option<Rect> {
-        let submenu = self
-            .context_submenu
-            .as_ref()
-            .or(self.start_menu.submenu.as_ref())?;
+        let submenu = self.context_submenu.as_ref()?;
         let items = Self::submenu_items(submenu.group);
         let width = items
             .iter()
@@ -1675,7 +1793,7 @@ impl ShellModel {
         let power_inside =
             self.flyout == Some(Flyout::Power) && l.flyout(Flyout::Power).contains(x, y);
         if self.start_menu.open
-            && !l.start().contains(x, y)
+            && !l.start_bounds(self.start_menu.getting_started).contains(x, y)
             && !Rect::new(0, l.taskbar_top(), START_BUTTON_WIDTH, TASKBAR_HEIGHT).contains(x, y)
             && !submenu.is_some_and(|b| b.contains(x, y))
             && !power_inside
@@ -1749,31 +1867,14 @@ impl ShellModel {
             "Compressed (zipped) Folder",
             "Contact",
         ];
-        const PROGRAMS: &[&str] = &["Windows Explorer", "Command Prompt", "Notepad"];
-        const DOCUMENTS: &[&str] = &["readme.txt", "Recent documents"];
-        const PICTURES: &[&str] = &["Pictures library", "Sample Pictures"];
-        const MUSIC: &[&str] = &["Music library", "Sample Music"];
-        const COMPUTER: &[&str] = &["Computer", "System properties"];
-        const CONTROL: &[&str] = &["Control Panel", "Programs and Features"];
-        const DEVICES: &[&str] = &["Devices and Printers", "Device Manager"];
         match group {
             MenuGroup::DesktopView => VIEW,
             MenuGroup::DesktopSortBy => SORT,
             MenuGroup::DesktopNew => NEW,
-            MenuGroup::StartPrograms => PROGRAMS,
-            MenuGroup::StartDocuments => DOCUMENTS,
-            MenuGroup::StartPictures => PICTURES,
-            MenuGroup::StartMusic => MUSIC,
-            MenuGroup::StartComputer => COMPUTER,
-            MenuGroup::StartControlPanel => CONTROL,
-            MenuGroup::StartDevices => DEVICES,
         }
     }
 
     pub fn activate_context_submenu(&mut self, index: usize) -> bool {
-        if self.context_submenu.is_none() && self.start_menu.submenu.is_some() {
-            return self.activate_start_submenu(index);
-        }
         let Some(submenu) = self.context_submenu else {
             return false;
         };
@@ -1812,116 +1913,47 @@ impl ShellModel {
             MenuGroup::DesktopView => matches!(index, 1 | 3),
             MenuGroup::DesktopSortBy => matches!(index, 0 | 2),
             MenuGroup::DesktopNew => true,
-            _ => true,
         }
-    }
-
-    pub fn open_start_submenu(&mut self, index: usize, x: i32, y: i32) -> bool {
-        let Some(group) = Self::start_submenu_group(index) else {
-            return false;
-        };
-        self.start_menu.submenu = Some(SubmenuState {
-            group,
-            x,
-            y,
-            highlighted: 0,
-        });
-        true
-    }
-
-    pub fn activate_start_submenu(&mut self, index: usize) -> bool {
-        let Some(submenu) = self.start_menu.submenu else {
-            return false;
-        };
-        let Some(title) = Self::submenu_items(submenu.group).get(index) else {
-            return false;
-        };
-        if submenu.group == MenuGroup::StartPrograms {
-            self.start_menu.selected = Some(match index {
-                0 => StartProgram::Explorer,
-                1 => StartProgram::CommandPrompt,
-                _ => StartProgram::Notepad,
-            });
-            self.launch_selected_start_program();
-            return true;
-        }
-        self.start_menu.close();
-        if submenu.group == MenuGroup::StartDevices && index == 1 {
-            self.launch_application(AppId::DeviceManager);
-            return true;
-        }
-        if submenu.group == MenuGroup::StartControlPanel && index == 0 {
-            self.open_window_with_kind(title, 80, 80, 800, 600, WindowKind::ControlPanel);
-        } else {
-            self.open_window(title, 80, 80, 480, 320);
-        }
-        true
-    }
-
-    pub fn start_submenu_group(index: usize) -> Option<MenuGroup> {
-        const GROUPS: [MenuGroup; 7] = [
-            MenuGroup::StartPrograms,
-            MenuGroup::StartDocuments,
-            MenuGroup::StartPictures,
-            MenuGroup::StartMusic,
-            MenuGroup::StartComputer,
-            MenuGroup::StartControlPanel,
-            MenuGroup::StartDevices,
-        ];
-        GROUPS.get(index).copied()
     }
 
     pub fn activate_start_link(&mut self, index: usize) -> bool {
-        let Some(group) = Self::start_submenu_group(index) else {
+        let Some(&(label, destination)) = START_LINKS.get(index) else {
             return false;
         };
-        let title = match group {
-            MenuGroup::DesktopView | MenuGroup::DesktopSortBy | MenuGroup::DesktopNew => {
-                "Desktop Item"
-            }
-            MenuGroup::StartPrograms => "Programs",
-            MenuGroup::StartDocuments => "Documents",
-            MenuGroup::StartPictures => "Pictures",
-            MenuGroup::StartMusic => "Music",
-            MenuGroup::StartComputer => "Computer",
-            MenuGroup::StartControlPanel => "Control Panel",
-            MenuGroup::StartDevices => "Devices and Printers",
+        let Some(kind) = destination else {
+            return false;
         };
-        let kind = match group {
-            MenuGroup::StartComputer => WindowKind::Computer,
-            MenuGroup::StartControlPanel => WindowKind::ControlPanel,
-            MenuGroup::StartDocuments
-            | MenuGroup::StartPictures
-            | MenuGroup::StartMusic
-            | MenuGroup::StartPrograms => WindowKind::Explorer,
-            _ => WindowKind::Generic,
-        };
-        if matches!(
-            group,
-            MenuGroup::StartDocuments | MenuGroup::StartPictures | MenuGroup::StartMusic
-        ) {
+        let title = if index == 0 { self.session.user.clone() } else { label.into() };
+        self.start_menu.close();
+        self.close_context_menu();
+        if let WindowKind::Application(app) = kind {
+            self.launch_application(app);
+            return true;
+        }
+        if kind == WindowKind::Explorer {
             let root = self.files.root_id();
-            let directory = self
-                .files
-                .children(root)
-                .iter()
-                .find(|n| n.name == title)
-                .map(|n| n.id)
-                .unwrap_or_else(|| self.files.mkdir(root, title));
+            let directory = self.files.children(root).iter()
+                .find(|n| n.name == title).map(|n| n.id)
+                .unwrap_or_else(|| self.files.mkdir(root, &title));
             self.files.navigate(directory);
         } else if kind == WindowKind::Computer {
             self.files.navigate(self.files.root_id());
         }
-        let (width, height) = if kind == WindowKind::ControlPanel {
-            (800, 600)
-        } else {
-            (720, 500)
+        self.open_window_with_kind(&title, 80, 80, 800, 600, kind) > 0
+    }
+
+    fn activate_getting_started_task(&mut self, index: usize) -> bool {
+        let Some(&(_, Some(kind))) = GETTING_STARTED_TASKS.get(index) else {
+            return false;
         };
-        let opened = self.open_window_with_kind(title, 80, 80, width, height, kind) > 0;
         self.start_menu.close();
-        self.context_menu = None;
-        self.context_submenu = None;
-        opened
+        if let WindowKind::Application(app) = kind {
+            self.launch_application(app);
+        } else {
+            let title = crate::control_browser::title(kind);
+            self.open_window_with_kind(title, 80, 80, 800, 600, kind);
+        }
+        true
     }
 
     pub fn context_menu_items(&self) -> &'static [(&'static str, Option<ContextMenuCommand>)] {
@@ -2133,12 +2165,18 @@ impl ShellModel {
                 true
             }
             ContextMenuCommand::Personalize => {
+                let (screen_width, screen_height) = self.viewport;
+                let work_height = screen_height.saturating_sub(TASKBAR_HEIGHT);
+                let width = screen_width.min(800);
+                let height = work_height.min(600);
+                let x = screen_width.saturating_sub(width) / 2;
+                let y = work_height.saturating_sub(height) / 2;
                 self.open_window_with_kind(
                     "Personalization",
-                    140,
-                    80,
-                    660,
-                    520,
+                    x as i32,
+                    y as i32,
+                    width as i32,
+                    height as i32,
                     WindowKind::Personalization,
                 );
                 true
@@ -2365,6 +2403,10 @@ impl ShellModel {
         };
         if let Some(id) = item.file_id {
             return self.open_desktop_file(id);
+        }
+        if item.system_icon == Some(crate::personalization::desktop_icons::USER_FILES) {
+            let path = alloc::format!("C:\\Users\\{}", self.session.identity);
+            return self.files.resolve(&path).is_some_and(|id| self.open_desktop_file(id));
         }
         let name = item.name.clone();
         let kind = match item.icon {
@@ -2942,8 +2984,15 @@ impl ShellModel {
                 b
             };
             if b.contains(cursor_x, cursor_y) {
-                if self.personalization.click(b, cursor_x, cursor_y) {
-                    self.close_window(window_id);
+                let previous_icons = self.personalization.desktop_icon_mask();
+                if let Some(destination) = self.personalization.click(b, cursor_x, cursor_y) {
+                    self.navigate_control(window_id, destination);
+                }
+                if previous_icons != self.personalization.desktop_icon_mask() {
+                    self.refresh_system_desktop_icons();
+                }
+                if self.personalization.captures_pointer() {
+                    self.select_window(window_id);
                 }
                 return true;
             }
@@ -3228,8 +3277,14 @@ impl ShellModel {
         }
         if self.flyout == Some(Flyout::Power) && (key == 0x26 || key == 0x28) {
             let current = self.controls.focus().saturating_sub(CONTROL_POWER_BASE) as i32;
-            let next = (current + if key == 0x26 { -1 } else { 1 }).rem_euclid(6);
-            self.controls.set_focus(CONTROL_POWER_BASE + next as u32);
+            let direction = if key == 0x26 { -1 } else { 1 };
+            let count = START_POWER_ITEMS.len() as i32;
+            if let Some(next) = (1..=count)
+                .map(|step| (current + direction * step).rem_euclid(count) as usize)
+                .find(|&index| START_POWER_ITEMS[index].1.is_some())
+            {
+                self.controls.set_focus(CONTROL_POWER_BASE + next as u32);
+            }
             return true;
         }
         if self.context_menu.is_some() && (key == 0x26 || key == 0x28) {
@@ -3257,13 +3312,14 @@ impl ShellModel {
                     if self.flyout.is_some() {
                         c.id == CONTROL_FLYOUT_LINK
                             || (CONTROL_MUTE..=CONTROL_CALENDAR_NEXT).contains(&c.id)
-                            || (CONTROL_POWER_BASE..CONTROL_POWER_BASE + 6).contains(&c.id)
+                            || (CONTROL_POWER_BASE..CONTROL_POWER_BASE + START_POWER_ITEMS.len() as u32).contains(&c.id)
                     } else if self.context_menu.is_some() {
                         (CONTROL_CONTEXT_MENU_BASE..CONTROL_START_LINK_BASE).contains(&c.id)
                     } else {
                         (CONTROL_MENU_BASE..CONTROL_MENU_BASE + 100).contains(&c.id)
-                            || (CONTROL_START_LINK_BASE..CONTROL_START_LINK_BASE + 7)
+                            || (CONTROL_START_LINK_BASE..CONTROL_START_LINK_BASE + START_LINKS.len() as u32)
                                 .contains(&c.id)
+                            || (CONTROL_START_TASK_BASE..CONTROL_START_TASK_BASE + GETTING_STARTED_TASKS.len() as u32).contains(&c.id)
                             || (CONTROL_SEARCH..=CONTROL_POWER_ARROW).contains(&c.id)
                     }
                 })
@@ -3290,12 +3346,15 @@ impl ShellModel {
             if key == 0x26 || key == 0x28 {
                 self.start_menu
                     .move_highlight(if key == 0x26 { -1 } else { 1 });
+                let rows = ShellLayout::new(self.viewport.0, self.viewport.1)
+                    .program_rows(self.start_menu.compact_rows());
+                self.start_menu.reveal_program(self.start_menu.highlighted, rows);
                 self.controls
                     .set_focus(CONTROL_MENU_BASE + self.start_menu.highlighted as u32);
                 return true;
             }
             self.controls.set_focus(CONTROL_SEARCH);
-            self.start_menu.submenu = None;
+            self.start_menu.getting_started = false;
             return self.handle_start_menu_key(key);
         }
         if self.flyout == Some(Flyout::Volume) {
@@ -3471,9 +3530,22 @@ impl ShellModel {
     pub fn launch_selected_start_program(&mut self) -> Option<u32> {
         let program = self.start_menu.selected?;
         if let StartProgram::Folder(category) = program {
-            self.start_menu.category = Some(category);
-            self.start_menu.highlighted = 0;
+            let rows = ShellLayout::new(self.viewport.0, self.viewport.1).program_rows(true);
+            let index = self.start_menu.visible_programs().iter().position(|p| *p == program)?;
+            let folders = &mut self.start_menu.expanded_program_folders;
+            if let Some(open) = folders.iter().position(|&f| f == category) {
+                folders.remove(open);
+            } else {
+                folders.push(category);
+                let count = self.start_menu.visible_programs().len();
+                // Move the folder toward the top so its children are immediately visible.
+                self.start_menu.program_scroll = index.min(count.saturating_sub(rows));
+            }
+            self.start_menu.highlighted = index;
             self.start_menu.selected = None;
+            return None;
+        }
+        if !program.enabled() {
             return None;
         }
         self.start_menu.close();
@@ -3494,13 +3566,14 @@ impl ShellModel {
             return Some(id);
         }
         let (title, kind) = match program {
-            StartProgram::Application(_) | StartProgram::Folder(_) => unreachable!(),
+            StartProgram::Application(_) | StartProgram::Folder(_) | StartProgram::Unavailable(_) => unreachable!(),
             StartProgram::Notepad => (StartProgram::Notepad.title(), WindowKind::Notepad),
             StartProgram::CommandPrompt => (
                 StartProgram::CommandPrompt.title(),
                 WindowKind::CommandPrompt,
             ),
             StartProgram::Computer => (StartProgram::Computer.title(), WindowKind::Computer),
+            StartProgram::ControlPanel => (program.title(), WindowKind::ControlPanel),
             StartProgram::Explorer => (StartProgram::Explorer.title(), WindowKind::Explorer),
         };
         let (width, height) = if matches!(kind, WindowKind::Explorer | WindowKind::Computer) {
@@ -3552,6 +3625,38 @@ pub const CONTROL_SHOW_DESKTOP: u32 = 2501;
 pub const TRAY_CONTROL_COUNT: u32 = 3;
 pub const CONTROL_CONTEXT_MENU_BASE: u32 = 2600;
 pub const CONTROL_SUBMENU_BASE: u32 = 2700;
+pub const START_POWER_ITEMS: &[(&str, Option<PowerAction>)] = &[
+    ("Switch user", Some(PowerAction::SwitchUser)),
+    ("Log off", Some(PowerAction::LogOff)),
+    ("Lock", Some(PowerAction::Lock)),
+    ("Restart", Some(PowerAction::Restart)),
+    ("Sleep", None),
+    ("Hibernate", None),
+];
+pub const START_LINKS: &[(&str, Option<WindowKind>)] = &[
+    ("", Some(WindowKind::Explorer)),
+    ("Documents", Some(WindowKind::Explorer)),
+    ("Pictures", Some(WindowKind::Explorer)),
+    ("Music", Some(WindowKind::Explorer)),
+    ("Games", Some(WindowKind::Application(AppId::GamesExplorer))),
+    ("Computer", Some(WindowKind::Computer)),
+    ("Control Panel", Some(WindowKind::ControlPanel)),
+    ("Devices and Printers", Some(WindowKind::ControlPage(crate::control_browser::Page::DevicesAndPrinters))),
+    ("Default Programs", Some(WindowKind::Application(AppId::DefaultPrograms))),
+    ("Help and Support", Some(WindowKind::Application(AppId::Help))),
+];
+pub const GETTING_STARTED_TASKS: &[(&str, Option<WindowKind>)] = &[
+    ("Discover Windows 7", Some(WindowKind::Application(AppId::Help))),
+    ("Personalize Windows", Some(WindowKind::Personalization)),
+    ("Transfer your files", None),
+    ("Share with a homegroup", None),
+    ("Change UAC settings", Some(WindowKind::Application(AppId::UacSettings))),
+    ("Get Windows Live Essentials", None),
+    ("Back up your files", Some(WindowKind::Application(AppId::BackupAndRestore))),
+    ("Add new users", Some(WindowKind::UserAccounts)),
+    ("Change text size", Some(WindowKind::ControlPage(crate::control_browser::Page::TextSize))),
+];
+pub const CONTROL_START_TASK_BASE: u32 = 2830;
 pub const CONTROL_START_LINK_BASE: u32 = 2800;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3802,7 +3907,7 @@ mod tests {
         assert!(!shell.taskbar.windows[0].minimized);
 
         shell.start_menu.toggle();
-        assert!(shell.handle_control_event(ControlEvent::Activated(CONTROL_MENU_BASE + 1)));
+        assert!(shell.handle_control_event(ControlEvent::Activated(CONTROL_MENU_BASE + 2)));
         assert_eq!(shell.selected_window, Some(3));
 
         assert!(shell.handle_control_event(ControlEvent::Pressed(CONTROL_DESKTOP_BASE)));
@@ -3845,8 +3950,8 @@ mod tests {
         assert_eq!(start.selected, Some(StartProgram::Explorer));
         start.set_query("");
         start.move_highlight(-1);
-        assert_eq!(start.highlighted, 3);
-        assert_eq!(start.confirm(), Some(StartProgram::Explorer));
+        assert_eq!(start.highlighted, 8);
+        assert_eq!(start.confirm(), Some(StartProgram::Application(AppId::Solitaire)));
     }
 
     #[test]
@@ -4117,16 +4222,18 @@ mod tests {
     }
 
     #[test]
-    fn start_menu_links_have_submenu_commands() {
+    fn getting_started_tasks_and_start_links_share_pointer_and_activation_targets() {
         let mut shell = ShellModel::new(Theme::aero());
         shell.start_menu.open = true;
+        assert!(!shell.update_menu_hover(CONTROL_START_LINK_BASE + 1, 1024, 768));
+        assert!(shell.update_menu_hover(CONTROL_MENU_BASE, 1024, 768));
         shell.refresh_controls(1024, 768);
-        assert!(shell.open_start_submenu(0, 300, 300));
-        shell.refresh_controls(1024, 768);
-        assert!(shell.controls.hit_test(320, 312) >= CONTROL_SUBMENU_BASE);
-        assert!(shell.activate_context_submenu(0));
+        let layout = ShellLayout::new(1024, 768);
+        let row = layout.start_task(1);
+        assert_eq!(shell.controls.hit_test(row.x + 5, row.y + 5), CONTROL_START_TASK_BASE + 1);
+        assert!(shell.activate_control(CONTROL_START_TASK_BASE + 1));
         assert!(!shell.start_menu.open);
-        assert_eq!(shell.taskbar.windows[0].title, "Windows Explorer");
+        assert_eq!(shell.taskbar.windows[0].kind, WindowKind::Personalization);
     }
 }
 
@@ -4179,7 +4286,7 @@ mod ui_regression_tests {
     fn start_links_are_activated_by_their_control_ids() {
         let mut shell = ShellModel::new(Theme::aero());
         shell.start_menu.open = true;
-        assert!(shell.handle_control_event(ControlEvent::Activated(CONTROL_START_LINK_BASE + 4)));
+        assert!(shell.handle_control_event(ControlEvent::Activated(CONTROL_START_LINK_BASE + 5)));
         assert_eq!(shell.taskbar.windows[0].title, "Computer");
     }
 }
@@ -4211,7 +4318,7 @@ mod shell_popup_tests {
         let layout = ShellLayout::new(1024, 768);
         let arrow = layout.power_arrow();
         let (x, y) = (arrow.x + 9, arrow.y + 12);
-        assert_eq!(layout.shutdown().width + arrow.width, 100);
+        assert_eq!(layout.shutdown().width + arrow.width, 89);
         assert_eq!(shell.controls.hit_test(x, y), CONTROL_POWER_ARROW);
         assert!(shell.popup_contains(x, y, 1024, 768));
         assert!(!shell.close_popups_if_outside(x, y, 1024, 768));
@@ -4237,7 +4344,7 @@ mod shell_popup_tests {
         assert!(shell.controls.control(CONTROL_FLYOUT_LINK).is_none());
         assert_eq!(shell.controls.focus(), CONTROL_POWER_BASE);
         shell.handle_popup_key(0x26);
-        assert_eq!(shell.controls.focus(), CONTROL_POWER_BASE + 5);
+        assert_eq!(shell.controls.focus(), CONTROL_POWER_BASE + 3);
         shell.handle_popup_key(0x28);
         assert_eq!(shell.controls.focus(), CONTROL_POWER_BASE);
         shell.handle_popup_key(9);
@@ -4360,18 +4467,14 @@ mod shell_popup_tests {
     #[test]
     fn submenu_edge_clamping_matches_controls_and_outside_dismissal() {
         let mut shell = ShellModel::new(Theme::aero());
-        shell.start_menu.open = true;
-        shell.open_start_submenu(0, 1000, 700);
+        shell.open_context_menu(1000, 680, 1024, 768);
+        let index = shell.context_menu_items().iter().position(|item| item.0 == "Sort by").unwrap();
+        assert!(shell.open_context_submenu(index, 1000, 700));
         shell.refresh_controls(1024, 768);
         let b = shell.context_submenu_bounds(1024, 768).unwrap();
         let c = shell.controls.control(CONTROL_SUBMENU_BASE).unwrap().rect;
         assert!(b.contains(c.x, c.y));
         assert!(!shell.close_popups_if_outside(c.x + 10, c.y + 10, 1024, 768));
-        click(&mut shell, CONTROL_SUBMENU_BASE + 2);
-        assert_eq!(
-            shell.taskbar.windows[0].kind,
-            WindowKind::Application(AppId::Notepad)
-        );
         shell.open_context_menu(1020, 760, 1024, 768);
         shell.refresh_controls(1024, 768);
         let b = shell.context_menu_bounds(1024, 768).unwrap();

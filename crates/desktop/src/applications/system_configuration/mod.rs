@@ -173,10 +173,16 @@ fn decode_startup_registry(mut bytes: &[u8]) -> Option<Vec<StartupItem>> {
         let location = match source {
             STARTUP_RUN_USER => r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
             STARTUP_RUN_MACHINE => r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-            STARTUP_RUN_MACHINE_32 => r"HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Run",
+            STARTUP_RUN_MACHINE_32 => {
+                r"HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Run"
+            }
             _ => return None,
         };
-        items.push(StartupItem { name: name.into(), command: command.into(), location });
+        items.push(StartupItem {
+            name: name.into(),
+            command: command.into(),
+            location,
+        });
     }
     Some(items)
 }
@@ -368,12 +374,16 @@ impl Dialog {
                 }));
             }
             3 => {
-                self.startup_registry = Some(services::transfer(STARTUP_REGISTRY, "", &[])
-                    .and_then(|bytes| decode_startup_registry(&bytes).ok_or(STATUS_INVALID_PARAMETER))
-                    .map(|mut items| {
-                        items.sort_by_cached_key(|item| item.name.to_ascii_lowercase());
-                        items
-                    }));
+                self.startup_registry = Some(
+                    services::transfer(STARTUP_REGISTRY, "", &[])
+                        .and_then(|bytes| {
+                            decode_startup_registry(&bytes).ok_or(STATUS_INVALID_PARAMETER)
+                        })
+                        .map(|mut items| {
+                            items.sort_by_cached_key(|item| item.name.to_ascii_lowercase());
+                            items
+                        }),
+                );
             }
             _ => {}
         }
@@ -831,9 +841,14 @@ impl Dialog {
         for (field, width) in fields {
             let bounds = area(row, x, 0, width.saturating_sub(6), 15);
             let mut displayed = String::new();
-            let text = if font.measure(field, 12).is_some_and(|size| size.width > bounds.width) {
+            let text = if font
+                .measure(field, 12)
+                .is_some_and(|size| size.width > bounds.width)
+            {
                 let ellipsis = font.measure("…", 12).map_or(0, |size| size.width);
-                if let Some(prefix) = font.fitting_prefix(field, 12, bounds.width.saturating_sub(ellipsis)) {
+                if let Some(prefix) =
+                    font.fitting_prefix(field, 12, bounds.width.saturating_sub(ellipsis))
+                {
                     displayed.push_str(prefix);
                     displayed.push('…');
                 }

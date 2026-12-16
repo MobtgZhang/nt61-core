@@ -146,7 +146,11 @@ pub(super) fn draw(
             );
             draw_programs(programs, f, body, font);
         }
-        Data::ActionCenter { uac, firewall, restore_point } => {
+        Data::ActionCenter {
+            uac,
+            firewall,
+            restore_point,
+        } => {
             theme::icon(f, "Shield", Rect::new(link.x + 5, link.y + 1, 16, 16));
             wrapped_label(
                 font,
@@ -160,11 +164,25 @@ pub(super) fn draw(
             draw_action_center(*uac, *firewall, restore_point, model, f, body, font);
         }
         Data::Firewall(enabled) => {
-            label(font, f, "Advanced firewall rules", Rect::new(link.x + 21, link.y, link.width - 24, 24), BLUE, 12);
+            label(
+                font,
+                f,
+                "Advanced firewall rules",
+                Rect::new(link.x + 21, link.y, link.width - 24, 24),
+                BLUE,
+                12,
+            );
             draw_firewall(*enabled, message, f, b, font);
         }
         Data::FirewallRules(rules) => {
-            label(font, f, strings::WINDOWS_FIREWALL, Rect::new(link.x + 21, link.y, link.width - 24, 24), BLUE, 12);
+            label(
+                font,
+                f,
+                strings::WINDOWS_FIREWALL,
+                Rect::new(link.x + 21, link.y, link.width - 24, 24),
+                BLUE,
+                12,
+            );
             rules.draw(message, f, body, font);
         }
         Data::Credentials(credentials) => credentials.draw(message, f, body, font),

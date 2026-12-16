@@ -25,7 +25,9 @@ impl ComboBox {
             popup: PopupMenu::new(items),
         }
     }
-    pub fn clear_selection(&mut self){self.selected=None;}
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+    }
     pub fn selected(&self) -> Option<u32> {
         self.selected
     }

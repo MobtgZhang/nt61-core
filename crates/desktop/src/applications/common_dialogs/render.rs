@@ -36,7 +36,7 @@ pub(super) fn scroll_button(r: Rect, index: usize) -> Rect {
         24,
     )
 }
-pub(super) fn ok_button(r: Rect) -> Rect {
+pub(crate) fn ok_button(r: Rect) -> Rect {
     Rect::new(
         r.x + r.width as i32 - 180,
         r.y + r.height as i32 - 36,
@@ -44,7 +44,7 @@ pub(super) fn ok_button(r: Rect) -> Rect {
         26,
     )
 }
-pub(super) fn cancel_button(r: Rect) -> Rect {
+pub(crate) fn cancel_button(r: Rect) -> Rect {
     Rect::new(
         r.x + r.width as i32 - 96,
         r.y + r.height as i32 - 36,
@@ -230,6 +230,22 @@ fn radio<F: Fn(&mut Surface, &str, Rect, u32)>(
         if enabled { INK } else { GRAY },
     );
 }
+pub(crate) fn draw_color_dialog(
+    dialog: &ColorDialog,
+    frame: &mut Surface,
+    r: Rect,
+    font: &FontLib,
+) {
+    box_rect(frame, r, 0xfff0f0f0, 0xff707070);
+    let label = |frame: &mut Surface, text: &str, bounds, ink| {
+        crate::control_browser::paint::label(font, frame, text, bounds, ink, 12);
+    };
+    label(frame, "Color", Rect::new(r.x + 14, r.y + 9, 150, 24), INK);
+    color(dialog, frame, r, &label, Some(font));
+    button(frame, Some(font), ok_button(r), "OK", true, true);
+    button(frame, Some(font), cancel_button(r), "Cancel", true, false);
+}
+
 fn color<F: Fn(&mut Surface, &str, Rect, u32)>(
     d: &ColorDialog,
     frame: &mut Surface,

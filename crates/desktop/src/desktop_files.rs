@@ -20,6 +20,57 @@ pub enum Editor {
     },
 }
 impl ShellModel {
+    pub fn refresh_system_desktop_icons(&mut self) {
+        use crate::personalization::desktop_icons::{ICONS, USER_FILES};
+        let mask = self.personalization.desktop_icon_mask();
+        let selected = core::mem::take(&mut self.desktop.selected);
+        let mut old_index = 0;
+        let mut new_index = 0;
+        self.desktop.items.retain(|item| {
+            let visible = item.system_icon.is_none_or(|id| mask & (1 << id) != 0);
+            if visible {
+                if selected.contains(&old_index) {
+                    self.desktop.selected.push(new_index);
+                }
+                new_index += 1;
+            }
+            old_index += 1;
+            visible
+        });
+        for (index, (caption, icon)) in ICONS.into_iter().enumerate() {
+            if mask & (1 << index) == 0 {
+                continue;
+            }
+            let name = if index == USER_FILES { &self.session.user } else { caption };
+            if let Some(item) = self.desktop.items.iter_mut().find(|item| item.system_icon == Some(index)) {
+                item.name = name.into();
+                continue;
+            }
+            let (x, y) = self.next_desktop_slot();
+            self.desktop.items.push(DesktopItem {
+                name: name.into(),
+                icon,
+                file_id: None,
+                system_icon: Some(index),
+                x,
+                y,
+            });
+        }
+    }
+
+    fn next_desktop_slot(&self) -> (i32, i32) {
+        let rows = (self.viewport.1.saturating_sub(crate::shell::TASKBAR_HEIGHT + 12) / 96)
+            .max(1) as usize;
+        (0..)
+            .map(|slot| (12 + (slot / rows) as i32 * 96, 12 + (slot % rows) as i32 * 96))
+            .find(|&(x, y)| {
+                !self.desktop.items.iter().any(|item| {
+                    (item.x - x).abs() < 90 && (item.y - y).abs() < 90
+                })
+            })
+            .unwrap_or((12, 12))
+    }
+
     pub fn desktop_directory(&mut self) -> Option<u32> {
         let name = if self.session.identity.is_empty() {
             "Administrator"
@@ -49,12 +100,6 @@ impl ShellModel {
         self.desktop
             .items
             .retain(|i| i.file_id.is_none_or(|id| nodes.iter().any(|n| n.0 == id)));
-        let rows = (self
-            .viewport
-            .1
-            .saturating_sub(crate::shell::TASKBAR_HEIGHT + 12)
-            / 96)
-            .max(1) as usize;
         for (id, name, kind) in nodes {
             let icon = if kind == NodeKind::Directory {
                 ImageResource::Folder
@@ -70,23 +115,14 @@ impl ShellModel {
                 item.name = name;
                 item.icon = icon;
             } else {
-                let slot = (0..)
-                    .find(|slot| {
-                        let x = 12 + (*slot / rows) as i32 * 96;
-                        let y = 12 + (*slot % rows) as i32 * 96;
-                        !self
-                            .desktop
-                            .items
-                            .iter()
-                            .any(|i| (i.x - x).abs() < 90 && (i.y - y).abs() < 90)
-                    })
-                    .unwrap_or(0);
+                let (x, y) = self.next_desktop_slot();
                 self.desktop.items.push(DesktopItem {
                     name,
                     icon,
                     file_id: Some(id),
-                    x: 12 + (slot / rows) as i32 * 96,
-                    y: 12 + (slot % rows) as i32 * 96,
+                    system_icon: None,
+                    x,
+                    y,
                 });
             }
         }

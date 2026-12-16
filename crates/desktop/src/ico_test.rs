@@ -11,7 +11,12 @@ fn decodes_win7_login_wallpaper() {
     ))
     .expect("login wallpaper");
     assert_eq!((image.width, image.height), (1024, 768));
-    assert!(image.pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[0] > 32));
+    assert!(image
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| pixel[0] > 32));
 }
 
 #[test]
@@ -43,16 +48,27 @@ fn start_orb_solid_disc_fits_the_taskbar_in_every_visual_state() {
             let mut bottom = i32::MIN;
             for y in 0..b.height {
                 for x in 0..b.width {
-                    let i = ((y * image.height / b.height * image.width + x * image.width / b.width) * 4) as usize;
+                    let i = ((y * image.height / b.height * image.width
+                        + x * image.width / b.width)
+                        * 4) as usize;
                     if image.pixels[i + 3] > 128 {
                         top = top.min(b.y + y as i32);
                         bottom = bottom.max(b.y + y as i32);
                     }
                 }
             }
-            assert!(bottom - top < TASKBAR_HEIGHT as i32, "orb disc is taller than the taskbar");
-            assert!(top >= layout.taskbar_top(), "solid disc protrudes above the taskbar");
-            assert!(bottom < height as i32, "solid disc is clipped at screen bottom");
+            assert!(
+                bottom - top < TASKBAR_HEIGHT as i32,
+                "orb disc is taller than the taskbar"
+            );
+            assert!(
+                top >= layout.taskbar_top(),
+                "solid disc protrudes above the taskbar"
+            );
+            assert!(
+                bottom < height as i32,
+                "solid disc is clipped at screen bottom"
+            );
         }
     }
 }
@@ -60,10 +76,22 @@ fn start_orb_solid_disc_fits_the_taskbar_in_every_visual_state() {
 #[test]
 fn resize_cursors_decode_with_the_hotspot_of_the_selected_frame() {
     for (bytes, hotspot) in [
-        (include_bytes!("../assets/windows7/cursors/aero_ew.cur") as &[u8], (11, 4)),
-        (include_bytes!("../assets/windows7/cursors/aero_ns.cur"), (4, 11)),
-        (include_bytes!("../assets/windows7/cursors/aero_nwse.cur"), (8, 8)),
-        (include_bytes!("../assets/windows7/cursors/aero_nesw.cur"), (8, 8)),
+        (
+            include_bytes!("../assets/windows7/cursors/aero_ew.cur") as &[u8],
+            (11, 4),
+        ),
+        (
+            include_bytes!("../assets/windows7/cursors/aero_ns.cur"),
+            (4, 11),
+        ),
+        (
+            include_bytes!("../assets/windows7/cursors/aero_nwse.cur"),
+            (8, 8),
+        ),
+        (
+            include_bytes!("../assets/windows7/cursors/aero_nesw.cur"),
+            (8, 8),
+        ),
     ] {
         let (image, actual) = ico::decode_cur_preferred(bytes, 32).expect("resize cursor");
         assert_eq!((image.width, image.height), (32, 32));

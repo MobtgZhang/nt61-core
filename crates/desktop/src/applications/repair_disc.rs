@@ -57,9 +57,21 @@ impl Dialog {
     pub(super) fn draw(&self, frame: &mut Surface, body: Rect, font: &FontLib, status: &str) {
         frame.fill_rect(body.x, body.y, body.width, body.height, 0xfff0f0f0);
         let area = |y, height| {
-            Rect::new(body.x + 16, body.y + y, body.width.saturating_sub(32), height)
+            Rect::new(
+                body.x + 16,
+                body.y + y,
+                body.width.saturating_sub(32),
+                height,
+            )
         };
-        paint::label(font, frame, "Create a system repair disc", area(14, 28), 0xff003399, 17);
+        paint::label(
+            font,
+            frame,
+            "Create a system repair disc",
+            area(14, 28),
+            0xff003399,
+            17,
+        );
         paint::wrapped_label(
             font,
             frame,
@@ -73,8 +85,19 @@ impl Dialog {
         let field = Rect::new(body.x + 70, body.y + 154, body.width.saturating_sub(86), 25);
         frame.fill_rect(field.x, field.y, field.width, field.height, 0xffffffff);
         frame.stroke_rounded_rect(field, 0, 1, 0xffa0a0a0);
-        let label = if self.available { "ISO image file" } else { "System repair media is unavailable." };
-        paint::label(font, frame, label, Rect::new(field.x + 6, field.y, field.width - 6, 25), 0xff000000, 12);
+        let label = if self.available {
+            "ISO image file"
+        } else {
+            "System repair media is unavailable."
+        };
+        paint::label(
+            font,
+            frame,
+            label,
+            Rect::new(field.x + 6, field.y, field.width - 6, 25),
+            0xff000000,
+            12,
+        );
         paint::wrapped_label(font, frame, status, area(194, 77), 0xff000000, 12, 17);
         let (create, cancel) = Self::buttons(body);
         paint::button(frame, create, "Create disc", self.available, font);
