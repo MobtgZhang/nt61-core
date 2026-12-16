@@ -141,7 +141,8 @@ fn native_pe_header(image: &[u8], dll: bool) -> Option<(FileHeader, usize)> {
     if magic != 0x20b {
         return None;
     }
-    let directories = u32::from_le_bytes(image.get(optional + 108..optional + 112)?.try_into().ok()?) as usize;
+    let directories =
+        u32::from_le_bytes(image.get(optional + 108..optional + 112)?.try_into().ok()?) as usize;
     let characteristics = if dll { 0x2002 } else { 0x0002 };
     (directories <= (optional_size - 112) / 8
         && header.machine_type() == Some(native_machine())
@@ -154,7 +155,8 @@ fn native_executable_optional(image: &[u8]) -> Option<usize> {
 }
 
 fn reject_native_static_tls(
-    image: &[u8], header: nt61_boot_types::boot_image::Header,
+    image: &[u8],
+    header: nt61_boot_types::boot_image::Header,
 ) -> Result<(), &'static str> {
     if header.static_tls(image)?.is_some() {
         return Err("native static TLS lifecycle is not supported");
@@ -172,7 +174,8 @@ fn validate_native_executable(image: &[u8]) -> Result<usize, &'static str> {
         MAX_NATIVE_IMPORTED_EXTENT
     };
     if read_data_directory_pe32plus(image, optional, 13) != (0, 0)
-        || entry == 0 || !(1..=limit).contains(&size)
+        || entry == 0
+        || !(1..=limit).contains(&size)
     {
         return Err(unsupported);
     }
@@ -195,11 +198,14 @@ fn initialized_section_size(section: &SectionHeader) -> u32 {
 fn validate_native_user_sections(image: &[u8], dll: bool) -> Option<()> {
     let (header, optional) = native_pe_header(image, dll)?;
     let (_, image_size, entry, _) = read_opt64(image, optional)?;
-    let headers = u32::from_le_bytes(image.get(optional + 60..optional + 64)?.try_into().ok()?) as usize;
+    let headers =
+        u32::from_le_bytes(image.get(optional + 60..optional + 64)?.try_into().ok()?) as usize;
     let table = optional + usize::from(header.size_of_optional_header);
     let count = usize::from(header.number_of_sections);
-    if !(1..=96).contains(&count) || table + count * 40 > headers
-        || headers > image.len() || headers > image_size as usize
+    if !(1..=96).contains(&count)
+        || table + count * 40 > headers
+        || headers > image.len()
+        || headers > image_size as usize
     {
         return None;
     }
@@ -209,7 +215,9 @@ fn validate_native_user_sections(image: &[u8], dll: bool) -> Option<()> {
     let header_page_end = (headers - 1) | PAGE_MASK as usize;
     let mut extents = Vec::with_capacity(count);
     for offset in (table..table + count * 40).step_by(40) {
-        let section = unsafe { core::ptr::read_unaligned(image.as_ptr().add(offset).cast::<SectionHeader>()) };
+        let section = unsafe {
+            core::ptr::read_unaligned(image.as_ptr().add(offset).cast::<SectionHeader>())
+        };
         let start = section.virtual_address;
         let end = start.checked_add(section.virtual_size.max(section.size_of_raw_data))?;
         if start != end {
@@ -217,7 +225,9 @@ fn validate_native_user_sections(image: &[u8], dll: bool) -> Option<()> {
                 return None;
             }
             let permissions = section.characteristics & WRITE_EXECUTE;
-            if permissions == WRITE_EXECUTE || (permissions != 0 && start as usize <= header_page_end) {
+            if permissions == WRITE_EXECUTE
+                || (permissions != 0 && start as usize <= header_page_end)
+            {
                 return None;
             }
             extents.push((start, end, permissions));
@@ -232,7 +242,8 @@ fn validate_native_user_sections(image: &[u8], dll: bool) -> Option<()> {
         }
     }
     extents.sort_unstable();
-    if !entry_is_code || extents.is_empty() || extents.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+    if !entry_is_code || extents.is_empty() || extents.windows(2).any(|pair| pair[0].1 > pair[1].0)
+    {
         return None;
     }
     for (index, &(_, end, permissions)) in extents.iter().enumerate() {
@@ -253,7 +264,8 @@ fn native_patch_ranges(image: &[u8], allow_code: bool) -> Option<Vec<core::ops::
     let (header, optional_size, 0x20b, optional) = parse_headers(image)? else {
         return None;
     };
-    let headers = u32::from_le_bytes(image.get(optional + 60..optional + 64)?.try_into().ok()?) as usize;
+    let headers =
+        u32::from_le_bytes(image.get(optional + 60..optional + 64)?.try_into().ok()?) as usize;
     let table = optional.checked_add(optional_size)?;
     let end = table.checked_add(usize::from(header.number_of_sections) * 40)?;
     if end > headers {
@@ -943,16 +955,21 @@ fn layout_image(name: &str, bytes: &[u8], preferred_base: u64) -> Option<LoadedI
         if section.size_of_raw_data != 0 && raw_end > bytes.len() {
             return None;
         }
-        section_layout.push((section.virtual_address as usize,
-            section.virtual_size as usize, section.size_of_raw_data as usize));
+        section_layout.push((
+            section.virtual_address as usize,
+            section.virtual_size as usize,
+            section.size_of_raw_data as usize,
+        ));
     }
     let headers = if header_extent == 0 {
         (sect_table_off + file_hdr.number_of_sections as usize * 40).min(4096)
-    } else { header_extent };
+    } else {
+        header_extent
+    };
     // Large private BSS reserves address space; it does not consume this buffer.
     // Validate section extents before any RVA-sized allocation as well.
-    let initialized_extent = image_bounds::initialized_extent(
-        size_of_image as usize, headers, section_layout)?;
+    let initialized_extent =
+        image_bounds::initialized_extent(size_of_image as usize, headers, section_layout)?;
     let mut img = Vec::new();
     img.try_reserve_exact(initialized_extent).ok()?;
     img.resize(initialized_extent, 0);
@@ -1053,7 +1070,9 @@ pub fn link_boot_image(
     load_base: u64,
     image_db: &ImageDatabase,
 ) -> Result<usize, &'static str> {
-    let mapped = mapped.get_mut(..header.image_size).ok_or("short mapped boot image")?;
+    let mapped = mapped
+        .get_mut(..header.image_size)
+        .ok_or("short mapped boot image")?;
     let imports = image_link::prepare_imports(mapped, image_db)?;
     let relocations = header.relocate(mapped, load_base)?;
     imports.apply(mapped);
@@ -1069,10 +1088,14 @@ pub struct MappedBootImage<'a> {
 }
 
 /// Bind a boot set whose modules may import from one another in either direction.
-pub fn link_boot_images(images: &mut [MappedBootImage<'_>]) -> Result<(), (&'static str, &'static str)> {
+pub fn link_boot_images(
+    images: &mut [MappedBootImage<'_>],
+) -> Result<(), (&'static str, &'static str)> {
     let database = ImageDatabase::new();
     for image in images.iter() {
-        let mapped = image.bytes.get(..image.header.image_size)
+        let mapped = image
+            .bytes
+            .get(..image.header.image_size)
             .ok_or((image.name, "short mapped boot image"))?;
         database.register_mapped(image.name, mapped, image.load_base);
     }
@@ -1082,14 +1105,18 @@ pub fn link_boot_images(images: &mut [MappedBootImage<'_>]) -> Result<(), (&'sta
         let mapped = &mut image.bytes[..image.header.image_size];
         let imports = image_link::prepare_imports(mapped, &database)
             .map_err(|reason| (image.name, reason))?;
-        image.header.validate_relocations(mapped, image.load_base)
+        image
+            .header
+            .validate_relocations(mapped, image.load_base)
             .map_err(|reason| (image.name, reason))?;
         bindings.push(imports);
     }
 
     for (image, imports) in images.iter_mut().zip(bindings) {
         let mapped = &mut image.bytes[..image.header.image_size];
-        image.header.relocate(mapped, image.load_base)
+        image
+            .header
+            .relocate(mapped, image.load_base)
             .map_err(|reason| (image.name, reason))?;
         imports.apply(mapped);
     }
@@ -1309,9 +1336,42 @@ pub struct ImageDatabase {
 
 pub static SYSTEM_IMAGE_DB: ImageDatabase = ImageDatabase::new();
 
+// Keep the boot kernel and HAL separate from user-mode image registrations.
+static KERNEL_EXPORTS: ImageDatabase = ImageDatabase::new();
+
+/// Register PE exports from the resident kernel and HAL installed by Winload.
+/// The images stay resident after boot, so return addresses use their load bases.
+#[cfg(target_arch = "x86_64")]
+pub(crate) unsafe fn register_boot_kernel_exports(info: &nt61_boot_types::boot_types::BootInfo) {
+    for (name, base, size) in [
+        ("ntoskrnl.exe", info.ntoskrnl_image_base, info.ntoskrnl_image_size),
+        ("hal.dll", info.hal_image_base, info.hal_image_size),
+    ] {
+        if base == 0
+            || size == 0
+            || size > isize::MAX as u64
+            || base.checked_add(size).is_none()
+        {
+            continue;
+        }
+        // The validated NT61 Winload handoff retains a contiguous mapped
+        // image at this address. Only the export metadata is copied.
+        let mapped = unsafe { core::slice::from_raw_parts(base as *const u8, size as usize) };
+        KERNEL_EXPORTS.register_mapped(name, mapped, base);
+    }
+}
+
+pub(crate) fn lookup_kernel_export(name: &str) -> Option<u64> {
+    KERNEL_EXPORTS
+        .lookup("ntoskrnl.exe", name)
+        .or_else(|| KERNEL_EXPORTS.lookup("hal.dll", name))
+}
+
 impl ImageDatabase {
     pub const fn new() -> Self {
-        Self { images: Spinlock::new(Vec::new()) }
+        Self {
+            images: Spinlock::new(Vec::new()),
+        }
     }
 
     pub fn register(&self, image: &LoadedImage, _raw_pe: &[u8]) {
@@ -1320,7 +1380,11 @@ impl ImageDatabase {
 
     fn register_mapped(&self, name: &str, mapped: &[u8], base: u64) {
         let exports = image_link::ImageExports::parse(mapped, base).unwrap_or_default();
-        self.images.lock().push(RegisteredImage { name: String::from(name), base, exports });
+        self.images.lock().push(RegisteredImage {
+            name: String::from(name),
+            base,
+            exports,
+        });
     }
 
     pub fn lookup(&self, dll: &str, name: &str) -> Option<u64> {
@@ -1349,18 +1413,25 @@ impl ImageDatabase {
         let mut forwarded = false;
         for _ in 0..32 {
             let mut candidates = images.iter().filter(|image| {
-                    image.name.eq_ignore_ascii_case(dll)
-                        || (forwarded && image.name.rsplit_once('.').is_some_and(|(stem, extension)| {
-                            extension.eq_ignore_ascii_case("dll") && stem.eq_ignore_ascii_case(dll)
-                        }))
-                });
+                image.name.eq_ignore_ascii_case(dll)
+                    || (forwarded
+                        && image
+                            .name
+                            .rsplit_once('.')
+                            .is_some_and(|(stem, extension)| {
+                                extension.eq_ignore_ascii_case("dll")
+                                    && stem.eq_ignore_ascii_case(dll)
+                            }))
+            });
             let Some(first) = candidates.next() else {
                 if forwarded {
                     missing_forwarder(dll);
                 }
                 return None;
             };
-            let target = first.exports.get(query)
+            let target = first
+                .exports
+                .get(query)
                 .or_else(|| candidates.find_map(|image| image.exports.get(query)))?;
             match target {
                 ExportTarget::Address(address) => return Some(*address),
@@ -1379,12 +1450,19 @@ impl ImageDatabase {
     }
 
     pub fn find_image_base(&self, name: &str) -> Option<u64> {
-        self.images.lock().iter().find(|image| image.name.eq_ignore_ascii_case(name))
+        self.images
+            .lock()
+            .iter()
+            .find(|image| image.name.eq_ignore_ascii_case(name))
             .map(|image| image.base)
     }
 
     pub fn list(&self) -> Vec<String> {
-        self.images.lock().iter().map(|image| image.name.clone()).collect()
+        self.images
+            .lock()
+            .iter()
+            .map(|image| image.name.clone())
+            .collect()
     }
 }
 
@@ -1450,14 +1528,20 @@ pub struct NativeModule {
 impl NativeModule {
     pub fn acquire(&self) -> bool {
         use core::sync::atomic::Ordering;
-        self.references.try_update(Ordering::Relaxed, Ordering::Relaxed,
-            |count| count.checked_add(1)).is_ok()
+        self.references
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_add(1)
+            })
+            .is_ok()
     }
 
     pub fn release(&self) -> bool {
         use core::sync::atomic::Ordering;
-        self.references.try_update(Ordering::Relaxed, Ordering::Relaxed,
-            |count| count.checked_sub(1)).is_ok()
+        self.references
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            })
+            .is_ok()
     }
 }
 
@@ -1472,26 +1556,38 @@ impl NativeModuleTable {
         images: impl IntoIterator<Item = (&'image str, &'image [u8], u64, u64, u64)>,
     ) -> Self {
         let exports = ImageDatabase::new();
-        let modules = images.into_iter().map(|(name, bytes, image_base, image_size, entry_point)| {
-            exports.register_mapped(name, bytes, image_base);
-            NativeModule {
-                name: String::from(name),
-                mapping: UserImageMapping { image_base, image_size, entry_point },
-                references: core::sync::atomic::AtomicUsize::new(0),
-            }
-        }).collect();
+        let modules = images
+            .into_iter()
+            .map(|(name, bytes, image_base, image_size, entry_point)| {
+                exports.register_mapped(name, bytes, image_base);
+                NativeModule {
+                    name: String::from(name),
+                    mapping: UserImageMapping {
+                        image_base,
+                        image_size,
+                        entry_point,
+                    },
+                    references: core::sync::atomic::AtomicUsize::new(0),
+                }
+            })
+            .collect();
         Self { modules, exports }
     }
 
     pub fn by_name(&self, name: &str) -> Option<&NativeModule> {
         self.modules.iter().find(|module| {
             module.name.eq_ignore_ascii_case(name)
-                || module.name.strip_suffix(".dll").is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+                || module
+                    .name
+                    .strip_suffix(".dll")
+                    .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
         })
     }
 
     pub fn by_base(&self, base: u64) -> Option<&NativeModule> {
-        self.modules.iter().find(|module| module.mapping.image_base == base)
+        self.modules
+            .iter()
+            .find(|module| module.mapping.image_base == base)
     }
 
     pub fn procedure(&self, base: u64, name: Option<&str>, ordinal: u16) -> Option<u64> {
@@ -1525,8 +1621,14 @@ pub fn load_into_process_address_space(
     image: &[u8],
 ) -> Option<UserImageMapping> {
     #[cfg(target_arch = "x86_64")]
-    use ntoskrnl::mm::{pool, vad::{VadEntry, VadFlags, VadProtection, VadType}, vas};
-    if process.user_image_size != 0 { return None; }
+    use ntoskrnl::mm::{
+        pool,
+        vad::{VadEntry, VadFlags, VadProtection, VadType},
+        vas,
+    };
+    if process.user_image_size != 0 {
+        return None;
+    }
     let root = process.pml4_phys;
     let optional = match validate_native_executable(image) {
         Ok(optional) => optional,
@@ -1538,26 +1640,35 @@ pub fn load_into_process_address_space(
         }
     };
     let (mapping, dependencies) = if read_data_directory_pe32plus(image, optional, 1) != (0, 0) {
-            match load_native_image_with_system_dlls(root, image) {
-                Ok(images) => images,
-                Err(reason) => {
-                    ntoskrnl::hal::serial::write_string_always("K:native-import: ");
-                    ntoskrnl::hal::serial::write_string_always(reason);
-                    ntoskrnl::hal::serial::write_string_always("\r\n");
-                    return None;
-                }
+        match load_native_image_with_system_dlls(root, image) {
+            Ok(images) => images,
+            Err(reason) => {
+                ntoskrnl::hal::serial::write_string_always("K:native-import: ");
+                ntoskrnl::hal::serial::write_string_always(reason);
+                ntoskrnl::hal::serial::write_string_always("\r\n");
+                return None;
             }
+        }
     } else {
-        (load_named_user_image(root, image, "user.exe", true)?, ntoskrnl::loader::NativeModuleTable::default())
+        (
+            load_named_user_image(root, image, "user.exe", true)?,
+            ntoskrnl::loader::NativeModuleTable::default(),
+        )
     };
     #[cfg(target_arch = "x86_64")]
     {
-        let node = pool::allocate(pool::PoolType::NonPaged, core::mem::size_of::<VadEntry>()) as *mut VadEntry;
-        let installed = if node.is_null() { false } else {
+        let node = pool::allocate(pool::PoolType::NonPaged, core::mem::size_of::<VadEntry>())
+            as *mut VadEntry;
+        let installed = if node.is_null() {
+            false
+        } else {
             // SAFETY: private pool allocation, retained by the process VAD tree.
             unsafe {
                 node.write(VadEntry::new());
-                (*node).set_range(mapping.image_base, mapping.image_base + mapping.image_size - 1);
+                (*node).set_range(
+                    mapping.image_base,
+                    mapping.image_base + mapping.image_size - 1,
+                );
                 (*node).flags = VadFlags::SEC_COMMIT;
                 (*node).vad_type = VadType::VadImage;
                 // Individual present leaves retain section permissions. Only
@@ -1569,9 +1680,17 @@ pub fn load_into_process_address_space(
         if !installed {
             let _ = vas::unmap_user_pages(root, mapping.image_base, mapping.image_size);
             for module in dependencies.modules.iter().rev() {
-                let _ = vas::unmap_user_pages(root, module.mapping.image_base, module.mapping.image_size);
+                let _ = vas::unmap_user_pages(
+                    root,
+                    module.mapping.image_base,
+                    module.mapping.image_size,
+                );
             }
-            if !node.is_null() { unsafe { pool::free(node as *mut u8); } }
+            if !node.is_null() {
+                unsafe {
+                    pool::free(node as *mut u8);
+                }
+            }
             return None;
         }
     }
@@ -1592,7 +1711,10 @@ pub fn load_named_image_into_user_address_space(
 }
 
 fn load_named_user_image(
-    pml4_phys: u64, image: &[u8], image_name: &str, allow_demand_zero: bool,
+    pml4_phys: u64,
+    image: &[u8],
+    image_name: &str,
+    allow_demand_zero: bool,
 ) -> Option<UserImageMapping> {
     let optional = native_executable_optional(image)?;
     if read_data_directory_pe32plus(image, optional, 1) != (0, 0) {
@@ -1602,7 +1724,14 @@ fn load_named_user_image(
     {
         let _ = image_name;
         let (base, size, _, _) = read_opt64(image, optional)?;
-        map_user_image_pages(pml4_phys, image, base, size as usize, allow_demand_zero, true)
+        map_user_image_pages(
+            pml4_phys,
+            image,
+            base,
+            size as usize,
+            allow_demand_zero,
+            true,
+        )
     }
     #[cfg(target_arch = "riscv64")]
     {
@@ -1643,13 +1772,15 @@ fn enqueue_native_imports(image: &[u8], names: &mut Vec<String>) -> Result<(), &
 
 fn enqueue_native_module(module: &str, names: &mut Vec<String>) -> Result<(), &'static str> {
     if module.len() > 128
-            || !module.rsplit_once('.').is_some_and(|(stem, extension)| {
-                !stem.is_empty()
-                    && extension.eq_ignore_ascii_case("dll")
-                    && stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
-                    && !stem.starts_with('.')
-                    && !stem.ends_with('.')
-            })
+        || !module.rsplit_once('.').is_some_and(|(stem, extension)| {
+            !stem.is_empty()
+                && extension.eq_ignore_ascii_case("dll")
+                && stem
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+                && !stem.starts_with('.')
+                && !stem.ends_with('.')
+        })
     {
         return Err("invalid System32 dependency name");
     }
@@ -1680,14 +1811,23 @@ fn load_native_image_with_system_dlls(
         &executable,
         &libraries,
         |image| map_prebuilt_image_into_user_address_space(root, image, false),
-        |base, size| { let _ = vas::unmap_user_pages(root, base, size); },
+        |base, size| {
+            let _ = vas::unmap_user_pages(root, base, size);
+        },
     )?;
     ntoskrnl::ke::instruction_shootdown::flush_all();
-    let modules = ntoskrnl::loader::NativeModuleTable::from_mapped(
-        libraries.iter().zip(dependencies).map(|(library, (base, size))| {
-            (library.name.as_str(), library.bytes.as_slice(), base, size, library.entry_point)
-        }),
-    );
+    let modules =
+        ntoskrnl::loader::NativeModuleTable::from_mapped(libraries.iter().zip(dependencies).map(
+            |(library, (base, size))| {
+                (
+                    library.name.as_str(),
+                    library.bytes.as_slice(),
+                    base,
+                    size,
+                    library.entry_point,
+                )
+            },
+        ));
     Ok((mapping, modules))
 }
 
@@ -1752,14 +1892,18 @@ fn relocate_native_image(image: &mut LoadedImage, base: u64) -> Option<()> {
     Some(())
 }
 
-fn native_image_base(preferred: u64, size: u64, available: impl Fn(u64, u64) -> bool) -> Option<u64> {
+fn native_image_base(
+    preferred: u64,
+    size: u64,
+    available: impl Fn(u64, u64) -> bool,
+) -> Option<u64> {
     if available(preferred, size) {
         return Some(preferred);
     }
     let limit = 0x7400_0000;
-    (0x6400_0000..limit).step_by(0x1_0000).find(|&base| {
-        size <= limit - base && available(base, size)
-    })
+    (0x6400_0000..limit)
+        .step_by(0x1_0000)
+        .find(|&base| size <= limit - base && available(base, size))
 }
 
 fn prepare_native_image_with_system_dlls(
@@ -1774,13 +1918,17 @@ fn prepare_native_image_with_system_dlls(
     let header = Header::parse(program, machine as u16)?;
     let program_size = (header.image_size as u64).next_multiple_of(4096);
     let range_available = |base: u64, size: u64| {
-        base >= 0x1000 && base & 0xfff == 0 && base.checked_add(size).is_some()
+        base >= 0x1000
+            && base & 0xfff == 0
+            && base.checked_add(size).is_some()
             && range_available(base, size)
     };
-    let mut executable = layout_image("user.exe", program, 0).ok_or("invalid executable sections or unresolved imports")?;
+    let mut executable = layout_image("user.exe", program, 0)
+        .ok_or("invalid executable sections or unresolved imports")?;
     let program_base = native_image_base(header.image_base, program_size, range_available)
         .ok_or("executable address range unavailable")?;
-    relocate_native_image(&mut executable, program_base).ok_or("invalid or missing executable relocations")?;
+    relocate_native_image(&mut executable, program_base)
+        .ok_or("invalid or missing executable relocations")?;
     let mut names = Vec::new();
     enqueue_native_imports(&executable.bytes, &mut names)?;
     if names.is_empty() {
@@ -1791,71 +1939,93 @@ fn prepare_native_image_with_system_dlls(
     let mut libraries: Vec<LoadedImage> = Vec::new();
     let mut dependency_bytes = 0usize;
     let bindings = loop {
-      while libraries.len() < names.len() {
-        let name = &names[libraries.len()];
-        let library = read_library(name)?;
-        let header = Header::parse(&library, machine as u16)?;
-        let (coff, _, _, _) = parse_headers(&library).ok_or("invalid dependency PE header")?;
-        if !header.is_dll || coff.characteristics & 2 == 0
-            || read_data_directory_pe32plus(&library, header.optional_offset, 13) != (0, 0)
-        {
-            return Err("unsupported native DLL entry point or directories");
+        while libraries.len() < names.len() {
+            let name = &names[libraries.len()];
+            let library = read_library(name)?;
+            let header = Header::parse(&library, machine as u16)?;
+            let (coff, _, _, _) = parse_headers(&library).ok_or("invalid dependency PE header")?;
+            if !header.is_dll
+                || coff.characteristics & 2 == 0
+                || read_data_directory_pe32plus(&library, header.optional_offset, 13) != (0, 0)
+            {
+                return Err("unsupported native DLL entry point or directories");
+            }
+            validate_native_user_sections(&library, true).ok_or("invalid dependency sections")?;
+            reject_native_static_tls(&library, header)?;
+            if header.entry_rva != 0 {
+                return Err("unsupported native DLL entry point or directories");
+            }
+            dependency_bytes += header.image_size;
+            if header.image_size > MAX_NATIVE_DEPENDENCY_SIZE
+                || dependency_bytes > MAX_NATIVE_DEPENDENCY_BYTES
+            {
+                return Err("native DLL address space budget exceeded");
+            }
+            let size = (header.image_size as u64).next_multiple_of(4096);
+            let base = native_image_base(header.image_base, size, |base, size| {
+                let Some(end) = base.checked_add(size) else {
+                    return false;
+                };
+                !(program_base < end && base < program_base + program_size)
+                    && !libraries.iter().any(|other| {
+                        base < other.image_base + other.image_size.next_multiple_of(4096)
+                            && other.image_base < end
+                    })
+                    && range_available(base, size)
+            })
+            .ok_or("dependency address range unavailable")?;
+            let mut dll = layout_image(name, &library, 0).ok_or("invalid dependency sections")?;
+            relocate_native_image(&mut dll, base)
+                .ok_or("invalid or missing dependency relocations")?;
+            local.register_mapped(&dll.name, &dll.bytes, dll.image_base);
+            enqueue_native_imports(&dll.bytes, &mut names)?;
+            libraries.push(dll);
         }
-        validate_native_user_sections(&library, true).ok_or("invalid dependency sections")?;
-        reject_native_static_tls(&library, header)?;
-        if header.entry_rva != 0 {
-            return Err("unsupported native DLL entry point or directories");
-        }
-        dependency_bytes += header.image_size;
-        if header.image_size > MAX_NATIVE_DEPENDENCY_SIZE || dependency_bytes > MAX_NATIVE_DEPENDENCY_BYTES {
-            return Err("native DLL address space budget exceeded");
-        }
-        let size = (header.image_size as u64).next_multiple_of(4096);
-        let base = native_image_base(header.image_base, size, |base, size| {
-            let Some(end) = base.checked_add(size) else { return false; };
-            !(program_base < end && base < program_base + program_size)
-                && !libraries.iter().any(|other| {
-                    base < other.image_base + other.image_size.next_multiple_of(4096)
-                        && other.image_base < end
+        let mut missing = None;
+        let bindings = libraries
+            .iter()
+            .chain(core::iter::once(&executable))
+            .map(|image| {
+                image_link::prepare_imports_with(&image.bytes, |dll, query| {
+                    local.resolve_with(dll, query, |module| {
+                        let normalized = if module
+                            .rsplit_once('.')
+                            .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("dll"))
+                        {
+                            String::from(module)
+                        } else {
+                            alloc::format!("{module}.dll")
+                        };
+                        missing = Some(normalized);
+                    })
                 })
-                && range_available(base, size)
-        }).ok_or("dependency address range unavailable")?;
-        let mut dll = layout_image(name, &library, 0).ok_or("invalid dependency sections")?;
-        relocate_native_image(&mut dll, base).ok_or("invalid or missing dependency relocations")?;
-        local.register_mapped(&dll.name, &dll.bytes, dll.image_base);
-        enqueue_native_imports(&dll.bytes, &mut names)?;
-        libraries.push(dll);
-      }
-      let mut missing = None;
-      let bindings = libraries.iter().chain(core::iter::once(&executable)).map(|image| {
-          image_link::prepare_imports_with(&image.bytes, |dll, query| {
-              local.resolve_with(dll, query, |module| {
-                  let normalized = if module.rsplit_once('.')
-                      .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("dll"))
-                  {
-                      String::from(module)
-                  } else {
-                      alloc::format!("{module}.dll")
-                  };
-                  missing = Some(normalized);
-              })
-          })
-      }).collect::<Result<Vec<_>, _>>();
-      if let Some(module) = missing {
-          let previous = names.len();
-          enqueue_native_module(&module, &mut names)?;
-          if names.len() == previous {
-              return Err("unresolved native export forwarder");
-          }
-      } else {
-          break bindings?;
-      }
+            })
+            .collect::<Result<Vec<_>, _>>();
+        if let Some(module) = missing {
+            let previous = names.len();
+            enqueue_native_module(&module, &mut names)?;
+            if names.len() == previous {
+                return Err("unresolved native export forwarder");
+            }
+        } else {
+            break bindings?;
+        }
     };
     let mut bindings = bindings;
-    for (image, imports) in libraries.iter().chain(core::iter::once(&executable)).zip(&mut bindings) {
-        imports.validate_native(&image.bytes).ok_or("invalid native import address table")?;
+    for (image, imports) in libraries
+        .iter()
+        .chain(core::iter::once(&executable))
+        .zip(&mut bindings)
+    {
+        imports
+            .validate_native(&image.bytes)
+            .ok_or("invalid native import address table")?;
     }
-    for (image, imports) in libraries.iter_mut().chain(core::iter::once(&mut executable)).zip(bindings) {
+    for (image, imports) in libraries
+        .iter_mut()
+        .chain(core::iter::once(&mut executable))
+        .zip(bindings)
+    {
         imports.apply(&mut image.bytes);
     }
     Ok((executable, libraries))
@@ -1904,7 +2074,8 @@ fn load_raw_image_into_user_address_space(
     let preferred_base = preferred_image_base;
     #[cfg(target_arch = "riscv64")]
     let image_base = {
-        let Some(base) = fixed_base::riscv64_user_image_base(preferred_base, size_of_image as u64) else {
+        let Some(base) = fixed_base::riscv64_user_image_base(preferred_base, size_of_image as u64)
+        else {
             ntoskrnl::hal::serial::write_string_always("K:raw-rv-fixed-base-invalid\r\n");
             return None;
         };
@@ -2070,7 +2241,11 @@ fn load_raw_image_into_user_address_space(
 
         let r = ntoskrnl::mm::vas::map_page_in_pml4(pml4_phys, page_va, p, initial_flags);
         if r != ntoskrnl::mm::vas::MmStatus::Ok {
-            let _ = ntoskrnl::mm::vas::unmap_user_pages(pml4_phys, image_base, (page_index as u64) * 0x1000);
+            let _ = ntoskrnl::mm::vas::unmap_user_pages(
+                pml4_phys,
+                image_base,
+                (page_index as u64) * 0x1000,
+            );
             for &pa in &phys_pages[page_index..] {
                 ntoskrnl::mm::pfn::free_pfn(pa >> 12);
             }
@@ -2145,7 +2320,8 @@ fn load_raw_image_into_user_address_space(
         let r = ntoskrnl::mm::vas::map_page_in_pml4(pml4_phys, page_va, p, final_flags);
         if r != ntoskrnl::mm::vas::MmStatus::Ok {
             ntoskrnl::arch::restore_system_address_space(saved_cr3);
-            let _ = ntoskrnl::mm::vas::unmap_user_pages(pml4_phys, image_base, size_of_image as u64);
+            let _ =
+                ntoskrnl::mm::vas::unmap_user_pages(pml4_phys, image_base, size_of_image as u64);
             return None;
         }
         // Force TLB flush so the NX→X transition is visible to
@@ -2185,8 +2361,14 @@ fn map_prebuilt_image_into_user_address_space(
     loaded: &LoadedImage,
     allow_demand_zero: bool,
 ) -> Option<UserImageMapping> {
-    map_user_image_pages(pml4_phys, &loaded.bytes, loaded.image_base,
-        loaded.image_size as usize, allow_demand_zero, false)
+    map_user_image_pages(
+        pml4_phys,
+        &loaded.bytes,
+        loaded.image_base,
+        loaded.image_size as usize,
+        allow_demand_zero,
+        false,
+    )
 }
 
 fn map_user_image_pages(
@@ -2198,22 +2380,36 @@ fn map_user_image_pages(
     fixed_file_layout: bool,
 ) -> Option<UserImageMapping> {
     use ntoskrnl::mm::vas;
-    if image.is_empty() || size_of_image == 0 || image_base & 0xfff != 0
+    if image.is_empty()
+        || size_of_image == 0
+        || image_base & 0xfff != 0
         || (!fixed_file_layout && image.len() > size_of_image)
         || !vas::user_mapping_available(image_base, size_of_image as u64)
     {
         return None;
     }
     let (file_hdr, _, magic, opt_off) = parse_headers(image)?;
-    let aep = if magic == 0x10B { read_opt32(image, opt_off)?.2 }
-              else { read_opt64(image, opt_off)?.2 };
-    if aep as usize >= size_of_image { return None; }
-    let headers_size = u32::from_le_bytes(image.get(opt_off + 0x3c..opt_off + 0x40)?.try_into().ok()?) as usize;
+    let aep = if magic == 0x10B {
+        read_opt32(image, opt_off)?.2
+    } else {
+        read_opt64(image, opt_off)?.2
+    };
+    if aep as usize >= size_of_image {
+        return None;
+    }
+    let headers_size =
+        u32::from_le_bytes(image.get(opt_off + 0x3c..opt_off + 0x40)?.try_into().ok()?) as usize;
     if fixed_file_layout && (headers_size > image.len() || headers_size > size_of_image) {
         return None;
     }
     #[derive(Copy, Clone)]
-    struct SectInfo { start: usize, end: usize, raw_start: usize, raw_end: usize, chars: u32 }
+    struct SectInfo {
+        start: usize,
+        end: usize,
+        raw_start: usize,
+        raw_end: usize,
+        chars: u32,
+    }
     let sect_off = opt_off.checked_add(file_hdr.size_of_optional_header as usize)?;
     let mut sections = alloc::vec::Vec::with_capacity(file_hdr.number_of_sections as usize);
     for i in 0..file_hdr.number_of_sections as usize {
@@ -2224,15 +2420,22 @@ fn map_user_image_pages(
         };
         let start = sh.virtual_address as usize;
         let end = start.checked_add(sh.virtual_size.max(sh.size_of_raw_data) as usize)?;
-        if end > size_of_image { return None; }
+        if end > size_of_image {
+            return None;
+        }
         if end > start {
             let raw_size = sh.size_of_raw_data as usize;
             let raw_start = sh.pointer_to_raw_data as usize;
             if fixed_file_layout && raw_size != 0 {
                 image.get(raw_start..raw_start.checked_add(raw_size)?)?;
             }
-            sections.push(SectInfo { start, end,
-                raw_start, raw_end: start.checked_add(raw_size)?, chars: sh.characteristics });
+            sections.push(SectInfo {
+                start,
+                end,
+                raw_start,
+                raw_end: start.checked_add(raw_size)?,
+                chars: sh.characteristics,
+            });
         }
     }
     let page_count = size_of_image.div_ceil(4096);
@@ -2251,15 +2454,21 @@ fn map_user_image_pages(
             for s in sections.iter().filter(|s| start < s.end && end > s.start) {
                 let flags = determine_section_protection(s.chars);
                 final_flags |= flags & vas::PTE_RW;
-                if flags & vas::PTE_NX == 0 { final_flags &= !vas::PTE_NX; }
+                if flags & vas::PTE_NX == 0 {
+                    final_flags &= !vas::PTE_NX;
+                }
             }
         }
-        let zero_bss = allow_demand_zero && cfg!(any(target_arch = "x86_64", target_arch = "mips64")) && !shared_page
+        let zero_bss = allow_demand_zero
+            && cfg!(any(target_arch = "x86_64", target_arch = "mips64"))
+            && !shared_page
             && end - start == 4096
             && first.is_some_and(|s| start >= s.raw_end && end <= s.end && start >= s.start)
             && final_flags == (vas::PTE_US | vas::PTE_RW | vas::PTE_NX)
-            && (fixed_file_layout || image.get(start..end.min(image.len()))
-                .is_none_or(|bytes| bytes.iter().all(|&byte| byte == 0)));
+            && (fixed_file_layout
+                || image
+                    .get(start..end.min(image.len()))
+                    .is_none_or(|bytes| bytes.iter().all(|&byte| byte == 0)));
         let va = image_base + start as u64;
         if zero_bss {
             #[cfg(target_arch = "x86_64")]
@@ -2279,7 +2488,9 @@ fn map_user_image_pages(
             let _ = vas::unmap_user_pages(pml4_phys, image_base, start as u64);
             return None;
         };
-        if vas::map_page_in_pml4(pml4_phys, va, pa, final_flags | vas::PTE_RW | vas::PTE_NX) != vas::MmStatus::Ok {
+        if vas::map_page_in_pml4(pml4_phys, va, pa, final_flags | vas::PTE_RW | vas::PTE_NX)
+            != vas::MmStatus::Ok
+        {
             ntoskrnl::mm::pfn::free_pfn(pa >> 12);
             let _ = vas::unmap_user_pages(pml4_phys, image_base, start as u64);
             return None;
@@ -2288,16 +2499,28 @@ fn map_user_image_pages(
     }
     let saved_cr3 = ntoskrnl::arch::switch_to_system_address_space();
     for (i, &(pa, flags)) in pages.iter().enumerate() {
-        if pa == 0 { continue; }
+        if pa == 0 {
+            continue;
+        }
         let start = i * 4096;
         #[cfg(target_arch = "mips64")]
         let destination = ntoskrnl::arch::mips64el::paging::ram_alias(pa) as *mut u8;
         #[cfg(not(target_arch = "mips64"))]
         let destination = pa as *mut u8;
-        let base_len = if fixed_file_layout { headers_size } else { image.len() };
+        let base_len = if fixed_file_layout {
+            headers_size
+        } else {
+            image.len()
+        };
         if start < base_len {
             let end = (start + 4096).min(base_len);
-            unsafe { core::ptr::copy_nonoverlapping(image[start..end].as_ptr(), destination, end - start); }
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    image[start..end].as_ptr(),
+                    destination,
+                    end - start,
+                );
+            }
         }
         if fixed_file_layout {
             for section in &sections {
@@ -2305,8 +2528,13 @@ fn map_user_image_pages(
                 let end = (start + 4096).min(section.raw_end);
                 if first < end {
                     let source = section.raw_start + (first - section.start);
-                    unsafe { core::ptr::copy_nonoverlapping(image[source..].as_ptr(),
-                        destination.add(first - start), end - first); }
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            image[source..].as_ptr(),
+                            destination.add(first - start),
+                            end - first,
+                        );
+                    }
                 }
             }
         }
@@ -2320,141 +2548,141 @@ fn map_user_image_pages(
     }
     ntoskrnl::arch::flush_tlb();
     ntoskrnl::arch::restore_system_address_space(saved_cr3);
-    Some(UserImageMapping { image_base, image_size: size_of_image as u64, entry_point: image_base + aep as u64 })
+    Some(UserImageMapping {
+        image_base,
+        image_size: size_of_image as u64,
+        entry_point: image_base + aep as u64,
+    })
 }
 
-/// Map a fully-relocated `LoadedImage` into the system (kernel)
-/// address space at `image_base` so that export addresses handed out
-/// by the image database point at real, executable pages instead of an
-/// unmapped region. Idempotent: an already-mapped base is a no-op.
-/// Returns true when the image is mapped (or already was).
+/// Map a relocated, import-bound image in the reserved boot image region.
+/// A colliding range fails. Publish the image to the export database only
+/// after this returns true. The boot caller installs the mappings before
+/// cloning the system root for user processes.
 pub fn map_loaded_image_into_kernel_space(loaded: &LoadedImage) -> bool {
-    let system_pml4 = ntoskrnl::mm::vas::MM_SYSTEM_VAS.lock().pml4_phys;
-    if system_pml4 == 0 || loaded.image_base == 0 || loaded.bytes.is_empty() {
-        ntoskrnl::hal::serial::write_string_always("K:mapimg-invalid\r\n");
+    use ntoskrnl::{arch, mm::pfn, mm::vas};
+
+    const PAGE_SIZE: usize = 4096;
+    const KERNEL_VA_START: u64 = 0xffff_8000_0000_0000;
+    static IMAGE_MAPPING: Spinlock<()> = Spinlock::new(());
+
+    let base = loaded.image_base;
+    let Ok(size) = usize::try_from(loaded.image_size) else {
         return false;
-    }
-    let image_base = loaded.image_base;
-    let size_of_image = loaded.image_size as usize;
-    if size_of_image == 0 {
-        ntoskrnl::hal::serial::write_string_always("K:mapimg-empty\r\n");
-        return false;
-    }
-    if ntoskrnl::mm::vas::is_user_range_mapped(system_pml4, image_base, 0x1000) {
-        return true;
-    }
-    let (file_hdr, _opt_size, _magic, opt_off) = match parse_headers(&loaded.bytes) {
-        Some(h) => h,
-        None => return false,
     };
+    let mut frames = Vec::new();
+    let page_count = size.div_ceil(PAGE_SIZE);
+    let Some(end) = loaded.image_size.checked_next_multiple_of(PAGE_SIZE as u64)
+        .and_then(|size| base.checked_add(size))
+    else {
+        return false;
+    };
+    if base < KERNEL_VA_START
+        || base & 0xfff != 0
+        || loaded.bytes.is_empty()
+        || loaded.bytes.len() > size
+    {
+        return false;
+    }
+    let Some((file, _, _, optional)) = parse_headers(&loaded.bytes) else {
+        return false;
+    };
+    let section_table = optional + file.size_of_optional_header as usize;
+    let mut sections = Vec::new();
+    if sections
+        .try_reserve_exact(file.number_of_sections as usize)
+        .is_err()
+        || frames.try_reserve_exact(page_count).is_err()
+    {
+        return false;
+    }
+    for index in 0..file.number_of_sections as usize {
+        let offset = section_table + index * 40;
+        let Some(bytes) = loaded.bytes.get(offset..offset + 40) else {
+            return false;
+        };
+        let section = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast::<SectionHeader>()) };
+        let first = section.virtual_address as u64;
+        let extent = u64::from(section.virtual_size.max(section.size_of_raw_data));
+        let last = first + extent;
+        if last > loaded.image_size {
+            return false;
+        }
+        if extent != 0 {
+            sections.push((
+                first..last,
+                determine_section_protection(section.characteristics),
+            ));
+        }
+    }
 
-    let page_count = size_of_image.div_ceil(0x1000);
-    let mut phys_pages_storage = [0u64; 256];
-    let mut phys_page_count = 0usize;
-    for _ in 0..page_count {
-        let Some(p) = ntoskrnl::mm::vas::alloc_zeroed_page_for_vas() else {
-            ntoskrnl::hal::serial::write_string_always("K:mapimg-page-alloc-failed\r\n");
-            for &pa in &phys_pages_storage[..phys_page_count] {
-                ntoskrnl::mm::pfn::free_pfn(pa >> 12);
+    let lock = IMAGE_MAPPING.lock();
+    let system_root = vas::system_root_phys();
+    let saved_root = arch::switch_to_system_address_space();
+    let mapped = (|| {
+        if system_root == 0 || arch::read_current_page_root() != system_root {
+            return false;
+        }
+        for address in (base..end).step_by(PAGE_SIZE) {
+            #[cfg(target_arch = "x86_64")]
+            let occupied = vas::debug_read_user_pte(system_root, address) != 0;
+            #[cfg(not(target_arch = "x86_64"))]
+            let occupied = arch::translate_virt(address).is_some();
+            if occupied {
+                return false;
             }
-            return false;
-        };
-        if phys_page_count >= phys_pages_storage.len() {
-            ntoskrnl::hal::serial::write_string_always("K:mapimg-page-alloc-failed\r\n");
-            return false;
         }
-        phys_pages_storage[phys_page_count] = p;
-        phys_page_count += 1;
-    }
-    let phys_pages = &phys_pages_storage[..phys_page_count];
 
-    #[derive(Copy, Clone)]
-    struct SectInfo {
-        va_start: u64,
-        va_end: u64,
-        chars: u32,
-    }
-    let sect_off = opt_off + file_hdr.size_of_optional_header as usize;
-    let mut section_info: alloc::vec::Vec<SectInfo> =
-        alloc::vec::Vec::with_capacity(file_hdr.number_of_sections as usize);
-    for i in 0..file_hdr.number_of_sections as usize {
-        let sh_off = sect_off + i * 40;
-        if sh_off + 40 > loaded.bytes.len() {
-            continue;
+        for (index, address) in (base..end).step_by(PAGE_SIZE).enumerate() {
+            let start = index * PAGE_SIZE;
+            let Some(physical) = vas::alloc_zeroed_page_for_vas() else {
+                return false;
+            };
+            if start < loaded.bytes.len() {
+                let bytes = &loaded.bytes[start..(start + PAGE_SIZE).min(loaded.bytes.len())];
+                unsafe {
+                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), physical as *mut u8, bytes.len());
+                }
+            }
+            let mut flags = vas::PTE_NX;
+            for (section, protection) in &sections {
+                if section.start < start as u64 + PAGE_SIZE as u64 && section.end > start as u64 {
+                    flags |= protection & vas::PTE_RW;
+                    if protection & vas::PTE_NX == 0 {
+                        flags &= !vas::PTE_NX;
+                    }
+                }
+            }
+            if !arch::map_page(address, physical, flags) {
+                pfn::free_pfn(physical >> 12);
+                return false;
+            }
+            frames.push(physical);
         }
-        let sh: SectionHeader = unsafe {
-            core::ptr::read_unaligned(loaded.bytes.as_ptr().add(sh_off) as *const SectionHeader)
-        };
-        if sh.virtual_size == 0 {
-            continue;
-        }
-        let va_start = image_base + sh.virtual_address as u64;
-        let va_end = va_start + (sh.virtual_size.max(sh.size_of_raw_data)) as u64;
-        section_info.push(SectInfo {
-            va_start,
-            va_end,
-            chars: sh.characteristics,
+        true
+    })();
+
+    if !mapped {
+        // Reclaim only frames whose mapping we actually detached.
+        let mut address = base;
+        frames.retain(|&physical| {
+            let detached = arch::unmap_page(address) == Some(physical);
+            address += PAGE_SIZE as u64;
+            detached
         });
     }
-
-    let us_bit = ntoskrnl::mm::vas::PTE_US;
-    for (page_index, &p) in phys_pages.iter().enumerate() {
-        let page_va = image_base + (page_index as u64) * 0x1000;
-        let mut final_flags = ntoskrnl::mm::vas::PTE_RW | ntoskrnl::mm::vas::PTE_NX;
-        for &s in &section_info {
-            if page_va >= s.va_start && page_va < s.va_end {
-                final_flags = determine_section_protection(s.chars) & !us_bit;
-                break;
-            }
-        }
-        let initial_flags = final_flags | ntoskrnl::mm::vas::PTE_RW | ntoskrnl::mm::vas::PTE_NX;
-        if ntoskrnl::mm::vas::map_page_in_pml4(system_pml4, page_va, p, initial_flags)
-            != ntoskrnl::mm::vas::MmStatus::Ok
-        {
-            for &pa in phys_pages {
-                ntoskrnl::mm::pfn::free_pfn(pa >> 12);
-            }
-            return false;
+    arch::restore_system_address_space(saved_root);
+    drop(lock);
+    if mapped {
+        ntoskrnl::ke::instruction_shootdown::flush_all();
+        ntoskrnl::hal::serial::write_string_always("K:mapimg-done\r\n");
+    } else if !frames.is_empty() {
+        ntoskrnl::ke::tlb_shootdown::invalidate_all_cpus_complete();
+        for physical in frames {
+            pfn::free_pfn(physical >> 12);
         }
     }
-
-    let saved_cr3 = ntoskrnl::arch::switch_to_system_address_space();
-    for (page_index, &p) in phys_pages.iter().enumerate() {
-        let start = page_index * 0x1000;
-        if start >= loaded.bytes.len() {
-            break;
-        }
-        let end = core::cmp::min(start + 0x1000, loaded.bytes.len());
-        unsafe {
-            let dst = p as *mut u8;
-            for (off, &b) in loaded.bytes[start..end].iter().enumerate() {
-                core::ptr::write_volatile(dst.add(off), b);
-            }
-        }
-    }
-    for (i, &p) in phys_pages.iter().enumerate() {
-        let page_va = image_base + (i as u64) * 0x1000;
-        let mut final_flags = ntoskrnl::mm::vas::PTE_RW | ntoskrnl::mm::vas::PTE_NX;
-        for &s in &section_info {
-            if page_va >= s.va_start && page_va < s.va_end {
-                final_flags = determine_section_protection(s.chars) & !us_bit;
-                break;
-            }
-        }
-        let r = ntoskrnl::mm::vas::map_page_in_pml4(system_pml4, page_va, p, final_flags);
-        if r != ntoskrnl::mm::vas::MmStatus::Ok {
-            ntoskrnl::arch::restore_system_address_space(saved_cr3);
-            for &pa in phys_pages {
-                ntoskrnl::mm::pfn::free_pfn(pa >> 12);
-            }
-            return false;
-        }
-        ntoskrnl::mm::vas::invalidate_tlb(page_va);
-    }
-    ntoskrnl::hal::serial::write_string_always("K:mapimg-done\r\n");
-    ntoskrnl::arch::flush_tlb();
-    ntoskrnl::arch::restore_system_address_space(saved_cr3);
-    true
+    mapped
 }
 
 ///
@@ -2518,10 +2746,18 @@ mod tests {
         put(&mut image, 0x44, &(native_machine() as u16).to_le_bytes());
         put(&mut image, 0x46, &1u16.to_le_bytes());
         put(&mut image, 0x54, &0xf0u16.to_le_bytes());
-        put(&mut image, 0x56, &(if is_dll { 0x2002u16 } else { 2 }).to_le_bytes());
+        put(
+            &mut image,
+            0x56,
+            &(if is_dll { 0x2002u16 } else { 2 }).to_le_bytes(),
+        );
         let optional = 0x58;
         put(&mut image, optional, &0x20bu16.to_le_bytes());
-        put(&mut image, optional + 0x10, &(if is_dll { 0u32 } else { 0x1000 }).to_le_bytes());
+        put(
+            &mut image,
+            optional + 0x10,
+            &(if is_dll { 0u32 } else { 0x1000 }).to_le_bytes(),
+        );
         put(&mut image, optional + 0x18, &base.to_le_bytes());
         put(&mut image, optional + 0x38, &0x2000u32.to_le_bytes());
         put(&mut image, optional + 0x3c, &0x1000u32.to_le_bytes());
@@ -2550,14 +2786,25 @@ mod tests {
             put(&mut image, 0x110c, &0x1140u32.to_le_bytes());
             put(&mut image, 0x1110, &0x1180u32.to_le_bytes());
             put(&mut image, 0x1140, module.as_bytes());
-            let lookup = if by_ordinal { IMAGE_ORDINAL_FLAG64 | 7 } else { 0x11a0 };
+            let lookup = if by_ordinal {
+                IMAGE_ORDINAL_FLAG64 | 7
+            } else {
+                0x11a0
+            };
             put(&mut image, 0x1160, &lookup.to_le_bytes());
             put(&mut image, 0x11a2, b"Run\0");
         }
         if is_dll {
             put(&mut image, optional + 0x70, &0x1200u32.to_le_bytes());
             put(&mut image, optional + 0x74, &0xa0u32.to_le_bytes());
-            for (field, value) in [(16, 7u32), (20, 1), (24, 1), (28, 0x1230), (32, 0x1240), (36, 0x1250)] {
+            for (field, value) in [
+                (16, 7u32),
+                (20, 1),
+                (24, 1),
+                (28, 0x1230),
+                (32, 0x1240),
+                (36, 0x1250),
+            ] {
                 put(&mut image, 0x1200 + field, &value.to_le_bytes());
             }
             let target = if let Some(forwarder) = forwarder {
@@ -2579,11 +2826,20 @@ mod tests {
         let mut fixture = native_fixture(FIRST_DLL_BASE, true, None, None);
         assert!(load_native_system_image("native.dll", &fixture, &database, 0, true).is_some());
         assert!(load_native_system_image("native.exe", &fixture, &database, 0, false).is_none());
-        for machine in [MachineType::I386, MachineType::AMD64, MachineType::ARM64,
-            MachineType::RISCV64, MachineType::LOONGARCH64].into_iter() {
+        for machine in [
+            MachineType::I386,
+            MachineType::AMD64,
+            MachineType::ARM64,
+            MachineType::RISCV64,
+            MachineType::LOONGARCH64,
+        ]
+        .into_iter()
+        {
             if machine != native_machine() {
                 fixture[0x44..0x46].copy_from_slice(&(machine as u16).to_le_bytes());
-                assert!(load_native_system_image("foreign.dll", &fixture, &database, 0, true).is_none());
+                assert!(
+                    load_native_system_image("foreign.dll", &fixture, &database, 0, true).is_none()
+                );
             }
         }
     }
@@ -2635,7 +2891,8 @@ mod tests {
         add_tls(&mut library, FIRST_DLL_BASE);
         let program = native_fixture(PROGRAM_BASE, false, Some(("first.dll", false)), None);
         let library_preflight = |image: &[u8]| {
-            prepare_native_image_with_system_dlls(&program, |_| Ok(image.to_vec()), |_, _| true).err()
+            prepare_native_image_with_system_dlls(&program, |_| Ok(image.to_vec()), |_, _| true)
+                .err()
         };
         let unsupported = "native static TLS lifecycle is not supported";
         assert_eq!(validate_native_executable(&executable), Err(unsupported));
@@ -2662,7 +2919,8 @@ mod tests {
         image[import_directory..import_directory + 4].fill(0);
         image[field..field + 4].copy_from_slice(&MAX_NATIVE_STANDALONE_EXTENT.to_le_bytes());
         assert!(native_executable_optional(&image).is_some());
-        image[field..field + 4].copy_from_slice(&(MAX_NATIVE_STANDALONE_EXTENT + 0x1000).to_le_bytes());
+        image[field..field + 4]
+            .copy_from_slice(&(MAX_NATIVE_STANDALONE_EXTENT + 0x1000).to_le_bytes());
         assert!(native_executable_optional(&image).is_none());
     }
 
@@ -2672,7 +2930,8 @@ mod tests {
         const SECOND_SECTION: usize = FIRST_SECTION + 40;
         const THIRD_SECTION: usize = SECOND_SECTION + 40;
         let mut image = native_fixture(PROGRAM_BASE, false, None, None);
-        image[FIRST_SECTION + 36..FIRST_SECTION + 40].copy_from_slice(&0xe000_0020u32.to_le_bytes());
+        image[FIRST_SECTION + 36..FIRST_SECTION + 40]
+            .copy_from_slice(&0xe000_0020u32.to_le_bytes());
         assert!(native_executable_optional(&image).is_none());
 
         let mut image = native_fixture(PROGRAM_BASE, false, None, None);
@@ -2689,7 +2948,8 @@ mod tests {
         let mut image = native_fixture(PROGRAM_BASE, false, None, None);
         image[0x46..0x48].copy_from_slice(&3u16.to_le_bytes());
         for offset in [8, 16] {
-            image[FIRST_SECTION + offset..FIRST_SECTION + offset + 4].copy_from_slice(&0x400u32.to_le_bytes());
+            image[FIRST_SECTION + offset..FIRST_SECTION + offset + 4]
+                .copy_from_slice(&0x400u32.to_le_bytes());
         }
         for (section, start, flags) in [
             (SECOND_SECTION, 0x1400u32, 0x4000_0040u32),
@@ -2700,7 +2960,8 @@ mod tests {
             image[section + 36..section + 40].copy_from_slice(&flags.to_le_bytes());
         }
         assert!(native_executable_optional(&image).is_none());
-        image[THIRD_SECTION + 36..THIRD_SECTION + 40].copy_from_slice(&0x4000_0040u32.to_le_bytes());
+        image[THIRD_SECTION + 36..THIRD_SECTION + 40]
+            .copy_from_slice(&0x4000_0040u32.to_le_bytes());
         assert!(native_executable_optional(&image).is_some());
     }
 
@@ -2708,50 +2969,90 @@ mod tests {
     fn native_static_imports_bind_two_dlls_and_a_dependency_cycle() {
         let program = native_fixture(PROGRAM_BASE, false, Some(("FIRST.DLL", false)), None);
         let mut opened = Vec::new();
-        let (executable, libraries) = prepare_native_image_with_system_dlls(&program, |name| {
-            opened.push(String::from(name));
-            match name {
-                "first.dll" => Ok(native_fixture(FIRST_DLL_BASE, true, Some(("second.dll", true)), None)),
-                "second.dll" => Ok(native_fixture(SECOND_DLL_BASE, true, Some(("first.dll", false)), None)),
-                _ => Err("unexpected module"),
-            }
-        }, |_, _| true).unwrap();
+        let (executable, libraries) = prepare_native_image_with_system_dlls(
+            &program,
+            |name| {
+                opened.push(String::from(name));
+                match name {
+                    "first.dll" => Ok(native_fixture(
+                        FIRST_DLL_BASE,
+                        true,
+                        Some(("second.dll", true)),
+                        None,
+                    )),
+                    "second.dll" => Ok(native_fixture(
+                        SECOND_DLL_BASE,
+                        true,
+                        Some(("first.dll", false)),
+                        None,
+                    )),
+                    _ => Err("unexpected module"),
+                }
+            },
+            |_, _| true,
+        )
+        .unwrap();
         assert_eq!(opened, ["first.dll", "second.dll"]);
         assert_eq!(executable.read_u64(0x1180), Some(FIRST_DLL_BASE + 0x1000));
-        assert_eq!(libraries[0].read_u64(0x1180), Some(SECOND_DLL_BASE + 0x1000));
+        assert_eq!(
+            libraries[0].read_u64(0x1180),
+            Some(SECOND_DLL_BASE + 0x1000)
+        );
         assert_eq!(libraries[1].read_u64(0x1180), Some(FIRST_DLL_BASE + 0x1000));
 
         let mut released = Vec::new();
-        assert!(map_native_image_set(&executable, &libraries, |image| {
-            (image.image_base != PROGRAM_BASE).then_some(UserImageMapping {
-                image_base: image.image_base,
-                image_size: image.image_size,
-                entry_point: image.entry_point,
-            })
-        }, |base, size| released.push((base, size))).is_err());
-        assert_eq!(released, [(SECOND_DLL_BASE, 0x2000), (FIRST_DLL_BASE, 0x2000)]);
+        assert!(map_native_image_set(
+            &executable,
+            &libraries,
+            |image| {
+                (image.image_base != PROGRAM_BASE).then_some(UserImageMapping {
+                    image_base: image.image_base,
+                    image_size: image.image_size,
+                    entry_point: image.entry_point,
+                })
+            },
+            |base, size| released.push((base, size))
+        )
+        .is_err());
+        assert_eq!(
+            released,
+            [(SECOND_DLL_BASE, 0x2000), (FIRST_DLL_BASE, 0x2000)]
+        );
     }
 
     #[test]
     fn native_import_bindings_only_patch_distinct_initialized_data_slots() {
         let original = native_fixture(PROGRAM_BASE, false, Some(("first.dll", false)), None);
-        let load = |program: &[u8]| prepare_native_image_with_system_dlls(
-            program, |_| Ok(native_fixture(FIRST_DLL_BASE, true, None, None)), |_, _| true,
-        );
+        let load = |program: &[u8]| {
+            prepare_native_image_with_system_dlls(
+                program,
+                |_| Ok(native_fixture(FIRST_DLL_BASE, true, None, None)),
+                |_, _| true,
+            )
+        };
         assert!(load(&original).is_ok());
         for slot in [0x168u32, 0x1010, 0x1108, 0x1181] {
             let mut image = original.clone();
             image[0x1110..0x1114].copy_from_slice(&slot.to_le_bytes());
-            assert_eq!(load(&image).err(), Some("invalid native import address table"));
+            assert_eq!(
+                load(&image).err(),
+                Some("invalid native import address table")
+            );
         }
         let mut image = original.clone();
         image[0x178..0x17c].copy_from_slice(&0x80u32.to_le_bytes());
-        assert_eq!(load(&image).err(), Some("invalid native import address table"));
+        assert_eq!(
+            load(&image).err(),
+            Some("invalid native import address table")
+        );
 
         let mut image = original.clone();
         image.copy_within(0x1100..0x1114, 0x1114);
         image[0xd4..0xd8].copy_from_slice(&60u32.to_le_bytes());
-        assert_eq!(load(&image).err(), Some("invalid native import address table"));
+        assert_eq!(
+            load(&image).err(),
+            Some("invalid native import address table")
+        );
     }
 
     #[test]
@@ -2759,21 +3060,30 @@ mod tests {
         let program = native_fixture(PROGRAM_BASE, false, Some(("first.dll", false)), None);
         let first = native_fixture(FIRST_DLL_BASE, true, None, Some("SECOND.#7"));
         let second = native_fixture(SECOND_DLL_BASE, true, None, None);
-        let (executable, libraries) = prepare_native_image_with_system_dlls(&program, |name| match name {
-            "first.dll" => Ok(first.clone()),
-            "second.dll" => Ok(second.clone()),
-            _ => Err("unexpected module"),
-        }, |_, _| true).unwrap();
+        let (executable, libraries) = prepare_native_image_with_system_dlls(
+            &program,
+            |name| match name {
+                "first.dll" => Ok(first.clone()),
+                "second.dll" => Ok(second.clone()),
+                _ => Err("unexpected module"),
+            },
+            |_, _| true,
+        )
+        .unwrap();
         assert_eq!(libraries.len(), 2);
         assert_eq!(executable.read_u64(0x1180), Some(SECOND_DLL_BASE + 0x1000));
 
         let mut foreign = second;
         foreign[0x44..0x46].copy_from_slice(&0x014cu16.to_le_bytes());
-        let result = prepare_native_image_with_system_dlls(&program, |name| match name {
-            "first.dll" => Ok(first.clone()),
-            "second.dll" => Ok(foreign.clone()),
-            _ => Err("unexpected module"),
-        }, |_, _| true);
+        let result = prepare_native_image_with_system_dlls(
+            &program,
+            |name| match name {
+                "first.dll" => Ok(first.clone()),
+                "second.dll" => Ok(foreign.clone()),
+                _ => Err("unexpected module"),
+            },
+            |_, _| true,
+        );
         assert_eq!(result.err(), Some("PE machine mismatch"));
     }
 
@@ -2787,11 +3097,9 @@ mod tests {
         dll[0x1304..0x1308].copy_from_slice(&12u32.to_le_bytes());
         dll[0x1308..0x130a].copy_from_slice(&0xa400u16.to_le_bytes());
         dll[0x1400..0x1408].copy_from_slice(&(PROGRAM_BASE + 0x1000).to_le_bytes());
-        let (program_image, dependencies) = prepare_native_image_with_system_dlls(
-            &program,
-            |_| Ok(dll.clone()),
-            |_, _| true,
-        ).unwrap();
+        let (program_image, dependencies) =
+            prepare_native_image_with_system_dlls(&program, |_| Ok(dll.clone()), |_, _| true)
+                .unwrap();
         let actual = dependencies[0].image_base;
         assert_ne!(actual, PROGRAM_BASE);
         assert_eq!(dependencies[0].read_u64(0x1400), Some(actual + 0x1000));
@@ -2812,13 +3120,23 @@ mod tests {
             ("first.dll", first.as_slice(), FIRST_DLL_BASE, 0x2000, 0),
             ("second.dll", second.as_slice(), SECOND_DLL_BASE, 0x2000, 0),
         ]);
-        let isolated = NativeModuleTable::from_mapped([
-            ("first.dll", first.as_slice(), FIRST_DLL_BASE, 0x2000, 0),
-        ]);
+        let isolated = NativeModuleTable::from_mapped([(
+            "first.dll",
+            first.as_slice(),
+            FIRST_DLL_BASE,
+            0x2000,
+            0,
+        )]);
         let module = modules.by_name("FIRST").unwrap();
         assert_eq!(module.mapping.image_base, FIRST_DLL_BASE);
-        assert_eq!(modules.procedure(FIRST_DLL_BASE, Some("Run"), 0), Some(SECOND_DLL_BASE + 0x1000));
-        assert_eq!(modules.procedure(SECOND_DLL_BASE, None, 7), Some(SECOND_DLL_BASE + 0x1000));
+        assert_eq!(
+            modules.procedure(FIRST_DLL_BASE, Some("Run"), 0),
+            Some(SECOND_DLL_BASE + 0x1000)
+        );
+        assert_eq!(
+            modules.procedure(SECOND_DLL_BASE, None, 7),
+            Some(SECOND_DLL_BASE + 0x1000)
+        );
         assert_eq!(modules.procedure(SECOND_DLL_BASE, Some("Missing"), 0), None);
         assert_eq!(isolated.procedure(FIRST_DLL_BASE, Some("Run"), 0), None);
         assert_eq!(isolated.procedure(SECOND_DLL_BASE, None, 7), None);
@@ -2836,9 +3154,15 @@ mod tests {
         // permissions on writable code or force execution without MEM_EXECUTE.
         assert_eq!(determine_section_protection(0xe0000020), PTE_US | PTE_RW);
         assert_eq!(determine_section_protection(0x60000020), PTE_US);
-        assert_eq!(determine_section_protection(0xc0000020), PTE_US | PTE_RW | PTE_NX);
+        assert_eq!(
+            determine_section_protection(0xc0000020),
+            PTE_US | PTE_RW | PTE_NX
+        );
         assert_eq!(determine_section_protection(0x40000020), PTE_US | PTE_NX);
-        assert_eq!(determine_section_protection(0xc0000040), PTE_US | PTE_RW | PTE_NX);
+        assert_eq!(
+            determine_section_protection(0xc0000040),
+            PTE_US | PTE_RW | PTE_NX
+        );
     }
 
     #[test]

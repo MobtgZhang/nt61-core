@@ -21,7 +21,10 @@ fn retains_linked_desktop_base_without_a_slide() {
 #[test]
 fn complete_extent_must_fit_the_low_sv39_half() {
     let limit = 1u64 << 38;
-    assert_eq!(riscv64_user_image_base(limit - 0x1000, 0x1000), Some(limit - 0x1000));
+    assert_eq!(
+        riscv64_user_image_base(limit - 0x1000, 0x1000),
+        Some(limit - 0x1000)
+    );
     assert_eq!(riscv64_user_image_base(limit - 0x1000, 0x1001), None);
     assert_eq!(riscv64_user_image_base(limit, 1), None);
     assert_eq!(riscv64_user_image_base(0xffff_ffc0_0000_0000, 0x1000), None);
