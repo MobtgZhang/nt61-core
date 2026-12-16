@@ -11,8 +11,14 @@ pub(super) fn rounded(mut bounds: Rect, diameter: [i64; 2]) -> Result<Region, Re
         return Err(RegionError::InvalidCoordinate);
     }
     bounds.normalize();
-    bounds.right = bounds.right.checked_sub(1).ok_or(RegionError::InvalidCoordinate)?;
-    bounds.bottom = bounds.bottom.checked_sub(1).ok_or(RegionError::InvalidCoordinate)?;
+    bounds.right = bounds
+        .right
+        .checked_sub(1)
+        .ok_or(RegionError::InvalidCoordinate)?;
+    bounds.bottom = bounds
+        .bottom
+        .checked_sub(1)
+        .ok_or(RegionError::InvalidCoordinate)?;
     let width = (i64::from(bounds.right) - i64::from(bounds.left)).min(diameter[0].abs());
     let height = (i64::from(bounds.bottom) - i64::from(bounds.top)).min(diameter[1].abs());
     if width < 2 || height < 2 {
@@ -24,7 +30,9 @@ pub(super) fn rounded(mut bounds: Rect, diameter: [i64; 2]) -> Result<Region, Re
     let height = height as usize;
     let middle = height / 2;
     let mut inset = Vec::new();
-    inset.try_reserve_exact(height).map_err(|_| RegionError::ResourceLimit)?;
+    inset
+        .try_reserve_exact(height)
+        .map_err(|_| RegionError::ResourceLimit)?;
     inset.resize(height, 0i32);
 
     // Midpoint error for the ellipse's lower-right quadrant. Reflect its
@@ -58,7 +66,9 @@ pub(super) fn rounded(mut bounds: Rect, diameter: [i64; 2]) -> Result<Region, Re
         inset[row] = inset[height - 1 - row];
     }
     let mut bands = Vec::new();
-    bands.try_reserve_exact(height).map_err(|_| RegionError::ResourceLimit)?;
+    bands
+        .try_reserve_exact(height)
+        .map_err(|_| RegionError::ResourceLimit)?;
     for (row, inset) in inset.into_iter().enumerate() {
         let top = if row <= middle {
             bounds.top + row as i32
@@ -67,9 +77,13 @@ pub(super) fn rounded(mut bounds: Rect, diameter: [i64; 2]) -> Result<Region, Re
         };
         let bottom = if row == middle {
             bounds.bottom - height as i32 + row as i32 + 1
-        } else { top + 1 };
+        } else {
+            top + 1
+        };
         let band = Rect::new(bounds.left + inset, top, bounds.right - inset, bottom);
-        if !band.is_empty() { bands.push(band); }
+        if !band.is_empty() {
+            bands.push(band);
+        }
     }
     Region::from_bands(&bands)
 }

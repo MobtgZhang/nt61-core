@@ -28,8 +28,12 @@ impl RealizationKey {
             escapement: font.requested.escapement,
             orientation: font.requested.orientation,
             weight: font.requested.weight,
-            decorations: [font.requested.italic, font.requested.underline,
-                font.requested.strike_out, font.requested.quality],
+            decorations: [
+                font.requested.italic,
+                font.requested.underline,
+                font.requested.strike_out,
+                font.requested.quality,
+            ],
         }
     }
 }
@@ -40,11 +44,20 @@ struct CachedFont {
     source: FontSource,
 }
 
-struct Cache { entries: Vec<CachedFont>, next_id: u32 }
-static REALIZATIONS: Spinlock<Cache> = Spinlock::new(Cache { entries: Vec::new(), next_id: 1 });
+struct Cache {
+    entries: Vec<CachedFont>,
+    next_id: u32,
+}
+static REALIZATIONS: Spinlock<Cache> = Spinlock::new(Cache {
+    entries: Vec::new(),
+    next_id: 1,
+});
 
 pub(super) fn release_process(process: u64) {
-    REALIZATIONS.lock().entries.retain(|entry| !entry.source.belongs_to(process));
+    REALIZATIONS
+        .lock()
+        .entries
+        .retain(|entry| !entry.source.belongs_to(process));
 }
 
 fn instance(font: &RealizedFont) -> Option<u32> {
@@ -60,7 +73,11 @@ fn instance(font: &RealizedFont) -> Option<u32> {
     let id = cache.next_id;
     cache.next_id = id.checked_add(1)?;
     cache.entries.try_reserve(1).ok()?;
-    cache.entries.push(CachedFont { id, key, source: font.source.clone() });
+    cache.entries.push(CachedFont {
+        id,
+        key,
+        source: font.source.clone(),
+    });
     Some(id)
 }
 
@@ -91,8 +108,16 @@ pub extern "C" fn nt_gdi_get_font_file_data(frame: &SyscallFrame) -> u64 {
             return None;
         }
         // Release the cache lock before any access to caller memory.
-        let source = REALIZATIONS.lock().entries.iter().find(|entry| entry.id == id)?.source.clone();
-        if !source.accessible() { return None; }
+        let source = REALIZATIONS
+            .lock()
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)?
+            .source
+            .clone();
+        if !source.accessible() {
+            return None;
+        }
         let data = source.data();
         let offset: u64 = read_user_object(frame.args[2]).ok()?;
         let start = usize::try_from(offset).ok()?;
@@ -113,9 +138,19 @@ pub extern "C" fn nt_gdi_get_font_file_data(frame: &SyscallFrame) -> u64 {
 pub extern "C" fn nt_gdi_get_font_file_info(frame: &SyscallFrame) -> u64 {
     let result = (|| {
         let id = frame.args[0] as u32;
-        if id == 0 || frame.args[1] as u32 != 0 { return None; }
-        let source = REALIZATIONS.lock().entries.iter().find(|entry| entry.id == id)?.source.clone();
-        if !source.accessible() { return None; }
+        if id == 0 || frame.args[1] as u32 != 0 {
+            return None;
+        }
+        let source = REALIZATIONS
+            .lock()
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)?
+            .source
+            .clone();
+        if !source.accessible() {
+            return None;
+        }
         let data = source.data();
         const SIZE: usize = 24;
         if frame.args[4] != 0 {

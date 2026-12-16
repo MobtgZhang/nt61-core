@@ -1,0 +1,29 @@
+Original image: Windows 7 SP1 x64 Windows/System32/win32k.sys
+SHA256: 20ada396709e694b47976a269fe0c1c640192eed9e39ec288157aeffa8e9ad4b
+NtGdiMirrorWindowOrg RVA: 0x1fa708
+NtGdiSetLayout RVA: 0x1fa6fc
+DC::dwSetLayout RVA: 0x1db720
+
+Generator: scripts/fixtures/win7-mirror-window-reference.py
+Command: PYTHONPATH=build/win7-services-python-deps python3 scripts/fixtures/win7-mirror-window-reference.py --output build/win7-mirror-window-entry-helper-replay.json --fixture crates/subsystems/win32k/tests/data/win7-mirror-window-layout.bin
+
+Evidence: 3888 original entry/helper instruction cases executed by Unicorn.
+Only DC handle lock/unlock calls are hooked. This is original-image replay,
+not a Windows runtime test, full RTL graphics implementation, or REA evidence.
+Two additional cases confirm original IDIV exceptions for MIN/-1. Rust returns
+failure without updating the effective origin for this exceptional input.
+
+Record size: 84 bytes; 21 little-endian DWORD words, signed where noted.
+Input words 0..13:
+  service (0 mirror entry, 1 layout entry, 2 layout helper), valid handle,
+  old layout, new layout, explicit origin (i32), boundary left/right (i32),
+  logical origin X (i32), old effective origin X (i32), window extent X (i32),
+  viewport extent X (i32), viewport origin X (i32), map mode, text alignment.
+Output words 14..20:
+  return value, layout, effective origin X (i32), window extent X (i32),
+  viewport origin X (i32), map mode, text alignment.
+
+Invalid handle cases leave state unchanged. Mirror zero viewport extent is a
+successful no-op. Layout transitions act only when low three bits change;
+all DWORD layout bits are retained. The original replay also verifies dirty
+flags, transform-state bit, unchanged Y origin, and lock lifetime separately.

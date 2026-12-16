@@ -77,16 +77,26 @@ pub extern "C" fn nt_user_get_updated_clipboard_formats(frame: &SyscallFrame) ->
 
 pub extern "C" fn nt_user_add_clipboard_format_listener(frame: &SyscallFrame) -> u64 {
     let manager = crate::libs::win32k::window::WINDOW_MANAGER.lock();
-    if manager.get_window(frame.args[0]).is_none() { return 0; }
+    if manager.get_window(frame.args[0]).is_none() {
+        return 0;
+    }
     let mut inner = super::CLIPBOARD.data.lock();
-    if inner.listeners.contains(&frame.args[0]) || inner.listeners.try_reserve(1).is_err() { return 0; }
+    if inner.listeners.contains(&frame.args[0]) || inner.listeners.try_reserve(1).is_err() {
+        return 0;
+    }
     inner.listeners.push(frame.args[0]);
     1
 }
 
 pub extern "C" fn nt_user_remove_clipboard_format_listener(frame: &SyscallFrame) -> u64 {
     let mut inner = super::CLIPBOARD.data.lock();
-    let Some(index) = inner.listeners.iter().position(|hwnd| *hwnd == frame.args[0]) else { return 0 };
+    let Some(index) = inner
+        .listeners
+        .iter()
+        .position(|hwnd| *hwnd == frame.args[0])
+    else {
+        return 0;
+    };
     inner.listeners.remove(index);
     1
 }
@@ -97,10 +107,14 @@ pub extern "C" fn nt_user_get_clipboard_viewer(_: &SyscallFrame) -> u64 {
 
 pub extern "C" fn nt_user_set_clipboard_viewer(frame: &SyscallFrame) -> u64 {
     let manager = crate::libs::win32k::window::WINDOW_MANAGER.lock();
-    if manager.get_window(frame.args[0]).is_none() { return 0; }
+    if manager.get_window(frame.args[0]).is_none() {
+        return 0;
+    }
     let previous = {
         let mut inner = super::CLIPBOARD.data.lock();
-        if inner.viewer == frame.args[0] { return 0; }
+        if inner.viewer == frame.args[0] {
+            return 0;
+        }
         core::mem::replace(&mut inner.viewer, frame.args[0])
     };
     drop(manager);
@@ -111,14 +125,26 @@ pub extern "C" fn nt_user_set_clipboard_viewer(frame: &SyscallFrame) -> u64 {
 pub extern "C" fn nt_user_change_clipboard_chain(frame: &SyscallFrame) -> u64 {
     let viewer = {
         let mut inner = super::CLIPBOARD.data.lock();
-        if inner.viewer == frame.args[0] { inner.viewer = frame.args[1]; return 1; }
+        if inner.viewer == frame.args[0] {
+            inner.viewer = frame.args[1];
+            return 1;
+        }
         inner.viewer
     };
     if viewer != 0 {
-        crate::libs::win32k::message::post_message(viewer, 0x030d, frame.args[0], frame.args[1] as i64);
+        crate::libs::win32k::message::post_message(
+            viewer,
+            0x030d,
+            frame.args[0],
+            frame.args[1] as i64,
+        );
     }
     1
 }
 
-pub extern "C" fn nt_user_get_open_clipboard_window(_: &SyscallFrame) -> u64 { super::get_open_window() }
-pub extern "C" fn nt_user_get_clipboard_owner(_: &SyscallFrame) -> u64 { super::get_owner() }
+pub extern "C" fn nt_user_get_open_clipboard_window(_: &SyscallFrame) -> u64 {
+    super::get_open_window()
+}
+pub extern "C" fn nt_user_get_clipboard_owner(_: &SyscallFrame) -> u64 {
+    super::get_owner()
+}

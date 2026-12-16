@@ -5,10 +5,10 @@ use super::objects::{self, GdiHandleTable, GdiObjectType, GdiRegion, Rect};
 use super::region_geometry::Region;
 pub use super::region_geometry::{RegionCombineMode, RegionType};
 
-#[path = "region/services.rs"]
-pub mod services;
 #[path = "region/curves.rs"]
 mod curves;
+#[path = "region/services.rs"]
+pub mod services;
 
 pub(super) fn replace_geometry(handle: u64, geometry: Region) -> bool {
     objects::with_handle_table(|table| {

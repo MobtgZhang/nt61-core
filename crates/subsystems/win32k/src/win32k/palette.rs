@@ -70,7 +70,12 @@ fn zero_buffer(size: usize) -> Option<Vec<u8>> {
 pub extern "C" fn nt_gdi_create_halftone_palette(_frame: &SyscallFrame) -> u64 {
     let handle = objects::gdi_create_palette();
     let success = with_palette(handle, |palette, _| {
-        let mut system = [PaletteEntry { red: 0, green: 0, blue: 0, flags: 0 }; 20];
+        let mut system = [PaletteEntry {
+            red: 0,
+            green: 0,
+            blue: 0,
+            flags: 0,
+        }; 20];
         system.copy_from_slice(&palette.entries);
         if palette.entries.try_reserve_exact(256 - 20).is_err() {
             return false;
@@ -92,7 +97,8 @@ pub extern "C" fn nt_gdi_create_halftone_palette(_frame: &SyscallFrame) -> u64 {
         }
         palette.num_entries = 256;
         true
-    }).unwrap_or(false);
+    })
+    .unwrap_or(false);
     if !success {
         objects::gdi_delete_object(handle);
         return 0;

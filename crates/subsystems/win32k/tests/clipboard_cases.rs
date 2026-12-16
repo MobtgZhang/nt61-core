@@ -1,5 +1,8 @@
 use crate::{call, clipboard::*, mm::user_copy::allow};
-use services::{nt_user_get_priority_clipboard_format as priority, nt_user_get_updated_clipboard_formats as updated};
+use services::{
+    nt_user_get_priority_clipboard_format as priority,
+    nt_user_get_updated_clipboard_formats as updated,
+};
 
 #[test]
 fn native_format_queries_use_storage_and_validate_caller_buffers() {
@@ -48,13 +51,42 @@ fn native_format_queries_use_storage_and_validate_caller_buffers() {
 
 #[test]
 fn ownership_survives_readonly_opens_and_only_modified_close_notifies_live_listeners() {
-    use crate::{window::{WindowStyle, WINDOW_MANAGER}, libs::win32k::message::POSTED};
+    use crate::{
+        libs::win32k::message::POSTED,
+        window::{WindowStyle, WINDOW_MANAGER},
+    };
     let _guard = TEST_LOCK.lock();
-    if is_open() { close_clipboard(); }
-    let owner = WINDOW_MANAGER.lock().create_window(&[], &[], WindowStyle::VISIBLE, 0, 0, 0, 100, 100, None, 0, 0).unwrap();
-    let listener = WINDOW_MANAGER.lock().create_window(&[], &[], 0, 0, 0, 0, 50, 50, None, 0, 0).unwrap();
-    assert_eq!(call(services::nt_user_add_clipboard_format_listener, &[listener]), 1);
-    assert_eq!(call(services::nt_user_add_clipboard_format_listener, &[listener]), 0);
+    if is_open() {
+        close_clipboard();
+    }
+    let owner = WINDOW_MANAGER
+        .lock()
+        .create_window(
+            &[],
+            &[],
+            WindowStyle::VISIBLE,
+            0,
+            0,
+            0,
+            100,
+            100,
+            None,
+            0,
+            0,
+        )
+        .unwrap();
+    let listener = WINDOW_MANAGER
+        .lock()
+        .create_window(&[], &[], 0, 0, 0, 0, 50, 50, None, 0, 0)
+        .unwrap();
+    assert_eq!(
+        call(services::nt_user_add_clipboard_format_listener, &[listener]),
+        1
+    );
+    assert_eq!(
+        call(services::nt_user_add_clipboard_format_listener, &[listener]),
+        0
+    );
     assert!(open_clipboard(owner));
     assert_eq!(get_open_window(), owner);
     assert!(empty_clipboard());
@@ -63,7 +95,14 @@ fn ownership_survives_readonly_opens_and_only_modified_close_notifies_live_liste
     let sequence = get_sequence_number();
     assert!(close_clipboard());
     assert_eq!(get_sequence_number(), sequence);
-    let notifications = || POSTED.lock().unwrap().iter().filter(|entry| entry.0 == listener && entry.1 == 0x31d).count();
+    let notifications = || {
+        POSTED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.0 == listener && entry.1 == 0x31d)
+            .count()
+    };
     assert_eq!(notifications(), 1);
     assert!(open_clipboard(0));
     assert_eq!(get_owner(), owner);
@@ -72,5 +111,11 @@ fn ownership_survives_readonly_opens_and_only_modified_close_notifies_live_liste
     assert!(crate::window::destroy_window_internal(listener));
     assert!(crate::window::destroy_window_internal(owner));
     assert_eq!(get_owner(), 0);
-    assert_eq!(call(services::nt_user_remove_clipboard_format_listener, &[listener]), 0);
+    assert_eq!(
+        call(
+            services::nt_user_remove_clipboard_format_listener,
+            &[listener]
+        ),
+        0
+    );
 }

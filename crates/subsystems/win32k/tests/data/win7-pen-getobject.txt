@@ -1,0 +1,5 @@
+66 original Win7 SP1 x64 cjGetBrushOrPen isolated helper cases, RVA0x1fba08.
+Source SHA256 20ada396709e694b47976a269fe0c1c640192eed9e39ec288157aeffa8e9ad4b
+Each64-byte record: 4 LE DWORDs(kind0 legacy/1 legacyNULL/2 extendedUSERSTYLE,cbBuffer,outputNonNull,return),48 output bytes with initial0xa5 sentinel.
+LegacyNULL cb32 helper leaves bytes28..31 untouched; the implementation zeroes these bytes to avoid exposing kernel stack data.
+Original geometric conversion external bFToL hook used integral fixtures3,2; original bFToL separately measured for15 boundary values in build/win7-pen-bftol-emulation.json.

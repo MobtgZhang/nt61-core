@@ -77,7 +77,10 @@ fn select(hdc: u64, family: &str) -> u64 {
         description[28 + index * 2..30 + index * 2].copy_from_slice(&unit.to_le_bytes());
     }
     allow(description.as_ptr() as u64, description.len(), false);
-    let font = call(nt_gdi_hfont_create, &[description.as_ptr() as u64, 420, 0, 0, 0]);
+    let font = call(
+        nt_gdi_hfont_create,
+        &[description.as_ptr() as u64, 420, 0, 0, 0],
+    );
     description.fill(0); // The logical font owns a captured description.
     assert_ne!(font, 0);
     dc::gre_select_object(hdc, font);
@@ -94,9 +97,14 @@ fn native_logical_font_capture_rejects_inaccessible_and_unsupported_cache_modes(
     assert_eq!(call(nt_gdi_hfont_create, &[address, 420, 0, 0, 0]), 0);
     allow(address, description.len(), false);
     for arguments in [
-        [address, 0, 0, 0, 0], [address, 421, 0, 0, 0], [address, 420, 1, 0, 0],
-        [address, 420, 0, 1, 0], [address, 420, 0, 0, 1],
-    ] { assert_eq!(call(nt_gdi_hfont_create, &arguments), 0); }
+        [address, 0, 0, 0, 0],
+        [address, 421, 0, 0, 0],
+        [address, 420, 1, 0, 0],
+        [address, 420, 0, 1, 0],
+        [address, 420, 0, 0, 1],
+    ] {
+        assert_eq!(call(nt_gdi_hfont_create, &arguments), 0);
+    }
     description[352] = 1; // Native Nt wrapper clears the user design-axis count.
     core::hint::black_box(&description);
     let font = call(nt_gdi_hfont_create, &[address, 420, 0, 0, 0]);
@@ -125,15 +133,39 @@ fn native_logical_font_preserves_logfont_fields_and_has_independent_lifetime() {
     objects::with_handle_table(|table| {
         let entry = table.get(first).unwrap();
         assert_eq!(entry.get_type(), Some(objects::GdiObjectType::Font));
-        assert_eq!(entry.process_id, ps::thread::IDENTITY.with(|id| id.get().0) as u32);
+        assert_eq!(
+            entry.process_id,
+            ps::thread::IDENTITY.with(|id| id.get().0) as u32
+        );
         // SAFETY: the object table guard keeps the live font allocated.
         let font = unsafe { &*(entry.obj_ptr as *const objects::GdiFont) };
-        assert_eq!([font.height, font.width, font.escapement, font.orientation, font.weight],
-                   [-25, 12, 900, 450, 700]);
-        assert_eq!([font.italic, font.underline, font.strike_out, font.charset,
-                    font.out_precision, font.clip_precision, font.quality, font.pitch_and_family],
-                   [1, 1, 1, 2, 3, 4, 5, 6]);
-        assert_eq!(String::from_utf16(&font.face_name[..13]).unwrap(), "Captured Face");
+        assert_eq!(
+            [
+                font.height,
+                font.width,
+                font.escapement,
+                font.orientation,
+                font.weight
+            ],
+            [-25, 12, 900, 450, 700]
+        );
+        assert_eq!(
+            [
+                font.italic,
+                font.underline,
+                font.strike_out,
+                font.charset,
+                font.out_precision,
+                font.clip_precision,
+                font.quality,
+                font.pitch_and_family
+            ],
+            [1, 1, 1, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(
+            String::from_utf16(&font.face_name[..13]).unwrap(),
+            "Captured Face"
+        );
     });
     assert!(objects::gdi_delete_object(first));
     assert!(!objects::gdi_delete_object(first));

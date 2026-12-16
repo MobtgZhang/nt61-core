@@ -4,7 +4,9 @@ use super::*;
 use window::{services::*, WindowManager, WindowStyle, WindowStyleEx, WINDOW_MANAGER};
 
 fn create(manager: &mut WindowManager, parent: Option<u64>, style: u32, ex: u32) -> u64 {
-    manager.create_window(&[], &[], style, ex, 10, 10, 100, 100, parent, 0, 0).unwrap()
+    manager
+        .create_window(&[], &[], style, ex, 10, 10, 100, 100, parent, 0, 0)
+        .unwrap()
 }
 
 fn global_window() -> u64 {
@@ -15,8 +17,14 @@ fn global_window() -> u64 {
 fn properties_store_full_width_handles_replace_and_remove_atom_entries() {
     let hwnd = global_window();
     assert_eq!(call(nt_user_get_prop, &[hwnd, 0xc001]), 0);
-    assert_eq!(call(nt_user_set_prop, &[hwnd, 0xc001, 0xfedc_ba98_7654_3210]), 1);
-    assert_eq!(call(nt_user_get_prop, &[hwnd, 0xc001]), 0xfedc_ba98_7654_3210);
+    assert_eq!(
+        call(nt_user_set_prop, &[hwnd, 0xc001, 0xfedc_ba98_7654_3210]),
+        1
+    );
+    assert_eq!(
+        call(nt_user_get_prop, &[hwnd, 0xc001]),
+        0xfedc_ba98_7654_3210
+    );
     assert_eq!(call(nt_user_set_prop, &[hwnd, 0xc001, 123]), 1);
     assert_eq!(call(nt_user_set_prop, &[hwnd, 0xc002, 456]), 1);
     assert_eq!(call(nt_user_remove_prop, &[hwnd, 0xc001]), 123);
@@ -60,8 +68,18 @@ fn owners_are_not_parents_and_destroying_a_parent_destroys_its_children() {
 fn child_point_queries_use_immediate_siblings_and_half_open_client_bounds() {
     let mut manager = WindowManager::new();
     let parent = create(&mut manager, None, 0, 0);
-    let lower = create(&mut manager, Some(parent), WindowStyle::CHILD | WindowStyle::VISIBLE, 0);
-    let upper = create(&mut manager, Some(parent), WindowStyle::CHILD, WindowStyleEx::TRANSPARENT);
+    let lower = create(
+        &mut manager,
+        Some(parent),
+        WindowStyle::CHILD | WindowStyle::VISIBLE,
+        0,
+    );
+    let upper = create(
+        &mut manager,
+        Some(parent),
+        WindowStyle::CHILD,
+        WindowStyleEx::TRANSPARENT,
+    );
     let nested = create(&mut manager, Some(lower), WindowStyle::CHILD, 0);
     assert_eq!(manager.child_from_point(parent, 20, 20, 0), Some(upper));
     assert_eq!(manager.child_from_point(parent, 20, 20, 1), Some(lower));
@@ -117,7 +135,9 @@ fn property_calls_serialize_with_window_teardown() {
     let hwnd = global_window();
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for value in 0..1000 { call(nt_user_set_prop, &[hwnd, 1, value]); }
+            for value in 0..1000 {
+                call(nt_user_set_prop, &[hwnd, 1, value]);
+            }
         });
         assert!(window::destroy_window_internal(hwnd));
     });
@@ -133,18 +153,30 @@ fn prop_list_reports_required_bytes_then_copies_whole_items_with_zero_padding() 
     let mut count = 0u32;
     let count_address = &mut count as *mut u32 as u64;
     mm::user_copy::allow(count_address, 4, true);
-    assert_eq!(call(nt_user_build_prop_list, &[hwnd, 0, 0, count_address]), 0);
+    assert_eq!(
+        call(nt_user_build_prop_list, &[hwnd, 0, 0, count_address]),
+        0
+    );
     assert_eq!(count, 32);
     let mut item = [0xaau8; 16];
     let address = item.as_mut_ptr() as u64;
     mm::user_copy::allow(address, 16, true);
-    assert_eq!(call(nt_user_build_prop_list, &[hwnd, address, 15, count_address]), 0xc000000d);
+    assert_eq!(
+        call(nt_user_build_prop_list, &[hwnd, address, 15, count_address]),
+        0xc000000d
+    );
     assert_eq!(item, [0xaa; 16]);
-    assert_eq!(call(nt_user_build_prop_list, &[hwnd, address, 16, count_address]), 0);
+    assert_eq!(
+        call(nt_user_build_prop_list, &[hwnd, address, 16, count_address]),
+        0
+    );
     assert_eq!(count, 1);
     assert_eq!(&item[..8], &0xc010u64.to_le_bytes());
     assert_eq!(&item[8..], &u64::MAX.to_le_bytes());
-    assert_eq!(call(nt_user_build_prop_list, &[hwnd, 1, 16, count_address]), 0xc0000005);
+    assert_eq!(
+        call(nt_user_build_prop_list, &[hwnd, 1, 16, count_address]),
+        0xc0000005
+    );
     window::destroy_window_internal(hwnd);
 }
 
@@ -152,9 +184,21 @@ fn prop_list_reports_required_bytes_then_copies_whole_items_with_zero_padding() 
 fn placement_validates_length_and_preserves_restore_rectangle_while_minimized() {
     use window::placement::*;
     let hwnd = global_window();
-    let mut placement = Placement { length: 44, flags: 0, show: 2,
-        min_x: 40, min_y: 50, max_x: -1, max_y: -1,
-        normal: Rect { left: 30, top: 40, right: 230, bottom: 140 } };
+    let mut placement = Placement {
+        length: 44,
+        flags: 0,
+        show: 2,
+        min_x: 40,
+        min_y: 50,
+        max_x: -1,
+        max_y: -1,
+        normal: Rect {
+            left: 30,
+            top: 40,
+            right: 230,
+            bottom: 140,
+        },
+    };
     let pointer = &mut placement as *mut Placement as u64;
     mm::user_copy::allow(pointer, 44, true);
     assert_eq!(call(nt_user_set_window_placement, &[hwnd, pointer]), 1);
@@ -166,7 +210,10 @@ fn placement_validates_length_and_preserves_restore_rectangle_while_minimized() 
     placement.show = 9;
     let pointer = user_pointer(&mut placement, true);
     assert_eq!(call(nt_user_set_window_placement, &[hwnd, pointer]), 1);
-    assert_eq!(WINDOW_MANAGER.lock().get_window(hwnd).unwrap().rect.left, 30);
+    assert_eq!(
+        WINDOW_MANAGER.lock().get_window(hwnd).unwrap().rect.left,
+        30
+    );
     placement.length = 43;
     let pointer = user_pointer(&mut placement, true);
     assert_eq!(call(nt_user_get_window_placement, &[hwnd, pointer]), 0);
@@ -183,13 +230,36 @@ fn placement_validates_length_and_preserves_restore_rectangle_while_minimized() 
 fn pointer_attributes_preserve_high_bits_and_long_and_word_use_their_own_width() {
     use window::attributes::*;
     let hwnd = global_window();
-    WINDOW_MANAGER.lock().get_window_mut(hwnd).unwrap().extra.resize(12, 0);
-    assert_eq!(call(nt_user_set_window_long_ptr, &[hwnd, (-21i32) as u64, u64::MAX]), 0);
-    assert_eq!(call(nt_user_set_window_long_ptr, &[hwnd, (-21i32) as u64, 1]), u64::MAX);
-    assert_eq!(call(nt_user_set_window_long_ptr, &[hwnd, 0, 0x1122334455667788]), 0);
-    assert_eq!(call(nt_user_set_window_long, &[hwnd, 0, 0xaabbccdd]), 0x55667788);
+    WINDOW_MANAGER
+        .lock()
+        .get_window_mut(hwnd)
+        .unwrap()
+        .extra
+        .resize(12, 0);
+    assert_eq!(
+        call(
+            nt_user_set_window_long_ptr,
+            &[hwnd, (-21i32) as u64, u64::MAX]
+        ),
+        0
+    );
+    assert_eq!(
+        call(nt_user_set_window_long_ptr, &[hwnd, (-21i32) as u64, 1]),
+        u64::MAX
+    );
+    assert_eq!(
+        call(nt_user_set_window_long_ptr, &[hwnd, 0, 0x1122334455667788]),
+        0
+    );
+    assert_eq!(
+        call(nt_user_set_window_long, &[hwnd, 0, 0xaabbccdd]),
+        0x55667788
+    );
     assert_eq!(call(nt_user_set_window_word, &[hwnd, 4, 0xeeee]), 0x3344);
-    assert_eq!(call(nt_user_set_window_long_ptr, &[hwnd, 0, 0]), 0x1122eeeeaabbccdd);
+    assert_eq!(
+        call(nt_user_set_window_long_ptr, &[hwnd, 0, 0]),
+        0x1122eeeeaabbccdd
+    );
     assert_eq!(call(nt_user_set_window_long_ptr, &[hwnd, 5, 1]), 0);
     window::destroy_window_internal(hwnd);
 }
@@ -198,16 +268,27 @@ fn pointer_attributes_preserve_high_bits_and_long_and_word_use_their_own_width()
 fn hit_testing_respects_front_root_before_descending_into_children() {
     use window::attributes::nt_user_window_from_physical_point;
     let back = global_window();
-    let child = create(&mut WINDOW_MANAGER.lock(), Some(back), WindowStyle::CHILD | WindowStyle::VISIBLE, 0);
+    let child = create(
+        &mut WINDOW_MANAGER.lock(),
+        Some(back),
+        WindowStyle::CHILD | WindowStyle::VISIBLE,
+        0,
+    );
     let front = global_window();
     {
         let mut manager = WINDOW_MANAGER.lock();
         manager.set_window_pos(back, 5000, 5000, 100, 100);
         manager.set_window_pos(front, 5000, 5000, 100, 100);
     }
-    assert_eq!(call(nt_user_window_from_physical_point, &[5030, 5030]), front);
+    assert_eq!(
+        call(nt_user_window_from_physical_point, &[5030, 5030]),
+        front
+    );
     window::destroy_window_internal(front);
-    assert_eq!(call(nt_user_window_from_physical_point, &[5030, 5030]), child);
+    assert_eq!(
+        call(nt_user_window_from_physical_point, &[5030, 5030]),
+        child
+    );
     window::destroy_window_internal(back);
 }
 
@@ -215,7 +296,12 @@ fn hit_testing_respects_front_root_before_descending_into_children() {
 fn client_bounds_remain_ordered_for_extreme_and_tiny_rectangles() {
     let mut window = window::WindowObject::new(1);
     window.style = WindowStyle::CAPTION | WindowStyle::BORDER;
-    window.rect = Rect { left: i32::MIN, top: i32::MIN, right: i32::MAX, bottom: i32::MAX };
+    window.rect = Rect {
+        left: i32::MIN,
+        top: i32::MIN,
+        right: i32::MAX,
+        bottom: i32::MAX,
+    };
     window.update_client_rect();
     assert!(window.client_rect.right > 0 && window.client_rect.bottom > 0);
     window.set_rect(10, 10, 1, 1);
@@ -240,15 +326,55 @@ fn registered_class_keeps_identity_after_module_changes_and_uses_case_insensitiv
     mm::user_copy::allow(name.as_ptr() as u64, name.len() * 2, false);
     mm::user_copy::allow(raw_name.as_ptr() as u64, 16, false);
     mm::user_copy::allow(class.as_ptr() as u64, 80, false);
-    let atom = call(nt_user_register_class_ex_wow, &[class.as_ptr() as u64, raw_name.as_ptr() as u64, 0, 0, 0, 0, 0]);
+    let atom = call(
+        nt_user_register_class_ex_wow,
+        &[
+            class.as_ptr() as u64,
+            raw_name.as_ptr() as u64,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+    );
     assert_ne!(atom, 0);
-    assert_eq!(call(nt_user_register_class_ex_wow, &[class.as_ptr() as u64, raw_name.as_ptr() as u64, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(
+        call(
+            nt_user_register_class_ex_wow,
+            &[
+                class.as_ptr() as u64,
+                raw_name.as_ptr() as u64,
+                0,
+                0,
+                0,
+                0,
+                0
+            ]
+        ),
+        0
+    );
     let lower: Vec<u16> = "classidentitytest".encode_utf16().collect();
-    let hwnd = WINDOW_MANAGER.lock().create_window(&lower, &[], 0, 0, 0, 0, 40, 40, None, 0, 0).unwrap();
-    assert_eq!(WINDOW_MANAGER.lock().get_window(hwnd).unwrap().extra.len(), 16);
-    assert_eq!(call(nt_user_set_class_long_ptr, &[hwnd, (-16i32) as u32 as u64, 0x5678, 0]), 0x9999);
+    let hwnd = WINDOW_MANAGER
+        .lock()
+        .create_window(&lower, &[], 0, 0, 0, 0, 40, 40, None, 0, 0)
+        .unwrap();
+    assert_eq!(
+        WINDOW_MANAGER.lock().get_window(hwnd).unwrap().extra.len(),
+        16
+    );
+    assert_eq!(
+        call(
+            nt_user_set_class_long_ptr,
+            &[hwnd, (-16i32) as u32 as u64, 0x5678, 0]
+        ),
+        0x9999
+    );
     assert_eq!(call(nt_user_set_class_long_ptr, &[hwnd, 0, u64::MAX, 0]), 0);
-    assert_eq!(call(nt_user_set_class_long_ptr, &[hwnd, 0, 99, 0]), u64::MAX);
+    assert_eq!(
+        call(nt_user_set_class_long_ptr, &[hwnd, 0, 99, 0]),
+        u64::MAX
+    );
     assert_eq!(call(nt_user_set_class_word, &[hwnd, 7, 0x1234]), 0);
     assert_eq!(call(nt_user_set_class_long_ptr, &[hwnd, 5, 1, 0]), 0);
     window::destroy_window_internal(hwnd);

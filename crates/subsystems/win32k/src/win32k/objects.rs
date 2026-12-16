@@ -530,14 +530,28 @@ impl GdiFont {
 
     /// Preserve the native logical description independently of font realization.
     pub(super) fn logical_description(&self) -> [u8; 356] {
-        if let Some(bytes) = self.captured_description { return bytes; }
+        if let Some(bytes) = self.captured_description {
+            return bytes;
+        }
         let mut bytes = [0; 356];
         for (slot, value) in bytes[..20].chunks_exact_mut(4).zip([
-            self.height, self.width, self.escapement, self.orientation, self.weight,
-        ]) { slot.copy_from_slice(&value.to_le_bytes()); }
+            self.height,
+            self.width,
+            self.escapement,
+            self.orientation,
+            self.weight,
+        ]) {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
         bytes[20..28].copy_from_slice(&[
-            self.italic, self.underline, self.strike_out, self.charset,
-            self.out_precision, self.clip_precision, self.quality, self.pitch_and_family,
+            self.italic,
+            self.underline,
+            self.strike_out,
+            self.charset,
+            self.out_precision,
+            self.clip_precision,
+            self.quality,
+            self.pitch_and_family,
         ]);
         for (slot, unit) in bytes[28..92].chunks_exact_mut(2).zip(self.face_name) {
             slot.copy_from_slice(&unit.to_le_bytes());
@@ -593,15 +607,15 @@ impl GdiBitmap {
         let allocation_size = pitch.checked_mul(rows)?;
         // Pointer offsets must fit isize even when the dimensions fit LONG.
         isize::try_from(allocation_size).ok()?;
-        let bits = crate::mm::pool::allocate(
-            crate::mm::pool::PoolType::NonPaged, allocation_size,
-        );
+        let bits = crate::mm::pool::allocate(crate::mm::pool::PoolType::NonPaged, allocation_size);
         if bits.is_null() {
             return None;
         }
         // SAFETY: the fresh, exclusively owned allocation has allocation_size
         // bytes. Initialize padding too, before any bitmap reader can see it.
-        unsafe { bits.write_bytes(0, allocation_size); }
+        unsafe {
+            bits.write_bytes(0, allocation_size);
+        }
 
         Some(Self {
             type_: GdiObjectType::Bitmap as u8,
@@ -840,8 +854,14 @@ impl GdiRegion {
 /// create a pen
 pub fn gdi_create_pen(style: PenStyle, width: i32, color: u32) -> u64 {
     let input = super::pen_services::PenParameters {
-        style: style as u32, width: width as u32, brush_style: 0, color,
-        client_hatch: 0, hatch: 0, style_count: 0, old_style: true,
+        style: style as u32,
+        width: width as u32,
+        brush_style: 0,
+        color,
+        client_hatch: 0,
+        hatch: 0,
+        style_count: 0,
+        old_style: true,
     };
     match super::pen_services::validate_pen(input, None) {
         Ok(Some(pen)) => gdi_publish_pen(pen),
@@ -859,17 +879,28 @@ pub(super) fn gdi_publish_pen(pen: GdiPen) -> u64 {
         crate::mm::pool::PoolType::NonPaged,
         core::mem::size_of::<GdiPen>(),
     );
-    if memory.is_null() { return 0; }
-    let kind = if pen.legacy { GdiObjectType::Pen } else { GdiObjectType::ExtPen };
+    if memory.is_null() {
+        return 0;
+    }
+    let kind = if pen.legacy {
+        GdiObjectType::Pen
+    } else {
+        GdiObjectType::ExtPen
+    };
     // SAFETY: fresh aligned pool allocation, not yet exposed through a handle.
-    unsafe { memory.cast::<GdiPen>().write(pen); }
+    unsafe {
+        memory.cast::<GdiPen>().write(pen);
+    }
     let handle = get_handle_table().allocate(
-        kind, memory as u64,
+        kind,
+        memory as u64,
         super::window::input_context::caller_identity().0 as u32,
     );
     if handle == 0 {
         // SAFETY: no handle was published; GdiPen owns only embedded values.
-        unsafe { let _ = crate::mm::pool::free(memory); }
+        unsafe {
+            let _ = crate::mm::pool::free(memory);
+        }
     }
     handle
 }
@@ -879,11 +910,15 @@ pub(super) fn gdi_publish_pen(pen: GdiPen) -> u64 {
 pub fn gdi_get_pen(handle: u64) -> Option<GdiPen> {
     let table = get_handle_table();
     let entry = table.get(handle)?;
-    if !matches!(entry.get_type(), Some(GdiObjectType::Pen | GdiObjectType::ExtPen))
-        || entry.obj_ptr == 0
+    if !matches!(
+        entry.get_type(),
+        Some(GdiObjectType::Pen | GdiObjectType::ExtPen)
+    ) || entry.obj_ptr == 0
         || entry.process_id != 0
             && entry.process_id != super::window::input_context::caller_identity().0 as u32
-    { return None; }
+    {
+        return None;
+    }
     // SAFETY: the validated pen-family entry remains protected by table guard.
     Some(unsafe { *(entry.obj_ptr as *const GdiPen) })
 }
@@ -1009,7 +1044,9 @@ pub(super) fn gdi_create_logical_font(description: GdiFont) -> u64 {
 
     // SAFETY: this fresh pool allocation has space and alignment for GdiFont;
     // no handle can observe it until the initialized object is published.
-    unsafe { (font as *mut GdiFont).write(description); }
+    unsafe {
+        (font as *mut GdiFont).write(description);
+    }
 
     let mut handle_table = get_handle_table();
     let _ = &handle_table;
@@ -1054,7 +1091,9 @@ pub fn gdi_create_bitmap(width: i32, height: i32, bit_count: u16) -> u64 {
 
     // SAFETY: initialize the fresh allocation without dropping uninitialized
     // memory. Ownership of the pixels moves into the published bitmap.
-    unsafe { bitmap_mem.cast::<GdiBitmap>().write(bitmap); }
+    unsafe {
+        bitmap_mem.cast::<GdiBitmap>().write(bitmap);
+    }
 
     let mut handle_table = get_handle_table();
     let _ = &handle_table;

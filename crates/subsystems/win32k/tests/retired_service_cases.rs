@@ -14,16 +14,21 @@ impl CallerTeb {
         let pointer = user_pointer(&mut *words, writable);
         let thread = ps::thread::get_current_ethread();
         // SAFETY: the fixture has an exclusive per-host-thread ETHREAD.
-        let previous = unsafe { core::mem::replace(&mut (*thread).kthread.teb, pointer as *mut u8) };
+        let previous =
+            unsafe { core::mem::replace(&mut (*thread).kthread.teb, pointer as *mut u8) };
         Self { words, previous }
     }
-    fn error(&self) -> u32 { self.words[26] }
+    fn error(&self) -> u32 {
+        self.words[26]
+    }
 }
 
 impl Drop for CallerTeb {
     fn drop(&mut self) {
         // SAFETY: restore the current thread pointer before the allocation dies.
-        unsafe { (*ps::thread::get_current_ethread()).kthread.teb = self.previous; }
+        unsafe {
+            (*ps::thread::get_current_ethread()).kthread.teb = self.previous;
+        }
     }
 }
 
@@ -41,17 +46,22 @@ fn retained_init_and_wait_preserve_last_error_and_ignore_unmapped_arguments() {
 
 #[test]
 fn obsolete_spool_entry_sets_not_supported_in_only_the_callers_teb() {
-    let handles: Vec<_> = [0, 5, 0xdeadbeef].into_iter().map(|before| {
-        std::thread::spawn(move || {
-            let teb = CallerTeb::new(before, true);
-            assert_eq!(call(nt_gdi_init_spool, &[]), 0);
-            assert_eq!(teb.error(), 50);
-            assert_eq!(call(nt_gdi_init, &[]), 1);
-            assert_eq!(call(nt_user_wait_for_msg_and_event, &[u64::MAX]), 0);
-            assert_eq!(teb.error(), 50);
+    let handles: Vec<_> = [0, 5, 0xdeadbeef]
+        .into_iter()
+        .map(|before| {
+            std::thread::spawn(move || {
+                let teb = CallerTeb::new(before, true);
+                assert_eq!(call(nt_gdi_init_spool, &[]), 0);
+                assert_eq!(teb.error(), 50);
+                assert_eq!(call(nt_gdi_init, &[]), 1);
+                assert_eq!(call(nt_user_wait_for_msg_and_event, &[u64::MAX]), 0);
+                assert_eq!(teb.error(), 50);
+            })
         })
-    }).collect();
-    for handle in handles { handle.join().unwrap(); }
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
 }
 
 #[test]

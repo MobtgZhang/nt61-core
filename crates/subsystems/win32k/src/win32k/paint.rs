@@ -641,6 +641,80 @@ mod tests {
         }
         assert!(crate::libs::win32k::window::destroy_window_internal(lower));
     }
+
+    #[test]
+    fn common_dc_clips_client_and_nonclient_regions_and_requires_its_acquiring_thread() {
+        use crate::ps::thread::IDENTITY;
+        use super::super::{dc, window::destroy_window_internal};
+
+        let (lower, upper) = {
+            let mut wm = WINDOW_MANAGER.lock();
+            let style = WindowStyle::VISIBLE | WindowStyle::CAPTION | WindowStyle::BORDER;
+            let lower = wm.create_window(&[], &[], style, 0, 3000, 3000, 120, 100, None, 0, 0)
+                .unwrap();
+            let upper = wm.create_window(&[], &[], WindowStyle::VISIBLE, 0, 3060, 3000, 60, 100,
+                None, 0, 0).unwrap();
+            (lower, upper)
+        };
+        let initial_paint = begin_paint(lower, |_| true).unwrap();
+        assert!(end_paint(lower, initial_paint));
+        assert!(invalidate_rect(lower, Some(Rect::new(4, 4, 10, 10)), false));
+        let client = get_window_dc(lower, false).unwrap();
+        let whole_window = get_window_dc(lower, true).unwrap();
+        for (hdc, clip) in [
+            (client, Rect::new(3002, 3022, 3060, 3098)),
+            (whole_window, Rect::new(3000, 3000, 3060, 3100)),
+        ] {
+            let dc = dc::get_dc(hdc).unwrap();
+            assert_eq!((dc.viewport_org.x, dc.viewport_org.y), (clip.left, clip.top));
+            assert_eq!(dc.paint_clip.as_ref().unwrap().rectangles(), &[clip]);
+        }
+        assert_eq!(get_update_rect(lower), Some(Rect::new(4, 4, 10, 10)));
+        assert!(!end_paint(lower, client));
+        let owner = IDENTITY.get();
+        IDENTITY.set((owner.0, owner.1 + 1));
+        let released_by_other_thread = release_common_dc(client);
+        IDENTITY.set(owner);
+        assert!(!released_by_other_thread);
+        assert!(release_common_dc(client));
+        assert!(!release_common_dc(client));
+        assert!(release_common_dc(whole_window));
+
+        let paint = begin_paint(lower, |_| true).unwrap();
+        assert!(!release_common_dc(paint));
+        assert!(end_paint(lower, paint));
+        assert!(destroy_window_internal(upper));
+        assert!(destroy_window_internal(lower));
+    }
+
+    #[test]
+    fn child_common_dc_writes_to_its_redirected_ancestor_and_clips_to_the_parent() {
+        use super::super::{dc, raster, window::{destroy_window_internal, redirection}};
+
+        let (parent, child) = {
+            let mut wm = WINDOW_MANAGER.lock();
+            let parent = wm.create_window(&[], &[], WindowStyle::VISIBLE, 0, 3500, 3500, 80, 60,
+                None, 0, 0).unwrap();
+            let child = wm.create_window(&[], &[], WindowStyle::VISIBLE | WindowStyle::CHILD,
+                0, 55, 30, 50, 30, Some(parent), 0, 0).unwrap();
+            (parent, child)
+        };
+        assert!(redirection::set_enabled(parent, true));
+        let hdc = get_window_dc(child, false).unwrap();
+        {
+            let dc = dc::get_dc(hdc).unwrap();
+            assert_eq!((dc.viewport_org.x, dc.viewport_org.y), (55, 30));
+            assert_eq!(dc.paint_clip.as_ref().unwrap().rectangles(), &[Rect::new(55, 30, 80, 60)]);
+            assert!(raster::set_pixel(&dc, 24, 1, 0xff));
+            assert!(!raster::set_pixel(&dc, 25, 1, 0xff));
+        }
+        assert!(release_common_dc(hdc));
+        let mut pixels = vec![0; 80 * 60];
+        redirection::copy_surface(parent, &mut pixels).unwrap();
+        assert_eq!(pixels[31 * 80 + 79], 0xff0000);
+        assert_eq!(pixels[32 * 80], 0);
+        assert!(destroy_window_internal(parent));
+    }
 }
 
 // =============================================================================

@@ -146,27 +146,42 @@ pub extern "C" fn nt_user_window_from_physical_point(frame: &SyscallFrame) -> u6
     // window before descending, so a child behind another root cannot win.
     let hit = |hwnd| {
         let window = manager.get_window(hwnd)?;
-        if !window.visible || !window.enabled { return None; }
+        if !window.visible || !window.enabled {
+            return None;
+        }
         let (left, top) = manager.client_screen_origin(window.parent)?;
         (x >= left + i64::from(window.rect.left)
             && x < left + i64::from(window.rect.right)
             && y >= top + i64::from(window.rect.top)
-            && y < top + i64::from(window.rect.bottom)).then_some(window)
+            && y < top + i64::from(window.rect.bottom))
+        .then_some(window)
     };
     let mut selected = manager.z_order.iter().rev().copied().find(|hwnd| {
-        manager.get_window(*hwnd).is_some_and(|window| window.parent.is_none())
+        manager
+            .get_window(*hwnd)
+            .is_some_and(|window| window.parent.is_none())
             && hit(*hwnd).is_some()
     });
     for _ in 0..MAX_WINDOWS {
         let Some(hwnd) = selected else { return 0 };
-        let Some(window) = manager.get_window(hwnd) else { return 0 };
-        let Some(origin) = manager.client_screen_origin(Some(hwnd)) else { return 0 };
+        let Some(window) = manager.get_window(hwnd) else {
+            return 0;
+        };
+        let Some(origin) = manager.client_screen_origin(Some(hwnd)) else {
+            return 0;
+        };
         let width = i64::from(window.client_rect.right) - i64::from(window.client_rect.left);
         let height = i64::from(window.client_rect.bottom) - i64::from(window.client_rect.top);
         if x < origin.0 || y < origin.1 || x >= origin.0 + width || y >= origin.1 + height {
             return hwnd;
         }
-        match window.children.iter().rev().copied().find(|child| hit(*child).is_some()) {
+        match window
+            .children
+            .iter()
+            .rev()
+            .copied()
+            .find(|child| hit(*child).is_some())
+        {
             Some(child) => selected = Some(child),
             None => return hwnd,
         }

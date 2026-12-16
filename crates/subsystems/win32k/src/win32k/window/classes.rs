@@ -171,14 +171,20 @@ pub extern "C" fn nt_user_set_class_word(frame: &SyscallFrame) -> u64 {
 /// mappings (such as sharp-s to two letters) are not ordinal equivalents.
 pub(super) fn same_class_name(left: &[u16; 64], right: &[u16; 64]) -> bool {
     fn uppercase(unit: u16) -> u16 {
-        let Some(character) = char::from_u32(u32::from(unit)) else { return unit };
+        let Some(character) = char::from_u32(u32::from(unit)) else {
+            return unit;
+        };
         let mut mapped = character.to_uppercase();
-        let Some(first) = mapped.next() else { return unit };
+        let Some(first) = mapped.next() else {
+            return unit;
+        };
         if mapped.next().is_some() || u32::from(first) > u16::MAX as u32 {
             unit
         } else {
             first as u16
         }
     }
-    left.iter().zip(right).all(|(&a, &b)| a == b || uppercase(a) == uppercase(b))
+    left.iter()
+        .zip(right)
+        .all(|(&a, &b)| a == b || uppercase(a) == uppercase(b))
 }

@@ -1,0 +1,8 @@
+Original NtGdiHfontCreate -> hfontCreate capture under Unicorn.
+Allocation/publication, thread stamp and name-capitalization bookkeeping are
+hooked. Payload copy and axis-count handling execute original instructions.
+Short captures leave original stack bytes undefined: masked in golden output.
+This is isolated machine code, not Windows kernel runtime.
+
+Source SHA256 20ada396709e694b47976a269fe0c1c640192eed9e39ec288157aeffa8e9ad4b
+65 records each856 bytes: four DWORD(count,axes,success,payload length),420 outputbytes,420 definedmask. Short-capture undefinedbytes masked; native axis count always overwritten0.

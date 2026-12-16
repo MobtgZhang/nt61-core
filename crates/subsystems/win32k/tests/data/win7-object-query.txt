@@ -1,0 +1,8 @@
+Execute original Win7 x64 object-query instructions with synthetic objects.
+Object locks/refcounts, brush attribute synchronization, semaphore and memmove are
+hooked. Probe faults route directly to the original Nt exception handler. This is
+isolated machine-code execution, not Windows kernel runtime. DIBSECTION excluded.
+
+Source SHA256 20ada396709e694b47976a269fe0c1c640192eed9e39ec288157aeffa8e9ad4b
+Entry RVAs ['0x89208', '0xb8cf0', '0x1fba08']
+672 records, 120 bytes each: kind(brush0,palette1,bitmap2), style, width/palette count, height, depth, supplied signed count, output-present, valid, return, reserved; 40 output bytes; 40 defined-byte masks. All scalar fields little-endian DWORD. Native BITMAP alignment padding20..24 is undefined and masked. Palette semaphore global is zero; backend hooks listed in generator.

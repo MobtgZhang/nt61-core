@@ -171,7 +171,9 @@ pub fn convert_object_attributes_32_to_64(oa32_ptr: ULONG32) -> Option<ObjectAtt
         return None;
     }
     let fields = crate::mm::user_copy::read_user_object::<[u32; 6]>(oa32_ptr as u64).ok()?;
-    if fields[0] != 24 { return None; }
+    if fields[0] != 24 {
+        return None;
+    }
     Some(ObjectAttributes64 {
         length: 48,
         root_directory: convert_handle_32_to_64(fields[1]),
@@ -197,10 +199,19 @@ pub fn convert_memory_basic_info_64_to_32(
 
     // Convert 64-bit structure to 32-bit
     let mbi32 = MemoryBasicInformation32 {
-        base_address: match u32::try_from(mbi64.base_address) { Ok(v) => v, Err(_) => return false },
-        allocation_base: match u32::try_from(mbi64.allocation_base) { Ok(v) => v, Err(_) => return false },
+        base_address: match u32::try_from(mbi64.base_address) {
+            Ok(v) => v,
+            Err(_) => return false,
+        },
+        allocation_base: match u32::try_from(mbi64.allocation_base) {
+            Ok(v) => v,
+            Err(_) => return false,
+        },
         allocation_protect: mbi64.allocation_protect,
-        region_size: match u32::try_from(mbi64.region_size) { Ok(v) => v, Err(_) => return false },
+        region_size: match u32::try_from(mbi64.region_size) {
+            Ok(v) => v,
+            Err(_) => return false,
+        },
         state: mbi64.state,
         protect: mbi64.protect,
         type_: mbi64.type_,

@@ -1,0 +1,54 @@
+Reference: Win7 SP1 x64 win32k.sys
+SHA256: 20ada396709e694b47976a269fe0c1c640192eed9e39ec288157aeffa8e9ad4b
+GreGetStringBitmapW RVA: 0x21ab90
+vInitSimple RVA: 0x1f0308
+Monochrome compositor RVA: 0x21a9e0
+
+Generator: scripts/fixtures/win7-stringbitmap-reference.py
+Run: PYTHONPATH=build/win7-services-python-deps python3 scripts/fixtures/win7-stringbitmap-reference.py --output build/win7-stringbitmap-replay.json --fixture build/win7-stringbitmap-replay.bin
+Compare: cmp build/win7-stringbitmap-replay.bin crates/subsystems/win32k/tests/data/win7-stringbitmap-layout.bin
+The generator verifies the image SHA256 and refuses to overwrite either output.
+Original image path: build/win7-sp1-x64-audit/original/4/Windows/System32/win32k.sys
+Full 1920-case result and 45 entrypoint cases: build/win7-stringbitmap-entrypoint-replay.json
+
+This is isolated original-instruction execution with synthetic DC/font locks,
+glyph retrieval, allocation and cleanup. The original ESTROBJ layout, size
+calculation and bit compositor execute. It is not Windows runtime evidence and
+does not establish font-driver metrics, hinting, linking or exception behavior.
+The original NtGdi entrypoint executes too, with synthetic allocator, ProbeForWrite
+and memcpy hooks. The 45 entry cases cover low32 count/capacity conversion,
+short/full output, oversized capacity and the exact required output probe size.
+Pointer faults and original SEH handlers are not exercised.
+
+Binary layout of win7-stringbitmap-layout.bin: repeated six little-endian i32
+values (flags, integer_a, integer_b, integer_c, ink_height, output_length),
+followed by output_length bytes returned by original GreGetStringBitmapW.
+Flags bit 0 selects fixed character increment; bit 1 sets FO_CLEARTYPE_X.
+Each output starts with u32 width and u32 cell_height, followed by top-down,
+high-bit-first monochrome pixels with byte-aligned rows. There are 320 records.
+FO_CLEARTYPE_X here establishes the original background-rectangle expansion;
+glyph retrieval is synthetic and supplies monochrome bits. This does not
+establish ClearType sample generation or rendering.
+
+Service NtGdiGetStringBitmapW remains unregistered. Original x64 entrypoint
+0x21be60 accepts only count==1 and uses (hdc,string,count,capacity,output).
+It captures one WCHAR, returns required size on short buffers without probing
+or writing output, and rejects capacities greater than 0x2710000. Original
+helper requires XFORM flags SCALE|UNITY|NO_TRANSLATION, rejects FO_PATHOBJ,
+and rejects a nonzero RFONT+0x184 or DC+0x854. The mapping from the local SFNT
+backend to those RFONT fields and metrics is unresolved; no constant failure
+or partially implemented syscall is added.
+
+RFONT starts with public FONTOBJ (flFontType +0xc); RFONT+0x48 selects
+FO_GLYPHBITS (1) versus FO_PATHOBJ (2), established by bRealizeFont at
+0x20665..0x207b9 and the public winddi constants. RFONT+0x184 is device-space
+orientation, stored after ulSimpleOrientation (0x205d0) or normalized logical
+orientation (0x2052e). DC+0x854 is normalized -lfEscapement (0x78afd..0x78b15):
+LFONT's LOGFONT starts +0x114 and lfEscapement is +8.
+
+bGetDEVICEMETRICS at 0x1a404 calls PDEVOBJ::QueryFontData with mode3
+(QFD_MAXEXTENTS). It copies driver lD (+0x14) to RFONT+0x130, rounds
+(fxMaxAscender+8)>>4 to RFONT+0x154, and rounds
+(fxMaxAscender+fxMaxDescender+8)>>4 to RFONT+0x158. These are realized
+driver metrics, not sufficient evidence for deriving identical values from
+SFNT outline bounds or post.is_monospaced alone.

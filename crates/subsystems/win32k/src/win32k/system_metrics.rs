@@ -12,8 +12,11 @@ pub extern "C" fn nt_user_get_system_metrics(frame: &SyscallFrame) -> u64 {
     // The current shell reserves 40 pixels at the bottom. Configurable taskbar
     // placement, DPI and themes require a shared session settings service.
     nt61_win32_metrics::Display {
-        width, height, work_width: width, work_height: height.saturating_sub(40).max(0),
+        width,
+        height,
+        work_width: width,
+        work_height: height.saturating_sub(40).max(0),
         max_track_padding: nt61_win32_metrics::current_max_track_padding(),
-    }.basic_96_metric(index) as u32 as u64
+    }
+    .basic_96_metric(index) as u32 as u64
 }
-

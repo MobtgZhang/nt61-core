@@ -46,18 +46,29 @@ impl Default for ColorAdjustment {
 
 impl ColorAdjustment {
     fn valid(self) -> bool {
-        self.size == 24 && self.flags & !3 == 0 && self.illuminant <= 8
+        self.size == 24
+            && self.flags & !3 == 0
+            && self.illuminant <= 8
             && [self.red_gamma, self.green_gamma, self.blue_gamma]
-                .iter().all(|value| (2500..=65_000).contains(value))
+                .iter()
+                .all(|value| (2500..=65_000).contains(value))
             && self.reference_black <= 4000
             && (6000..=10_000).contains(&self.reference_white)
-            && [self.contrast, self.brightness, self.colorfulness, self.red_green_tint]
-                .iter().all(|value| (-100..=100).contains(value))
+            && [
+                self.contrast,
+                self.brightness,
+                self.colorfulness,
+                self.red_green_tint,
+            ]
+            .iter()
+            .all(|value| (-100..=100).contains(value))
     }
 }
 
 pub extern "C" fn nt_gdi_get_color_adjustment(frame: &SyscallFrame) -> u64 {
-    let Some(dc) = get_dc(frame.args[0]) else { return 0 };
+    let Some(dc) = get_dc(frame.args[0]) else {
+        return 0;
+    };
     user_copy::write_user_object(frame.args[1], &dc.attributes.color_adjustment).is_ok() as u64
 }
 
@@ -65,8 +76,12 @@ pub extern "C" fn nt_gdi_set_color_adjustment(frame: &SyscallFrame) -> u64 {
     let Ok(value) = user_copy::read_user_object::<ColorAdjustment>(frame.args[1]) else {
         return 0;
     };
-    if !value.valid() { return 0; }
-    let Some(mut dc) = get_dc(frame.args[0]) else { return 0 };
+    if !value.valid() {
+        return 0;
+    }
+    let Some(mut dc) = get_dc(frame.args[0]) else {
+        return 0;
+    };
     dc.attributes.color_adjustment = value;
     1
 }
@@ -77,7 +92,9 @@ pub extern "C" fn nt_gdi_set_virtual_resolution(frame: &SyscallFrame) -> u64 {
     if values.contains(&0) && values != [0; 4] {
         return 0;
     }
-    let Some(mut dc) = get_dc(frame.args[0]) else { return 0 };
+    let Some(mut dc) = get_dc(frame.args[0]) else {
+        return 0;
+    };
     dc.attributes.virtual_resolution = values;
     1
 }
@@ -97,7 +114,9 @@ pub extern "C" fn nt_gdi_set_size_device(frame: &SyscallFrame) -> u64 {
     if size.cx == 0 || size.cy == 0 {
         return 0;
     }
-    let Some(mut dc) = get_dc(frame.args[0]) else { return 0 };
+    let Some(mut dc) = get_dc(frame.args[0]) else {
+        return 0;
+    };
     dc.attributes.size_device = size;
     1
 }

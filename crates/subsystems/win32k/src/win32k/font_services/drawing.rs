@@ -256,7 +256,11 @@ fn prepare(dc: &dc::DcObject, run: &TextRun, capture_bytes: &mut usize) -> Optio
     images.try_reserve_exact(run.units.len()).ok()?;
     // Text quality chooses the drawing bitmap only. GetGlyphOutline keeps its
     // caller-selected bitmap format, independently of the logical font quality.
-    let bitmap_format = if font.requested.quality == FontQuality::NonAntialiased as u8 { 1 } else { 6 };
+    let bitmap_format = if font.requested.quality == FontQuality::NonAntialiased as u8 {
+        1
+    } else {
+        6
+    };
     for (unit, offset) in run.units.iter().copied().zip(offsets) {
         let format = if run.flags & ETO_GLYPH_INDEX != 0 {
             bitmap_format | 0x80
@@ -357,8 +361,17 @@ fn draw(hdc: u64, runs: &[TextRun]) -> Option<()> {
     Some(())
 }
 
-pub fn draw_text_layout(hdc: u64, rectangle: Option<[i32; 4]>, lines: &[(i32, i32, &[u16])]) -> bool {
-    let rectangle = rectangle.map(|[left, top, right, bottom]| Rect { left, top, right, bottom });
+pub fn draw_text_layout(
+    hdc: u64,
+    rectangle: Option<[i32; 4]>,
+    lines: &[(i32, i32, &[u16])],
+) -> bool {
+    let rectangle = rectangle.map(|[left, top, right, bottom]| Rect {
+        left,
+        top,
+        right,
+        bottom,
+    });
     let mut runs = Vec::new();
     if runs.try_reserve_exact(lines.len()).is_err() {
         return false;

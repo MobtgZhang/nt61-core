@@ -1,0 +1,7 @@
+Isolated original Win7 x64 query evidence for font/color-space gaps.
+Object locks/reference count, memmove, security cookie are hooked. Original
+LFONTOBJ constructor is executed; only HmgShareLock is replaced. Synthetic
+objects have no special device-font flag. No Windows runtime claims.
+
+Source SHA256 20ada396709e694b47976a269fe0c1c640192eed9e39ec288157aeffa8e9ad4b
+60 records each1892 bytes:5 DWORD(kind,font payload length,count,output present,return),592 input logicalbytes,640 outputbytes,640 definedmask. kind0 font,1 colorspace. Original unspecified color bytes328..588 masked; safe implementation zero-initializes. Entry Nt0x89208/Gre0xb8cf0, font0xb9040, color0x20adc0.

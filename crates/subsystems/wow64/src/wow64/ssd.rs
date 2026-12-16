@@ -272,7 +272,9 @@ pub unsafe fn get_argument_32(args: *const u32, index: u32, size: u32) -> u64 {
 
 /// Get argument size from the service table entry.
 pub fn get_argument_size(service_number: ULONG32) -> u8 {
-    if service_number > 0x1fff { return 0; }
+    if service_number > 0x1fff {
+        return 0;
+    }
     let table_idx = get_table_index(service_number);
     let svc_idx = get_service_index(service_number) as usize;
 
@@ -304,7 +306,9 @@ const SHADOW_SERVICE_TABLE_SIZE: usize = 2048;
 /// * `Some(handler)` on success
 /// * `None` if service not found
 pub fn lookup_service(service_number: ULONG32) -> Option<ServiceHandler> {
-    if service_number > 0x1fff { return None; }
+    if service_number > 0x1fff {
+        return None;
+    }
     let table_idx = get_table_index(service_number);
     let svc_idx = get_service_index(service_number);
 
@@ -467,18 +471,28 @@ fn register_shadow_service(service_number: ULONG32, handler: ServiceHandler, arg
 /// stub handlers with real implementations after init.
 pub fn update_service_handler(service_number: ULONG32, handler: ServiceHandler) {
     let idx = get_service_index(service_number) as usize;
-    if get_table_index(service_number) == 0 && service_number <= 0x0fff && idx < BASE_SERVICE_TABLE_SIZE {
+    if get_table_index(service_number) == 0
+        && service_number <= 0x0fff
+        && idx < BASE_SERVICE_TABLE_SIZE
+    {
         // SAFETY: service handlers are installed during serial subsystem init.
-        unsafe { BASE_SERVICE_TABLE[idx].handler = Some(handler); }
+        unsafe {
+            BASE_SERVICE_TABLE[idx].handler = Some(handler);
+        }
     }
 }
 
 /// Update an existing shadow service handler.
 pub fn update_shadow_service_handler(service_number: ULONG32, handler: ServiceHandler) {
     let idx = get_service_index(service_number) as usize;
-    if service_number <= 0x1fff && is_shadow_service(service_number) && idx < SHADOW_SERVICE_TABLE_SIZE {
+    if service_number <= 0x1fff
+        && is_shadow_service(service_number)
+        && idx < SHADOW_SERVICE_TABLE_SIZE
+    {
         // SAFETY: service handlers are installed during serial subsystem init.
-        unsafe { SHADOW_SERVICE_TABLE[idx].handler = Some(handler); }
+        unsafe {
+            SHADOW_SERVICE_TABLE[idx].handler = Some(handler);
+        }
     }
 }
 

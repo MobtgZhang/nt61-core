@@ -235,6 +235,65 @@ fn native_gdi_publishes_clipped_device_writes_on_flush_and_end_paint() {
     assert!(window::destroy_window_internal(hwnd));
 }
 
+#[test]
+fn native_window_dc_clips_client_and_frame_and_enforces_release_ownership() {
+    use ps::thread::IDENTITY;
+    use window::{redirection, WindowStyle, WINDOW_MANAGER};
+
+    let (parent, child, cover) = {
+        let mut wm = WINDOW_MANAGER.lock();
+        let mut create = |style, [x, y, width, height]: [i32; 4], parent| {
+            wm.create_window(
+                &[], &[], WindowStyle::VISIBLE | style, 0, x, y, width, height, parent, 0, 0,
+            )
+            .unwrap()
+        };
+        let parent = create(WindowStyle::CAPTION, [700, 500, 80, 80], None);
+        let child = create(WindowStyle::CHILD, [65, 0, 20, 20], Some(parent));
+        let cover = create(0, [705, 500, 20, 80], None);
+        (parent, child, cover)
+    };
+
+    let client_dc = paint::get_window_dc(parent, false).unwrap();
+    let frame_dc = paint::get_window_dc(parent, true).unwrap();
+    let child_dc = paint::get_window_dc(child, false).unwrap();
+    let visible = |hdc, x, y| {
+        dc::get_dc(hdc)
+            .unwrap()
+            .paint_clip
+            .as_ref()
+            .unwrap()
+            .contains_point(x, y)
+    };
+    assert!(!visible(client_dc, 730, 505));
+    assert!(visible(frame_dc, 730, 505));
+    assert!(!visible(frame_dc, 710, 505));
+    assert!(visible(child_dc, 770, 525));
+    assert!(!visible(child_dc, 780, 525));
+    assert!(!paint::end_paint(parent, client_dc));
+    let caller = IDENTITY.with(|identity| identity.replace((1, 0x972f)));
+    let foreign_release = paint::release_common_dc(client_dc);
+    IDENTITY.with(|identity| identity.set(caller));
+    assert!(!foreign_release);
+    for hdc in [client_dc, frame_dc, child_dc] {
+        assert!(paint::release_common_dc(hdc));
+        assert!(!paint::release_common_dc(hdc));
+    }
+
+    assert!(redirection::set_enabled(parent, true));
+    let redirected_dc = paint::get_window_dc(parent, true).unwrap();
+    {
+        let dc = dc::get_dc(redirected_dc).unwrap();
+        assert!(raster::set_pixel(&dc, 10, 5, 0x0000ff));
+    }
+    assert!(paint::release_common_dc(redirected_dc));
+    let mut pixels = [0; 80 * 80];
+    assert!(redirection::copy_surface(parent, &mut pixels).is_ok());
+    assert_eq!(pixels[5 * 80 + 10], 0xff0000);
+    assert!(window::destroy_window_internal(cover));
+    assert!(window::destroy_window_internal(parent));
+}
+
 mod ke {
     pub mod scheduler {
         pub fn yield_() {

@@ -6,15 +6,31 @@ fn catalog(handle: u64, kind: u64, count: usize) -> Vec<u8> {
     let mut output = vec![0xa5u32; count * 4 + 4];
     let address = output.as_mut_ptr() as u64;
     mm::user_copy::allow(address, output.len() * 4, true);
-    assert_eq!(call(enumerate, &[handle, kind, (output.len() * 4) as u64, address]), count as u64);
-    assert_eq!(&output[count * 4..], &[0xa5; 4], "larger supplied buffer must retain its tail");
-    output[..count * 4].iter().flat_map(|word| word.to_le_bytes()).collect()
+    assert_eq!(
+        call(
+            enumerate,
+            &[handle, kind, (output.len() * 4) as u64, address]
+        ),
+        count as u64
+    );
+    assert_eq!(
+        &output[count * 4..],
+        &[0xa5; 4],
+        "larger supplied buffer must retain its tail"
+    );
+    output[..count * 4]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect()
 }
 
 #[test]
 fn enum_objects_returns_real_device_catalog_in_original_order_and_layout() {
     let fixture = DrawingFixture::new();
-    assert_eq!(call(dc::caps::nt_gdi_get_device_caps, &[fixture.handle, 24]), u32::MAX as u64);
+    assert_eq!(
+        call(dc::caps::nt_gdi_get_device_caps, &[fixture.handle, 24]),
+        u32::MAX as u64
+    );
     let original = include_bytes!("data/win7-enumobjects-x64.bin");
     let prefix = (1 + 2 + 8 + 16) * 12 * 16;
     let pens = catalog(fixture.handle, 1, 100);
@@ -58,9 +74,18 @@ fn enum_objects_preserves_native_size_queries_and_rejects_partial_catalogs() {
             assert_eq!(call(enumerate, &[fixture.handle, kind, short, address]), 0);
             assert!(output.iter().all(|&word| word == 0xa5));
         }
-        assert_eq!(call(enumerate, &[fixture.handle, kind, length, address]), count);
+        assert_eq!(
+            call(enumerate, &[fixture.handle, kind, length, address]),
+            count
+        );
         // The argument types are DWORD; upper register bits are discarded.
-        assert_eq!(call(enumerate, &[fixture.handle, kind | 1 << 32, length | 1 << 32, address]), count);
+        assert_eq!(
+            call(
+                enumerate,
+                &[fixture.handle, kind | 1 << 32, length | 1 << 32, address]
+            ),
+            count
+        );
     }
 }
 
@@ -72,19 +97,34 @@ fn enum_objects_probes_entire_supplied_range_with_dword_alignment() {
     let address = output.as_mut_ptr() as u64;
     mm::user_copy::allow(address, length, true);
     // The actual catalog fits, but its supplied extra tail has not been allowed.
-    assert_eq!(call(enumerate, &[fixture.handle, 1, length as u64 + 4, address]), 0);
+    assert_eq!(
+        call(enumerate, &[fixture.handle, 1, length as u64 + 4, address]),
+        0
+    );
     assert!(output.iter().all(|&word| word == 0xdeadbeef));
     mm::user_copy::allow(address, output.len() * 4, true);
-    assert_eq!(call(enumerate, &[fixture.handle, 1, length as u64, address + 1]), 0);
+    assert_eq!(
+        call(enumerate, &[fixture.handle, 1, length as u64, address + 1]),
+        0
+    );
     assert!(output.iter().all(|&word| word == 0xdeadbeef));
     assert_eq!(call(enumerate, &[fixture.handle, 1, length as u64, 1]), 0);
     let mut readonly = vec![0x7fu32; length / 4];
     let readonly_address = readonly.as_mut_ptr() as u64;
     mm::user_copy::allow(readonly_address, length, false);
-    assert_eq!(call(enumerate, &[fixture.handle, 1, length as u64, readonly_address]), 0);
+    assert_eq!(
+        call(
+            enumerate,
+            &[fixture.handle, 1, length as u64, readonly_address]
+        ),
+        0
+    );
     assert!(readonly.iter().all(|&word| word == 0x7f));
     // Four-byte alignment is sufficient for LOGPEN records.
-    assert_eq!(call(enumerate, &[fixture.handle, 1, length as u64, address + 4]), 100);
+    assert_eq!(
+        call(enumerate, &[fixture.handle, 1, length as u64, address + 4]),
+        100
+    );
 
     // LOGBRUSH contains a 64-bit hatch, but the original service still only
     // requires DWORD alignment. Force an address that is not QWORD aligned.
@@ -92,7 +132,10 @@ fn enum_objects_probes_entire_supplied_range_with_dword_alignment() {
     let brush_address = brushes.as_mut_ptr() as u64 + 4;
     assert_eq!(brush_address & 7, 4);
     mm::user_copy::allow(brush_address, 2240, true);
-    assert_eq!(call(enumerate, &[fixture.handle, 2, 2240, brush_address]), 140);
+    assert_eq!(
+        call(enumerate, &[fixture.handle, 2, 2240, brush_address]),
+        140
+    );
     let original = include_bytes!("data/win7-enumobjects-x64.bin");
     let actual = unsafe { core::slice::from_raw_parts(brush_address as *const u8, 2240) };
     assert_eq!(actual, &original[original.len() - 2240..]);

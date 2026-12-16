@@ -103,7 +103,9 @@ pub(crate) static TEST_LOCK: Spinlock<()> = Spinlock::new(());
 /// Open the clipboard for a window
 pub fn open_clipboard(owner: u64) -> bool {
     let mut inner = CLIPBOARD.data.lock();
-    if CLIPBOARD.is_open.load(Ordering::Acquire) { return false; }
+    if CLIPBOARD.is_open.load(Ordering::Acquire) {
+        return false;
+    }
     inner.opener = owner;
     inner.modified = false;
     CLIPBOARD.is_open.store(true, Ordering::Release);
@@ -115,10 +117,14 @@ pub fn open_clipboard(owner: u64) -> bool {
 pub fn close_clipboard() -> bool {
     let (listeners, viewer) = {
         let mut inner = CLIPBOARD.data.lock();
-        if !CLIPBOARD.is_open.load(Ordering::Acquire) { return false; }
+        if !CLIPBOARD.is_open.load(Ordering::Acquire) {
+            return false;
+        }
         let mut listeners = Vec::new();
         if inner.modified {
-            if listeners.try_reserve_exact(inner.listeners.len()).is_err() { return false; }
+            if listeners.try_reserve_exact(inner.listeners.len()).is_err() {
+                return false;
+            }
             listeners.extend_from_slice(&inner.listeners);
         }
         let viewer = if inner.modified { inner.viewer } else { 0 };
@@ -130,13 +136,19 @@ pub fn close_clipboard() -> bool {
     for hwnd in listeners {
         crate::libs::win32k::message::post_message(hwnd, 0x031d, 0, 0);
     }
-    if viewer != 0 { crate::libs::win32k::message::post_message(viewer, 0x0308, 0, 0); }
+    if viewer != 0 {
+        crate::libs::win32k::message::post_message(viewer, 0x0308, 0, 0);
+    }
     true
 }
 
 pub fn get_open_window() -> u64 {
     let inner = CLIPBOARD.data.lock();
-    if is_open() { inner.opener } else { 0 }
+    if is_open() {
+        inner.opener
+    } else {
+        0
+    }
 }
 
 /// Called while the window manager lock is held, matching listener registration
@@ -144,9 +156,15 @@ pub fn get_open_window() -> u64 {
 pub(super) fn detach_window(hwnd: u64) {
     let mut inner = CLIPBOARD.data.lock();
     inner.listeners.retain(|listener| *listener != hwnd);
-    if inner.viewer == hwnd { inner.viewer = 0; }
-    if inner.opener == hwnd { inner.opener = 0; }
-    if get_owner() == hwnd { CLIPBOARD.owner.store(0, Ordering::Release); }
+    if inner.viewer == hwnd {
+        inner.viewer = 0;
+    }
+    if inner.opener == hwnd {
+        inner.opener = 0;
+    }
+    if get_owner() == hwnd {
+        CLIPBOARD.owner.store(0, Ordering::Release);
+    }
 }
 
 /// Check if clipboard is open
@@ -171,16 +189,25 @@ pub fn get_sequence_number() -> u64 {
 /// representations of the same user object. An empty object or one
 /// larger than MAX_CLIPBOARD_DATA is rejected.
 pub fn set_clipboard_data(format: u32, data: &[u8]) -> bool {
-    if format == 0 || data.is_empty() || data.len() > MAX_CLIPBOARD_DATA { return false; }
+    if format == 0 || data.is_empty() || data.len() > MAX_CLIPBOARD_DATA {
+        return false;
+    }
     let mut bytes = Vec::new();
-    if bytes.try_reserve_exact(data.len()).is_err() { return false; }
+    if bytes.try_reserve_exact(data.len()).is_err() {
+        return false;
+    }
     bytes.extend_from_slice(data);
     let mut inner = CLIPBOARD.data.lock();
-    if !is_open() { return false; }
+    if !is_open() {
+        return false;
+    }
     match inner.entries.iter_mut().find(|(f, _)| *f == format) {
         Some((_, existing)) => *existing = bytes,
         None => {
-            if inner.entries.len() >= MAX_CLIPBOARD_FORMATS || inner.entries.try_reserve(1).is_err() { return false; }
+            if inner.entries.len() >= MAX_CLIPBOARD_FORMATS || inner.entries.try_reserve(1).is_err()
+            {
+                return false;
+            }
             inner.entries.push((format, bytes));
         }
     }
@@ -225,7 +252,13 @@ pub fn get_clipboard_format() -> u32 {
 /// Snapshot available formats in their enumeration order. All query services
 /// use this lock-protected data rather than a separate cached availability bit.
 pub fn formats() -> Vec<u32> {
-    CLIPBOARD.data.lock().entries.iter().map(|(format, _)| *format).collect()
+    CLIPBOARD
+        .data
+        .lock()
+        .entries
+        .iter()
+        .map(|(format, _)| *format)
+        .collect()
 }
 
 /// Check if a format is available ('0' means "any format").
@@ -241,7 +274,9 @@ pub fn is_format_available(format: u32) -> bool {
 /// Empty the clipboard
 pub fn empty_clipboard() -> bool {
     let mut inner = CLIPBOARD.data.lock();
-    if !is_open() { return false; }
+    if !is_open() {
+        return false;
+    }
     inner.entries.clear();
     inner.modified = true;
     CLIPBOARD.owner.store(inner.opener, Ordering::Release);

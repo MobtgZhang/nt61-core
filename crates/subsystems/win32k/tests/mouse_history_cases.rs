@@ -19,7 +19,8 @@ impl CallerTeb {
         let pointer = user_pointer(&mut *words, true);
         let thread = ps::thread::get_current_ethread();
         // SAFETY: the fixture supplies an exclusive per-host-thread ETHREAD.
-        let previous = unsafe { core::mem::replace(&mut (*thread).kthread.teb, pointer as *mut u8) };
+        let previous =
+            unsafe { core::mem::replace(&mut (*thread).kthread.teb, pointer as *mut u8) };
         Self { words, previous }
     }
 

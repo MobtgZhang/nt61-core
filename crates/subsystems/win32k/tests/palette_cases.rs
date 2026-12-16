@@ -23,10 +23,20 @@ fn halftone_palette_contains_reserved_colors_and_rgb_cube() {
     assert_ne!(handle, 0);
     assert_eq!(palette_size(handle), 256);
     let system = objects::gdi_get_stock_object(15);
-    assert_eq!(&entries(handle, 0, 10).1[..40], &entries(system, 0, 10).1[..40]);
-    assert_eq!(&entries(handle, 246, 10).1[..40], &entries(system, 10, 10).1[..40]);
-    for (index, rgb) in [(10, [64, 32, 0, 0]), (64, [0, 0, 64, 0]),
-        (127, [224, 224, 64, 0]), (245, [160, 192, 192, 0])] {
+    assert_eq!(
+        &entries(handle, 0, 10).1[..40],
+        &entries(system, 0, 10).1[..40]
+    );
+    assert_eq!(
+        &entries(handle, 246, 10).1[..40],
+        &entries(system, 10, 10).1[..40]
+    );
+    for (index, rgb) in [
+        (10, [64, 32, 0, 0]),
+        (64, [0, 0, 64, 0]),
+        (127, [224, 224, 64, 0]),
+        (245, [160, 192, 192, 0]),
+    ] {
         assert_eq!(&entries(handle, index, 1).1[..4], &rgb);
     }
     assert!(objects::gdi_delete_object(handle));

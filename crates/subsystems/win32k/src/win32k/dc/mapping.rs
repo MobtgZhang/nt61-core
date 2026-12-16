@@ -72,10 +72,21 @@ pub(super) fn set_map_mode(dc: &mut DcObject, mode: i32) -> i32 {
             let metrics = DisplayMetrics::current();
             let virtual_values = dc.attributes.virtual_resolution;
             let (pixels, micrometers) = if virtual_values == [0; 4] {
-                (metrics.pixels, [i64::from(metrics.micrometers.cx), i64::from(metrics.micrometers.cy)])
+                (
+                    metrics.pixels,
+                    [
+                        i64::from(metrics.micrometers.cx),
+                        i64::from(metrics.micrometers.cy),
+                    ],
+                )
             } else {
-                (SizeL::new(virtual_values[0] as i32, virtual_values[1] as i32),
-                    [i64::from(virtual_values[2]) * 1000, i64::from(virtual_values[3]) * 1000])
+                (
+                    SizeL::new(virtual_values[0] as i32, virtual_values[1] as i32),
+                    [
+                        i64::from(virtual_values[2]) * 1000,
+                        i64::from(virtual_values[3]) * 1000,
+                    ],
+                )
             };
             dc.viewport_ext = SizeL::new(pixels.cx, pixels.cy.wrapping_neg());
             dc.window_ext = SizeL::new(
@@ -95,16 +106,33 @@ pub(super) fn set_map_mode(dc: &mut DcObject, mode: i32) -> i32 {
 /// rounds the quotient, and saturates an out-of-range magnitude.
 fn eng_mul_div(mut value: i32, mut numerator: i32, mut denominator: i32) -> i32 {
     let mut sign = 1;
-    if value < 0 { sign = -sign; value = value.wrapping_neg(); }
-    if numerator < 0 { sign = -sign; numerator = numerator.wrapping_neg(); }
-    if denominator < 0 { sign = -sign; denominator = denominator.wrapping_neg(); }
+    if value < 0 {
+        sign = -sign;
+        value = value.wrapping_neg();
+    }
+    if numerator < 0 {
+        sign = -sign;
+        numerator = numerator.wrapping_neg();
+    }
+    if denominator < 0 {
+        sign = -sign;
+        denominator = denominator.wrapping_neg();
+    }
     let saturated = || if sign > 0 { i32::MAX } else { i32::MIN };
-    if denominator == 0 { return saturated(); }
+    if denominator == 0 {
+        return saturated();
+    }
     let half = denominator.wrapping_sub(denominator >> 31) >> 1;
-    let quotient = (i64::from(value) * i64::from(numerator) + i64::from(half))
-        / i64::from(denominator);
-    if quotient as u64 > i32::MAX as u64 { return saturated(); }
-    if sign > 0 { quotient as i32 } else { (quotient as i32).wrapping_neg() }
+    let quotient =
+        (i64::from(value) * i64::from(numerator) + i64::from(half)) / i64::from(denominator);
+    if quotient as u64 > i32::MAX as u64 {
+        return saturated();
+    }
+    if sign > 0 {
+        quotient as i32
+    } else {
+        (quotient as i32).wrapping_neg()
+    }
 }
 
 /// The original bFToL(flags=6) rounds the float significand using integer
@@ -113,7 +141,9 @@ fn eng_mul_div(mut value: i32, mut numerator: i32, mut denominator: i32) -> i32 
 fn float_to_long(value: f32, previous: i32) -> i32 {
     let bits = value.to_bits();
     let shift = ((bits >> 23) & 0xff) as i32 - 118;
-    if shift > 40 { return previous; }
+    if shift > 40 {
+        return previous;
+    }
     let significand = u64::from((bits & 0x7f_ffff) | 0x80_0000);
     let fixed = if shift >= 0 {
         significand.wrapping_shl(shift as u32)
@@ -121,7 +151,11 @@ fn float_to_long(value: f32, previous: i32) -> i32 {
         significand.wrapping_shr(shift.wrapping_neg() as u32)
     };
     let magnitude = (fixed.wrapping_add(0x8000_0000) >> 32) as i32;
-    if (bits as i32) < 0 { magnitude.wrapping_neg() } else { magnitude }
+    if (bits as i32) < 0 {
+        magnitude.wrapping_neg()
+    } else {
+        magnitude
+    }
 }
 
 /// Compute the pending Win7 DC::vMakeIso adjustment. All arithmetic steps
@@ -151,17 +185,29 @@ pub(crate) fn effective_viewport(dc: &DcObject) -> Option<SizeL> {
     let candidate_y = float_to_long(
         window.cy as f32 * viewport.cx as f32 / window.cx as f32 * ratio,
         ratio.to_bits() as i32,
-    ).wrapping_abs();
+    )
+    .wrapping_abs();
     if viewport.cy.wrapping_abs() >= candidate_y {
-        Some(SizeL::new(viewport.cx,
-            if viewport.cy > 0 { candidate_y } else { candidate_y.wrapping_neg() }))
+        Some(SizeL::new(
+            viewport.cx,
+            if viewport.cy > 0 {
+                candidate_y
+            } else {
+                candidate_y.wrapping_neg()
+            },
+        ))
     } else {
         let candidate_x = float_to_long(
             window.cx as f32 * viewport.cy as f32 / window.cy as f32 / ratio,
             candidate_y,
-        ).wrapping_abs();
+        )
+        .wrapping_abs();
         Some(SizeL::new(
-            if viewport.cx > 0 { candidate_x } else { candidate_x.wrapping_neg() },
+            if viewport.cx > 0 {
+                candidate_x
+            } else {
+                candidate_x.wrapping_neg()
+            },
             viewport.cy,
         ))
     }

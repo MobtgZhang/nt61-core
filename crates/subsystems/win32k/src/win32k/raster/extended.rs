@@ -3,14 +3,25 @@
 use super::*;
 use crate::mm::user_copy;
 
-pub(super) fn positive_rect(dc: &DcObject, x: i32, y: i32, width: i32, height: i32) -> Option<Rect> {
+pub(super) fn positive_rect(
+    dc: &DcObject,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Option<Rect> {
     if width <= 0 || height <= 0 {
         return None;
     }
     let first = clipping::logical_point(dc, PointL::new(x, y))?;
-    let last = clipping::logical_point(dc, PointL::new(x.checked_add(width)?, y.checked_add(height)?))?;
-    if dc.world_transform.m12 != 0.0 || dc.world_transform.m21 != 0.0
-        || last.x <= first.x || last.y <= first.y
+    let last = clipping::logical_point(
+        dc,
+        PointL::new(x.checked_add(width)?, y.checked_add(height)?),
+    )?;
+    if dc.world_transform.m12 != 0.0
+        || dc.world_transform.m21 != 0.0
+        || last.x <= first.x
+        || last.y <= first.y
     {
         return None;
     }
@@ -21,7 +32,9 @@ pub(super) fn positive_rect(dc: &DcObject, x: i32, y: i32, width: i32, height: i
 pub(super) fn pixel_count(region: &Region) -> Option<usize> {
     region.rectangles().iter().try_fold(0usize, |total, rect| {
         let area = (rect.right - rect.left) as usize * (rect.bottom - rect.top) as usize;
-        total.checked_add(area).filter(|&count| count <= MAX_CAPTURE_PIXELS)
+        total
+            .checked_add(area)
+            .filter(|&count| count <= MAX_CAPTURE_PIXELS)
     })
 }
 
@@ -47,15 +60,27 @@ pub extern "C" fn nt_gdi_transparent_blt(frame: &SyscallFrame) -> u64 {
         return 0;
     };
     let result = (|| {
-        let destination_rect = positive_rect(destination, frame.args[1] as i32, frame.args[2] as i32,
-            frame.args[3] as i32, frame.args[4] as i32)?;
-        let source_rect = positive_rect(&source, frame.args[6] as i32, frame.args[7] as i32,
-            frame.args[8] as i32, frame.args[9] as i32)?;
+        let destination_rect = positive_rect(
+            destination,
+            frame.args[1] as i32,
+            frame.args[2] as i32,
+            frame.args[3] as i32,
+            frame.args[4] as i32,
+        )?;
+        let source_rect = positive_rect(
+            &source,
+            frame.args[6] as i32,
+            frame.args[7] as i32,
+            frame.args[8] as i32,
+            frame.args[9] as i32,
+        )?;
         let destination_surface = bound_surface(destination)?;
         let source_surface = bound_surface(&source)?;
         let clip = clipping::effective_region(destination).ok()?;
-        let draw = Region::rectangle(destination_rect).ok()?
-            .combine(&clip, RegionCombineMode::Intersection).ok()?;
+        let draw = Region::rectangle(destination_rect)
+            .ok()?
+            .combine(&clip, RegionCombineMode::Intersection)
+            .ok()?;
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(pixel_count(&draw)?).ok()?;
         let key = swap_red_blue(frame.args[10] as u32);
@@ -63,12 +88,18 @@ pub extern "C" fn nt_gdi_transparent_blt(frame: &SyscallFrame) -> u64 {
             for y in rect.top..rect.bottom {
                 for x in rect.left..rect.right {
                     let sx = i64::from(source_rect.left)
-                        + i64::from(x - destination_rect.left) * i64::from(source_rect.right - source_rect.left)
-                        / i64::from(destination_rect.right - destination_rect.left);
+                        + i64::from(x - destination_rect.left)
+                            * i64::from(source_rect.right - source_rect.left)
+                            / i64::from(destination_rect.right - destination_rect.left);
                     let sy = i64::from(source_rect.top)
-                        + i64::from(y - destination_rect.top) * i64::from(source_rect.bottom - source_rect.top)
-                        / i64::from(destination_rect.bottom - destination_rect.top);
-                    let pixel = read_pixel(source_surface, i32::try_from(sx).ok()?, i32::try_from(sy).ok()?);
+                        + i64::from(y - destination_rect.top)
+                            * i64::from(source_rect.bottom - source_rect.top)
+                            / i64::from(destination_rect.bottom - destination_rect.top);
+                    let pixel = read_pixel(
+                        source_surface,
+                        i32::try_from(sx).ok()?,
+                        i32::try_from(sy).ok()?,
+                    );
                     pixels.push(pixel.filter(|&color| color & 0xffffff != key));
                 }
             }
@@ -123,7 +154,11 @@ fn determinant(a: Vertex, b: Vertex, x: i32, y: i32) -> i128 {
 
 fn blend(vertices: &[Vertex], weights: &[i128], divisor: i128) -> u32 {
     let channel = |get: fn(Vertex) -> u16| -> u32 {
-        let total = vertices.iter().zip(weights).map(|(&v, &w)| i128::from(get(v)) * w).sum::<i128>();
+        let total = vertices
+            .iter()
+            .zip(weights)
+            .map(|(&v, &w)| i128::from(get(v)) * w)
+            .sum::<i128>();
         (total / divisor / 256).clamp(0, 255) as u32
     };
     // GDI GradientFill ignores the Alpha field.
@@ -140,7 +175,10 @@ pub extern "C" fn nt_gdi_gradient_fill(frame: &SyscallFrame) -> u64 {
         let mesh_count = frame.args[4] as u32 as usize;
         let stride = if mode == 2 { 3 } else { 2 };
         let indices = capture::<u32>(frame.args[3], mesh_count.checked_mul(stride)?)?;
-        if vertices.is_empty() || mesh_count == 0 || indices.iter().any(|&i| i as usize >= vertices.len()) {
+        if vertices.is_empty()
+            || mesh_count == 0
+            || indices.iter().any(|&i| i as usize >= vertices.len())
+        {
             return None;
         }
         let dc = super::super::dc::get_dc(frame.args[0])?;
@@ -188,8 +226,11 @@ pub extern "C" fn nt_gdi_gradient_fill(frame: &SyscallFrame) -> u64 {
                             let second = determinant(v[2], v[0], x, y);
                             [first, second, divisor - first - second]
                         } else {
-                            let position = if mode == 0 { i128::from(x) - i128::from(v[0].x) }
-                                else { i128::from(y) - i128::from(v[0].y) };
+                            let position = if mode == 0 {
+                                i128::from(x) - i128::from(v[0].x)
+                            } else {
+                                i128::from(y) - i128::from(v[0].y)
+                            };
                             [divisor - position, position, 0]
                         };
                         pixels.push((x, y, blend(&v[..stride], &weights[..stride], divisor)));
@@ -212,15 +253,18 @@ pub extern "C" fn nt_gdi_ext_flood_fill(frame: &SyscallFrame) -> u64 {
     }
     let result = (|| {
         let dc = super::super::dc::get_dc(frame.args[0])?;
-        let start = clipping::logical_point(&dc, PointL::new(frame.args[1] as i32, frame.args[2] as i32))?;
+        let start =
+            clipping::logical_point(&dc, PointL::new(frame.args[1] as i32, frame.args[2] as i32))?;
         let surface = bound_surface(&dc)?;
         let clip = clipping::effective_region(&dc).ok()?;
         if !clip.contains_point(start.x, start.y) {
             return None;
         }
         let color = swap_red_blue(frame.args[3] as u32);
-        let eligible = |x, y| clip.contains_point(x, y)
-            && read_pixel(surface, x, y).is_some_and(|p| (p & 0xffffff == color) == (mode == 1));
+        let eligible = |x, y| {
+            clip.contains_point(x, y)
+                && read_pixel(surface, x, y).is_some_and(|p| (p & 0xffffff == color) == (mode == 1))
+        };
         if !eligible(start.x, start.y) {
             return None;
         }
@@ -245,7 +289,8 @@ pub extern "C" fn nt_gdi_ext_flood_fill(frame: &SyscallFrame) -> u64 {
             let (x, y) = queue[next];
             next += 1;
             for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
-                if nx < bounds.left || nx >= bounds.right || ny < bounds.top || ny >= bounds.bottom {
+                if nx < bounds.left || nx >= bounds.right || ny < bounds.top || ny >= bounds.bottom
+                {
                     continue;
                 }
                 let index = (ny - bounds.top) as usize * width + (nx - bounds.left) as usize;

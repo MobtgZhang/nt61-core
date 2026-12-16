@@ -286,7 +286,10 @@ pub extern "C" fn nt_gdi_move_to(frame: &SyscallFrame) -> u64 {
         return 0;
     };
     let old = PointL::new(dc.cur_x, dc.cur_y);
-    if !super::path::move_to(&mut dc, PointL::new(frame.args[1] as i32, frame.args[2] as i32)) {
+    if !super::path::move_to(
+        &mut dc,
+        PointL::new(frame.args[1] as i32, frame.args[2] as i32),
+    ) {
         return 0;
     }
     if frame.args[3] != 0 && user_copy::write_user_object(frame.args[3], &old).is_err() {

@@ -442,7 +442,11 @@ pub fn emulate_far_call(
 
     // A far return pops EIP followed by a four-byte CS slot.
     // Publish the whole frame through one checked user copy before changing ESP.
-    let esp = cpu_state.context32.esp.checked_sub(8).ok_or(CpuError::ProtectionFault)?;
+    let esp = cpu_state
+        .context32
+        .esp
+        .checked_sub(8)
+        .ok_or(CpuError::ProtectionFault)?;
     let mut frame = [0u8; 8];
     frame[..4].copy_from_slice(&cpu_state.context32.eip.to_le_bytes());
     frame[4..].copy_from_slice(&cpu_state.context32.cs.to_le_bytes());
