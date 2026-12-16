@@ -263,10 +263,7 @@ pub unsafe extern "C" fn rtl_time_to_seconds_since1970(
 /// # Safety
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
-pub unsafe extern "C" fn rtl_seconds_since1970_to_time(
-    elapsed_seconds: u32,
-    time: *mut i64,
-) {
+pub unsafe extern "C" fn rtl_seconds_since1970_to_time(elapsed_seconds: u32, time: *mut i64) {
     if !time.is_null() {
         *time = super::rtl_epoch::from_seconds(elapsed_seconds, super::rtl_epoch::EPOCH_1970);
     }

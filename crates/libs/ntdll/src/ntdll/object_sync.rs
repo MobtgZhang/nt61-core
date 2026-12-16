@@ -32,7 +32,13 @@ impl SyncAttributes {
 /// Generic mappings from the NT dispatcher object types. Security descriptor
 /// evaluation is separate from the granted mask retained in each handle slot.
 pub(crate) fn map_sync_access(kind: HandleKind, access: u32) -> Result<u32, NTSTATUS> {
-    if matches!(kind, HandleKind::TransactionManager | HandleKind::Transaction | HandleKind::ResourceManager | HandleKind::Enlistment) {
+    if matches!(
+        kind,
+        HandleKind::TransactionManager
+            | HandleKind::Transaction
+            | HandleKind::ResourceManager
+            | HandleKind::Enlistment
+    ) {
         let (read, write, execute, all) = match kind {
             HandleKind::TransactionManager => (0x20001, 0x2001e, 0x20000, 0xf003f),
             HandleKind::Transaction => (0x120001, 0x12003e, 0x120018, 0x1f003f),
@@ -40,14 +46,27 @@ pub(crate) fn map_sync_access(kind: HandleKind, access: u32) -> Result<u32, NTST
             _ => (0x20001, 0x2001e, 0x2001c, 0xf001f),
         };
         let mut mapped = access & 0x0fff_ffff;
-        for (generic, rights) in [(0x8000_0000, read), (0x4000_0000, write),
-            (0x2000_0000, execute), (0x1000_0000, all)]
-        {
-            if access & generic != 0 { mapped |= rights; }
+        for (generic, rights) in [
+            (0x8000_0000, read),
+            (0x4000_0000, write),
+            (0x2000_0000, execute),
+            (0x1000_0000, all),
+        ] {
+            if access & generic != 0 {
+                mapped |= rights;
+            }
         }
-        if mapped & 0x0100_0000 != 0 { return Err(STATUS_PRIVILEGE_NOT_HELD); }
-        if mapped & 0x0200_0000 != 0 { return Err(STATUS_NOT_SUPPORTED); }
-        return if mapped & !all == 0 { Ok(mapped) } else { Err(STATUS_ACCESS_DENIED) };
+        if mapped & 0x0100_0000 != 0 {
+            return Err(STATUS_PRIVILEGE_NOT_HELD);
+        }
+        if mapped & 0x0200_0000 != 0 {
+            return Err(STATUS_NOT_SUPPORTED);
+        }
+        return if mapped & !all == 0 {
+            Ok(mapped)
+        } else {
+            Err(STATUS_ACCESS_DENIED)
+        };
     }
     if kind == HandleKind::Token {
         let mut mapped = access & 0x0fff_ffff;
@@ -74,11 +93,21 @@ pub(crate) fn map_sync_access(kind: HandleKind, access: u32) -> Result<u32, NTST
     }
     if kind == HandleKind::IoReserve {
         let mut mapped = access & 0x0fff_ffff;
-        for (generic, rights) in [(0x80000000, 0x20001), (0x40000000, 0x20002),
-            (0x20000000, 0x20000), (0x10000000, 0xf0003)] {
-            if access & generic != 0 { mapped |= rights; }
+        for (generic, rights) in [
+            (0x80000000, 0x20001),
+            (0x40000000, 0x20002),
+            (0x20000000, 0x20000),
+            (0x10000000, 0xf0003),
+        ] {
+            if access & generic != 0 {
+                mapped |= rights;
+            }
         }
-        return if mapped & !0xf0003 == 0 { Ok(mapped) } else { Err(STATUS_ACCESS_DENIED) };
+        return if mapped & !0xf0003 == 0 {
+            Ok(mapped)
+        } else {
+            Err(STATUS_ACCESS_DENIED)
+        };
     }
     if kind == HandleKind::Section {
         let mut mapped = access & 0x0fff_ffff;
@@ -108,45 +137,94 @@ pub(crate) fn map_sync_access(kind: HandleKind, access: u32) -> Result<u32, NTST
         let directory = kind == HandleKind::Directory;
         let all = if directory { 0x000f_000f } else { 0x000f_0001 };
         let mut mapped = access & 0x0fff_ffff;
-        for (generic, rights) in [(0x8000_0000, 0x0002_0001),
-            (0x4000_0000, if directory { 0x0002_000c } else { 0x0002_0000 }),
-            (0x2000_0000, if directory { 0x0002_0002 } else { 0x0002_0001 }),
-            (0x1000_0000, all)]
-        {
-            if access & generic != 0 { mapped |= rights; }
+        for (generic, rights) in [
+            (0x8000_0000, 0x0002_0001),
+            (
+                0x4000_0000,
+                if directory { 0x0002_000c } else { 0x0002_0000 },
+            ),
+            (
+                0x2000_0000,
+                if directory { 0x0002_0002 } else { 0x0002_0001 },
+            ),
+            (0x1000_0000, all),
+        ] {
+            if access & generic != 0 {
+                mapped |= rights;
+            }
         }
-        if mapped & 0x0100_0000 != 0 { return Err(STATUS_PRIVILEGE_NOT_HELD); }
-        if mapped & 0x0200_0000 != 0 { return Err(STATUS_NOT_SUPPORTED); }
-        return if mapped & !all == 0 { Ok(mapped) } else { Err(STATUS_ACCESS_DENIED) };
+        if mapped & 0x0100_0000 != 0 {
+            return Err(STATUS_PRIVILEGE_NOT_HELD);
+        }
+        if mapped & 0x0200_0000 != 0 {
+            return Err(STATUS_NOT_SUPPORTED);
+        }
+        return if mapped & !all == 0 {
+            Ok(mapped)
+        } else {
+            Err(STATUS_ACCESS_DENIED)
+        };
     }
     if kind == HandleKind::Job {
         let mut mapped = access & 0x0fff_ffff;
-        for (generic, rights) in [(0x8000_0000, 0x0002_0004), (0x4000_0000, 0x0002_000b),
-            (0x2000_0000, 0x0012_0000), (0x1000_0000, 0x001f_003f)]
-        {
-            if access & generic != 0 { mapped |= rights; }
+        for (generic, rights) in [
+            (0x8000_0000, 0x0002_0004),
+            (0x4000_0000, 0x0002_000b),
+            (0x2000_0000, 0x0012_0000),
+            (0x1000_0000, 0x001f_003f),
+        ] {
+            if access & generic != 0 {
+                mapped |= rights;
+            }
         }
-        if mapped & 0x0100_0000 != 0 { return Err(STATUS_PRIVILEGE_NOT_HELD); }
-        if mapped & 0x0200_0000 != 0 { return Err(STATUS_NOT_SUPPORTED); }
-        return if mapped & !0x001f_003f == 0 { Ok(mapped) } else { Err(STATUS_ACCESS_DENIED) };
+        if mapped & 0x0100_0000 != 0 {
+            return Err(STATUS_PRIVILEGE_NOT_HELD);
+        }
+        if mapped & 0x0200_0000 != 0 {
+            return Err(STATUS_NOT_SUPPORTED);
+        }
+        return if mapped & !0x001f_003f == 0 {
+            Ok(mapped)
+        } else {
+            Err(STATUS_ACCESS_DENIED)
+        };
     }
     let specific = match kind {
-        HandleKind::Event | HandleKind::Semaphore | HandleKind::Timer | HandleKind::IoCompletion => 3,
+        HandleKind::Event
+        | HandleKind::Semaphore
+        | HandleKind::Timer
+        | HandleKind::IoCompletion => 3,
         HandleKind::Mutant => 1,
         HandleKind::EventPair => 0,
         HandleKind::KeyedEvent => 3,
         _ => return Err(STATUS_OBJECT_TYPE_MISMATCH),
     };
-    let all = if kind == HandleKind::KeyedEvent { 0x000f_0003 } else { 0x001f_0000 | specific };
+    let all = if kind == HandleKind::KeyedEvent {
+        0x000f_0003
+    } else {
+        0x001f_0000 | specific
+    };
     let mut mapped = access & 0x0fff_ffff;
     if access & 0x8000_0000 != 0 {
-        mapped |= if kind == HandleKind::EventPair { 0x0012_0000 } else { 0x0002_0001 };
+        mapped |= if kind == HandleKind::EventPair {
+            0x0012_0000
+        } else {
+            0x0002_0001
+        };
     }
     if access & 0x4000_0000 != 0 {
-        mapped |= if kind == HandleKind::EventPair { 0x0012_0000 } else { 0x0002_0000 | (specific & 2) };
+        mapped |= if kind == HandleKind::EventPair {
+            0x0012_0000
+        } else {
+            0x0002_0000 | (specific & 2)
+        };
     }
     if access & 0x2000_0000 != 0 {
-        mapped |= if kind == HandleKind::KeyedEvent { 0x0002_0000 } else { 0x0012_0000 };
+        mapped |= if kind == HandleKind::KeyedEvent {
+            0x0002_0000
+        } else {
+            0x0012_0000
+        };
     }
     if access & 0x1000_0000 != 0 {
         mapped |= all;
@@ -190,7 +268,11 @@ fn validate_name(name: &[u16], insensitive: bool) -> Result<(), NTSTATUS> {
     if name.len() > 32766 || name.contains(&0) {
         return Err(STATUS_OBJECT_NAME_INVALID);
     }
-    if name.len() > 1 && name[1..].split(|&unit| unit == b'\\' as u16).any(|part| part.is_empty()) {
+    if name.len() > 1
+        && name[1..]
+            .split(|&unit| unit == b'\\' as u16)
+            .any(|part| part.is_empty())
+    {
         return Err(STATUS_OBJECT_NAME_INVALID);
     }
     // Until an NLS upcase table is installed, do not silently miscompare Unicode.
@@ -200,7 +282,9 @@ fn validate_name(name: &[u16], insensitive: bool) -> Result<(), NTSTATUS> {
     Ok(())
 }
 
-pub(crate) fn capture_attributes(pointer: *mut ObjectAttributes) -> Result<SyncAttributes, NTSTATUS> {
+pub(crate) fn capture_attributes(
+    pointer: *mut ObjectAttributes,
+) -> Result<SyncAttributes, NTSTATUS> {
     if pointer.is_null() {
         return Ok(SyncAttributes::unnamed());
     }
@@ -248,8 +332,12 @@ pub(crate) fn capture_attributes(pointer: *mut ObjectAttributes) -> Result<SyncA
                     return Err(STATUS_OBJECT_PATH_SYNTAX_BAD);
                 }
                 let (mut prefix, identity) = file::directory_root(attributes.root_directory)?;
-                if prefix.len() > 1 { prefix.push(b'\\' as u16); }
-                prefix.try_reserve(name.len()).map_err(|_| STATUS_NO_MEMORY)?;
+                if prefix.len() > 1 {
+                    prefix.push(b'\\' as u16);
+                }
+                prefix
+                    .try_reserve(name.len())
+                    .map_err(|_| STATUS_NO_MEMORY)?;
                 prefix.extend_from_slice(&name);
                 name = prefix;
                 result.root_identity = Some(identity);

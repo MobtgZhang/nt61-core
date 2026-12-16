@@ -37,7 +37,9 @@ pub(super) struct Enlistment {
 }
 
 impl Enlistment {
-    pub fn finished(&self) -> bool { matches!(self.state, COMMITTED | ROLLED_BACK | READ_ONLY) }
+    pub fn finished(&self) -> bool {
+        matches!(self.state, COMMITTED | ROLLED_BACK | READ_ONLY)
+    }
 }
 
 fn enlistment(store: &mut store::Store, id: u64) -> Result<&mut Enlistment, NTSTATUS> {
@@ -55,27 +57,58 @@ fn transaction(store: &mut store::Store, id: u64) -> Result<&mut Transaction, NT
 }
 
 /// Reserve every notification before changing any participant's state.
-fn broadcast(store: &mut store::Store, tx: u64, mask: u32, pending: u32, skipped: u32) -> Result<(), NTSTATUS> {
+fn broadcast(
+    store: &mut store::Store,
+    tx: u64,
+    mask: u32,
+    pending: u32,
+    skipped: u32,
+) -> Result<(), NTSTATUS> {
     let manager = transaction(store, tx)?.manager;
-    let clock = if manager == 0 { 0 } else {
-        match store.get(manager)?.payload { Payload::Manager { clock } => clock, _ => 0 }
+    let clock = if manager == 0 {
+        0
+    } else {
+        match store.get(manager)?.payload {
+            Payload::Manager { clock } => clock,
+            _ => 0,
+        }
     };
     for record in &mut store.records {
         if let Payload::Enlistment(value) = &mut record.payload {
-            if value.transaction == tx && !value.superior && !value.finished() && value.mask & mask != 0 {
-                value.notifications.try_reserve(1).map_err(|_| STATUS_NO_MEMORY)?;
+            if value.transaction == tx
+                && !value.superior
+                && !value.finished()
+                && value.mask & mask != 0
+            {
+                value
+                    .notifications
+                    .try_reserve(1)
+                    .map_err(|_| STATUS_NO_MEMORY)?;
             }
         }
     }
     for record in &mut store.records {
         if let Payload::Enlistment(value) = &mut record.payload {
-            if value.transaction != tx || value.superior || value.finished() { continue; }
-            if mask == 8 && value.state == ROLLING_BACK { continue; }
-            if mask == 8 { value.notifications.clear(); }
+            if value.transaction != tx || value.superior || value.finished() {
+                continue;
+            }
+            if mask == 8 && value.state == ROLLING_BACK {
+                continue;
+            }
+            if mask == 8 {
+                value.notifications.clear();
+            }
             if value.mask & mask != 0 {
-                value.notifications.push(Notification { sequence: NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed), key: value.key, mask, clock });
+                value.notifications.push(Notification {
+                    sequence: NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed),
+                    key: value.key,
+                    mask,
+                    clock,
+                });
                 value.state = pending;
-            } else { value.state = skipped; }
+            } else {
+                value.state = skipped;
+            }
         }
     }
     Ok(())
@@ -83,17 +116,26 @@ fn broadcast(store: &mut store::Store, tx: u64, mask: u32, pending: u32, skipped
 
 fn all_ready(store: &store::Store, tx: u64, ready: u32) -> bool {
     store.records.iter().all(|record| match &record.payload {
-        Payload::Enlistment(value) if value.transaction == tx && !value.superior => value.finished() || value.state == ready,
+        Payload::Enlistment(value) if value.transaction == tx && !value.superior => {
+            value.finished() || value.state == ready
+        }
         _ => true,
     })
 }
 
 fn notify_superior(store: &mut store::Store, tx: u64, mask: u32) -> Result<bool, NTSTATUS> {
-    let superior = store.records.iter().find_map(|record| match &record.payload {
-        Payload::Enlistment(value) if value.transaction == tx && value.superior => Some(record.id),
-        _ => None,
-    });
-    let Some(id) = superior else { return Ok(false); };
+    let superior = store
+        .records
+        .iter()
+        .find_map(|record| match &record.payload {
+            Payload::Enlistment(value) if value.transaction == tx && value.superior => {
+                Some(record.id)
+            }
+            _ => None,
+        });
+    let Some(id) = superior else {
+        return Ok(false);
+    };
     let manager = transaction(store, tx)?.manager;
     let clock = match store.get(manager)?.payload {
         Payload::Manager { clock } => clock,
@@ -101,9 +143,15 @@ fn notify_superior(store: &mut store::Store, tx: u64, mask: u32) -> Result<bool,
     };
     let value = enlistment(store, id)?;
     if value.mask & mask != 0 {
-        value.notifications.try_reserve(1).map_err(|_| STATUS_NO_MEMORY)?;
+        value
+            .notifications
+            .try_reserve(1)
+            .map_err(|_| STATUS_NO_MEMORY)?;
         value.notifications.push(Notification {
-            sequence: NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed), key: value.key, mask, clock,
+            sequence: NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed),
+            key: value.key,
+            mask,
+            clock,
         });
     }
     Ok(true)
@@ -159,33 +207,62 @@ pub(super) fn progress(store: &mut store::Store, tx: u64) -> Result<(), NTSTATUS
 fn start(store: &mut store::Store, tx: u64, commit: bool) -> Result<(), NTSTATUS> {
     transaction(store, tx)?.refresh();
     let value = transaction(store, tx)?;
-    if value.outcome == 2 { return Err(store::ALREADY_COMMITTED); }
-    if value.outcome == 3 { return Err(if value.timed_out { 0xc0000210u32 as i32 } else { store::ALREADY_ABORTED }); }
+    if value.outcome == 2 {
+        return Err(store::ALREADY_COMMITTED);
+    }
+    if value.outcome == 3 {
+        return Err(if value.timed_out {
+            0xc0000210u32 as i32
+        } else {
+            store::ALREADY_ABORTED
+        });
+    }
     if !commit {
         broadcast(store, tx, 8, ROLLING_BACK, ROLLED_BACK)?;
         transaction(store, tx)?.outcome = 3;
         return Ok(());
     }
-    if value.phase != 0 { return Err(INVALID_REQUEST); }
+    if value.phase != 0 {
+        return Err(INVALID_REQUEST);
+    }
     let mut participant = None;
     let mut participant_count = 0;
     for record in &store.records {
         if matches!(&record.payload, Payload::Enlistment(value)
-            if value.transaction == tx && !value.superior && !value.finished()) {
+            if value.transaction == tx && !value.superior && !value.finished())
+        {
             participant = Some(record.id);
             participant_count += 1;
         }
     }
-    if let Some(superior) = store.records.iter().find_map(|record| match &record.payload {
-        Payload::Enlistment(value) if value.transaction == tx && value.superior => Some(record.id),
-        _ => None,
-    }) {
+    if let Some(superior) = store
+        .records
+        .iter()
+        .find_map(|record| match &record.payload {
+            Payload::Enlistment(value) if value.transaction == tx && value.superior => {
+                Some(record.id)
+            }
+            _ => None,
+        })
+    {
         let value = enlistment(store, superior)?;
-        if value.mask & 0x0400_0000 == 0 { return Err(INVALID_REQUEST); }
-        value.notifications.try_reserve(1).map_err(|_| STATUS_NO_MEMORY)?;
-        value.notifications.push(Notification { sequence: NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed), key: value.key, mask: 0x0400_0000, clock: 0 });
+        if value.mask & 0x0400_0000 == 0 {
+            return Err(INVALID_REQUEST);
+        }
+        value
+            .notifications
+            .try_reserve(1)
+            .map_err(|_| STATUS_NO_MEMORY)?;
+        value.notifications.push(Notification {
+            sequence: NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed),
+            key: value.key,
+            mask: 0x0400_0000,
+            clock: 0,
+        });
         transaction(store, tx)?.phase = 5;
-    } else if participant_count == 1 && enlistment(store, participant.ok_or(INVALID_REQUEST)?)?.mask & 0x200 != 0 {
+    } else if participant_count == 1
+        && enlistment(store, participant.ok_or(INVALID_REQUEST)?)?.mask & 0x200 != 0
+    {
         broadcast(store, tx, 0x200, SINGLE_PHASE, COMMITTED)?;
         transaction(store, tx)?.phase = 11;
     } else {
@@ -199,32 +276,52 @@ pub(super) fn finish_transaction(handle: HANDLE, commit: bool, wait: bool) -> NT
     (|| {
         let object = pin(handle, HandleKind::Transaction, if commit { 8 } else { 16 })?;
         start(&mut STORE.lock(), object.0, commit)?;
-        if !wait { return Ok(STATUS_SUCCESS); }
+        if !wait {
+            return Ok(STATUS_SUCCESS);
+        }
         loop {
             let done = {
                 let mut store = STORE.lock();
                 progress(&mut store, object.0)?;
                 let outcome = transaction(&mut store, object.0)?.outcome;
-                if commit && outcome == 3 { return Err(store::ALREADY_ABORTED); }
+                if commit && outcome == 3 {
+                    return Err(store::ALREADY_ABORTED);
+                }
                 transaction(&mut store, object.0)?.phase == 4
             };
-            if done { return Ok(STATUS_SUCCESS); }
+            if done {
+                return Ok(STATUS_SUCCESS);
+            }
             crate::ke::scheduler::yield_();
         }
-    })().unwrap_or_else(|status| status)
+    })()
+    .unwrap_or_else(|status| status)
 }
 
 /// # Safety
 /// Captures attributes and probes the output before publishing an enlistment.
-pub unsafe extern "C" fn nt_create_enlistment(output: *mut HANDLE, access: u32,
-    resource_manager: HANDLE, tx: HANDLE, attributes: *mut ObjectAttributes,
-    options: u32, mask: u32, key: PVOID) -> NTSTATUS {
+pub unsafe extern "C" fn nt_create_enlistment(
+    output: *mut HANDLE,
+    access: u32,
+    resource_manager: HANDLE,
+    tx: HANDLE,
+    attributes: *mut ObjectAttributes,
+    options: u32,
+    mask: u32,
+    key: PVOID,
+) -> NTSTATUS {
     (|| {
-        if options & !1 != 0 || mask == 0 || mask & !0x3fff_ffff != 0 { return Err(STATUS_INVALID_PARAMETER); }
-        if !valid_notification_mask(mask, options == 1) { return Err(STATUS_INVALID_PARAMETER); }
+        if options & !1 != 0 || mask == 0 || mask & !0x3fff_ffff != 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        if !valid_notification_mask(mask, options == 1) {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
         // Recovery/distributed notifications need additional lifetime/state
         // machinery. Keep that backend limit separate from protocol validity.
-        if mask & !0x0400_02ff != 0 { return Err(STATUS_NOT_SUPPORTED); }
+        if mask & !0x0400_02ff != 0 {
+            return Err(STATUS_NOT_SUPPORTED);
+        }
         let resource = pin(resource_manager, HandleKind::ResourceManager, 8)?;
         let tx = pin(tx, HandleKind::Transaction, 4)?;
         publish(output, access, attributes, HandleKind::Enlistment, || {
@@ -235,19 +332,36 @@ pub unsafe extern "C" fn nt_create_enlistment(output: *mut HANDLE, access: u32,
             };
             let transaction = transaction(&mut store, tx.0)?;
             transaction.refresh();
-            if transaction.manager != manager { return Err(0xc0190012u32 as i32); }
-            if transaction.outcome != 1 || transaction.phase != 0 { return Err(store::TRANSACTION_NOT_ACTIVE); }
-            if store.records.iter().any(|record| matches!(&record.payload,
+            if transaction.manager != manager {
+                return Err(0xc0190012u32 as i32);
+            }
+            if transaction.outcome != 1 || transaction.phase != 0 {
+                return Err(store::TRANSACTION_NOT_ACTIVE);
+            }
+            if store.records.iter().any(|record| {
+                matches!(&record.payload,
                 Payload::Enlistment(value) if value.transaction == tx.0 &&
-                (value.resource_manager == resource.0 || (options == 1 && value.superior)))) {
+                (value.resource_manager == resource.0 || (options == 1 && value.superior)))
+            }) {
                 return Err(0xc0190033u32 as i32);
             }
-            store.insert(None, Payload::Enlistment(Enlistment {
-                resource_manager: resource.0, transaction: tx.0, mask, key: key as u64,
-                state: ACTIVE, superior: options == 1, recovery: Vec::new(), crm: [0; 48], notifications: Vec::new(),
-            }))
+            store.insert(
+                None,
+                Payload::Enlistment(Enlistment {
+                    resource_manager: resource.0,
+                    transaction: tx.0,
+                    mask,
+                    key: key as u64,
+                    state: ACTIVE,
+                    superior: options == 1,
+                    recovery: Vec::new(),
+                    crm: [0; 48],
+                    notifications: Vec::new(),
+                }),
+            )
         })
-    })().unwrap_or_else(|status| status)
+    })()
+    .unwrap_or_else(|status| status)
 }
 
 /// Win7's protocol validator at original RVA 0x30e2a8, including its cold
@@ -275,20 +389,34 @@ pub(crate) fn valid_notification_mask(mask: u32, superior: bool) -> bool {
 
 /// # Safety
 /// Captures the GUID and attributes; a failed copyout releases the open reference.
-pub unsafe extern "C" fn nt_open_enlistment(output: *mut HANDLE, access: u32,
-    resource_manager: HANDLE, identity: *const [u8; 16], attributes: *mut ObjectAttributes) -> NTSTATUS {
+pub unsafe extern "C" fn nt_open_enlistment(
+    output: *mut HANDLE,
+    access: u32,
+    resource_manager: HANDLE,
+    identity: *const [u8; 16],
+    attributes: *mut ObjectAttributes,
+) -> NTSTATUS {
     (|| {
         let resource = pin(resource_manager, HandleKind::ResourceManager, 1)?;
         let identity = guid(identity)?;
-        publish_guid(output, access, attributes, HandleKind::Enlistment,
-            || STORE.lock().open(HandleKind::Enlistment, identity, Some(resource.0)))
-    })().unwrap_or_else(|status| status)
+        publish_guid(output, access, attributes, HandleKind::Enlistment, || {
+            STORE
+                .lock()
+                .open(HandleKind::Enlistment, identity, Some(resource.0))
+        })
+    })()
+    .unwrap_or_else(|status| status)
 }
 
 /// # Safety
 /// The information and returned-size buffers are caller memory.
-pub unsafe extern "C" fn nt_query_information_enlistment(handle: HANDLE, class: u32,
-    output: PVOID, length: u32, returned: *mut u32) -> NTSTATUS {
+pub unsafe extern "C" fn nt_query_information_enlistment(
+    handle: HANDLE,
+    class: u32,
+    output: PVOID,
+    length: u32,
+    returned: *mut u32,
+) -> NTSTATUS {
     (|| {
         let object = pin(handle, HandleKind::Enlistment, 1)?;
         let mut store = STORE.lock();
@@ -313,44 +441,77 @@ pub unsafe extern "C" fn nt_query_information_enlistment(handle: HANDLE, class: 
                 let mut bytes = zeroed(48)?;
                 bytes.copy_from_slice(&value.crm);
                 bytes
-            },
+            }
             _ => return Err(STATUS_INVALID_INFO_CLASS),
         };
         drop(store);
-        if !returned.is_null() { write_user_object(returned as u64, &(bytes.len() as u32))?; }
-        if (length as usize) < bytes.len() { return Err(STATUS_INFO_LENGTH_MISMATCH); }
-        if !bytes.is_empty() { copy_to_user(output as u64, &bytes)?; }
+        if !returned.is_null() {
+            write_user_object(returned as u64, &(bytes.len() as u32))?;
+        }
+        if (length as usize) < bytes.len() {
+            return Err(STATUS_INFO_LENGTH_MISMATCH);
+        }
+        if !bytes.is_empty() {
+            copy_to_user(output as u64, &bytes)?;
+        }
         Ok(STATUS_SUCCESS)
-    })().unwrap_or_else(|status| status)
+    })()
+    .unwrap_or_else(|status| status)
 }
 
 /// # Safety
 /// Captures variable recovery data before modifying the resource object.
-pub unsafe extern "C" fn nt_set_information_enlistment(handle: HANDLE, class: u32, input: PVOID, length: u32) -> NTSTATUS {
+pub unsafe extern "C" fn nt_set_information_enlistment(
+    handle: HANDLE,
+    class: u32,
+    input: PVOID,
+    length: u32,
+) -> NTSTATUS {
     (|| {
-        if class != 1 && class != 2 { return Err(STATUS_INVALID_INFO_CLASS); }
-        if class == 2 && length != 48 { return Err(STATUS_INFO_LENGTH_MISMATCH); }
-        if length > 65536 { return Err(STATUS_INVALID_PARAMETER); }
+        if class != 1 && class != 2 {
+            return Err(STATUS_INVALID_INFO_CLASS);
+        }
+        if class == 2 && length != 48 {
+            return Err(STATUS_INFO_LENGTH_MISMATCH);
+        }
+        if length > 65536 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
         let mut bytes = zeroed(length as usize)?;
-        if length != 0 { copy_from_user(&mut bytes, input as u64)?; }
+        if length != 0 {
+            copy_from_user(&mut bytes, input as u64)?;
+        }
         let object = pin(handle, HandleKind::Enlistment, 2)?;
         let mut store = STORE.lock();
         let value = enlistment(&mut store, object.0)?;
-        if value.finished() { return Err(store::TRANSACTION_NOT_ACTIVE); }
-        if class == 1 { value.recovery = bytes; } else { value.crm.copy_from_slice(&bytes); }
+        if value.finished() {
+            return Err(store::TRANSACTION_NOT_ACTIVE);
+        }
+        if class == 1 {
+            value.recovery = bytes;
+        } else {
+            value.crm.copy_from_slice(&bytes);
+        }
         Ok(STATUS_SUCCESS)
-    })().unwrap_or_else(|status| status)
+    })()
+    .unwrap_or_else(|status| status)
 }
 
 fn complete(handle: HANDLE, clock: *const i64, request: u32) -> NTSTATUS {
     (|| {
-        let clock = if clock.is_null() { None } else { Some(read_user_object::<i64>(clock as u64)?) };
+        let clock = if clock.is_null() {
+            None
+        } else {
+            Some(read_user_object::<i64>(clock as u64)?)
+        };
         let object = pin(handle, HandleKind::Enlistment, 8)?;
         let mut store = STORE.lock();
         let tx = enlistment(&mut store, object.0)?.transaction;
         progress(&mut store, tx)?;
         let value = enlistment(&mut store, object.0)?;
-        if value.superior { return Err(INVALID_REQUEST); }
+        if value.superior {
+            return Err(INVALID_REQUEST);
+        }
         let next = match (request, value.state) {
             (1, PREPREPARING) => PREPREPARED,
             (2, PREPARING) => PREPARED,
@@ -366,7 +527,9 @@ fn complete(handle: HANDLE, clock: *const i64, request: u32) -> NTSTATUS {
         if let Some(provided) = clock {
             if manager != 0 {
                 if let Payload::Manager { clock } = &mut store.get_mut(manager)?.payload {
-                    if provided < *clock { return Err(INVALID_REQUEST); }
+                    if provided < *clock {
+                        return Err(INVALID_REQUEST);
+                    }
                     *clock = provided;
                 }
             }
@@ -384,7 +547,8 @@ fn complete(handle: HANDLE, clock: *const i64, request: u32) -> NTSTATUS {
         }
         progress(&mut store, tx)?;
         Ok(STATUS_SUCCESS)
-    })().unwrap_or_else(|status| status)
+    })()
+    .unwrap_or_else(|status| status)
 }
 
 macro_rules! completion {
@@ -405,11 +569,17 @@ completion!(nt_single_phase_reject, 32);
 
 fn superior_request(handle: HANDLE, clock: *const i64, request: u32) -> NTSTATUS {
     (|| {
-        let clock = if clock.is_null() { None } else { Some(read_user_object::<i64>(clock as u64)?) };
+        let clock = if clock.is_null() {
+            None
+        } else {
+            Some(read_user_object::<i64>(clock as u64)?)
+        };
         let object = pin(handle, HandleKind::Enlistment, 16)?;
         let mut store = STORE.lock();
         let value = enlistment(&mut store, object.0)?;
-        if !value.superior { return Err(INVALID_REQUEST); }
+        if !value.superior {
+            return Err(INVALID_REQUEST);
+        }
         let tx = value.transaction;
         transaction(&mut store, tx)?.refresh();
         if transaction(&mut store, tx)?.outcome != 1 {
@@ -424,12 +594,16 @@ fn superior_request(handle: HANDLE, clock: *const i64, request: u32) -> NTSTATUS
             8 => true,
             _ => false,
         };
-        if !valid { return Err(INVALID_REQUEST); }
+        if !valid {
+            return Err(INVALID_REQUEST);
+        }
         let manager = transaction(&mut store, tx)?.manager;
         if let Some(provided) = clock {
             if manager != 0 {
                 if let Payload::Manager { clock } = &mut store.get_mut(manager)?.payload {
-                    if provided < *clock { return Err(INVALID_REQUEST); }
+                    if provided < *clock {
+                        return Err(INVALID_REQUEST);
+                    }
                     *clock = provided;
                 }
             }
@@ -443,13 +617,18 @@ fn superior_request(handle: HANDLE, clock: *const i64, request: u32) -> NTSTATUS
                 broadcast(&mut store, tx, 2, PREPARING, PREPARED)?;
                 transaction(&mut store, tx)?.phase = 2;
             }
-            4 if phase == 7 => { commit_decision(&mut store, tx)?; }
-            8 => { start(&mut store, tx, false)?; }
+            4 if phase == 7 => {
+                commit_decision(&mut store, tx)?;
+            }
+            8 => {
+                start(&mut store, tx, false)?;
+            }
             _ => return Err(INVALID_REQUEST),
         }
         progress(&mut store, tx)?;
         Ok(STATUS_SUCCESS)
-    })().unwrap_or_else(|status| status)
+    })()
+    .unwrap_or_else(|status| status)
 }
 
 macro_rules! superior {
@@ -468,16 +647,35 @@ superior!(nt_rollback_enlistment, 8);
 
 /// # Safety
 /// Probes every output; the queue is consumed only after successful copyout.
-pub unsafe extern "C" fn nt_get_notification_resource_manager(handle: HANDLE, output: PVOID,
-    length: u32, timeout: *const i64, returned: *mut u32, asynchronous: u32, _context: u64) -> NTSTATUS {
+pub unsafe extern "C" fn nt_get_notification_resource_manager(
+    handle: HANDLE,
+    output: PVOID,
+    length: u32,
+    timeout: *const i64,
+    returned: *mut u32,
+    asynchronous: u32,
+    _context: u64,
+) -> NTSTATUS {
     (|| {
-        if asynchronous != 0 { return Err(STATUS_NOT_SUPPORTED); }
-        if !returned.is_null() { write_user_object(returned as u64, &32u32)?; }
-        if length < 32 { return Err(STATUS_BUFFER_TOO_SMALL); }
+        if asynchronous != 0 {
+            return Err(STATUS_NOT_SUPPORTED);
+        }
+        if !returned.is_null() {
+            write_user_object(returned as u64, &32u32)?;
+        }
+        if length < 32 {
+            return Err(STATUS_BUFFER_TOO_SMALL);
+        }
         probe_user_write(output as u64, 32)?;
-        let deadline = if timeout.is_null() { None } else {
+        let deadline = if timeout.is_null() {
+            None
+        } else {
             let value = read_user_object::<i64>(timeout as u64)?;
-            if value == 0 { Some((false, 0)) } else { store::deadline(value) }
+            if value == 0 {
+                Some((false, 0))
+            } else {
+                store::deadline(value)
+            }
         };
         let resource = pin(handle, HandleKind::ResourceManager, 16)?;
         loop {
@@ -487,17 +685,27 @@ pub unsafe extern "C" fn nt_get_notification_resource_manager(handle: HANDLE, ou
                 let mut transactions = Vec::new();
                 for record in &store.records {
                     if let Payload::Enlistment(value) = &record.payload {
-                        if value.resource_manager == resource.0 && !transactions.contains(&value.transaction) {
+                        if value.resource_manager == resource.0
+                            && !transactions.contains(&value.transaction)
+                        {
                             transactions.try_reserve(1).map_err(|_| STATUS_NO_MEMORY)?;
                             transactions.push(value.transaction);
                         }
                     }
                 }
-                for tx in transactions { progress(&mut store, tx)?; }
-                let oldest = store.records.iter().filter_map(|record| match &record.payload {
-                    Payload::Enlistment(value) if value.resource_manager == resource.0 => value.notifications.first().map(|n| (n.sequence, record.id)),
-                    _ => None,
-                }).min_by_key(|entry| entry.0);
+                for tx in transactions {
+                    progress(&mut store, tx)?;
+                }
+                let oldest = store
+                    .records
+                    .iter()
+                    .filter_map(|record| match &record.payload {
+                        Payload::Enlistment(value) if value.resource_manager == resource.0 => {
+                            value.notifications.first().map(|n| (n.sequence, record.id))
+                        }
+                        _ => None,
+                    })
+                    .min_by_key(|entry| entry.0);
                 if let Some((_, id)) = oldest {
                     let value = enlistment(&mut store, id)?;
                     let notification = &value.notifications[0];
@@ -512,11 +720,18 @@ pub unsafe extern "C" fn nt_get_notification_resource_manager(handle: HANDLE, ou
             }
             if deadline.is_some_and(|(absolute, deadline)| {
                 let now = crate::ke::time::get_time_snapshot();
-                (if absolute { now.system_time } else { now.interrupt_time }) >= deadline
-            }) { return Ok(STATUS_TIMEOUT); }
+                (if absolute {
+                    now.system_time
+                } else {
+                    now.interrupt_time
+                }) >= deadline
+            }) {
+                return Ok(STATUS_TIMEOUT);
+            }
             crate::ke::scheduler::yield_();
         }
-    })().unwrap_or_else(|status| status)
+    })()
+    .unwrap_or_else(|status| status)
 }
 
 #[cfg(test)]
@@ -539,8 +754,20 @@ mod notification_key_tests {
     fn receive(resource: HANDLE, key: u64, mask: u32) {
         let mut packet = [0xa5u8; 32];
         let mut returned = 0;
-        assert_eq!(unsafe { nt_get_notification_resource_manager(resource,
-            packet.as_mut_ptr().cast(), 32, &0, &mut returned, 0, 0) }, STATUS_SUCCESS);
+        assert_eq!(
+            unsafe {
+                nt_get_notification_resource_manager(
+                    resource,
+                    packet.as_mut_ptr().cast(),
+                    32,
+                    &0,
+                    &mut returned,
+                    0,
+                    0,
+                )
+            },
+            STATUS_SUCCESS
+        );
         assert_eq!(returned, 32);
         assert_eq!(u64::from_le_bytes(packet[..8].try_into().unwrap()), key);
         assert_eq!(u32::from_le_bytes(packet[8..12].try_into().unwrap()), mask);
@@ -551,27 +778,80 @@ mod notification_key_tests {
         let mut resource = null_mut();
         let mut transaction = null_mut();
         let mut participant = null_mut();
-        assert_eq!(unsafe { nt_create_transaction_manager(&mut manager, 0xf003f,
-            null_mut(), null(), 1, 0) }, STATUS_SUCCESS);
-        assert_eq!(unsafe { nt_create_resource_manager(&mut resource, 0x1f007f,
-            manager, &[0xe3; 16], null_mut(), 1, null()) }, STATUS_SUCCESS);
-        assert_eq!(unsafe { nt_create_transaction(&mut transaction, 0x1f003f,
-            null_mut(), null(), manager, 0, 0, 0, null(), null()) }, STATUS_SUCCESS);
-        assert_eq!(unsafe { nt_create_enlistment(&mut participant, 0xf001f,
-            resource, transaction, null_mut(), 0, 0xf, 10usize as PVOID) }, STATUS_SUCCESS);
+        assert_eq!(
+            unsafe {
+                nt_create_transaction_manager(&mut manager, 0xf003f, null_mut(), null(), 1, 0)
+            },
+            STATUS_SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                nt_create_resource_manager(
+                    &mut resource,
+                    0x1f007f,
+                    manager,
+                    &[0xe3; 16],
+                    null_mut(),
+                    1,
+                    null(),
+                )
+            },
+            STATUS_SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                nt_create_transaction(
+                    &mut transaction,
+                    0x1f003f,
+                    null_mut(),
+                    null(),
+                    manager,
+                    0,
+                    0,
+                    0,
+                    null(),
+                    null(),
+                )
+            },
+            STATUS_SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                nt_create_enlistment(
+                    &mut participant,
+                    0xf001f,
+                    resource,
+                    transaction,
+                    null_mut(),
+                    0,
+                    0xf,
+                    10usize as PVOID,
+                )
+            },
+            STATUS_SUCCESS
+        );
 
         assert_eq!(nt_commit_transaction(transaction, 0), STATUS_SUCCESS);
         change_key(participant, 20);
-        assert_eq!(unsafe { nt_pre_prepare_complete(participant, null()) }, STATUS_SUCCESS);
+        assert_eq!(
+            unsafe { nt_pre_prepare_complete(participant, null()) },
+            STATUS_SUCCESS
+        );
         change_key(participant, 30);
         // Both packets were queued before this dequeue. They must retain the
         // two distinct keys captured when their protocol phases were emitted.
         receive(resource, 10, 1);
         receive(resource, 20, 2);
-        assert_eq!(unsafe { nt_prepare_complete(participant, null()) }, STATUS_SUCCESS);
+        assert_eq!(
+            unsafe { nt_prepare_complete(participant, null()) },
+            STATUS_SUCCESS
+        );
         change_key(participant, 40);
         receive(resource, 30, 4);
-        assert_eq!(unsafe { nt_commit_complete(participant, null()) }, STATUS_SUCCESS);
+        assert_eq!(
+            unsafe { nt_commit_complete(participant, null()) },
+            STATUS_SUCCESS
+        );
         for handle in [participant, transaction, resource, manager] {
             assert_eq!(unsafe { file::nt_close(handle) }, STATUS_SUCCESS);
         }

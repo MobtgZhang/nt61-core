@@ -9,8 +9,10 @@
 //! References: MSDN Library "Windows 7" — `ntdll.dll` process
 //! APIs.
 
-use super::file::{alloc_process_handle, exited_process_information, free_handle, reference_process_with_access,
-    ProcessInformation, PROCESS_QUERY_LIMITED_INFORMATION};
+use super::file::{
+    alloc_process_handle, exited_process_information, free_handle, reference_process_with_access,
+    ProcessInformation, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use super::status::{
     STATUS_ACCESS_DENIED, STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
@@ -56,28 +58,40 @@ pub unsafe extern "C" fn nt_create_process(
     if !parent_process.is_null() && parent_process != nt_current_process() {
         return STATUS_ACCESS_DENIED;
     }
-    if inherit_object_table != 0 || !section_handle.is_null() || !debug_port.is_null() || !exception_port.is_null() {
+    if inherit_object_table != 0
+        || !section_handle.is_null()
+        || !debug_port.is_null()
+        || !exception_port.is_null()
+    {
         return super::status::STATUS_NOT_IMPLEMENTED;
     }
     let name = if object_attributes.is_null() {
         None
     } else {
-        let attributes = match crate::mm::user_copy::read_user_object::<super::types::ObjectAttributes>(object_attributes as u64) {
+        let attributes = match crate::mm::user_copy::read_user_object::<
+            super::types::ObjectAttributes,
+        >(object_attributes as u64)
+        {
             Ok(attributes) => attributes,
             Err(status) => return status,
         };
         if attributes.length as usize != core::mem::size_of::<super::types::ObjectAttributes>() {
             return STATUS_INVALID_PARAMETER;
         }
-        if !attributes.root_directory.is_null() || !attributes.security_descriptor.is_null()
-            || !attributes.security_quality_of_service.is_null() || attributes.attributes != 0
+        if !attributes.root_directory.is_null()
+            || !attributes.security_descriptor.is_null()
+            || !attributes.security_quality_of_service.is_null()
+            || attributes.attributes != 0
         {
             return super::status::STATUS_NOT_IMPLEMENTED;
         }
         if attributes.object_name.is_null() {
             None
         } else {
-            let units = match crate::mm::user_copy::read_user_unicode_string(attributes.object_name as u64, 65_534) {
+            let units = match crate::mm::user_copy::read_user_unicode_string(
+                attributes.object_name as u64,
+                65_534,
+            ) {
                 Ok(units) => units,
                 Err(status) => return status,
             };
@@ -87,10 +101,13 @@ pub unsafe extern "C" fn nt_create_process(
             }
         }
     };
-    let image_name = name.as_deref().unwrap_or("\\SystemRoot\\System32\\newproc.exe");
+    let image_name = name
+        .as_deref()
+        .unwrap_or("\\SystemRoot\\System32\\newproc.exe");
     create_process_with_output(image_name, desired_access, |handle| {
         write_user_object(process_handle as u64, &handle)
-    }).map_or_else(|status| status, |_| STATUS_SUCCESS)
+    })
+    .map_or_else(|status| status, |_| STATUS_SUCCESS)
 }
 
 pub fn create_process_kernel(image_name: &str, access: u32) -> Result<(HANDLE, u64), NTSTATUS> {
@@ -114,7 +131,9 @@ pub fn create_process_with_output(
     if ps::create_user_process_from_path_with_publish(image_name, pid, || {
         output = write_output(handle);
         output.is_ok()
-    }).is_none() {
+    })
+    .is_none()
+    {
         free_handle(handle);
         ps::free_pid(pid);
         return Err(output.err().unwrap_or(STATUS_NO_MEMORY));
@@ -228,7 +247,11 @@ pub(crate) fn client_open_attributes(address: *const ObjectAttributes) -> Result
 
 /// Open a registered process for trusted kernel callers without passing
 /// kernel-local output pointers through the native user-copy contract.
-pub fn open_current_process_handle(pid: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+pub fn open_current_process_handle(
+    pid: u64,
+    access: u32,
+    inherit: bool,
+) -> Result<HANDLE, NTSTATUS> {
     if current_process()?.unique_process_id == pid {
         return alloc_process_handle(pid, access, inherit);
     }
@@ -249,8 +272,12 @@ pub unsafe extern "C" fn nt_terminate_process(
     exit_status: i32,
 ) -> NTSTATUS {
     let thread = crate::ps::thread::get_current_ethread();
-    let Some(thread) = thread.as_mut() else { return STATUS_INVALID_HANDLE; };
-    let Some(process) = thread.kthread.process.as_mut() else { return STATUS_INVALID_HANDLE; };
+    let Some(thread) = thread.as_mut() else {
+        return STATUS_INVALID_HANDLE;
+    };
+    let Some(process) = thread.kthread.process.as_mut() else {
+        return STATUS_INVALID_HANDLE;
+    };
     if process_handle != nt_current_process() {
         match reference_process_with_access(process_handle, PROCESS_TERMINATE) {
             Ok(pid) if pid == process.unique_process_id => (),
@@ -329,7 +356,9 @@ pub unsafe extern "C" fn nt_query_information_process(
             }
         }
         26 => {
-            if let Err(status) = copy_to_user(process_information as u64, &process.wow64_peb.to_le_bytes()) {
+            if let Err(status) =
+                copy_to_user(process_information as u64, &process.wow64_peb.to_le_bytes())
+            {
                 return status;
             }
         }
@@ -341,12 +370,19 @@ pub unsafe extern "C" fn nt_query_information_process(
     }
 }
 
-pub(crate) fn process_information(process: &ps::Eprocess, exit_status: NTSTATUS) -> ProcessInformation {
+pub(crate) fn process_information(
+    process: &ps::Eprocess,
+    exit_status: NTSTATUS,
+) -> ProcessInformation {
     ProcessInformation {
         pid: process.unique_process_id,
         parent_pid: process.spare5,
         peb: process.peb as u64,
-        wow64_peb: if process.is_wow64_process() { process.get_wow64_peb32_va() as usize } else { 0 },
+        wow64_peb: if process.is_wow64_process() {
+            process.get_wow64_peb32_va() as usize
+        } else {
+            0
+        },
         affinity: process.affinity.mask[0],
         base_priority: i32::from(process.base_priority),
         exit_status,
@@ -355,7 +391,9 @@ pub(crate) fn process_information(process: &ps::Eprocess, exit_status: NTSTATUS)
 
 fn query_process_information(handle: HANDLE) -> Result<ProcessInformation, NTSTATUS> {
     if handle != nt_current_process() {
-        if let Some(information) = exited_process_information(handle, PROCESS_QUERY_LIMITED_INFORMATION)? {
+        if let Some(information) =
+            exited_process_information(handle, PROCESS_QUERY_LIMITED_INFORMATION)?
+        {
             return Ok(information);
         }
     }

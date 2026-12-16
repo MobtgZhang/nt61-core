@@ -19,15 +19,23 @@ struct Allocator {
 }
 
 static ALLOCATOR: Spinlock<Allocator> = Spinlock::new(Allocator {
-    initialized: false, last_time: 0, sequence: 0, sequence_changes: 0,
-    seed: [0; 6], explicit_seed: false,
+    initialized: false,
+    last_time: 0,
+    sequence: 0,
+    sequence_changes: 0,
+    seed: [0; 6],
+    explicit_seed: false,
 });
 
 impl Allocator {
     fn initialize(&mut self, now: u64) -> Result<(), NTSTATUS> {
-        if self.initialized { return Ok(()); }
+        if self.initialized {
+            return Ok(());
+        }
         let mut bytes = [0u8; 10];
-        if !crate::crypto::csprng::fill(&mut bytes) { return Err(STATUS_NO_MEMORY); }
+        if !crate::crypto::csprng::fill(&mut bytes) {
+            return Err(STATUS_NO_MEMORY);
+        }
         self.sequence = u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]);
         if !self.explicit_seed {
             self.seed.copy_from_slice(&bytes[..6]);
@@ -45,13 +53,17 @@ impl Allocator {
         if now < self.last_time {
             // A UUID stores only fourteen sequence bits. Refuse to reuse a
             // sequence after a full cycle of backward wall-clock changes.
-            if self.sequence_changes == 0x3fff { return Err(STATUS_NO_MEMORY); }
+            if self.sequence_changes == 0x3fff {
+                return Err(STATUS_NO_MEMORY);
+            }
             self.sequence = self.sequence.wrapping_add(1);
             self.sequence_changes += 1;
             self.last_time = now.saturating_sub(MAX_RANGE);
         }
         let range = now.saturating_sub(self.last_time).min(MAX_RANGE);
-        if range == 0 { return Err(STATUS_RETRY); }
+        if range == 0 {
+            return Err(STATUS_RETRY);
+        }
         let start = self.last_time;
         self.last_time += range;
         Ok((start, range as u32, self.sequence, self.seed))
@@ -60,11 +72,17 @@ impl Allocator {
 
 /// # Safety
 /// All four output ranges are user addresses, probed before reserving a range.
-pub unsafe extern "C" fn nt_allocate_uuids(time: *mut u64, range: *mut u32,
-    sequence: *mut u32, seed: *mut u8) -> NTSTATUS {
+pub unsafe extern "C" fn nt_allocate_uuids(
+    time: *mut u64,
+    range: *mut u32,
+    sequence: *mut u32,
+    seed: *mut u8,
+) -> NTSTATUS {
     let result = (|| {
         for address in [time as u64, range as u64, sequence as u64] {
-            if address & 3 != 0 { return Err(0x80000002u32 as i32); }
+            if address & 3 != 0 {
+                return Err(0x80000002u32 as i32);
+            }
         }
         probe_user_write(time as u64, 8)?;
         probe_user_write(range as u64, 4)?;
@@ -88,9 +106,13 @@ pub unsafe extern "C" fn nt_allocate_uuids(time: *mut u64, range: *mut u32,
 /// # Safety
 /// The six-byte node ID is captured after checking the effective logon identity.
 pub unsafe extern "C" fn nt_set_uuid_seed(seed: *const u8) -> NTSTATUS {
-    if !super::privilege::system_logon() { return STATUS_ACCESS_DENIED; }
+    if !super::privilege::system_logon() {
+        return STATUS_ACCESS_DENIED;
+    }
     let mut bytes = [0u8; 6];
-    if let Err(status) = copy_from_user(&mut bytes, seed as u64) { return status; }
+    if let Err(status) = copy_from_user(&mut bytes, seed as u64) {
+        return status;
+    }
     let mut allocator = ALLOCATOR.lock();
     allocator.seed = bytes;
     allocator.explicit_seed = true;

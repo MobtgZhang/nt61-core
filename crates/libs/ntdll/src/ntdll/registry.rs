@@ -5,16 +5,17 @@
 use crate::kprintln;
 use crate::libs::ntdll::file::EventReference;
 use crate::libs::ntdll::status::{
-    STATUS_ACCESS_DENIED, STATUS_ACCESS_VIOLATION, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_HANDLE,
-    STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_PARAMETER, STATUS_NOTIFY_CLEANUP,
-    STATUS_NOT_SUPPORTED, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_PENDING, STATUS_SUCCESS,
+    STATUS_ACCESS_DENIED, STATUS_ACCESS_VIOLATION, STATUS_BUFFER_TOO_SMALL,
+    STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER,
+    STATUS_NOTIFY_CLEANUP, STATUS_NOT_SUPPORTED, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_PENDING,
+    STATUS_SUCCESS,
 };
 use crate::libs::ntdll::types::{ObjectAttributes, UnicodeString, HANDLE, NTSTATUS, PVOID};
 use crate::mm::user_copy::{
     copy_from_user, probe_user_write, read_user_object, read_user_unicode_string, write_user_object,
 };
-use core::ptr::null_mut;
 use alloc::sync::Arc;
+use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use nt61_boot_types::unicode::uppercase_unit;
 
@@ -367,8 +368,9 @@ fn notify_registry_change(changed_key: *mut RegistryKey, filter: u32) {
     for slot in notifications.iter_mut() {
         let Some(notification) = slot else { continue };
         if notification.filter & filter != 0
-            && (changed_key == notification.key_ptr || notification.watch_tree
-                && registry_key_is_descendant_or_same(changed_key, notification.key_ptr))
+            && (changed_key == notification.key_ptr
+                || notification.watch_tree
+                    && registry_key_is_descendant_or_same(changed_key, notification.key_ptr))
         {
             notification.completion.complete(STATUS_SUCCESS);
             *slot = None;
@@ -455,7 +457,9 @@ pub unsafe fn create_subkey(parent: *mut RegistryKey, name: &[u16]) -> Option<*m
             } else {
                 (*parent).security
             };
-            let override_dacl = parent.as_ref().and_then(|key| key.security_override.clone());
+            let override_dacl = parent
+                .as_ref()
+                .and_then(|key| key.security_override.clone());
             core::ptr::addr_of_mut!((*key_ptr).security_override).write(override_dacl);
 
             // Initialize arrays
@@ -1480,7 +1484,10 @@ pub unsafe extern "C" fn nt_reg_close_key(key_handle: HANDLE) -> NTSTATUS {
     }
     KEY_HANDLE_TABLE.lock()[key_handle_slot(key_handle)] = None;
     for slot in KEY_NOTIFICATIONS.lock().iter_mut() {
-        if let Some(entry) = slot.as_ref().filter(|entry| entry.key_handle == key_handle as usize) {
+        if let Some(entry) = slot
+            .as_ref()
+            .filter(|entry| entry.key_handle == key_handle as usize)
+        {
             entry.completion.complete(STATUS_NOTIFY_CLEANUP);
             *slot = None;
         }
@@ -1532,13 +1539,18 @@ pub unsafe extern "C" fn nt_notify_change_key(
         return STATUS_INVALID_PARAMETER;
     }
 
-    if !apc_routine.is_null() || !apc_context.is_null() || !buffer.is_null() || buffer_size != 0
+    if !apc_routine.is_null()
+        || !apc_context.is_null()
+        || !buffer.is_null()
+        || buffer_size != 0
         || (asynchronous != 0 && !io_status_block.is_null())
     {
         return STATUS_NOT_SUPPORTED;
     }
     if !io_status_block.is_null() {
-        if let Err(status) = probe_user_write(io_status_block as u64, 2 * core::mem::size_of::<usize>()) {
+        if let Err(status) =
+            probe_user_write(io_status_block as u64, 2 * core::mem::size_of::<usize>())
+        {
             return status;
         }
     }
@@ -1549,7 +1561,10 @@ pub unsafe extern "C" fn nt_notify_change_key(
     };
     let (completion, result) = if asynchronous == 0 {
         let result = Arc::new(AtomicI32::new(STATUS_PENDING));
-        (NotificationCompletion::Synchronous(result.clone()), Some(result))
+        (
+            NotificationCompletion::Synchronous(result.clone()),
+            Some(result),
+        )
     } else {
         match EventReference::from_handle(event_handle) {
             Ok(event) => (NotificationCompletion::Event(event), None),

@@ -189,24 +189,44 @@ pub(crate) unsafe fn alloc_authorized_file_handle(
     retire: unsafe fn(HandleEntry),
 ) -> HANDLE {
     let mut table = HANDLE_TABLE.lock();
-    let Ok(handle) = table.allocate(HandleKind::File, target, DispatcherState::None, access, 0) else {
+    let Ok(handle) = table.allocate(HandleKind::File, target, DispatcherState::None, access, 0)
+    else {
         return ptr::null_mut();
     };
-    let slot = table.slots[decode_handle(handle)].as_mut().expect("allocated slot");
+    let slot = table.slots[decode_handle(handle)]
+        .as_mut()
+        .expect("allocated slot");
     slot.process = process;
     let index = slot.object;
-    table.objects[index].as_mut().expect("allocated object").file_lifecycle =
-        Some(FileLifecycle { cleanup, retire });
+    table.objects[index]
+        .as_mut()
+        .expect("allocated object")
+        .file_lifecycle = Some(FileLifecycle { cleanup, retire });
     handle
 }
 
 /// Publish a handle with an explicit granted access mask and inherit flag.
 #[cfg(test)]
-pub(crate) fn alloc_access_handle(kind: HandleKind, target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
-    HANDLE_TABLE.lock().allocate(kind, target, DispatcherState::None, access, u8::from(inherit))
+pub(crate) fn alloc_access_handle(
+    kind: HandleKind,
+    target: u64,
+    access: u32,
+    inherit: bool,
+) -> Result<HANDLE, NTSTATUS> {
+    HANDLE_TABLE.lock().allocate(
+        kind,
+        target,
+        DispatcherState::None,
+        access,
+        u8::from(inherit),
+    )
 }
 
-pub(crate) fn alloc_process_handle(target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+pub(crate) fn alloc_process_handle(
+    target: u64,
+    access: u32,
+    inherit: bool,
+) -> Result<HANDLE, NTSTATUS> {
     let access = if access & PROCESS_QUERY_INFORMATION != 0 {
         access | PROCESS_QUERY_LIMITED_INFORMATION
     } else {
@@ -215,18 +235,37 @@ pub(crate) fn alloc_process_handle(target: u64, access: u32, inherit: bool) -> R
     alloc_process_owned_handle(HandleKind::Process, target, access, inherit)
 }
 
-pub(crate) fn alloc_thread_handle(target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+pub(crate) fn alloc_thread_handle(
+    target: u64,
+    access: u32,
+    inherit: bool,
+) -> Result<HANDLE, NTSTATUS> {
     alloc_process_owned_handle(HandleKind::Thread, target, access, inherit)
 }
 
-pub(crate) fn alloc_token_handle(target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+pub(crate) fn alloc_token_handle(
+    target: u64,
+    access: u32,
+    inherit: bool,
+) -> Result<HANDLE, NTSTATUS> {
     alloc_process_owned_handle(HandleKind::Token, target, access, inherit)
 }
 
-fn alloc_process_owned_handle(kind: HandleKind, target: u64, access: u32, inherit: bool) -> Result<HANDLE, NTSTATUS> {
+fn alloc_process_owned_handle(
+    kind: HandleKind,
+    target: u64,
+    access: u32,
+    inherit: bool,
+) -> Result<HANDLE, NTSTATUS> {
     let owner = super::current_file_process().ok_or(STATUS_INVALID_HANDLE)?;
     let mut table = HANDLE_TABLE.lock();
-    let handle = table.allocate(kind, target, DispatcherState::None, access, u8::from(inherit))?;
+    let handle = table.allocate(
+        kind,
+        target,
+        DispatcherState::None,
+        access,
+        u8::from(inherit),
+    )?;
     table.slots[decode_handle(handle)].as_mut().unwrap().process = Some(owner);
     Ok(handle)
 }
@@ -242,12 +281,17 @@ pub(crate) fn reference_thread_with_access(handle: HANDLE, access: u32) -> Resul
 pub(crate) fn reference_process_with_access(handle: HANDLE, access: u32) -> Result<u64, NTSTATUS> {
     let entry = owned_handle_entry(handle, HandleKind::Process, access)?;
     match entry.dispatcher {
-        DispatcherState::ProcessExited(_) => Err(super::super::status::STATUS_PROCESS_IS_TERMINATING),
+        DispatcherState::ProcessExited(_) => {
+            Err(super::super::status::STATUS_PROCESS_IS_TERMINATING)
+        }
         _ => Ok(entry.target),
     }
 }
 
-pub(crate) fn exited_process_information(handle: HANDLE, access: u32) -> Result<Option<ProcessInformation>, NTSTATUS> {
+pub(crate) fn exited_process_information(
+    handle: HANDLE,
+    access: u32,
+) -> Result<Option<ProcessInformation>, NTSTATUS> {
     let entry = owned_handle_entry(handle, HandleKind::Process, access)?;
     Ok(match entry.dispatcher {
         DispatcherState::ProcessExited(information) => Some(information),
@@ -255,7 +299,10 @@ pub(crate) fn exited_process_information(handle: HANDLE, access: u32) -> Result<
     })
 }
 
-pub(crate) fn exited_thread_information(handle: HANDLE, access: u32) -> Result<Option<[u8; 48]>, NTSTATUS> {
+pub(crate) fn exited_thread_information(
+    handle: HANDLE,
+    access: u32,
+) -> Result<Option<[u8; 48]>, NTSTATUS> {
     let entry = owned_handle_entry(handle, HandleKind::Thread, access)?;
     Ok(match entry.dispatcher {
         DispatcherState::ThreadExited(information) => Some(information),
@@ -263,12 +310,23 @@ pub(crate) fn exited_thread_information(handle: HANDLE, access: u32) -> Result<O
     })
 }
 
-fn owned_handle_entry(handle: HANDLE, kind: HandleKind, access: u32) -> Result<HandleEntry, NTSTATUS> {
+fn owned_handle_entry(
+    handle: HANDLE,
+    kind: HandleKind,
+    access: u32,
+) -> Result<HandleEntry, NTSTATUS> {
     use super::super::status::{STATUS_ACCESS_DENIED, STATUS_OBJECT_TYPE_MISMATCH};
     let table = HANDLE_TABLE.lock();
-    let slot = table.slots.get(decode_handle(handle)).copied().flatten()
-        .filter(HandleSlot::visible).ok_or(STATUS_INVALID_HANDLE)?;
-    let entry = table.objects[slot.object].ok_or(STATUS_INVALID_HANDLE)?.entry;
+    let slot = table
+        .slots
+        .get(decode_handle(handle))
+        .copied()
+        .flatten()
+        .filter(HandleSlot::visible)
+        .ok_or(STATUS_INVALID_HANDLE)?;
+    let entry = table.objects[slot.object]
+        .ok_or(STATUS_INVALID_HANDLE)?
+        .entry;
     if entry.kind != kind {
         return Err(STATUS_OBJECT_TYPE_MISMATCH);
     }
@@ -296,7 +354,10 @@ pub(crate) fn signal_thread_exit(tid: u64, information: [u8; 48]) {
     let mut notify = false;
     for object in table.objects.iter_mut().flatten() {
         let entry = &mut object.entry;
-        if entry.kind == HandleKind::Thread && entry.target == tid && entry.dispatcher == DispatcherState::None {
+        if entry.kind == HandleKind::Thread
+            && entry.target == tid
+            && entry.dispatcher == DispatcherState::None
+        {
             entry.dispatcher = DispatcherState::ThreadExited(information);
             notify = true;
         }
@@ -311,9 +372,12 @@ pub(crate) fn retire_process_handles(pid: u64) {
     for index in 0..table.slots.len() {
         if let Some(slot) = table.slots[index] {
             if table.objects[slot.object].is_some_and(|object| {
-                (matches!(object.entry.kind, HandleKind::Process | HandleKind::Thread | HandleKind::Token)
-                    && slot.process == Some(pid))
-                    || (object.entry.kind == HandleKind::Process && object.entry.target == pid
+                (matches!(
+                    object.entry.kind,
+                    HandleKind::Process | HandleKind::Thread | HandleKind::Token
+                ) && slot.process == Some(pid))
+                    || (object.entry.kind == HandleKind::Process
+                        && object.entry.target == pid
                         && !matches!(object.entry.dispatcher, DispatcherState::ProcessExited(_)))
             }) {
                 table.retire_sync_slot(index, slot.object);
@@ -335,28 +399,53 @@ pub(crate) fn clone_owned_handle(
 ) -> Result<HANDLE, NTSTATUS> {
     use super::super::status::*;
     let mut table = HANDLE_TABLE.lock();
-    let slot = table.slots.get(decode_handle(source))
-        .and_then(|slot| *slot).filter(HandleSlot::visible).ok_or(STATUS_INVALID_HANDLE)?;
-    let entry = table.objects[slot.object].ok_or(STATUS_INVALID_HANDLE)?.entry;
-    if entry.kind != kind { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
-    if slot.access & required != required { return Err(STATUS_ACCESS_DENIED); }
+    let slot = table
+        .slots
+        .get(decode_handle(source))
+        .and_then(|slot| *slot)
+        .filter(HandleSlot::visible)
+        .ok_or(STATUS_INVALID_HANDLE)?;
+    let entry = table.objects[slot.object]
+        .ok_or(STATUS_INVALID_HANDLE)?
+        .entry;
+    if entry.kind != kind {
+        return Err(STATUS_OBJECT_TYPE_MISMATCH);
+    }
+    if slot.access & required != required {
+        return Err(STATUS_ACCESS_DENIED);
+    }
     let access = desired.unwrap_or(slot.access);
     // Independent object security descriptors are not implemented yet. Until
     // they are, do not expand rights based on a token's default-object DACL.
-    if access & !slot.access != 0 { return Err(STATUS_ACCESS_DENIED); }
+    if access & !slot.access != 0 {
+        return Err(STATUS_ACCESS_DENIED);
+    }
     let (target, release) = initialize(entry.target)?;
-    let handle = match table.allocate(kind, target, DispatcherState::None, access, u8::from(inherit)) {
+    let handle = match table.allocate(
+        kind,
+        target,
+        DispatcherState::None,
+        access,
+        u8::from(inherit),
+    ) {
         Ok(handle) => handle,
         Err(status) => {
             // SAFETY: the initializer transferred ownership of this payload.
-            unsafe { release(target); }
+            unsafe {
+                release(target);
+            }
             return Err(status);
         }
     };
-    let allocated = table.slots[decode_handle(handle)].as_mut().expect("allocated slot");
+    let allocated = table.slots[decode_handle(handle)]
+        .as_mut()
+        .expect("allocated slot");
     allocated.process = slot.process;
     let object = allocated.object;
-    table.objects[object].as_mut().expect("allocated object").release = Some(release);
+    table.objects[object]
+        .as_mut()
+        .expect("allocated object")
+        .release = Some(release);
     Ok(handle)
 }
 
@@ -427,7 +516,13 @@ impl HandleTable {
         Ok(encode_handle(slot))
     }
 
-    fn alias(&mut self, object: usize, access: u32, flags: u8, process: Option<u64>) -> Result<HANDLE, NTSTATUS> {
+    fn alias(
+        &mut self,
+        object: usize,
+        access: u32,
+        flags: u8,
+        process: Option<u64>,
+    ) -> Result<HANDLE, NTSTATUS> {
         let slot = self
             .slots
             .iter()
@@ -470,7 +565,9 @@ pub(crate) fn create_object_handle(
     create: bool,
     initialize: impl FnOnce() -> Result<u64, NTSTATUS>,
 ) -> Result<(HANDLE, NTSTATUS), NTSTATUS> {
-    create_named_handle(kind, dispatcher, access, attributes, create, initialize, None)
+    create_named_handle(
+        kind, dispatcher, access, attributes, create, initialize, None,
+    )
 }
 
 pub(crate) fn create_named_handle(
@@ -486,13 +583,22 @@ pub(crate) fn create_named_handle(
     let mut table = HANDLE_TABLE.lock();
     table.ensure_namespace()?;
     if let Some(identity) = attributes.root_identity {
-        if !table.objects.iter().flatten().any(|object| object.entry.identity == identity) {
+        if !table
+            .objects
+            .iter()
+            .flatten()
+            .any(|object| object.entry.identity == identity)
+        {
             return Err(STATUS_INVALID_HANDLE);
         }
     }
     let mut parent = None;
     if let Some(name) = &attributes.name {
-        let (canonical, parent_identity, existing) = table.resolve_for_create(name, attributes.case_insensitive, kind != HandleKind::SymbolicLink)?;
+        let (canonical, parent_identity, existing) = table.resolve_for_create(
+            name,
+            attributes.case_insensitive,
+            kind != HandleKind::SymbolicLink,
+        )?;
         if let Some(object) = existing {
             if table.objects[object]
                 .ok_or(STATUS_INVALID_HANDLE)?
@@ -530,7 +636,8 @@ pub(crate) fn create_named_handle(
     }
     // Reserve a slot before initializing an external payload. This prevents a
     // full handle table from leaking an otherwise unreachable kernel object.
-    if !table.slots.iter().any(Option::is_none) || !table.objects.iter().any(Option::is_none)
+    if !table.slots.iter().any(Option::is_none)
+        || !table.objects.iter().any(Option::is_none)
         || table.next_identity == u64::MAX
     {
         return Err(STATUS_NO_MEMORY);
@@ -547,7 +654,10 @@ pub(crate) fn create_named_handle(
         table.names.push((object, name));
     }
     if let Some(target) = link_target {
-        let identity = table.objects[object].ok_or(STATUS_INVALID_HANDLE)?.entry.identity;
+        let identity = table.objects[object]
+            .ok_or(STATUS_INVALID_HANDLE)?
+            .entry
+            .identity;
         table.links.push((identity, target));
     }
     Ok((handle, STATUS_SUCCESS))
@@ -585,8 +695,23 @@ pub(crate) fn close_sync_handle(handle: HANDLE) -> Result<(), NTSTATUS> {
         .entry;
     if !matches!(
         entry.kind,
-        HandleKind::Event | HandleKind::Semaphore | HandleKind::Mutant | HandleKind::Timer | HandleKind::EventPair | HandleKind::KeyedEvent | HandleKind::Job | HandleKind::IoCompletion | HandleKind::IoReserve | HandleKind::Directory | HandleKind::SymbolicLink | HandleKind::Section
-            | HandleKind::TransactionManager | HandleKind::Transaction | HandleKind::ResourceManager | HandleKind::Enlistment | HandleKind::Token
+        HandleKind::Event
+            | HandleKind::Semaphore
+            | HandleKind::Mutant
+            | HandleKind::Timer
+            | HandleKind::EventPair
+            | HandleKind::KeyedEvent
+            | HandleKind::Job
+            | HandleKind::IoCompletion
+            | HandleKind::IoReserve
+            | HandleKind::Directory
+            | HandleKind::SymbolicLink
+            | HandleKind::Section
+            | HandleKind::TransactionManager
+            | HandleKind::Transaction
+            | HandleKind::ResourceManager
+            | HandleKind::Enlistment
+            | HandleKind::Token
     ) {
         return Err(super::super::status::STATUS_NOT_SUPPORTED);
     }
@@ -609,9 +734,12 @@ impl HandleTable {
                 if let Some(value) = self.objects[object].take() {
                     if let Some(release) = value.release {
                         // SAFETY: the final object reference owns its payload.
-                        unsafe { release(value.entry.target); }
+                        unsafe {
+                            release(value.entry.target);
+                        }
                     }
-                    self.links.retain(|(identity, _)| *identity != value.entry.identity);
+                    self.links
+                        .retain(|(identity, _)| *identity != value.entry.identity);
                     if value.entry.kind == HandleKind::Job {
                         crate::ps::job::close_native_job(value.entry.target);
                     } else if value.entry.kind == HandleKind::IoCompletion {
@@ -620,7 +748,13 @@ impl HandleTable {
                         super::super::io_completion::close_reserve(value.entry.target);
                     } else if value.entry.kind == HandleKind::Section {
                         super::super::section::release_section(value.entry.target);
-                    } else if matches!(value.entry.kind, HandleKind::TransactionManager | HandleKind::Transaction | HandleKind::ResourceManager | HandleKind::Enlistment) {
+                    } else if matches!(
+                        value.entry.kind,
+                        HandleKind::TransactionManager
+                            | HandleKind::Transaction
+                            | HandleKind::ResourceManager
+                            | HandleKind::Enlistment
+                    ) {
                         super::super::ktm::release_open(value.entry.target);
                     }
                 }
@@ -655,8 +789,23 @@ pub(crate) fn duplicate_sync_handle_with_access(
         .entry;
     if !matches!(
         entry.kind,
-        HandleKind::Event | HandleKind::Semaphore | HandleKind::Mutant | HandleKind::Timer | HandleKind::EventPair | HandleKind::KeyedEvent | HandleKind::Job | HandleKind::IoCompletion | HandleKind::IoReserve | HandleKind::Directory | HandleKind::SymbolicLink | HandleKind::Section
-            | HandleKind::TransactionManager | HandleKind::Transaction | HandleKind::ResourceManager | HandleKind::Enlistment | HandleKind::Token
+        HandleKind::Event
+            | HandleKind::Semaphore
+            | HandleKind::Mutant
+            | HandleKind::Timer
+            | HandleKind::EventPair
+            | HandleKind::KeyedEvent
+            | HandleKind::Job
+            | HandleKind::IoCompletion
+            | HandleKind::IoReserve
+            | HandleKind::Directory
+            | HandleKind::SymbolicLink
+            | HandleKind::Section
+            | HandleKind::TransactionManager
+            | HandleKind::Transaction
+            | HandleKind::ResourceManager
+            | HandleKind::Enlistment
+            | HandleKind::Token
     ) {
         return Err(STATUS_NOT_SUPPORTED);
     }
@@ -787,8 +936,23 @@ pub(crate) fn sync_object_name(handle: HANDLE) -> Result<Option<Vec<u16>>, NTSTA
         .entry;
     if !matches!(
         entry.kind,
-        HandleKind::Event | HandleKind::Semaphore | HandleKind::Mutant | HandleKind::Timer | HandleKind::EventPair | HandleKind::KeyedEvent | HandleKind::Job | HandleKind::IoCompletion | HandleKind::IoReserve | HandleKind::Directory | HandleKind::SymbolicLink | HandleKind::Section
-            | HandleKind::TransactionManager | HandleKind::Transaction | HandleKind::ResourceManager | HandleKind::Enlistment | HandleKind::Token
+        HandleKind::Event
+            | HandleKind::Semaphore
+            | HandleKind::Mutant
+            | HandleKind::Timer
+            | HandleKind::EventPair
+            | HandleKind::KeyedEvent
+            | HandleKind::Job
+            | HandleKind::IoCompletion
+            | HandleKind::IoReserve
+            | HandleKind::Directory
+            | HandleKind::SymbolicLink
+            | HandleKind::Section
+            | HandleKind::TransactionManager
+            | HandleKind::Transaction
+            | HandleKind::ResourceManager
+            | HandleKind::Enlistment
+            | HandleKind::Token
     ) {
         return Err(STATUS_NOT_IMPLEMENTED);
     }
@@ -840,13 +1004,18 @@ fn remove_handle(handle: HANDLE, protect: bool) -> Result<(HandleEntry, bool), N
     // dropped concurrently or by the driver's cleanup callback itself.
     let file_cleanup = if object.handles == 1 && !object.permanent {
         if let Some(lifecycle) = object.file_lifecycle {
-            object.file_pins = object.file_pins.checked_add(1)
+            object.file_pins = object
+                .file_pins
+                .checked_add(1)
                 .ok_or(super::super::status::STATUS_INSUFFICIENT_RESOURCES)?;
-            Some((lifecycle.cleanup, FileHandleReference {
-                object: slot.object,
-                entry,
-                retire: lifecycle.retire,
-            }))
+            Some((
+                lifecycle.cleanup,
+                FileHandleReference {
+                    object: slot.object,
+                    entry,
+                    retire: lifecycle.retire,
+                },
+            ))
         } else {
             None
         }
@@ -861,7 +1030,9 @@ fn remove_handle(handle: HANDLE, protect: bool) -> Result<(HandleEntry, bool), N
     let last_handle = object.handles == 0 && !object.permanent;
     let retire = last_handle && object.waits == 0 && object.file_pins == 0;
     if last_handle {
-        table.links.retain(|(identity, _)| *identity != entry.identity);
+        table
+            .links
+            .retain(|(identity, _)| *identity != entry.identity);
         table.names.retain(|(index, _)| *index != slot.object);
     }
     let mut release = None;
@@ -877,15 +1048,32 @@ fn remove_handle(handle: HANDLE, protect: bool) -> Result<(HandleEntry, bool), N
     drop(table);
     if let (Some(release), Some(entry)) = (release, retired) {
         // SAFETY: the final object reference has been atomically removed.
-        unsafe { release(entry.target); }
+        unsafe {
+            release(entry.target);
+        }
     }
-    if let Some(HandleEntry { kind: HandleKind::IoCompletion, target, .. }) = retired {
+    if let Some(HandleEntry {
+        kind: HandleKind::IoCompletion,
+        target,
+        ..
+    }) = retired
+    {
         super::super::io_completion::close_port(target);
     }
-    if let Some(HandleEntry { kind: HandleKind::IoReserve, target, .. }) = retired {
+    if let Some(HandleEntry {
+        kind: HandleKind::IoReserve,
+        target,
+        ..
+    }) = retired
+    {
         super::super::io_completion::close_reserve(target);
     }
-    if let Some(HandleEntry { kind: HandleKind::Job, target, .. }) = retired {
+    if let Some(HandleEntry {
+        kind: HandleKind::Job,
+        target,
+        ..
+    }) = retired
+    {
         crate::ps::job::close_native_job(target);
     }
     if let Some(HandleEntry {
@@ -897,14 +1085,22 @@ fn remove_handle(handle: HANDLE, protect: bool) -> Result<(HandleEntry, bool), N
         super::super::section::release_section(target);
     }
     if let Some(value) = retired {
-        if matches!(value.kind, HandleKind::TransactionManager | HandleKind::Transaction | HandleKind::ResourceManager | HandleKind::Enlistment) {
+        if matches!(
+            value.kind,
+            HandleKind::TransactionManager
+                | HandleKind::Transaction
+                | HandleKind::ResourceManager
+                | HandleKind::Enlistment
+        ) {
             super::super::ktm::release_open(value.target);
         }
     }
     if let Some((cleanup, pin)) = file_cleanup {
         // SAFETY: allocation registered this callback for the owned payload;
         // the temporary pin prevents final destruction until cleanup returns.
-        unsafe { cleanup(entry); }
+        unsafe {
+            cleanup(entry);
+        }
         drop(pin);
     }
     Ok((entry, retired.is_some()))
@@ -944,8 +1140,8 @@ impl Drop for FileHandleReference {
         debug_assert_eq!(object.entry.identity, self.entry.identity);
         debug_assert!(object.file_pins != 0);
         object.file_pins -= 1;
-        let retired = object.file_pins == 0 && object.handles == 0
-            && object.waits == 0 && !object.permanent;
+        let retired =
+            object.file_pins == 0 && object.handles == 0 && object.waits == 0 && !object.permanent;
         if retired {
             table.objects[self.object] = None;
         }
@@ -953,7 +1149,9 @@ impl Drop for FileHandleReference {
         if retired {
             // SAFETY: this pin owned the final file-object reference; its
             // creator supplied the same teardown used by final handle close.
-            unsafe { (self.retire)(self.entry); }
+            unsafe {
+                (self.retire)(self.entry);
+            }
         }
     }
 }
@@ -982,20 +1180,34 @@ pub(crate) unsafe fn reference_file_handle_with_access(
     required_access: u32,
     retire: unsafe fn(HandleEntry),
 ) -> Result<FileHandleReference, NTSTATUS> {
-    use super::super::status::{STATUS_ACCESS_DENIED, STATUS_INSUFFICIENT_RESOURCES, STATUS_OBJECT_TYPE_MISMATCH};
+    use super::super::status::{
+        STATUS_ACCESS_DENIED, STATUS_INSUFFICIENT_RESOURCES, STATUS_OBJECT_TYPE_MISMATCH,
+    };
     let mut table = HANDLE_TABLE.lock();
-    let slot = table.slots.get(decode_handle(handle))
-        .and_then(|slot| *slot).filter(HandleSlot::visible).ok_or(STATUS_INVALID_HANDLE)?;
-    let object = table.objects[slot.object].as_mut().ok_or(STATUS_INVALID_HANDLE)?;
+    let slot = table
+        .slots
+        .get(decode_handle(handle))
+        .and_then(|slot| *slot)
+        .filter(HandleSlot::visible)
+        .ok_or(STATUS_INVALID_HANDLE)?;
+    let object = table.objects[slot.object]
+        .as_mut()
+        .ok_or(STATUS_INVALID_HANDLE)?;
     if object.entry.kind != HandleKind::File {
         return Err(STATUS_OBJECT_TYPE_MISMATCH);
     }
     if slot.access & required_access != required_access {
         return Err(STATUS_ACCESS_DENIED);
     }
-    object.file_pins = object.file_pins.checked_add(1)
+    object.file_pins = object
+        .file_pins
+        .checked_add(1)
         .ok_or(STATUS_INSUFFICIENT_RESOURCES)?;
-    Ok(FileHandleReference { object: slot.object, entry: object.entry, retire })
+    Ok(FileHandleReference {
+        object: slot.object,
+        entry: object.entry,
+        retire,
+    })
 }
 
 /// Run a synchronization transaction without allowing concurrent close/reuse.
@@ -1164,9 +1376,16 @@ impl EventReference {
     pub(crate) fn from_handle(handle: HANDLE) -> Result<Self, NTSTATUS> {
         use super::super::status::{STATUS_ACCESS_DENIED, STATUS_OBJECT_TYPE_MISMATCH};
         let mut table = HANDLE_TABLE.lock();
-        let slot = table.slots.get(decode_handle(handle)).copied().flatten()
-            .filter(HandleSlot::visible).ok_or(STATUS_INVALID_HANDLE)?;
-        let object = table.objects[slot.object].as_mut().ok_or(STATUS_INVALID_HANDLE)?;
+        let slot = table
+            .slots
+            .get(decode_handle(handle))
+            .copied()
+            .flatten()
+            .filter(HandleSlot::visible)
+            .ok_or(STATUS_INVALID_HANDLE)?;
+        let object = table.objects[slot.object]
+            .as_mut()
+            .ok_or(STATUS_INVALID_HANDLE)?;
         if object.entry.kind != HandleKind::Event {
             return Err(STATUS_OBJECT_TYPE_MISMATCH);
         }
@@ -1174,7 +1393,9 @@ impl EventReference {
             return Err(STATUS_ACCESS_DENIED);
         }
         object.waits += 1;
-        Ok(Self { object: slot.object })
+        Ok(Self {
+            object: slot.object,
+        })
     }
 
     pub(crate) fn signal(&self) {
@@ -1217,12 +1438,15 @@ pub(crate) fn operate_event_pair(
 ) -> Result<WaitStart, NTSTATUS> {
     use super::super::status::*;
     let mut table = HANDLE_TABLE.lock();
-    let slot = table.slots
+    let slot = table
+        .slots
         .get(decode_handle(handle))
         .and_then(|slot| *slot)
         .filter(HandleSlot::visible)
         .ok_or(STATUS_INVALID_HANDLE)?;
-    let entry = table.objects[slot.object].ok_or(STATUS_INVALID_HANDLE)?.entry;
+    let entry = table.objects[slot.object]
+        .ok_or(STATUS_INVALID_HANDLE)?
+        .entry;
     if entry.kind != HandleKind::EventPair {
         return Err(STATUS_OBJECT_TYPE_MISMATCH);
     }
@@ -1238,8 +1462,11 @@ pub(crate) fn operate_event_pair(
         None
     };
     if signal_bit != 0 {
-        table.objects[slot.object].as_mut().ok_or(STATUS_INVALID_HANDLE)?
-            .entry.target |= signal_bit;
+        table.objects[slot.object]
+            .as_mut()
+            .ok_or(STATUS_INVALID_HANDLE)?
+            .entry
+            .target |= signal_bit;
         table.satisfy_waiters();
     }
     match wait {
@@ -1260,19 +1487,32 @@ pub(crate) fn begin_keyed_wait(
     alert: Option<&UserAlertState>,
 ) -> Result<WaitStart, NTSTATUS> {
     use super::super::status::*;
-    if key & 1 != 0 { return Err(0xc000_00ef_u32 as i32); }
+    if key & 1 != 0 {
+        return Err(0xc000_00ef_u32 as i32);
+    }
     let mut table = HANDLE_TABLE.lock();
-    let wait = table.prepare_wait_mode(&[handle], false, pid, tid, timeout, 0, Some((key, release)))?;
+    let wait =
+        table.prepare_wait_mode(&[handle], false, pid, tid, timeout, 0, Some((key, release)))?;
     table.satisfy_waiters();
-    let counterpart = table.waits.iter().enumerate().filter_map(|(slot, candidate)| {
-        let candidate = candidate.as_ref()?;
-        (candidate.result.is_none() && candidate.pid == pid
-            && candidate.objects[0] == wait.objects[0]
-            && candidate.keyed == Some((key, !release)))
+    let counterpart = table
+        .waits
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, candidate)| {
+            let candidate = candidate.as_ref()?;
+            (candidate.result.is_none()
+                && candidate.pid == pid
+                && candidate.objects[0] == wait.objects[0]
+                && candidate.keyed == Some((key, !release)))
             .then_some((slot, candidate.identity))
-    }).min_by_key(|&(_, identity)| identity).map(|(slot, _)| slot);
+        })
+        .min_by_key(|&(_, identity)| identity)
+        .map(|(slot, _)| slot);
     if let Some(slot) = counterpart {
-        table.waits[slot].as_mut().ok_or(STATUS_INVALID_HANDLE)?.result = Some(STATUS_SUCCESS);
+        table.waits[slot]
+            .as_mut()
+            .ok_or(STATUS_INVALID_HANDLE)?
+            .result = Some(STATUS_SUCCESS);
         table.pending_waits[slot / 64] &= !(1 << (slot % 64));
         return Ok(WaitStart::Complete(STATUS_SUCCESS));
     }
@@ -1392,23 +1632,27 @@ impl HandleTable {
                 } else {
                     // Keep one private root reference without exposing a handle
                     // slot. Keys are further isolated by the waiting process ID.
-                    let temporary = self.allocate(HandleKind::KeyedEvent, 0, DispatcherState::None, 3, 0)?;
-                    let slot = self.slots[decode_handle(temporary)].take().ok_or(STATUS_INVALID_HANDLE)?;
+                    let temporary =
+                        self.allocate(HandleKind::KeyedEvent, 0, DispatcherState::None, 3, 0)?;
+                    let slot = self.slots[decode_handle(temporary)]
+                        .take()
+                        .ok_or(STATUS_INVALID_HANDLE)?;
                     self.default_keyed_object = Some(slot.object);
                     slot.object
                 }
             } else {
-            let slot = self
-                .slots
-                .get(decode_handle(handle))
-                .and_then(|slot| *slot)
-                .filter(HandleSlot::visible)
-                .ok_or(STATUS_INVALID_HANDLE)?;
-            let required = keyed.map_or(0x0010_0000, |(_, release)| if release { 2 } else { 1 });
-            if pair_bit == 0 && slot.access & required == 0 {
-                return Err(STATUS_ACCESS_DENIED);
-            }
-            slot.object
+                let slot = self
+                    .slots
+                    .get(decode_handle(handle))
+                    .and_then(|slot| *slot)
+                    .filter(HandleSlot::visible)
+                    .ok_or(STATUS_INVALID_HANDLE)?;
+                let required =
+                    keyed.map_or(0x0010_0000, |(_, release)| if release { 2 } else { 1 });
+                if pair_bit == 0 && slot.access & required == 0 {
+                    return Err(STATUS_ACCESS_DENIED);
+                }
+                slot.object
             };
             if all && wait.objects[..index].contains(&object) {
                 return Err(STATUS_INVALID_PARAMETER);
@@ -1421,9 +1665,13 @@ impl HandleTable {
                 entry.kind == HandleKind::EventPair
             } else {
                 matches!(
-                entry.kind,
-                HandleKind::Event | HandleKind::Semaphore | HandleKind::Mutant | HandleKind::Timer
-                    | HandleKind::Process | HandleKind::Thread
+                    entry.kind,
+                    HandleKind::Event
+                        | HandleKind::Semaphore
+                        | HandleKind::Mutant
+                        | HandleKind::Timer
+                        | HandleKind::Process
+                        | HandleKind::Thread
                 )
             };
             if !compatible_type {
@@ -1494,9 +1742,14 @@ impl HandleTable {
     ) -> Option<NTSTATUS> {
         use super::super::status::*;
         if wait.keyed.is_some() {
-            return if check_timeout && wait.deadline.is_some_and(|(absolute, deadline)| {
-                deadline <= if absolute { wall } else { uptime }
-            }) { Some(STATUS_TIMEOUT) } else { None };
+            return if check_timeout
+                && wait.deadline.is_some_and(|(absolute, deadline)| {
+                    deadline <= if absolute { wall } else { uptime }
+                }) {
+                Some(STATUS_TIMEOUT)
+            } else {
+                None
+            };
         }
         let mut selected = None;
         let mut all_ready = true;
@@ -1506,7 +1759,9 @@ impl HandleTable {
                 HandleKind::EventPair if wait.pair_bit != 0 => entry.target & wait.pair_bit != 0,
                 HandleKind::Event => entry.target & 1 != 0,
                 HandleKind::Semaphore => entry.target as u32 != 0,
-                HandleKind::Process => matches!(entry.dispatcher, DispatcherState::ProcessExited(_)),
+                HandleKind::Process => {
+                    matches!(entry.dispatcher, DispatcherState::ProcessExited(_))
+                }
                 HandleKind::Thread => matches!(entry.dispatcher, DispatcherState::ThreadExited(_)),
                 HandleKind::Mutant => match entry.dispatcher {
                     DispatcherState::Mutant(state) => {

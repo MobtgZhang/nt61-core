@@ -17,7 +17,12 @@ pub unsafe extern "C" fn nt_create_keyed_event(
         return super::status::STATUS_INVALID_PARAMETER;
     }
     super::object::create_native_sync(
-        output, access, attributes, HandleKind::KeyedEvent, 0, DispatcherState::None,
+        output,
+        access,
+        attributes,
+        HandleKind::KeyedEvent,
+        0,
+        DispatcherState::None,
     )
 }
 
@@ -31,7 +36,13 @@ pub unsafe extern "C" fn nt_open_keyed_event(
     super::object::open_native_sync(output, access, attributes, HandleKind::KeyedEvent)
 }
 
-fn rendezvous(handle: HANDLE, key: usize, alertable: u8, timeout: *const i64, release: bool) -> NTSTATUS {
+fn rendezvous(
+    handle: HANDLE,
+    key: usize,
+    alertable: u8,
+    timeout: *const i64,
+    release: bool,
+) -> NTSTATUS {
     if key & 1 != 0 {
         return 0xc000_00ef_u32 as i32; // STATUS_INVALID_PARAMETER_1
     }
@@ -46,7 +57,12 @@ fn rendezvous(handle: HANDLE, key: usize, alertable: u8, timeout: *const i64, re
     let (pid, tid) = super::sync::current_client_id();
     let start = super::alert::with_current_alert(|state| {
         super::file::begin_keyed_wait(
-            handle, key as u64, release, pid, tid, timeout,
+            handle,
+            key as u64,
+            release,
+            pid,
+            tid,
+            timeout,
             if alertable != 0 { state } else { None },
         )
     });

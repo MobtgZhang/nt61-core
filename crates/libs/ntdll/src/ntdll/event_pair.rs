@@ -16,7 +16,12 @@ pub unsafe extern "C" fn nt_create_event_pair(
     attributes: *mut ObjectAttributes,
 ) -> NTSTATUS {
     super::object::create_native_sync(
-        output, access, attributes, HandleKind::EventPair, 0, DispatcherState::None,
+        output,
+        access,
+        attributes,
+        HandleKind::EventPair,
+        0,
+        DispatcherState::None,
     )
 }
 
@@ -32,7 +37,9 @@ pub unsafe extern "C" fn nt_open_event_pair(
 
 fn operate(handle: HANDLE, signal: u64, wait: u64) -> NTSTATUS {
     let (pid, tid) = super::sync::current_client_id();
-    super::sync::complete_wait(super::file::operate_event_pair(handle, signal, wait, pid, tid))
+    super::sync::complete_wait(super::file::operate_event_pair(
+        handle, signal, wait, pid, tid,
+    ))
 }
 
 pub extern "C" fn nt_set_low_event_pair(handle: HANDLE) -> NTSTATUS {

@@ -133,7 +133,6 @@ pub extern "C" fn toupper(c: CInt) -> CInt {
     }
 }
 
-
 /// # Safety
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.

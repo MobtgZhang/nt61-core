@@ -26,10 +26,15 @@ pub extern "C" fn nt_flush_instruction_cache(
     base: super::types::PVOID,
     length: usize,
 ) -> i32 {
-    use super::{file::{with_sync_access, HandleKind}, status::*};
+    use super::{
+        file::{with_sync_access, HandleKind},
+        status::*,
+    };
     // NT treats a non-null empty range as a no-op, before handle validation.
     if !base.is_null() {
-        if length == 0 { return STATUS_SUCCESS; }
+        if length == 0 {
+            return STATUS_SUCCESS;
+        }
         if base as u64 > crate::mm::constants::USER_LIMIT {
             return STATUS_ACCESS_VIOLATION;
         }
@@ -41,7 +46,9 @@ pub extern "C" fn nt_flush_instruction_cache(
             }
             Ok(())
         });
-        if let Err(status) = validation { return status; }
+        if let Err(status) = validation {
+            return status;
+        }
     }
     crate::ke::instruction_shootdown::flush_all();
     STATUS_SUCCESS

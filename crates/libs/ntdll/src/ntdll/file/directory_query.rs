@@ -7,12 +7,12 @@
 //! file attribute masks otherwise come directly from the filesystem.
 //! The NTFS enumeration FileIndex is undefined here and remains zero. The number
 //! of complete records is a source position count, never an NT FileIndex token.
-use alloc::vec::Vec;
 use crate::fs::ntfs::RawDirEntry;
 use crate::libs::ntdll::status::{
     STATUS_BUFFER_OVERFLOW, STATUS_INFO_LENGTH_MISMATCH, STATUS_INSUFFICIENT_RESOURCES,
     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_SUCCESS,
 };
+use alloc::vec::Vec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Disposition {
@@ -79,7 +79,11 @@ fn header(out: &mut [u8], raw: &RawDirEntry, class: u32) {
     put_u64(out, 0x20, raw.change_time as u64);
     put_u64(out, 0x28, raw.size);
     put_u64(out, 0x30, raw.alloc_size);
-    put_u32(out, 0x38, raw.file_attributes | if raw.is_dir { 0x10 } else { 0 });
+    put_u32(
+        out,
+        0x38,
+        raw.file_attributes | if raw.is_dir { 0x10 } else { 0 },
+    );
     put_u32(out, 0x3c, name_bytes);
     if class == 37 {
         put_u64(out, 0x60, raw.mft_ref);
@@ -121,9 +125,14 @@ pub fn serialize(
         }
         let name_bytes = usize::from(raw.name_len) * 2;
         // Every record is at most 616 bytes, so per-record offsets fit DWORD.
-        let start = result.bytes.len().checked_add(7)
-            .map(|length| length & !7).ok_or(STATUS_INVALID_PARAMETER)?;
-        let end = start.checked_add(prefix + name_bytes)
+        let start = result
+            .bytes
+            .len()
+            .checked_add(7)
+            .map(|length| length & !7)
+            .ok_or(STATUS_INVALID_PARAMETER)?;
+        let end = start
+            .checked_add(prefix + name_bytes)
             .ok_or(STATUS_INVALID_PARAMETER)?;
         if end > capacity {
             if !result.bytes.is_empty() {
@@ -148,7 +157,8 @@ pub fn serialize(
         }
         header(&mut result.bytes[start..], raw, class);
         for (source, target) in raw.name[..usize::from(raw.name_len)]
-            .iter().zip(result.bytes[start + prefix..end].chunks_exact_mut(2))
+            .iter()
+            .zip(result.bytes[start + prefix..end].chunks_exact_mut(2))
         {
             target.copy_from_slice(&source.to_le_bytes());
         }

@@ -11,14 +11,15 @@ pub(super) fn sleep_ex(milliseconds: u32, alertable: bool) -> u32 {
     };
     let start = crate::ke::time::get_time_snapshot().interrupt_time;
     loop {
-        let status = crate::libs::ntdll::sync::nt_delay_execution_kernel(
-            u8::from(alertable), interval,
-        );
+        let status =
+            crate::libs::ntdll::sync::nt_delay_execution_kernel(u8::from(alertable), interval);
         // Native thread alerts are consumed internally by Win32 SleepEx.
-        if status == 0x101 { // STATUS_ALERTED
+        if status == 0x101 {
+            // STATUS_ALERTED
             if milliseconds != u32::MAX {
                 let elapsed = crate::ke::time::get_time_snapshot()
-                    .interrupt_time.saturating_sub(start);
+                    .interrupt_time
+                    .saturating_sub(start);
                 let remaining = (u64::from(milliseconds) * 10_000).saturating_sub(elapsed);
                 if remaining == 0 {
                     return 0;

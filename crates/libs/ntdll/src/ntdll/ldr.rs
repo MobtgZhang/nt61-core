@@ -59,9 +59,14 @@ unsafe fn lookup_module(
             return None;
         }
         Some(module.mapping.image_base)
-    }).flatten();
+    })
+    .flatten();
     let Some(base) = base else {
-        return if acquire { STATUS_NOT_IMPLEMENTED } else { STATUS_NOT_FOUND };
+        return if acquire {
+            STATUS_NOT_IMPLEMENTED
+        } else {
+            STATUS_NOT_FOUND
+        };
     };
     *handle = base as HANDLE;
     STATUS_SUCCESS
@@ -76,7 +81,9 @@ pub unsafe extern "C" fn ldr_get_procedure_address(
     ordinal: u32,
     function_address: *mut PVOID,
 ) -> NTSTATUS {
-    let Some(output) = function_address.as_mut() else { return STATUS_INVALID_PARAMETER; };
+    let Some(output) = function_address.as_mut() else {
+        return STATUS_INVALID_PARAMETER;
+    };
     if dll_handle.is_null() {
         return STATUS_INVALID_HANDLE;
     }
@@ -86,12 +93,17 @@ pub unsafe extern "C" fn ldr_get_procedure_address(
         };
         (Some(name), 0)
     } else {
-        let Ok(ordinal) = u16::try_from(ordinal) else { return STATUS_INVALID_PARAMETER; };
+        let Ok(ordinal) = u16::try_from(ordinal) else {
+            return STATUS_INVALID_PARAMETER;
+        };
         (None, ordinal)
     };
-    let address = with_modules(|modules| modules.procedure(dll_handle as u64, name.as_deref(), ordinal))
-        .flatten();
-    let Some(address) = address else { return STATUS_NOT_FOUND; };
+    let address =
+        with_modules(|modules| modules.procedure(dll_handle as u64, name.as_deref(), ordinal))
+            .flatten();
+    let Some(address) = address else {
+        return STATUS_NOT_FOUND;
+    };
     *output = address as PVOID;
     STATUS_SUCCESS
 }
@@ -101,14 +113,25 @@ pub unsafe extern "C" fn ldr_enumerate_loaded_modules(
     callback: PVOID,
     _context: PVOID,
 ) -> NTSTATUS {
-    if callback.is_null() { STATUS_INVALID_PARAMETER } else { STATUS_NOT_IMPLEMENTED }
+    if callback.is_null() {
+        STATUS_INVALID_PARAMETER
+    } else {
+        STATUS_NOT_IMPLEMENTED
+    }
 }
 
 pub unsafe extern "C" fn ldr_unload_dll(dll_handle: HANDLE) -> NTSTATUS {
     let released = with_modules(|modules| {
-        modules.by_base(dll_handle as u64).is_some_and(|module| module.release())
-    }).unwrap_or(false);
-    if released { STATUS_SUCCESS } else { STATUS_INVALID_HANDLE }
+        modules
+            .by_base(dll_handle as u64)
+            .is_some_and(|module| module.release())
+    })
+    .unwrap_or(false);
+    if released {
+        STATUS_SUCCESS
+    } else {
+        STATUS_INVALID_HANDLE
+    }
 }
 
 /// # Safety

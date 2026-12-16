@@ -217,7 +217,8 @@ pub unsafe extern "C" fn DuplicateToken(
     }
 
     let mut qos = crate::libs::ntdll::security::SecurityQualityOfService {
-        length: core::mem::size_of::<crate::libs::ntdll::security::SecurityQualityOfService>() as u32,
+        length: core::mem::size_of::<crate::libs::ntdll::security::SecurityQualityOfService>()
+            as u32,
         impersonation_level,
         context_tracking_mode: 0,
         effective_only: 0,
@@ -252,7 +253,8 @@ pub unsafe extern "C" fn DuplicateTokenEx(
     }
 
     let mut qos = crate::libs::ntdll::security::SecurityQualityOfService {
-        length: core::mem::size_of::<crate::libs::ntdll::security::SecurityQualityOfService>() as u32,
+        length: core::mem::size_of::<crate::libs::ntdll::security::SecurityQualityOfService>()
+            as u32,
         impersonation_level,
         context_tracking_mode: 0,
         effective_only: 0,
@@ -271,7 +273,9 @@ pub unsafe extern "C" fn DuplicateTokenEx(
             return 0;
         }
         attributes.security_descriptor = security.descriptor;
-        if security.inherit != 0 { attributes.attributes |= 2; }
+        if security.inherit != 0 {
+            attributes.attributes |= 2;
+        }
     }
     let status = crate::libs::ntdll::security::nt_duplicate_token(
         h_existing_token,

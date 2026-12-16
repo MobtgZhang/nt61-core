@@ -680,7 +680,11 @@ pub unsafe extern "C" fn nt_wait_for_multiple_objects32(
         return status;
     }
     let mut expanded = [HANDLE::default(); 64];
-    for (slot, bytes) in expanded.iter_mut().zip(captured.chunks_exact(4)).take(count as usize) {
+    for (slot, bytes) in expanded
+        .iter_mut()
+        .zip(captured.chunks_exact(4))
+        .take(count as usize)
+    {
         let value = i32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         *slot = value as HANDLE;
     }
@@ -692,7 +696,13 @@ pub unsafe extern "C" fn nt_wait_for_multiple_objects32(
             Err(status) => return status,
         }
     };
-    nt_wait_for_multiple_objects_kernel(count, &expanded[..count as usize], wait_type, alertable, timeout)
+    nt_wait_for_multiple_objects_kernel(
+        count,
+        &expanded[..count as usize],
+        wait_type,
+        alertable,
+        timeout,
+    )
 }
 
 /// Trusted-kernel entry point for `nt_wait_for_multiple_objects`.

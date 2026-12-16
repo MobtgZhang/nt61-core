@@ -74,9 +74,8 @@ fn pass(
     }
     let is_owner = !restricting && owner(&descriptor.owner, token);
     let has_owner_rights_ace = descriptor.dacl.as_ref().is_some_and(|aces| {
-        aces.iter().any(|ace| {
-            ace.flags & INHERIT_ONLY_ACE == 0 && ace.sid.as_slice() == OWNER_RIGHTS_SID
-        })
+        aces.iter()
+            .any(|ace| ace.flags & INHERIT_ONLY_ACE == 0 && ace.sid.as_slice() == OWNER_RIGHTS_SID)
     });
     if is_owner && !has_owner_rights_ace {
         result.granted |= (if maximum { u32::MAX } else { explicit }) & (READ_CONTROL | WRITE_DAC);

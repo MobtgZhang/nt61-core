@@ -61,7 +61,11 @@ pub(crate) fn query(target: FileSecurityTarget, information: u32) -> Result<Vec<
         .ok_or(STATUS_NO_MEMORY)
 }
 
-pub(crate) fn set(target: FileSecurityTarget, information: u32, bytes: &[u8]) -> Result<(), NTSTATUS> {
+pub(crate) fn set(
+    target: FileSecurityTarget,
+    information: u32,
+    bytes: &[u8],
+) -> Result<(), NTSTATUS> {
     if information == 0 {
         return Ok(());
     }
@@ -72,11 +76,22 @@ pub(crate) fn set(target: FileSecurityTarget, information: u32, bytes: &[u8]) ->
     if replacement.control & 4 == 0 {
         return Err(STATUS_INVALID_SECURITY_DESCR);
     }
-    replacement.validate_discretionary_acl().ok_or(STATUS_INVALID_SECURITY_DESCR)?;
+    replacement
+        .validate_discretionary_acl()
+        .ok_or(STATUS_INVALID_SECURITY_DESCR)?;
     system_volume::update_file_security(target, |current| {
-        let current = RelativeDescriptor::parse(current).ok_or(STATUS_INVALID_SECURITY_DESCR as u32)?;
-        let protection = if information & PROTECTED_DACL != 0 { 0x1000 } else { current.control & 0x1000 };
+        let current =
+            RelativeDescriptor::parse(current).ok_or(STATUS_INVALID_SECURITY_DESCR as u32)?;
+        let protection = if information & PROTECTED_DACL != 0 {
+            0x1000
+        } else {
+            current.control & 0x1000
+        };
         replacement.control = (replacement.control & !0x1000) | protection;
-        current.merge(replacement, DACL).encode().ok_or(STATUS_NO_MEMORY as u32)
-    }).map_err(|status| status as NTSTATUS)
+        current
+            .merge(replacement, DACL)
+            .encode()
+            .ok_or(STATUS_NO_MEMORY as u32)
+    })
+    .map_err(|status| status as NTSTATUS)
 }

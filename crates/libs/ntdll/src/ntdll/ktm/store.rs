@@ -48,8 +48,6 @@ impl Transaction {
             }
         }
     }
-
-
 }
 
 pub(super) enum Payload {
@@ -114,7 +112,10 @@ impl Store {
 
     pub fn insert(&mut self, guid: Option<Guid>, payload: Payload) -> Result<u64, NTSTATUS> {
         let id = self.next_id;
-        let next_id = id.checked_add(1).filter(|id| *id < (1 << 60)).ok_or(STATUS_NO_MEMORY)?;
+        let next_id = id
+            .checked_add(1)
+            .filter(|id| *id < (1 << 60))
+            .ok_or(STATUS_NO_MEMORY)?;
         let guid = match guid {
             Some(guid) => guid,
             None => {
@@ -145,7 +146,10 @@ impl Store {
         };
         // Validate both counters before changing either parent reference.
         for identity in [tx, (parent != 0).then_some(parent)].into_iter().flatten() {
-            self.get(identity)?.references.checked_add(1).ok_or(STATUS_NO_MEMORY)?;
+            self.get(identity)?
+                .references
+                .checked_add(1)
+                .ok_or(STATUS_NO_MEMORY)?;
         }
         for identity in [tx, (parent != 0).then_some(parent)].into_iter().flatten() {
             self.get_mut(identity)?.references += 1;
@@ -214,7 +218,10 @@ impl Store {
             if let Payload::Enlistment(enlistment) = &payload {
                 if let Ok(record) = self.get_mut(enlistment.transaction) {
                     if let Payload::Transaction(transaction) = &mut record.payload {
-                        if !enlistment.finished() && transaction.outcome == 1 && transaction.phase != 3 {
+                        if !enlistment.finished()
+                            && transaction.outcome == 1
+                            && transaction.phase != 3
+                        {
                             transaction.outcome = 3;
                         }
                     }

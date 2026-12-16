@@ -4,8 +4,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 const DEFAULT_COMPONENT: usize = 101;
 const COMPONENT_COUNT: usize = 147;
 const DIRECT_MASK: u32 = 0x8000_0000;
-static COMPONENTS: [AtomicU32; COMPONENT_COUNT] =
-    [const { AtomicU32::new(0) }; COMPONENT_COUNT];
+static COMPONENTS: [AtomicU32; COMPONENT_COUNT] = [const { AtomicU32::new(0) }; COMPONENT_COUNT];
 // Compatibility mask applied to every component; error messages are enabled
 // initially, as in the Windows kernel's WIN2000 mask.
 static WIN2000: AtomicU32 = AtomicU32::new(1);
@@ -14,7 +13,9 @@ fn mask(component: u32) -> &'static AtomicU32 {
     if component == u32::MAX {
         &WIN2000
     } else {
-        COMPONENTS.get(component as usize).unwrap_or(&COMPONENTS[DEFAULT_COMPONENT])
+        COMPONENTS
+            .get(component as usize)
+            .unwrap_or(&COMPONENTS[DEFAULT_COMPONENT])
     }
 }
 

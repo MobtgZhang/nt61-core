@@ -3,10 +3,7 @@
 pub(crate) const INVALID_PARAMETER: u32 = 0xc000000d;
 pub(crate) const BUFFER_OVERFLOW: u32 = 0x80000005;
 
-pub(crate) fn parse(
-    units: impl Iterator<Item = u16>,
-    mut radix: u32,
-) -> Result<u32, u32> {
+pub(crate) fn parse(units: impl Iterator<Item = u16>, mut radix: u32) -> Result<u32, u32> {
     if !matches!(radix, 0 | 2 | 8 | 10 | 16) {
         return Err(INVALID_PARAMETER);
     }
@@ -43,19 +40,24 @@ pub(crate) fn parse(
         }
         result = result.wrapping_mul(radix).wrapping_add(u32::from(digit));
     }
-    Ok(if negative { result.wrapping_neg() } else { result })
+    Ok(if negative {
+        result.wrapping_neg()
+    } else {
+        result
+    })
 }
 
 pub(crate) fn parse_ansi(units: impl Iterator<Item = u8>, radix: u32) -> Result<u32, u32> {
-    parse(units.take_while(|&unit| unit != 0)
-        .skip_while(|&unit| (unit as i8) <= 0x20).map(u16::from), radix)
+    parse(
+        units
+            .take_while(|&unit| unit != 0)
+            .skip_while(|&unit| (unit as i8) <= 0x20)
+            .map(u16::from),
+        radix,
+    )
 }
 
-pub(crate) fn digits(
-    mut value: u32,
-    radix: u32,
-    storage: &mut [u8; 32],
-) -> Result<&[u8], u32> {
+pub(crate) fn digits(mut value: u32, radix: u32, storage: &mut [u8; 32]) -> Result<&[u8], u32> {
     let radix = match radix {
         0 => 10,
         2 | 8 | 10 | 16 => radix,
@@ -77,5 +79,12 @@ pub(crate) fn field(capacity: i32, length: usize) -> Result<(usize, bool), u32> 
     if width < length as i32 {
         return Err(BUFFER_OVERFLOW);
     }
-    Ok((if capacity < 0 { width as usize - length } else { 0 }, capacity > length as i32))
+    Ok((
+        if capacity < 0 {
+            width as usize - length
+        } else {
+            0
+        },
+        capacity > length as i32,
+    ))
 }

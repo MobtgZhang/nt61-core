@@ -219,7 +219,9 @@ pub unsafe extern "C" fn rtl_set_bits(
     number_to_set: u32,
 ) {
     if let Some(bitmap) = bitmap_header.as_ref() {
-        let end = starting_index.saturating_add(number_to_set).min(bitmap.size_of_bit_map);
+        let end = starting_index
+            .saturating_add(number_to_set)
+            .min(bitmap.size_of_bit_map);
         for (index, mask) in word_masks(starting_index, end) {
             *bitmap.buffer.add(index) |= mask;
         }
@@ -235,7 +237,9 @@ pub unsafe extern "C" fn rtl_clear_bits(
     number_to_clear: u32,
 ) {
     if let Some(bitmap) = bitmap_header.as_ref() {
-        let end = starting_index.saturating_add(number_to_clear).min(bitmap.size_of_bit_map);
+        let end = starting_index
+            .saturating_add(number_to_clear)
+            .min(bitmap.size_of_bit_map);
         for (index, mask) in word_masks(starting_index, end) {
             *bitmap.buffer.add(index) &= !mask;
         }
@@ -255,14 +259,19 @@ pub unsafe fn rtl_are_bits_set(bitmap_header: *const RtlBitmap, start: u32, coun
 }
 
 unsafe fn rtl_are_bits(bitmap_header: *const RtlBitmap, start: u32, count: u32, set: bool) -> u8 {
-    let Some(bitmap) = bitmap_header.as_ref() else { return 0; };
-    let Some(end) = start.checked_add(count) else { return 0; };
+    let Some(bitmap) = bitmap_header.as_ref() else {
+        return 0;
+    };
+    let Some(end) = start.checked_add(count) else {
+        return 0;
+    };
     if count == 0 || end > bitmap.size_of_bit_map {
         return 0;
     }
-    u8::from(word_masks(start, end).all(|(index, mask)| {
-        *bitmap.buffer.add(index) & mask == if set { mask } else { 0 }
-    }))
+    u8::from(
+        word_masks(start, end)
+            .all(|(index, mask)| *bitmap.buffer.add(index) & mask == if set { mask } else { 0 }),
+    )
 }
 
 fn word_masks(start: u32, end: u32) -> impl DoubleEndedIterator<Item = (usize, u32)> {
@@ -375,7 +384,10 @@ unsafe fn clear_runs(bitmap: &RtlBitmap) -> impl Iterator<Item = RtlBitmapRun> +
             return None;
         }
         cursor = starting_index + number_of_bits;
-        Some(RtlBitmapRun { starting_index, number_of_bits })
+        Some(RtlBitmapRun {
+            starting_index,
+            number_of_bits,
+        })
     })
 }
 
@@ -390,7 +402,10 @@ unsafe fn first_clear_runs(
         let byte = (first.starting_index + first.number_of_bits) / 8;
         let mut batch = [first; 4];
         let mut length = 1;
-        while scan.peek().is_some_and(|run| (run.starting_index + run.number_of_bits) / 8 == byte) {
+        while scan
+            .peek()
+            .is_some_and(|run| (run.starting_index + run.number_of_bits) / 8 == byte)
+        {
             batch[length] = scan.next().unwrap();
             length += 1;
         }
@@ -412,7 +427,9 @@ unsafe fn first_clear_runs(
 ///
 /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
 pub unsafe extern "C" fn rtl_number_of_set_bits(bitmap_header: *mut RtlBitmap) -> u32 {
-    let Some(bitmap) = bitmap_header.as_ref() else { return 0; };
+    let Some(bitmap) = bitmap_header.as_ref() else {
+        return 0;
+    };
     word_masks(0, bitmap.size_of_bit_map)
         .map(|(index, mask)| (*bitmap.buffer.add(index) & mask).count_ones())
         .sum()

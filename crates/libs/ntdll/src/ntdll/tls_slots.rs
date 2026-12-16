@@ -18,16 +18,26 @@ pub(super) struct ProcessTls {
 
 impl ProcessTls {
     pub(super) fn new(pid: u64) -> Self {
-        Self { pid, allocated: [0; SLOT_COUNT / 64], threads: Vec::new() }
+        Self {
+            pid,
+            allocated: [0; SLOT_COUNT / 64],
+            threads: Vec::new(),
+        }
     }
 
     pub(super) fn alloc(&mut self, tid: u64) -> Option<u32> {
-        let (word_index, word) = self.allocated.iter_mut().enumerate()
+        let (word_index, word) = self
+            .allocated
+            .iter_mut()
+            .enumerate()
             .find(|(_, word)| **word != u64::MAX)?;
         let bit = word.trailing_ones();
         *word |= 1 << bit;
         let index = word_index * 64 + bit as usize;
-        if let Some(value) = self.threads.iter_mut().find(|thread| thread.tid == tid)
+        if let Some(value) = self
+            .threads
+            .iter_mut()
+            .find(|thread| thread.tid == tid)
             .and_then(|thread| thread.values.get_mut(index))
         {
             *value = 0;
@@ -36,7 +46,9 @@ impl ProcessTls {
     }
 
     fn contains(&self, index: usize) -> bool {
-        self.allocated.get(index / 64).is_some_and(|word| word & (1 << (index % 64)) != 0)
+        self.allocated
+            .get(index / 64)
+            .is_some_and(|word| word & (1 << (index % 64)) != 0)
     }
 
     pub(super) fn free(&mut self, index: usize) -> bool {
@@ -60,8 +72,14 @@ impl ProcessTls {
         if index >= SLOT_COUNT {
             return None;
         }
-        Some(self.threads.iter().find(|thread| thread.tid == tid)
-            .and_then(|thread| thread.values.get(index)).copied().unwrap_or_default())
+        Some(
+            self.threads
+                .iter()
+                .find(|thread| thread.tid == tid)
+                .and_then(|thread| thread.values.get(index))
+                .copied()
+                .unwrap_or_default(),
+        )
     }
 
     pub(super) fn set(&mut self, tid: u64, index: usize, value: usize) -> Result<(), u32> {
@@ -71,14 +89,21 @@ impl ProcessTls {
         let position = match self.threads.iter().position(|thread| thread.tid == tid) {
             Some(position) => position,
             None => {
-                self.threads.try_reserve(1).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-                self.threads.push(ThreadTls { tid, values: Vec::new() });
+                self.threads
+                    .try_reserve(1)
+                    .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+                self.threads.push(ThreadTls {
+                    tid,
+                    values: Vec::new(),
+                });
                 self.threads.len() - 1
             }
         };
         let values = &mut self.threads[position].values;
         if index >= values.len() {
-            values.try_reserve(index + 1 - values.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            values
+                .try_reserve(index + 1 - values.len())
+                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             values.resize(index + 1, 0);
         }
         values[index] = value;

@@ -11,9 +11,9 @@
 use super::file::{self, free_handle, lookup_handle, DispatcherState, HandleKind};
 use super::object::{capture_attributes, map_sync_access, SyncAttributes};
 use super::status::{
-    STATUS_ACCESS_VIOLATION, STATUS_INFO_LENGTH_MISMATCH,
-    STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
-    STATUS_NOT_IMPLEMENTED, STATUS_NO_MEMORY, STATUS_OBJECT_TYPE_MISMATCH, STATUS_SUCCESS,
+    STATUS_ACCESS_VIOLATION, STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE,
+    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_NO_MEMORY,
+    STATUS_OBJECT_TYPE_MISMATCH, STATUS_SUCCESS,
 };
 use super::types::{SizeT, HANDLE, NTSTATUS, PVOID};
 use crate::ke::sync::Spinlock;
@@ -311,7 +311,10 @@ pub unsafe extern "C" fn nt_query_section(
             if handles[0].kind != HandleKind::Section {
                 return Err(STATUS_OBJECT_TYPE_MISMATCH);
             }
-            SECTION_TABLE.lock().iter().copied()
+            SECTION_TABLE
+                .lock()
+                .iter()
+                .copied()
                 .find(|entry| entry.identity == handles[0].target)
                 .ok_or(STATUS_INVALID_HANDLE)
         },

@@ -345,9 +345,13 @@ pub fn dbg_print_hex(label: &str, value: u64) {
 
 /// # Safety
 /// The UNICODE_STRING and its contents designate readable caller memory.
-pub unsafe extern "C" fn nt_display_string(string: *const super::types::UnicodeString) -> super::types::NTSTATUS {
+pub unsafe extern "C" fn nt_display_string(
+    string: *const super::types::UnicodeString,
+) -> super::types::NTSTATUS {
     use super::status::*;
-    if !super::privilege::enabled(7) { return STATUS_PRIVILEGE_NOT_HELD; }
+    if !super::privilege::enabled(7) {
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
     let units = match crate::mm::user_copy::read_user_unicode_string(string as u64, 65534) {
         Ok(units) => units,
         Err(status) => return status,
@@ -358,7 +362,11 @@ pub unsafe extern "C" fn nt_display_string(string: *const super::types::UnicodeS
         let encoded = character.encode_utf8(&mut bytes);
         crate::hal::serial::write_string(encoded);
         // Boot video has an eight-bit font, so unrepresentable glyphs use '?'.
-        crate::drivers::bootvid::inbv_display_string(&[if character as u32 <= 255 { character as u8 } else { b'?' }]);
+        crate::drivers::bootvid::inbv_display_string(&[if character as u32 <= 255 {
+            character as u8
+        } else {
+            b'?'
+        }]);
     }
     STATUS_SUCCESS
 }

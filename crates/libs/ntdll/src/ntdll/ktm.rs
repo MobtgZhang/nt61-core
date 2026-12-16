@@ -14,10 +14,10 @@ use crate::mm::user_copy::{
 };
 use alloc::vec::Vec;
 
-#[path = "ktm/store.rs"]
-mod store;
 #[path = "ktm/enlistment.rs"]
 mod enlistment;
+#[path = "ktm/store.rs"]
+mod store;
 pub use enlistment::*;
 pub(crate) use store::release_open;
 use store::{deadline, pin, Guid, Payload, Pin, Transaction, STORE};
@@ -403,10 +403,13 @@ fn query(
                             }
                             bytes = zeroed(4 + pairs.len() * 32)?;
                             bytes[..4].copy_from_slice(&(pairs.len() as u32).to_le_bytes());
-                            for (index, (identity, resource_manager)) in pairs.into_iter().enumerate() {
+                            for (index, (identity, resource_manager)) in
+                                pairs.into_iter().enumerate()
+                            {
                                 let offset = 4 + index * 32;
                                 bytes[offset..offset + 16].copy_from_slice(&identity.0);
-                                bytes[offset + 16..offset + 32].copy_from_slice(&store.get(resource_manager)?.guid.0);
+                                bytes[offset + 16..offset + 32]
+                                    .copy_from_slice(&store.get(resource_manager)?.guid.0);
                             }
                         }
                         3..=5 => return Err(STATUS_NOT_SUPPORTED),
@@ -644,21 +647,38 @@ pub unsafe extern "C" fn nt_set_information_resource_manager(
     length: u32,
 ) -> NTSTATUS {
     (|| {
-        if class != 0 { return Err(STATUS_INVALID_INFO_CLASS); }
-        if length < 20 { return Err(STATUS_INFO_LENGTH_MISMATCH); }
+        if class != 0 {
+            return Err(STATUS_INVALID_INFO_CLASS);
+        }
+        if length < 20 {
+            return Err(STATUS_INFO_LENGTH_MISMATCH);
+        }
         let header = read_user_object::<[u8; 20]>(input as u64)?;
-        let count = u32::from_le_bytes(header[16..20].try_into().map_err(|_| STATUS_INVALID_PARAMETER)?);
-        if count & 1 != 0 || count > length - 20 { return Err(STATUS_INVALID_PARAMETER); }
+        let count = u32::from_le_bytes(
+            header[16..20]
+                .try_into()
+                .map_err(|_| STATUS_INVALID_PARAMETER)?,
+        );
+        if count & 1 != 0 || count > length - 20 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
         let mut captured = zeroed(count as usize)?;
         if count != 0 {
-            copy_from_user(&mut captured, (input as u64).checked_add(20).ok_or(STATUS_ACCESS_VIOLATION)?)?;
+            copy_from_user(
+                &mut captured,
+                (input as u64)
+                    .checked_add(20)
+                    .ok_or(STATUS_ACCESS_VIOLATION)?,
+            )?;
         }
         let object = pin(handle, HandleKind::ResourceManager, 2)?;
         let mut store = STORE.lock();
-        let Payload::ResourceManager { description, .. } = &mut store.get_mut(object.0)?.payload else {
+        let Payload::ResourceManager { description, .. } = &mut store.get_mut(object.0)?.payload
+        else {
             return Err(STATUS_OBJECT_TYPE_MISMATCH);
         };
         *description = captured;
         Ok(STATUS_SUCCESS)
-    })().unwrap_or_else(|status| status)
+    })()
+    .unwrap_or_else(|status| status)
 }

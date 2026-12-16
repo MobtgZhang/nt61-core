@@ -34,32 +34,30 @@
 //!   * ReactOS 0.3.x ntdll headers
 //!   * Wine 1.7.x ntdll.spec
 
-pub mod ktm;
 pub mod atom;
 pub mod clock;
-mod rtl_epoch;
 pub mod debug;
 pub mod debug_filter;
-pub mod timer_resolution;
-pub(crate) mod privilege;
 pub mod event_pair;
-pub mod keyed_event;
-pub mod job;
 pub mod file;
 pub mod heap;
 pub mod info;
-pub mod ioctl;
 pub mod io_completion;
+pub mod ioctl;
+pub mod job;
+pub mod keyed_event;
+pub mod ktm;
 pub mod ldr;
+pub mod legacy_services;
 pub mod luid;
-pub mod uuid;
-pub mod wall_clock;
 pub mod ob_integration;
 pub mod object;
 pub mod peb_teb;
+pub(crate) mod privilege;
 pub mod process;
 pub mod registry;
 pub mod rtl_acl;
+mod rtl_epoch;
 pub mod rtl_genrandom;
 pub mod rtl_path;
 pub mod section;
@@ -68,10 +66,12 @@ pub mod status;
 pub mod string;
 pub mod sync;
 pub mod system_services;
-pub mod legacy_services;
 pub mod thread;
+pub mod timer_resolution;
 pub mod types;
+pub mod uuid;
 pub mod virtual_mem;
+pub mod wall_clock;
 
 /// Initialise the ntdll stub. Walks every submodule's
 /// `init()` (where one is defined) and prints a status line.
@@ -105,9 +105,9 @@ pub fn smoke_test() -> bool {
     smoke::smoke_test()
 }
 
-pub mod apc;
 pub mod alert;
 pub mod alert_state;
+pub mod apc;
 pub mod exception;
 pub mod heap_safe;
 pub mod nt_extended;
@@ -117,13 +117,13 @@ pub mod rtl_critical;
 pub mod rtl_memory;
 pub mod rtl_string_ext;
 pub mod security;
-pub(crate) mod token_duplicate;
-pub(crate) mod token_filter;
-pub(crate) mod token_privileges;
-pub(crate) mod token_groups;
-pub(crate) mod token_information;
 pub mod timer;
 pub mod tls;
+pub(crate) mod token_duplicate;
+pub(crate) mod token_filter;
+pub(crate) mod token_groups;
+pub(crate) mod token_information;
+pub(crate) mod token_privileges;
 pub mod wait;
 
 pub mod namespace;

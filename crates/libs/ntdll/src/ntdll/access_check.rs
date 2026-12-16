@@ -84,11 +84,7 @@ pub fn map_file_access(desired: u32) -> u32 {
     FILE_MAPPING.map(desired)
 }
 
-pub fn check_file_descriptor(
-    bytes: &[u8],
-    token: &Token,
-    desired: u32,
-) -> Result<u32, NTSTATUS> {
+pub fn check_file_descriptor(bytes: &[u8], token: &Token, desired: u32) -> Result<u32, NTSTATUS> {
     use crate::fs::ntfs::relative_security_descriptor::RelativeDescriptor;
 
     if token.flags & crate::se::token::TOKEN_WRITE_RESTRICTED != 0 {

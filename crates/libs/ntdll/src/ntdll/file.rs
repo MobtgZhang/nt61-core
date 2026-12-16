@@ -21,8 +21,7 @@ use super::status::{
     STATUS_DEVICE_NOT_READY, STATUS_EAS_NOT_SUPPORTED, STATUS_EA_LIST_INCONSISTENT,
     STATUS_EA_TOO_LARGE, STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_DEVICE_REQUEST,
     STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NOT_A_DIRECTORY, STATUS_NO_MEMORY,
-    STATUS_OBJECT_NAME_INVALID, STATUS_OBJECT_PATH_NOT_FOUND,
-    STATUS_SUCCESS,
+    STATUS_OBJECT_NAME_INVALID, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SUCCESS,
 };
 use super::types::{IoStatusBlock, UnicodeString, HANDLE, NTSTATUS, PVOID};
 use alloc::string::String;
@@ -54,22 +53,25 @@ fn struct_bytes<T>(value: &T) -> &[u8] {
 #[path = "file/handles.rs"]
 mod handles;
 pub use handles::handle_count;
+pub(crate) use handles::namespace::{
+    directory_entries, set_object_permanent, symbolic_link_target,
+};
+pub(crate) use handles::{
+    abandon_mutants, alert_user_thread, alloc_dispatcher_handle, alloc_handle,
+    alloc_process_handle, alloc_thread_handle, alloc_token_handle, begin_keyed_wait, begin_wait,
+    clone_owned_handle, close_handle, close_sync_handle, create_named_handle, create_object_handle,
+    create_sync_handle, directory_root, duplicate_sync_handle_with_access,
+    exited_process_information, exited_thread_information, free_handle, handle_flags,
+    lookup_handle, operate_event_pair, pulse_event, reference_process_with_access,
+    reference_thread_with_access, retire_process_handles, signal_and_begin_wait,
+    signal_process_exit, signal_thread_exit, sync_object_name, take_user_alert,
+    terminate_user_alert, thread_alert_target, tick_timers, update_handle_flags, with_sync_access,
+    with_sync_handles, with_sync_handles_access, DispatcherState, EventReference,
+    FileHandleReference, HandleEntry, HandleKind, MutantState, ProcessInformation, TimerState,
+    WaitStart, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 #[cfg(test)]
 pub(crate) use handles::{alloc_access_handle, HANDLE_TEST_LOCK};
-pub(crate) use handles::namespace::{directory_entries, symbolic_link_target, set_object_permanent};
-pub(crate) use handles::{
-    EventReference, FileHandleReference,
-    create_named_handle, directory_root,
-    create_object_handle, alloc_process_handle, alloc_thread_handle, alloc_token_handle, reference_process_with_access,
-    reference_thread_with_access, retire_process_handles, signal_process_exit, exited_process_information, ProcessInformation,
-    exited_thread_information, signal_thread_exit,
-    alert_user_thread, take_user_alert, terminate_user_alert, thread_alert_target,
-    abandon_mutants, alloc_dispatcher_handle, alloc_handle, begin_keyed_wait, begin_wait, close_handle,
-    close_sync_handle, clone_owned_handle, create_sync_handle, duplicate_sync_handle_with_access, free_handle,
-    handle_flags, lookup_handle, pulse_event, signal_and_begin_wait, sync_object_name, tick_timers,
-    update_handle_flags, with_sync_access, with_sync_handles, with_sync_handles_access, operate_event_pair, DispatcherState, HandleEntry,
-    HandleKind, MutantState, TimerState, WaitStart, PROCESS_QUERY_LIMITED_INFORMATION,
-};
 
 /// Resolve a client-side process handle to its kernel target id.
 pub fn process_handle_target(h: HANDLE) -> Option<u64> {
@@ -351,7 +353,10 @@ pub(crate) fn reference_file(handle: HANDLE) -> Result<FileHandleReference, NTST
     unsafe { handles::reference_file_handle(handle, retire_file) }
 }
 
-pub(crate) fn reference_file_with_access(handle: HANDLE, access: u32) -> Result<FileHandleReference, NTSTATUS> {
+pub(crate) fn reference_file_with_access(
+    handle: HANDLE,
+    access: u32,
+) -> Result<FileHandleReference, NTSTATUS> {
     unsafe { handles::reference_file_handle_with_access(handle, access, retire_file) }
 }
 
@@ -419,7 +424,9 @@ fn file_open_common(
         let Some(process) = current_file_process() else {
             return (STATUS_ACCESS_DENIED, None, 0);
         };
-        if !object_attributes.root_directory.is_null() || !object_attributes.security_descriptor.is_null() {
+        if !object_attributes.root_directory.is_null()
+            || !object_attributes.security_descriptor.is_null()
+        {
             return (super::status::STATUS_NOT_SUPPORTED, None, 0);
         }
         // wdm.h create dispositions run FILE_SUPERSEDE..FILE_OVERWRITE_IF
@@ -457,10 +464,11 @@ fn file_open_common(
             return (STATUS_OBJECT_NAME_INVALID, None, 0);
         }
 
-        let binding = match crate::io::file_device_binding::FileDeviceBinding::find(b"\\FileSystem\\Ntfs") {
-            Ok(binding) => binding,
-            Err(_) => return (STATUS_DEVICE_NOT_READY, None, 0),
-        };
+        let binding =
+            match crate::io::file_device_binding::FileDeviceBinding::find(b"\\FileSystem\\Ntfs") {
+                Ok(binding) => binding,
+                Err(_) => return (STATUS_DEVICE_NOT_READY, None, 0),
+            };
         let device = binding.device_ptr();
 
         // Caller-owned FileObject carrying the name; the CREATE IRP hands
@@ -557,7 +565,13 @@ fn file_open_common(
             dispose_open_file(file_object);
             return (super::status::STATUS_NOT_SUPPORTED, None, 0);
         };
-        let handle = handles::alloc_authorized_file_handle(file_object as u64, granted, Some(process), cleanup_file, retire_file);
+        let handle = handles::alloc_authorized_file_handle(
+            file_object as u64,
+            granted,
+            Some(process),
+            cleanup_file,
+            retire_file,
+        );
         if handle.is_null() {
             {
                 dispose_open_file(file_object)
@@ -1250,11 +1264,15 @@ pub fn nt_flush_buffers_file_kernel(file_handle: HANDLE, iosb: &mut IoStatusBloc
                 ptr::null_mut(),
                 0,
                 None,
-            ).0
+            )
+            .0
         },
         Err(status) => status,
     };
-    *iosb = IoStatusBlock { status, information: 0 };
+    *iosb = IoStatusBlock {
+        status,
+        information: 0,
+    };
     status
 }
 
@@ -1366,7 +1384,8 @@ pub unsafe extern "C" fn nt_query_directory_file(
         if header.length == 0 {
             None
         } else {
-            if (header.buffer as u64).checked_add(u64::from(header.length))
+            if (header.buffer as u64)
+                .checked_add(u64::from(header.length))
                 .is_none_or(|end| end > crate::mm::constants::USER_LIMIT)
             {
                 return STATUS_ACCESS_VIOLATION;
@@ -1375,17 +1394,25 @@ pub unsafe extern "C" fn nt_query_directory_file(
                 return STATUS_INVALID_PARAMETER;
             }
             let mut captured = Vec::new();
-            if captured.try_reserve_exact(usize::from(header.length) / 2).is_err() {
+            if captured
+                .try_reserve_exact(usize::from(header.length) / 2)
+                .is_err()
+            {
                 return super::status::STATUS_INSUFFICIENT_RESOURCES;
             }
             captured.resize(usize::from(header.length) / 2, 0u16);
-            let bytes = core::slice::from_raw_parts_mut(captured.as_mut_ptr().cast::<u8>(), captured.len() * 2);
+            let bytes = core::slice::from_raw_parts_mut(
+                captured.as_mut_ptr().cast::<u8>(),
+                captured.len() * 2,
+            );
             if crate::mm::user_copy::copy_from_user(bytes, header.buffer as u64).is_err() {
                 return STATUS_ACCESS_VIOLATION;
             }
             Some(captured)
         }
-    } else { None };
+    } else {
+        None
+    };
     // Check FILE_LIST_DIRECTORY and retain the payload atomically with close.
     let reference = match handles::reference_file_handle_with_access(file_handle, 1, retire_file) {
         Ok(reference) => reference,
@@ -1404,10 +1431,11 @@ pub unsafe extern "C" fn nt_query_directory_file(
         Some(filesystem) => filesystem,
         None => return STATUS_DEVICE_NOT_READY,
     };
-    let entries = match crate::fs::ntfs::list_raw_directory_checked(filesystem, ntfs_handle.mft_record) {
-        Ok(entries) => entries,
-        Err(status) => return status as NTSTATUS,
-    };
+    let entries =
+        match crate::fs::ntfs::list_raw_directory_checked(filesystem, ntfs_handle.mft_record) {
+            Ok(entries) => entries,
+            Err(status) => return status as NTSTATUS,
+        };
     // request_lock protects both the cursor and first-expression capture. The
     // payload pin ensures close cannot retire this state during user copyout.
     let search = &mut (*file_object).directory_search;
@@ -1417,19 +1445,31 @@ pub unsafe extern "C" fn nt_query_directory_file(
     let expression = if first_query { expression } else { None };
     // Non-ASCII collation comes from this NTFS volume, never the host's Unicode
     // version. ASCII's case mapping is fixed by the NTFS $UpCase contract.
-    let needs_table = expression.as_deref().or_else(|| search.expression())
+    let needs_table = expression
+        .as_deref()
+        .or_else(|| search.expression())
         .is_some_and(|pattern| pattern.iter().any(|&unit| unit >= 0x80))
-        || entries.iter().any(|raw| raw.name[..usize::from(raw.name_len)].iter().any(|&unit| unit >= 0x80));
+        || entries.iter().any(|raw| {
+            raw.name[..usize::from(raw.name_len)]
+                .iter()
+                .any(|&unit| unit >= 0x80)
+        });
     let table = if needs_table {
         match crate::fs::ntfs::upcase::read_table(filesystem) {
             Ok(table) => Some(table),
             Err(status) => return status as NTSTATUS,
         }
-    } else { None };
+    } else {
+        None
+    };
     let upcase = |unit: u16| -> u16 {
-        if let Some(table) = &table { crate::fs::ntfs::upcase::lookup(table, unit) }
-        else if (b'a' as u16..=b'z' as u16).contains(&unit) { unit - 32 }
-        else { unit }
+        if let Some(table) = &table {
+            crate::fs::ntfs::upcase::lookup(table, unit)
+        } else if (b'a' as u16..=b'z' as u16).contains(&unit) {
+            unit - 32
+        } else {
+            unit
+        }
     };
     if let Err(status) = search.begin(expression.as_deref(), restart_scan != 0, upcase) {
         return status;
@@ -1447,20 +1487,32 @@ pub unsafe extern "C" fn nt_query_directory_file(
             }
             matching.push(*raw);
             positions.push(index + 1);
-            if return_single_entry != 0 { break; }
+            if return_single_entry != 0 {
+                break;
+            }
         }
     }
     let mut output = match directory_query::serialize(
-        &matching, file_information_class, length as usize, return_single_entry != 0,
+        &matching,
+        file_information_class,
+        length as usize,
+        return_single_entry != 0,
     ) {
         Ok(output) => output,
         Err(status) => return status,
     };
     let status = if matching.is_empty() {
-        if first_query { super::status::STATUS_NO_SUCH_FILE }
-        else { super::status::STATUS_NO_MORE_FILES }
-    } else if !first_query && matches!(output.disposition,
-        directory_query::Disposition::PartialName | directory_query::Disposition::HeaderTooSmall)
+        if first_query {
+            super::status::STATUS_NO_SUCH_FILE
+        } else {
+            super::status::STATUS_NO_MORE_FILES
+        }
+    } else if !first_query
+        && matches!(
+            output.disposition,
+            directory_query::Disposition::PartialName
+                | directory_query::Disposition::HeaderTooSmall
+        )
     {
         // NT's subsequent-query short-buffer contract is SUCCESS with zero
         // bytes and the pending entry retained for a larger-buffer retry.
@@ -1474,14 +1526,20 @@ pub unsafe extern "C" fn nt_query_directory_file(
     {
         return STATUS_ACCESS_VIOLATION;
     }
-    let iosb = IoStatusBlock { status, information: output.bytes.len() };
+    let iosb = IoStatusBlock {
+        status,
+        information: output.bytes.len(),
+    };
     if crate::mm::user_copy::write_user_object(io_status_block as u64, &iosb).is_err() {
         return STATUS_ACCESS_VIOLATION;
     }
     if matching.is_empty() {
         search.commit(entries.len(), 0);
     } else if output.entries_written != 0 {
-        search.commit(positions[output.entries_written - 1], output.entries_written);
+        search.commit(
+            positions[output.entries_written - 1],
+            output.entries_written,
+        );
     }
     status
 }

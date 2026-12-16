@@ -9,8 +9,8 @@ use super::types::DWORD;
 
 #[path = "system_time.rs"]
 mod system_time;
-pub use system_time::SystemTime;
 use system_time::system_time_from_filetime;
+pub use system_time::SystemTime;
 
 /// `FILETIME` — 8-byte struct (100ns since 1601-01-01).
 #[repr(C)]

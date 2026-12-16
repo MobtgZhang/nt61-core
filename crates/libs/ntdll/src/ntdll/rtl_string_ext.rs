@@ -252,7 +252,9 @@ pub unsafe extern "C" fn rtl_char_to_integer(string: *const i8, base: u32, value
         return STATUS_INVALID_PARAMETER;
     }
 
-    unsafe { crate::native_exports::nt61_export_RtlCharToInteger(string.cast(), base, value) as i32 }
+    unsafe {
+        crate::native_exports::nt61_export_RtlCharToInteger(string.cast(), base, value) as i32
+    }
 }
 
 /// # Safety

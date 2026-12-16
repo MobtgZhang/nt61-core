@@ -471,15 +471,33 @@ pub fn test_format_message() -> bool {
         let mut wide = [0u16; TEXT.len()];
         let mut ansi = [0i8; TEXT.len()];
         let wide_count = error::format_message_w(
-            FLAGS, 0, 1, 0, wide.as_mut_ptr(), wide.len() as u32, ptr::null(),
+            FLAGS,
+            0,
+            1,
+            0,
+            wide.as_mut_ptr(),
+            wide.len() as u32,
+            ptr::null(),
         );
         let ansi_count = error::format_message_a(
-            FLAGS, 0, 1, 0, ansi.as_mut_ptr(), ansi.len() as u32, ptr::null(),
+            FLAGS,
+            0,
+            1,
+            0,
+            ansi.as_mut_ptr(),
+            ansi.len() as u32,
+            ptr::null(),
         );
-        report("FormatMessageA/W", wide_count as usize == TEXT.len() - 1
-            && wide_count == ansi_count
-            && wide.into_iter().eq(TEXT.iter().copied().map(u16::from))
-            && ansi.into_iter().map(|unit| unit as u8).eq(TEXT.iter().copied()))
+        report(
+            "FormatMessageA/W",
+            wide_count as usize == TEXT.len() - 1
+                && wide_count == ansi_count
+                && wide.into_iter().eq(TEXT.iter().copied().map(u16::from))
+                && ansi
+                    .into_iter()
+                    .map(|unit| unit as u8)
+                    .eq(TEXT.iter().copied()),
+        )
     }
 }
 

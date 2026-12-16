@@ -137,7 +137,10 @@ pub unsafe extern "C" fn create_process_w(
         }
     };
     *process_info = ProcessInformation {
-        h_process: handle, h_thread: ptr::null_mut(), dw_process_id: pid as u32, dw_thread_id: 0,
+        h_process: handle,
+        h_thread: ptr::null_mut(),
+        dw_process_id: pid as u32,
+        dw_thread_id: 0,
     };
     TRUE
 }
@@ -207,7 +210,11 @@ pub unsafe extern "C" fn open_process(
         set_last_error(87);
         return ptr::null_mut();
     }
-    match ntdll_process::open_current_process_handle(u64::from(process_id), desired_access, inherit_handle != FALSE) {
+    match ntdll_process::open_current_process_handle(
+        u64::from(process_id),
+        desired_access,
+        inherit_handle != FALSE,
+    ) {
         Ok(handle) => handle,
         Err(status) => {
             let error = if status == 0xC000000Bu32 as i32 {

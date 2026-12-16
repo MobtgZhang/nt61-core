@@ -1,12 +1,16 @@
 //! Dynamic TLS for native processes. PE static TLS has a separate lifecycle.
 
-use super::status::{STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS};
+use super::status::{
+    STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_NO_MEMORY, STATUS_SUCCESS,
+};
 use super::types::{NTSTATUS, PVOID};
 use crate::ke::sync::Spinlock;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
-use nt61_abi::{ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use nt61_abi::thread_bridge::ThreadService;
+use nt61_abi::{
+    ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+};
 
 #[path = "tls_slots.rs"]
 mod tls_slots;
@@ -23,15 +27,23 @@ fn with_current_thread<R>(operation: impl FnOnce(&crate::ps::thread::Ethread) ->
         let owner_ref = owner.as_ref()?;
         let pid = thread.client_id.unique_process;
         let tid = thread.client_id.unique_thread;
-        (pid > crate::ps::process::PID_SYSTEM && tid != 0
-            && thread.threads_process == owner && thread.kthread.process == owner
-            && pid == owner_ref.unique_process_id && !thread.execution_request.is_terminating())
-            .then(|| operation(thread))
+        (pid > crate::ps::process::PID_SYSTEM
+            && tid != 0
+            && thread.threads_process == owner
+            && thread.kthread.process == owner
+            && pid == owner_ref.unique_process_id
+            && !thread.execution_request.is_terminating())
+        .then(|| operation(thread))
     }
 }
 
 fn current_identity() -> Option<(u64, u64)> {
-    with_current_thread(|thread| (thread.client_id.unique_process, thread.client_id.unique_thread))
+    with_current_thread(|thread| {
+        (
+            thread.client_id.unique_process,
+            thread.client_id.unique_thread,
+        )
+    })
 }
 
 pub fn process_exit(pid: u64) {
@@ -39,7 +51,11 @@ pub fn process_exit(pid: u64) {
 }
 
 pub fn thread_exit(pid: u64, tid: u64) {
-    if let Some(process) = PROCESSES.lock().iter_mut().find(|process| process.pid == pid) {
+    if let Some(process) = PROCESSES
+        .lock()
+        .iter_mut()
+        .find(|process| process.pid == pid)
+    {
         process.remove_thread(tid);
     }
 }
@@ -56,7 +72,9 @@ fn process_state(state: &mut Vec<ProcessTls>, pid: u64) -> Result<&mut ProcessTl
 fn allocate_slot() -> Result<u32, u32> {
     let mut state = PROCESSES.lock();
     let (pid, tid) = current_identity().ok_or(ERROR_INVALID_PARAMETER)?;
-    process_state(&mut state, pid)?.alloc(tid).ok_or(ERROR_NO_MORE_ITEMS)
+    process_state(&mut state, pid)?
+        .alloc(tid)
+        .ok_or(ERROR_NO_MORE_ITEMS)
 }
 
 pub extern "C" fn tls_alloc() -> u32 {
@@ -65,9 +83,15 @@ pub extern "C" fn tls_alloc() -> u32 {
 
 pub extern "C" fn tls_free(index: u32) -> u32 {
     let mut state = PROCESSES.lock();
-    let Some((pid, _)) = current_identity() else { return 0; };
-    u32::from(state.iter_mut().find(|process| process.pid == pid)
-        .is_some_and(|process| process.free(index as usize)))
+    let Some((pid, _)) = current_identity() else {
+        return 0;
+    };
+    u32::from(
+        state
+            .iter_mut()
+            .find(|process| process.pid == pid)
+            .is_some_and(|process| process.free(index as usize)),
+    )
 }
 
 pub fn get_value(index: u32) -> Option<usize> {
@@ -124,7 +148,9 @@ pub fn dispatch(service: ThreadService, first: u64, second: u64) -> u64 {
         },
         ThreadService::TlsFree => {
             let result = tls_free(index);
-            if result == 0 { set_native_last_error(ERROR_INVALID_PARAMETER); }
+            if result == 0 {
+                set_native_last_error(ERROR_INVALID_PARAMETER);
+            }
             result as u64
         }
         ThreadService::TlsGetValue => match get_value(index) {
@@ -157,12 +183,18 @@ pub unsafe extern "C" fn rtl_allocate_thread_local_storage_index(index: *mut u32
     if slot == TLS_OUT_OF_INDEXES {
         return STATUS_NO_MEMORY;
     }
-    unsafe { index.write(slot); }
+    unsafe {
+        index.write(slot);
+    }
     STATUS_SUCCESS
 }
 
 pub extern "C" fn rtl_free_thread_local_storage_index(index: u32) -> NTSTATUS {
-    if tls_free(index) != 0 { STATUS_SUCCESS } else { STATUS_INVALID_PARAMETER }
+    if tls_free(index) != 0 {
+        STATUS_SUCCESS
+    } else {
+        STATUS_INVALID_PARAMETER
+    }
 }
 
 pub extern "C" fn rtl_fls_alloc(_callback: PVOID, _index: *mut u32) -> NTSTATUS {
