@@ -139,7 +139,8 @@ impl HiveWriter {
         if total_aligned <= end - self.body.len() {
             return Ok(());
         }
-        let size = total_aligned.checked_add(HBIN_HEADER_SIZE + HBIN_SIZE - 1)
+        let size = total_aligned
+            .checked_add(HBIN_HEADER_SIZE + HBIN_SIZE - 1)
             .map(|size| size / HBIN_SIZE * HBIN_SIZE)
             .filter(|size| *size <= i32::MAX as usize)
             .ok_or("cell too large for one HBIN")?;
@@ -638,8 +639,12 @@ mod tests {
 
     #[test]
     fn large_values_round_trip_across_hbin_and_segment_boundaries() {
-        for length in [HBIN_SIZE, BIG_DATA_SEGMENT_SIZE, BIG_DATA_SEGMENT_SIZE + 1,
-            BIG_DATA_SEGMENT_SIZE * 2 + 7] {
+        for length in [
+            HBIN_SIZE,
+            BIG_DATA_SEGMENT_SIZE,
+            BIG_DATA_SEGMENT_SIZE + 1,
+            BIG_DATA_SEGMENT_SIZE * 2 + 7,
+        ] {
             let data = (0..length).map(|index| (index % 251) as u8).collect();
             let mut root = HiveKey::new("SOFTWARE");
             root.values.push(HiveValue {
@@ -649,7 +654,10 @@ mod tests {
             });
             let bytes = HiveWriter::new().serialise(&root, 0).unwrap();
             let parsed = Hive::parse(&bytes).unwrap();
-            let value = parsed.find_value(&parsed.root().unwrap(), "Large").unwrap().unwrap();
+            let value = parsed
+                .find_value(&parsed.root().unwrap(), "Large")
+                .unwrap()
+                .unwrap();
             assert_eq!(value.data, root.values[0].data);
         }
     }

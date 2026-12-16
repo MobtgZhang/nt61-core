@@ -3,10 +3,71 @@ use super::{
     hive::{Hive, KeyNode, ValueType},
     hive_writer::{HiveKey, HiveValue, HiveWriter},
 };
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
+use nt61_abi::session_bridge::{
+    DESKTOP_ICONS, DESKTOP_ICONS_MASK, DESKTOP_ICONS_UNCONFIGURED, SYSTEM_COLOR_COUNT,
+};
 
 const THEME_KEY: [&str; 5] = ["Software", "Microsoft", "Windows", "CurrentVersion", "Themes"];
 const THEME_VALUE: &str = "CurrentTheme";
+const COLOR_NAMES: [&str; SYSTEM_COLOR_COUNT] = [
+    "Scrollbar", "Background", "ActiveTitle", "InactiveTitle", "Menu", "Window",
+    "WindowFrame", "MenuText", "WindowText", "TitleText", "ActiveBorder", "InactiveBorder",
+    "AppWorkspace", "Hilight", "HilightText", "ButtonFace", "ButtonShadow", "GrayText",
+    "ButtonText", "InactiveTitleText", "ButtonHilight", "ButtonDkShadow", "ButtonLight",
+    "InfoText", "InfoWindow", "", "HotTrackingColor", "GradientActiveTitle",
+    "GradientInactiveTitle", "MenuHilight", "MenuBar",
+];
+const ICON_KEY: [&str; 7] = [
+    "Software", "Microsoft", "Windows", "CurrentVersion", "Explorer",
+    "HideDesktopIcons", "NewStartPanel",
+];
+
+pub fn read_icons(bytes: &[u8]) -> Option<u8> {
+    let hive = Hive::parse(bytes).ok()?;
+    let mut node = hive.root().ok()?;
+    for name in ICON_KEY {
+        let Some(next) = hive.find_subkey(&node, name).ok()? else {
+            return Some(DESKTOP_ICONS_UNCONFIGURED);
+        };
+        node = next;
+    }
+    let mut mask = DESKTOP_ICONS_UNCONFIGURED;
+    for (index, id) in DESKTOP_ICONS.iter().enumerate() {
+        let Some(value) = hive.find_value(&node, id).ok()? else {
+            continue;
+        };
+        if value.value_type == ValueType::DWord {
+            if value.as_u32()? == 0 {
+                mask |= 1 << index;
+            } else {
+                mask &= !(1 << index);
+            }
+        }
+    }
+    Some(mask)
+}
+
+pub fn update_icons(previous: Option<&[u8]>, mask: u8) -> Option<Vec<u8>> {
+    if mask & !DESKTOP_ICONS_MASK != 0 {
+        return None;
+    }
+    let mut root = profile_root(previous)?;
+    let mut key = &mut root;
+    for name in ICON_KEY {
+        key = child(key, name);
+    }
+    for (index, id) in DESKTOP_ICONS.iter().enumerate() {
+        let hidden = u32::from(mask & (1 << index) == 0);
+        key.values.retain(|v| !v.name.eq_ignore_ascii_case(id));
+        key.values.push(HiveValue {
+            name: (*id).into(),
+            value_type: ValueType::DWord,
+            data: hidden.to_le_bytes().to_vec(),
+        });
+    }
+    HiveWriter::new().serialise(&root, 0).ok()
+}
 
 pub fn read_theme(bytes: &[u8]) -> Option<Option<String>> {
     let hive = Hive::parse(bytes).ok()?;
@@ -20,6 +81,54 @@ pub fn read_theme(bytes: &[u8]) -> Option<Option<String>> {
     match hive.find_value(&node, THEME_VALUE).ok()? {
         Some(value) if value.value_type == ValueType::String => Some(Some(value.as_utf16_string()?)),
         _ => Some(None),
+    }
+}
+
+pub fn read_colors(
+    bytes: &[u8],
+    mut colors: [u32; SYSTEM_COLOR_COUNT],
+) -> Option<[u32; SYSTEM_COLOR_COUNT]> {
+    let hive = Hive::parse(bytes).ok()?;
+    let Some(panel) = hive.find_subkey(&hive.root().ok()?, "Control Panel").ok()? else {
+        return Some(colors);
+    };
+    let Some(key) = hive.find_subkey(&panel, "Colors").ok()? else {
+        return Some(colors);
+    };
+    for (color, name) in colors.iter_mut().zip(COLOR_NAMES).filter(|(_, name)| !name.is_empty()) {
+        let Some(value) = hive.find_value(&key, name).ok()? else {
+            continue;
+        };
+        if value.value_type != ValueType::String {
+            continue;
+        }
+        let Some(value) = value.as_utf16_string() else {
+            continue;
+        };
+        let mut parts = value.split_ascii_whitespace();
+        let mut channel = || parts.next()?.parse::<u8>().ok().map(u32::from);
+        if let (Some(r), Some(g), Some(b)) = (channel(), channel(), channel()) {
+            if parts.next().is_none() {
+                *color = r | g << 8 | b << 16;
+            }
+        }
+    }
+    Some(colors)
+}
+
+pub fn update_colors(
+    previous: Option<&[u8]>,
+    colors: &[u32; SYSTEM_COLOR_COUNT],
+) -> Option<Vec<u8>> {
+    let mut root = profile_root(previous)?;
+    set_colors(&mut root, colors);
+    HiveWriter::new().serialise(&root, 0).ok()
+}
+
+fn set_colors(root: &mut HiveKey, colors: &[u32; SYSTEM_COLOR_COUNT]) {
+    let key = child(child(root, "Control Panel"), "Colors");
+    for (&color, name) in colors.iter().zip(COLOR_NAMES).filter(|(_, name)| !name.is_empty()) {
+        set_string(key, name, &format!("{} {} {}", color & 255, color >> 8 & 255, color >> 16 & 255));
     }
 }
 
@@ -118,18 +227,42 @@ fn set_string(key: &mut HiveKey, name: &str, text: &str) {
 
 pub fn update_theme(previous: Option<&[u8]>, path: &str) -> Option<Vec<u8>> {
     let mut root = profile_root(previous)?;
-    let mut key = &mut root;
+    set_theme(&mut root, path);
+    HiveWriter::new().serialise(&root, 0).ok()
+}
+
+fn set_theme(mut key: &mut HiveKey, path: &str) {
     for name in THEME_KEY {
         key = child(key, name);
     }
     set_string(key, THEME_VALUE, path);
-    HiveWriter::new().serialise(&root, 0).ok()
 }
 
 /// Preserve the existing key/value tree, key timestamps and security descriptors.
 pub fn update(previous: Option<&[u8]>, path: &str, style: &str, tile: &str) -> Option<Vec<u8>> {
     let mut root = profile_root(previous)?;
-    let desktop = child(child(&mut root, "Control Panel"), "Desktop");
+    set_wallpaper(&mut root, path, style, tile);
+    HiveWriter::new().serialise(&root, 0).ok()
+}
+
+/// Apply the wallpaper and visual style in one profile write.
+pub fn apply_theme(
+    previous: Option<&[u8]>,
+    theme: &str,
+    wallpaper: &str,
+    style: &str,
+    tile: &str,
+    colors: &[u32; SYSTEM_COLOR_COUNT],
+) -> Option<Vec<u8>> {
+    let mut root = profile_root(previous)?;
+    set_theme(&mut root, theme);
+    set_wallpaper(&mut root, wallpaper, style, tile);
+    set_colors(&mut root, colors);
+    HiveWriter::new().serialise(&root, 0).ok()
+}
+
+fn set_wallpaper(root: &mut HiveKey, path: &str, style: &str, tile: &str) {
+    let desktop = child(child(root, "Control Panel"), "Desktop");
     for (name, text) in [
         ("Wallpaper", path),
         ("WallpaperStyle", style),
@@ -137,7 +270,6 @@ pub fn update(previous: Option<&[u8]>, path: &str, style: &str, tile: &str) -> O
     ] {
         set_string(desktop, name, text);
     }
-    HiveWriter::new().serialise(&root, 0).ok()
 }
 
 #[cfg(test)]
@@ -233,5 +365,36 @@ mod tests {
         assert_eq!(read_theme(&switched), Some(Some(basic.into())));
         assert_eq!(read(&switched), read(&wallpaper));
         assert!(update_theme(Some(b"invalid hive"), basic).is_none());
+    }
+
+    #[test]
+    fn applying_a_visual_style_updates_theme_and_background_together() {
+        let original = update(None, "C:\\Pictures\\first.jpg", "0", "1").unwrap();
+        let classic = "C:\\Windows\\Resources\\Ease of Access Themes\\classic.theme";
+        let mut palette = [0; SYSTEM_COLOR_COUNT];
+        palette[1] = 0xD49A23;
+        let switched = apply_theme(Some(&original), classic, "", "10", "0", &palette).unwrap();
+        assert_eq!(read_theme(&switched), Some(Some(classic.into())));
+        assert_eq!(read(&switched), Some(("".into(), "10".into(), "0".into())));
+        assert_eq!(read_colors(&switched, [0; SYSTEM_COLOR_COUNT]), Some(palette));
+        assert!(apply_theme(Some(b"invalid hive"), classic, "", "10", "0", &palette).is_none());
+
+        palette[1] = 0x16CBEA;
+        let changed = update_colors(Some(&switched), &palette).unwrap();
+        assert_eq!(read_colors(&changed, [0; SYSTEM_COLOR_COUNT]), Some(palette));
+        assert_eq!(read(&changed), read(&switched));
+        assert_eq!(read_theme(&changed), read_theme(&switched));
+    }
+
+    #[test]
+    fn desktop_icon_visibility_roundtrips_without_replacing_wallpaper() {
+        let original = update(None, "C:\\Pictures\\first.jpg", "0", "1").unwrap();
+        assert_eq!(read_icons(&original), Some(DESKTOP_ICONS_UNCONFIGURED));
+        for mask in [0, 1 << 3, DESKTOP_ICONS_MASK] {
+            let saved = update_icons(Some(&original), mask).unwrap();
+            assert_eq!(read_icons(&saved), Some(mask));
+            assert_eq!(read(&saved), read(&original));
+        }
+        assert!(update_icons(Some(&original), 0x80).is_none());
     }
 }

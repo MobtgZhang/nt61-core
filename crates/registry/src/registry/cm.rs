@@ -103,7 +103,10 @@ static SAM_RUNTIME_USERS: Spinlock<Vec<SamRuntimeUser>> = Spinlock::new(Vec::new
 const SAM_USERS_PATH: &str = "\\Registry\\Machine\\SAM\\Domains\\Account\\Users";
 
 pub fn allow_blank_interactive_password() -> bool {
-    query_dword("\\Registry\\Machine\\SAM\\Domains\\Account", "AllowBlankInteractivePassword") == Some(1)
+    query_dword(
+        "\\Registry\\Machine\\SAM\\Domains\\Account",
+        "AllowBlankInteractivePassword",
+    ) == Some(1)
 }
 
 /// Mount every hive listed in `BootInfo.hives`. Call this once
@@ -259,7 +262,10 @@ pub fn init(boot_info: &BootInfo) {
         }
 
         INITIALIZED = true;
-        select_control_set(nt61_boot_types::boot_options::BootOptions(boot_info.boot_flags).has(nt61_boot_types::boot_options::BootOptions::LAST_GOOD));
+        select_control_set(
+            nt61_boot_types::boot_options::BootOptions(boot_info.boot_flags)
+                .has(nt61_boot_types::boot_options::BootOptions::LAST_GOOD),
+        );
         load_sam_runtime_users();
         kprintln!(subsystem: "CM", "    [CM] configuration manager initialized");
     }
@@ -269,17 +275,33 @@ static ACTIVE_CONTROL_SET: core::sync::atomic::AtomicU32 = core::sync::atomic::A
 
 /// Resolve CurrentControlSet using SYSTEM\Select, including F8 LastKnownGood.
 fn resolve_control_set(mut path: ParsedPath) -> ParsedPath {
-    if path.hive == HiveId::System && path.subkeys.first().map(|s| s.eq_ignore_ascii_case("CurrentControlSet")).unwrap_or(false) {
-        path.subkeys[0] = alloc::format!("ControlSet{:03}", ACTIVE_CONTROL_SET.load(core::sync::atomic::Ordering::Acquire));
+    if path.hive == HiveId::System
+        && path
+            .subkeys
+            .first()
+            .map(|s| s.eq_ignore_ascii_case("CurrentControlSet"))
+            .unwrap_or(false)
+    {
+        path.subkeys[0] = alloc::format!(
+            "ControlSet{:03}",
+            ACTIVE_CONTROL_SET.load(core::sync::atomic::Ordering::Acquire)
+        );
     }
     path
 }
 fn select_control_set(last_good: bool) {
-    let name = if last_good { "LastKnownGood" } else { "Current" };
+    let name = if last_good {
+        "LastKnownGood"
+    } else {
+        "Current"
+    };
     let selected = query_dword("System\\Select", name).unwrap_or(1);
     if selected > 0 && selected <= 999 {
         let control_set = alloc::format!("ControlSet{:03}", selected);
-        if mounted(HiveId::System).and_then(|m| m.hive.open_path(&[control_set.as_str()]).ok().flatten()).is_some() {
+        if mounted(HiveId::System)
+            .and_then(|m| m.hive.open_path(&[control_set.as_str()]).ok().flatten())
+            .is_some()
+        {
             ACTIVE_CONTROL_SET.store(selected, core::sync::atomic::Ordering::Release);
         }
     }
@@ -415,9 +437,12 @@ pub fn add_sam_runtime_user(user: SamRuntimeUser) -> bool {
 
 /// Restore an account overlay when writing its hive failed. Used while the
 /// SAM mutation lock is held, so an unsuccessful save never reports success.
-pub fn restore_sam_runtime_user(rid:u32,previous:Option<SamRuntimeUser>) {
-    let mut users=SAM_RUNTIME_USERS.lock();users.retain(|u|u.rid!=rid);
-    if let Some(user)=previous {users.push(user);}
+pub fn restore_sam_runtime_user(rid: u32, previous: Option<SamRuntimeUser>) {
+    let mut users = SAM_RUNTIME_USERS.lock();
+    users.retain(|u| u.rid != rid);
+    if let Some(user) = previous {
+        users.push(user);
+    }
 }
 
 /// Snapshot the runtime SAM accounts loaded from the hive.
@@ -437,7 +462,10 @@ fn ensure_hive_key_mut<'a>(key: &'a mut HiveKey, path: &[&str]) -> &'a mut HiveK
     {
         Some(index) => index,
         None => {
-            key.subkeys.push(HiveKey { security: key.security.clone(), ..HiveKey::new(name) });
+            key.subkeys.push(HiveKey {
+                security: key.security.clone(),
+                ..HiveKey::new(name)
+            });
             key.subkeys.len() - 1
         }
     };
@@ -454,8 +482,15 @@ fn merge_sam_runtime_users(root: &mut HiveKey) {
     for user in users {
         let rid_key = ensure_hive_key_mut(users_key, &[&user.rid.to_string()]);
         rid_key.values.clear();
-        for (name, value) in [("Administrator", user.administrator as u32), ("Picture", user.picture)] {
-            rid_key.values.push(HiveValue { name: String::from(name), value_type: super::hive::ValueType::DWord, data: value.to_le_bytes().to_vec() });
+        for (name, value) in [
+            ("Administrator", user.administrator as u32),
+            ("Picture", user.picture),
+        ] {
+            rid_key.values.push(HiveValue {
+                name: String::from(name),
+                value_type: super::hive::ValueType::DWord,
+                data: value.to_le_bytes().to_vec(),
+            });
         }
         rid_key.values.push(HiveValue {
             name: String::from("AccountName"),
@@ -517,7 +552,8 @@ pub fn load_sam_runtime_users() -> usize {
         };
 
         if add_sam_runtime_user(SamRuntimeUser {
-            administrator: query_dword(&path, "Administrator").unwrap_or(u32::from(rid == 500)) != 0,
+            administrator: query_dword(&path, "Administrator").unwrap_or(u32::from(rid == 500))
+                != 0,
             picture: query_dword(&path, "Picture").unwrap_or(0),
             rid,
             name,

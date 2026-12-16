@@ -118,8 +118,12 @@ impl ParsedPath {
         // native callers use \Registry\Machine. Strip the complete component
         // only; similarly prefixed names must still fail as unknown hives.
         let trimmed = match trimmed.split_once('\\') {
-            Some((root, rest)) if root.eq_ignore_ascii_case("HKLM")
-                || root.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE") => rest,
+            Some((root, rest))
+                if root.eq_ignore_ascii_case("HKLM")
+                    || root.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE") =>
+            {
+                rest
+            }
             _ => trimmed,
         };
 
@@ -145,9 +149,16 @@ impl ParsedPath {
             } else {
                 return Err(PathError::BadPrefix);
             };
-            (hive.ok_or_else(|| PathError::UnknownHive(String::from(name)))?, subkeys)
+            (
+                hive.ok_or_else(|| PathError::UnknownHive(String::from(name)))?,
+                subkeys,
+            )
         } else {
-            (Hive::from_name(first).ok_or_else(|| PathError::UnknownHive(String::from(first)))?, rest)
+            (
+                Hive::from_name(first)
+                    .ok_or_else(|| PathError::UnknownHive(String::from(first)))?,
+                rest,
+            )
         };
 
         // Step 5: 解析子键数组
@@ -195,7 +206,10 @@ mod tests {
     fn user_default_maps_to_default_hive() {
         let parsed = ParsedPath::parse("\\Registry\\User\\.DEFAULT\\Volatile Environment").unwrap();
         assert_eq!(parsed.hive, Hive::Default);
-        assert_eq!(alloc::format!("{parsed}"), "\\Registry\\User\\.DEFAULT\\Volatile Environment");
+        assert_eq!(
+            alloc::format!("{parsed}"),
+            "\\Registry\\User\\.DEFAULT\\Volatile Environment"
+        );
         assert_eq!(
             parsed.subkeys,
             alloc::vec![String::from("Volatile Environment")]
