@@ -51,6 +51,7 @@ impl PciDeviceExtension {
                     function: 0,
                     vendor_id: 0,
                     device_id: 0,
+                    subsystem: None,
                     class_code: 0,
                     subclass: 0,
                     prog_if: 0,

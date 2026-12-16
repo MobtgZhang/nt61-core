@@ -8,8 +8,8 @@
 
 use super::{queue::QueueBuffer, status, Transport, FEATURE_VERSION_1};
 
-use core::cell::UnsafeCell;
 use crate::ke::sync::Spinlock;
+use core::cell::UnsafeCell;
 
 // All devices share stable DMA command storage; serialize its complete lifetime.
 static COMMAND_LOCK: Spinlock<()> = Spinlock::new(());
@@ -249,8 +249,11 @@ impl VirtioGpu {
         height: u32,
     ) -> bool {
         let _commands = COMMAND_LOCK.lock();
-        if self.failed || self.resource_id != 0 { return false; }
-        let initialized = self.initialize_display_locked(transport, scanout_id, fb_addr, width, height);
+        if self.failed || self.resource_id != 0 {
+            return false;
+        }
+        let initialized =
+            self.initialize_display_locked(transport, scanout_id, fb_addr, width, height);
         if !initialized {
             // Stop all device access before shared command storage can be reused.
             transport.reset();
@@ -262,26 +265,50 @@ impl VirtioGpu {
 
     /// Replace scanout while retaining the old resource until SET_SCANOUT succeeds.
     /// Both old and new backing stores must remain mapped across this call.
-    pub unsafe fn change_display(&mut self, transport: &mut dyn Transport,
-        fb_addr: *const u8, width: u32, height: u32) -> bool {
+    pub unsafe fn change_display(
+        &mut self,
+        transport: &mut dyn Transport,
+        fb_addr: *const u8,
+        width: u32,
+        height: u32,
+    ) -> bool {
         let _commands = COMMAND_LOCK.lock();
-        if self.failed || self.resource_id == 0 || fb_addr.is_null() || width < 640 || height < 480
-            || width > 1920 || height > 1200 { return false; }
+        if self.failed
+            || self.resource_id == 0
+            || fb_addr.is_null()
+            || width < 640
+            || height < 480
+            || width > 1920
+            || height > 1200
+        {
+            return false;
+        }
         let previous = self.resource_id;
         // Use standard 2D resources for runtime mode changes on all hosts.
-        if !self.initialize_display_2d(transport, 0, fb_addr, width, height) { return false; }
+        if !self.initialize_display_2d(transport, 0, fb_addr, width, height) {
+            return false;
+        }
         self.blob_supported = false;
         self.release_resource(transport, previous);
         true
     }
 
     unsafe fn initialize_display_locked(
-        &mut self, transport: &mut dyn Transport, scanout_id: u32,
-        fb_addr: *const u8, width: u32, height: u32,
+        &mut self,
+        transport: &mut dyn Transport,
+        scanout_id: u32,
+        fb_addr: *const u8,
+        width: u32,
+        height: u32,
     ) -> bool {
-        if width == 0 || height == 0 || fb_addr.is_null()
+        if width == 0
+            || height == 0
+            || fb_addr.is_null()
             || scanout_id >= self.num_scanouts
-            || width.checked_mul(height).and_then(|n| n.checked_mul(4)).is_none()
+            || width
+                .checked_mul(height)
+                .and_then(|n| n.checked_mul(4))
+                .is_none()
         {
             crate::hal::serial::write_string_always("[GPU] invalid scanout count=");
             crate::hal::serial::write_hex_u64_always(self.num_scanouts as u64);
@@ -307,7 +334,9 @@ impl VirtioGpu {
                 crate::hal::serial::write_string_always(" offset=");
                 crate::hal::serial::write_hex_u64_always(offset);
                 crate::hal::serial::write_string_always(" actual=");
-                crate::hal::serial::write_hex_u64_always(crate::mm::virt_to_phys(fb_addr as u64 + offset).unwrap_or(u64::MAX));
+                crate::hal::serial::write_hex_u64_always(
+                    crate::mm::virt_to_phys(fb_addr as u64 + offset).unwrap_or(u64::MAX),
+                );
                 crate::hal::serial::write_string_always("\r\n");
                 return false;
             }
@@ -319,7 +348,9 @@ impl VirtioGpu {
             }
             // An advertised optional blob path can still be rejected by the
             // host backend. Keep the standard 2D display path available.
-            if self.failed { return false; }
+            if self.failed {
+                return false;
+            }
             self.blob_supported = false;
         }
         self.initialize_display_2d(transport, scanout_id, fb_addr, width, height)
@@ -429,12 +460,20 @@ impl VirtioGpu {
     ) -> bool {
         // The single VirtIO backing entry requires physical contiguity. Validate
         // every page before creating a device resource or changing scanout.
-        let Some(size) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else { return false; };
-        if size == 0 || fb_addr.is_null() { return false; }
-        let Some(backing_phys) = crate::mm::virt_to_phys(fb_addr as u64) else { return false; };
+        let Some(size) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
+            return false;
+        };
+        if size == 0 || fb_addr.is_null() {
+            return false;
+        }
+        let Some(backing_phys) = crate::mm::virt_to_phys(fb_addr as u64) else {
+            return false;
+        };
         let mut offset = (4096 - (fb_addr as u64 & 4095)).min(size as u64);
         while offset < size as u64 {
-            if crate::mm::virt_to_phys(fb_addr as u64 + offset) != Some(backing_phys + offset) { return false; }
+            if crate::mm::virt_to_phys(fb_addr as u64 + offset) != Some(backing_phys + offset) {
+                return false;
+            }
             offset += 4096;
         }
         let resource_id = self.next_resource_id;
@@ -540,46 +579,99 @@ impl VirtioGpu {
 
     /// Submit clipped damage against the persistent scanout. Empty damage
     /// is a successful no-op; guest offsets use the full resource stride.
-    pub fn present_region(&mut self, transport: &mut dyn Transport, x: u32, y: u32, width: u32, height: u32) -> bool {
+    pub fn present_region(
+        &mut self,
+        transport: &mut dyn Transport,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> bool {
         let _commands = COMMAND_LOCK.lock();
         self.present_region_locked(transport, x, y, width, height)
     }
 
-    fn present_region_locked(&mut self, transport: &mut dyn Transport, x: u32, y: u32, width: u32, height: u32) -> bool {
-        if self.failed || self.resource_id == 0 { return false; }
+    fn present_region_locked(
+        &mut self,
+        transport: &mut dyn Transport,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        if self.failed || self.resource_id == 0 {
+            return false;
+        }
         let width = width.min(self.width.saturating_sub(x));
         let height = height.min(self.height.saturating_sub(y));
-        if width == 0 || height == 0 { return true; }
+        if width == 0 || height == 0 {
+            return true;
+        }
         if !self.blob_supported {
             let transfer = TransferToHost2d {
                 hdr: Self::header(CMD_TRANSFER_TO_HOST_2D),
-                rect_x: x, rect_y: y, rect_width: width, rect_height: height,
+                rect_x: x,
+                rect_y: y,
+                rect_width: width,
+                rect_height: height,
                 offset: (y as u64 * self.width as u64 + x as u64) * 4,
-                resource_id: self.resource_id, _padding: 0,
+                resource_id: self.resource_id,
+                _padding: 0,
             };
-            let Some(head) = self.ctrl_queue.add_chain(&[Self::scratch_buffer(transfer), Self::response_buffer()]) else { return false; };
+            let Some(head) = self
+                .ctrl_queue
+                .add_chain(&[Self::scratch_buffer(transfer), Self::response_buffer()])
+            else {
+                return false;
+            };
             // SAFETY: the queue and persistent backing stay mapped until completion.
             unsafe { transport.notify(0) };
-            if self.wait_completion(transport, head).is_none() || Self::read_response().cmd_type != CMD_RESP_OK_NODATA {
+            if self.wait_completion(transport, head).is_none()
+                || Self::read_response().cmd_type != CMD_RESP_OK_NODATA
+            {
                 return false;
             }
         }
         let flush = ResourceFlush {
-            hdr: Self::header(CMD_RESOURCE_FLUSH), rect_x: x, rect_y: y,
-            rect_width: width, rect_height: height, resource_id: self.resource_id, _padding: 0,
+            hdr: Self::header(CMD_RESOURCE_FLUSH),
+            rect_x: x,
+            rect_y: y,
+            rect_width: width,
+            rect_height: height,
+            resource_id: self.resource_id,
+            _padding: 0,
         };
-        let Some(head) = self.ctrl_queue.add_chain(&[Self::scratch_buffer(flush), Self::response_buffer()]) else { return false; };
+        let Some(head) = self
+            .ctrl_queue
+            .add_chain(&[Self::scratch_buffer(flush), Self::response_buffer()])
+        else {
+            return false;
+        };
         // SAFETY: command buffers and queue remain valid until completion.
         unsafe { transport.notify(0) };
-        self.wait_completion(transport, head).is_some() && Self::read_response().cmd_type == CMD_RESP_OK_NODATA
+        self.wait_completion(transport, head).is_some()
+            && Self::read_response().cmd_type == CMD_RESP_OK_NODATA
     }
 
     fn release_resource(&mut self, transport: &mut dyn Transport, resource_id: u32) {
         #[repr(C)]
-        struct Unref { hdr: CtrlHeader, resource_id: u32, padding: u32 }
-        let request = Unref { hdr: Self::header(CMD_RESOURCE_UNREF), resource_id, padding: 0 };
-        if let Some(head) = self.ctrl_queue.add_chain(&[Self::scratch_buffer(request), Self::response_buffer()]) {
-            unsafe { transport.notify(0); }
+        struct Unref {
+            hdr: CtrlHeader,
+            resource_id: u32,
+            padding: u32,
+        }
+        let request = Unref {
+            hdr: Self::header(CMD_RESOURCE_UNREF),
+            resource_id,
+            padding: 0,
+        };
+        if let Some(head) = self
+            .ctrl_queue
+            .add_chain(&[Self::scratch_buffer(request), Self::response_buffer()])
+        {
+            unsafe {
+                transport.notify(0);
+            }
             let _ = self.wait_completion(transport, head);
         }
     }
@@ -664,14 +756,20 @@ impl VirtioGpu {
                     return Some(());
                 }
                 // A malformed completion cannot be treated as a successful frame.
-                unsafe { transport.reset(); }
+                unsafe {
+                    transport.reset();
+                }
                 self.failed = true;
                 return None;
             }
             timeout += 1;
             if timeout > 50_000_000 {
-                crate::hal::serial::write_string_always("[GPU] completion timeout; resetting device\r\n");
-                unsafe { transport.reset(); }
+                crate::hal::serial::write_string_always(
+                    "[GPU] completion timeout; resetting device\r\n",
+                );
+                unsafe {
+                    transport.reset();
+                }
                 self.failed = true;
                 return None;
             }

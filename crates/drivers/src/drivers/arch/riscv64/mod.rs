@@ -201,7 +201,9 @@ fn virtio_type_from_pci_id(pci_id: u16) -> Option<u32> {
 /// under the discovered index.
 unsafe fn attach_device(devices: &mut VirtioDevices, virtio_type: u32, transport: AnyTransport) {
     // The shared disk backend owns block queues and disk numbering.
-    if virtio_type == device_id::BLOCK { return; }
+    if virtio_type == device_id::BLOCK {
+        return;
+    }
     let index = devices
         .transports
         .iter()
@@ -227,7 +229,9 @@ unsafe fn attach_device(devices: &mut VirtioDevices, virtio_type: u32, transport
             crate::hal::serial::write_string_always("[ATTACH] blk probe return\r\n");
         }
         device_id::NET => {
-            if !nt61_boot_types::boot_options::active().network_enabled() { return; }
+            if !nt61_boot_types::boot_options::active().network_enabled() {
+                return;
+            }
             if let Some(dev) = crate::drivers::virtio::net::VirtioNet::probe(index, transport) {
                 devices.net[index] = Some(dev);
             }

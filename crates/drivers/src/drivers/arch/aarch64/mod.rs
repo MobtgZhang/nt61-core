@@ -57,10 +57,12 @@ pub unsafe fn probe_virtio_devices() -> VirtioDevices {
 
         match transport.device_id() {
             device_id::BLOCK => {
-                    // The shared disk backend owns block queues and disk numbering.
+                // The shared disk backend owns block queues and disk numbering.
+            }
+            device_id::NET => {
+                if !nt61_boot_types::boot_options::active().network_enabled() {
+                    continue;
                 }
-                device_id::NET => {
-            if !nt61_boot_types::boot_options::active().network_enabled() { continue; }
                 let idx = transports.len();
                 transports.push(transport);
                 let t = transports.last_mut().unwrap();
@@ -69,8 +71,8 @@ pub unsafe fn probe_virtio_devices() -> VirtioDevices {
                 }
             }
             device_id::GPU => {
-                    // BootVid owns scanout; do not reset its active queues here.
-                }
+                // BootVid owns scanout; do not reset its active queues here.
+            }
             _ => {
                 // Device type not yet supported; leave the slot idle.
             }

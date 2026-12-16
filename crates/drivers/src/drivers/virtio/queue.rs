@@ -107,7 +107,8 @@ impl QueueLayout {
         #[cfg(not(target_arch = "x86_64"))]
         let mem = {
             let map_base = mem_phys & !0x1F_FFFF;
-            let map_len = ((mem_len as u64) + (mem_phys - map_base)).div_ceil(0x20_0000) * 0x20_0000;
+            let map_len =
+                ((mem_len as u64) + (mem_phys - map_base)).div_ceil(0x20_0000) * 0x20_0000;
             if !crate::arch::identity_map_region(map_base, map_len) {
                 crate::mm::free_pages(mem_phys, page_count);
                 return None;
@@ -171,11 +172,13 @@ impl QueueLayout {
     }
 
     pub fn avail_physical(&self) -> Option<u64> {
-        self.mem_phys.checked_add(self.avail_base as u64 - self.mem as u64)
+        self.mem_phys
+            .checked_add(self.avail_base as u64 - self.mem as u64)
     }
 
     pub fn used_physical(&self) -> Option<u64> {
-        self.mem_phys.checked_add(self.used_base as u64 - self.mem as u64)
+        self.mem_phys
+            .checked_add(self.used_base as u64 - self.mem as u64)
     }
 
     pub fn debug_descriptor(&self, head: u16) -> (u64, u32, u16, u16) {

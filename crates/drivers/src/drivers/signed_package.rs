@@ -1,17 +1,33 @@
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use core::cmp::Reverse;
 
 use super::{
-    ci::{validate_driver_catalog_members, DriverPackageError, DriverPackagePayload},
-    package::{Architecture, CopyFile, DependencyPlan, Error, Inf, InfSet, Model, Service, Target},
+    ci::{
+        validate_cbs_driver_catalog_members, validate_driver_catalog_members, DriverPackageError,
+        DriverPackagePayload,
+    },
+    package::{
+        Architecture, CopyFile, DependencyPlan, Error, Inf, InfSet, Model, PciIdentity, Service,
+        Target,
+    },
 };
 use crate::crypto::catalog::TrustPolicy;
 use nt61_boot_types::unicode::uppercase_unit;
 
+#[path = "signed_package/sp1_display.rs"]
+mod sp1_display;
+pub use sp1_display::SP1_AMD64_DISPLAY_CATALOG;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum VerificationError {
     Plan(Error),
+    MissingSp1Inf(&'static str),
     MissingCatalog(String),
     MissingPayload {
+        inf: String,
+        source: String,
+    },
+    UnexpectedSp1File {
         inf: String,
         source: String,
     },
@@ -78,8 +94,128 @@ pub fn verify<'bytes>(
     load: impl Fn(&str, &str) -> Option<&'bytes [u8]>,
     policy: &TrustPolicy<'_>,
 ) -> Result<VerifiedPackage<'bytes>, VerificationError> {
+    verify_package(
+        documents, root, model, target, device_ids, load, policy, false,
+    )
+}
+
+/// Prepare an exact Windows 7 SP1 AMD64 in-box display package for installation.
+/// Each original file is pinned by package and source name, then authenticated
+/// against the Windows client drivers CBS catalog under the supplied policy.
+pub fn verify_sp1_amd64_display<'bytes>(
+    documents: &[(&str, &[u8])],
+    root: &str,
+    model: &Model,
+    device_ids: &[&str],
+    load: impl Fn(&str, &str) -> Option<&'bytes [u8]>,
+    policy: &TrustPolicy<'_>,
+) -> Result<VerifiedPackage<'bytes>, VerificationError> {
+    verify_package(
+        documents,
+        root,
+        model,
+        Target::SP1_AMD64,
+        device_ids,
+        load,
+        policy,
+        true,
+    )
+}
+
+/// Resolve the original in-box display binding for a PCI adapter and authenticate
+/// the chosen package. All four INFs are read from the same pinned media set and
+/// share one catalog, so only the feature, ID, date and version determine rank.
+pub fn verify_sp1_amd64_display_for_pci<'bytes>(
+    pci: PciIdentity,
+    load: impl Fn(&str, &str) -> Option<&'bytes [u8]>,
+    policy: &TrustPolicy<'_>,
+) -> Result<VerifiedPackage<'bytes>, VerificationError> {
+    if pci.class >> 16 != 3 {
+        return Err(VerificationError::Plan(Error::NoMatch));
+    }
+    let device_ids = pci.match_ids();
+    let ids: Vec<_> = device_ids.iter().map(String::as_str).collect();
+    let mut documents = Vec::new();
+    let mut best: Option<(_, &str, String, Model)> = None;
+    let mut tied = false;
+    let target = Target::SP1_AMD64;
+    for name in ["display.inf", "igdlh.inf", "atiilhag.inf", "nv_LH.inf"] {
+        let bytes = load(name, name).ok_or(VerificationError::MissingSp1Inf(name))?;
+        require_sp1_file(name, name, bytes)?;
+        documents.push((name, bytes));
+        let inf = Inf::parse(bytes).map_err(VerificationError::Plan)?;
+        let version = inf.version(target).map_err(VerificationError::Plan)?;
+        let mut date = [0u16; 3];
+        for (out, part) in date.iter_mut().zip(version.driver_date.split('/')) {
+            *out = part
+                .parse()
+                .map_err(|_| VerificationError::Plan(Error::InvalidVersion))?;
+        }
+        for model in inf.matching_models(target, &ids).map_err(VerificationError::Plan)? {
+            let Some(identifier) = pci.identifier_score(&model) else {
+                continue;
+            };
+            let install = match inf.plan(&model, target, &ids) {
+                Ok(install) => install,
+                Err(Error::Excluded) => continue,
+                Err(error) => return Err(VerificationError::Plan(error)),
+            };
+            let features = install
+                .pending
+                .iter()
+                .find(|directive| {
+                    directive.section.eq_ignore_ascii_case(&install.install_section)
+                        && directive.key.eq_ignore_ascii_case("FeatureScore")
+                })
+                .and_then(|directive| match directive.fields.as_slice() {
+                    [field] if field.len() == 2 => u8::from_str_radix(field, 16).ok(),
+                    _ => None,
+                })
+                .ok_or(VerificationError::Plan(Error::Syntax))?;
+            let rank = (
+                features,
+                identifier,
+                Reverse([date[2], date[0], date[1]]),
+                Reverse(version.driver_version),
+            );
+            if let Some((old_rank, old_name, old_section, _)) = &best {
+                if rank > *old_rank {
+                    continue;
+                }
+                if rank == *old_rank {
+                    tied |= name != *old_name
+                        || !install.install_section.eq_ignore_ascii_case(old_section);
+                    continue;
+                }
+            }
+            best = Some((rank, name, install.install_section, model));
+            tied = false;
+        }
+    }
+    if tied {
+        return Err(VerificationError::Plan(Error::Ambiguous));
+    }
+    let (_, name, _, model) = best.ok_or(VerificationError::Plan(Error::NoMatch))?;
+    verify_sp1_amd64_display(&documents, name, &model, &ids, load, policy)
+}
+
+fn verify_package<'bytes>(
+    documents: &[(&str, &[u8])],
+    root: &str,
+    model: &Model,
+    target: Target,
+    device_ids: &[&str],
+    load: impl Fn(&str, &str) -> Option<&'bytes [u8]>,
+    policy: &TrustPolicy<'_>,
+    sp1_display: bool,
+) -> Result<VerifiedPackage<'bytes>, VerificationError> {
     if documents.len() > 64 {
         return Err(VerificationError::Plan(Error::Limit));
+    }
+    if sp1_display {
+        for &(name, bytes) in documents {
+            require_sp1_file(name, name, bytes)?;
+        }
     }
     let parsed = documents
         .iter()
@@ -92,7 +228,11 @@ pub fn verify<'bytes>(
         .map(|((name, _), inf)| (*name, inf))
         .collect::<Vec<_>>();
     let (plan, groups) = InfSet::new(&named)
-        .and_then(|set| set.resolve_catalog_members(root, model, target, device_ids))
+        .and_then(|set| {
+            set.resolve_catalog_members_with(root, model, target, device_ids, |_| {
+                sp1_display.then_some(SP1_AMD64_DISPLAY_CATALOG)
+            })
+        })
         .map_err(VerificationError::Plan)?;
     let mut files = Vec::new();
     for group in groups {
@@ -103,6 +243,9 @@ pub fn verify<'bytes>(
             .ok_or(VerificationError::Plan(Error::MissingInclude))?;
         let catalog = load(&group.inf, &group.catalog)
             .ok_or_else(|| VerificationError::MissingCatalog(group.inf.clone()))?;
+        if sp1_display && !sp1_display::is_original_catalog(catalog) {
+            return Err(unexpected_sp1_file(&group.inf, &group.catalog));
+        }
         let mut payloads = Vec::new();
         for source in group.copy_sources {
             let bytes =
@@ -110,6 +253,9 @@ pub fn verify<'bytes>(
                     inf: group.inf.clone(),
                     source: source.clone(),
                 })?;
+            if sp1_display {
+                require_sp1_file(&group.inf, &source, bytes)?;
+            }
             let requires_pe = plan
                 .sections
                 .iter()
@@ -131,12 +277,17 @@ pub fn verify<'bytes>(
                 bytes,
             });
         }
-        validate_driver_catalog_members(inf_bytes, &payloads, catalog, policy).map_err(
-            |error| VerificationError::RejectedCatalog {
+        let verify_catalog = if sp1_display {
+            validate_cbs_driver_catalog_members
+        } else {
+            validate_driver_catalog_members
+        };
+        verify_catalog(inf_bytes, &payloads, catalog, policy).map_err(|error| {
+            VerificationError::RejectedCatalog {
                 inf: group.inf,
                 error,
-            },
-        )?;
+            }
+        })?;
     }
     let mut copies: Vec<(CopyFile, String, &'bytes [u8])> = Vec::new();
     let mut destinations = BTreeMap::<Vec<u16>, usize>::new();
@@ -231,6 +382,20 @@ pub fn verify<'bytes>(
         copies,
         drivers,
     })
+}
+
+fn require_sp1_file(inf: &str, source: &str, bytes: &[u8]) -> Result<(), VerificationError> {
+    if !sp1_display::is_original_file(inf, source, bytes) {
+        return Err(unexpected_sp1_file(inf, source));
+    }
+    Ok(())
+}
+
+fn unexpected_sp1_file(inf: &str, source: &str) -> VerificationError {
+    VerificationError::UnexpectedSp1File {
+        inf: inf.into(),
+        source: source.into(),
+    }
 }
 
 fn resolve_destination(directory_id: u32, subdirectory: &str, filename: &str) -> Option<String> {

@@ -69,7 +69,6 @@ pub mod wdf;
 pub mod bootvid;
 pub mod ci;
 pub use nt61_driver_package as package;
-pub mod signed_package;
 pub mod clfs;
 pub mod fileinfo;
 pub mod fltmgr;
@@ -77,6 +76,7 @@ pub mod ksec;
 pub mod partmgr;
 pub mod pcw;
 pub mod platform;
+pub mod signed_package;
 pub mod spldr;
 pub mod volmgr;
 pub mod volsnap;
@@ -101,16 +101,22 @@ pub fn init() {
     usb::init();
     crate::hal::serial::write_string_always("[DRV] usb done\r\n");
     crate::hal::serial::write_string_always("[DRV] net begin\r\n");
-    if policy.network_enabled() { net::init(); }
+    if policy.network_enabled() {
+        net::init();
+    }
     crate::hal::serial::write_string_always("[DRV] net done\r\n");
     crate::hal::serial::write_string_always("[DRV] audio begin\r\n");
-    if !policy.has(BootOptions::SAFE) { audio::init(); }
+    if !policy.has(BootOptions::SAFE) {
+        audio::init();
+    }
     crate::hal::serial::write_string_always("[DRV] audio done\r\n");
     crate::hal::serial::write_string_always("[DRV] input begin\r\n");
     input::init();
     crate::hal::serial::write_string_always("[DRV] input done\r\n");
     crate::hal::serial::write_string_always("[DRV] video begin\r\n");
-    if !policy.has(BootOptions::LOW_RES) && !policy.has(BootOptions::SAFE) { video::init(); }
+    if !policy.has(BootOptions::LOW_RES) && !policy.has(BootOptions::SAFE) {
+        video::init();
+    }
     crate::hal::serial::write_string_always("[DRV] video done\r\n");
     // `video::init()` brings up the BOCHS VBE driver (x86_64)
     // which exposes a 1024×768×32 linear framebuffer at the
@@ -133,7 +139,9 @@ pub fn init() {
     // through to the no-op (or worse, the legacy VGA buffer).
     bootvid::force_lfb_console();
     timer::init();
-    if policy.network_enabled() { ndis::init(); }
+    if policy.network_enabled() {
+        ndis::init();
+    }
     wdf::init();
     // bootvid now has a cross-arch LFB backend driven by the
     // shared `hal::common::framebuffer` writer; the legacy VGA

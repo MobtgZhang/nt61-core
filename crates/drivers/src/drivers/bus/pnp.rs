@@ -17,6 +17,7 @@
 
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use nt61_driver_package::PciIdentity;
 
 use crate::hal::common::pci::PciDevice;
 use crate::io::{DeviceObject, DeviceType, DriverObject, ListEntry};
@@ -46,6 +47,8 @@ pub struct PnPNode {
     pub hw_id: [u8; MAX_DEVICE_ID_LEN],
     /// Compatible IDs.
     pub compatible_id: [u8; MAX_DEVICE_ID_LEN],
+    /// Complete PCI identity for INF model matching.
+    pub pci_identity: Option<PciIdentity>,
     /// Driver that has bound to this node, if any.
     pub driver: *mut DriverObject,
     /// Device object created by the driver for this node.
@@ -173,6 +176,7 @@ static mut DEVICE_NODES: [PnPNode; MAX_DEVICE_NODES] = [PnPNode {
     function: 0,
     hw_id: [0; MAX_DEVICE_ID_LEN],
     compatible_id: [0; MAX_DEVICE_ID_LEN],
+    pci_identity: None,
     driver: null_mut(),
     device_object: null_mut(),
     state: pnp_state::UNINITIALISED,
@@ -223,27 +227,27 @@ pub fn init() {
 fn register_default_drivers() {
     let drivers = [
         DriverRegistration {
-            name: "PCI\\CC_01_",
+            name: "PCI\\CC_01",
             add_device: start_storage_driver,
             unload: None,
         },
         DriverRegistration {
-            name: "PCI\\CC_02_",
+            name: "PCI\\CC_02",
             add_device: start_network_driver,
             unload: None,
         },
         DriverRegistration {
-            name: "PCI\\CC_03_",
+            name: "PCI\\CC_03",
             add_device: start_display_driver,
             unload: None,
         },
         DriverRegistration {
-            name: "PCI\\CC_04_01_",
+            name: "PCI\\CC_0401",
             add_device: start_audio_driver,
             unload: None,
         },
         DriverRegistration {
-            name: "PCI\\CC_09_",
+            name: "PCI\\CC_09",
             add_device: start_input_driver,
             unload: None,
         },
@@ -383,32 +387,31 @@ pub fn register_driver(reg: DriverRegistration) -> bool {
     false
 }
 
-/// Look up the driver that should handle `node`. Matching order:
-/// exact `compatible_id`, then prefix of `hw_id`, then wildcard.
+/// Resolve exact PCI identities before trying the bootstrap driver's prefixes.
 pub fn find_driver(node: &PnPNode) -> Option<&'static DriverRegistration> {
     unsafe {
-        for reg in (*core::ptr::addr_of!(DRIVER_TABLE)).iter().flatten() {
-            if name_eq(reg.name, &node.hw_id) {
-                return Some(reg);
+        let mut drivers = (*core::ptr::addr_of!(DRIVER_TABLE)).iter().flatten();
+        if let Some(pci) = node.pci_identity {
+            for id in pci.match_ids() {
+                if let Some(reg) = drivers.clone().find(|reg| reg.name.eq_ignore_ascii_case(&id)) {
+                    return Some(reg);
+                }
             }
+        } else if let Some(reg) = drivers.clone().find(|reg| name_eq(reg.name, &node.hw_id)) {
+            return Some(reg);
         }
-        for reg in (*core::ptr::addr_of!(DRIVER_TABLE)).iter().flatten() {
+        for reg in drivers.clone() {
             if name_starts_with(&node.hw_id, reg.name.as_bytes()) {
                 return Some(reg);
             }
         }
-        for reg in (*core::ptr::addr_of!(DRIVER_TABLE)).iter().flatten() {
+        for reg in drivers.clone() {
             if name_starts_with(&node.compatible_id, reg.name.as_bytes()) {
                 return Some(reg);
             }
         }
-        for reg in (*core::ptr::addr_of!(DRIVER_TABLE)).iter().flatten() {
-            if reg.name.is_empty() {
-                return Some(reg);
-            }
-        }
+        drivers.find(|reg| reg.name.is_empty())
     }
-    None
 }
 
 /// Add a PnP device node for a PCI device. The `hw_id` is
@@ -419,12 +422,20 @@ pub fn register_pci_device(pci: &PciDevice) -> Option<usize> {
     let mut compatible = [0u8; MAX_DEVICE_ID_LEN];
     format_pci_hw_id(pci, &mut hw_id);
     format_pci_class(pci, &mut compatible);
+    let pci_identity = PciIdentity {
+        vendor: pci.vendor_id,
+        device: pci.device_id,
+        subsystem: pci.subsystem,
+        revision: pci.revision,
+        class: u32::from_be_bytes([0, pci.class_code, pci.subclass, pci.prog_if]),
+    };
     let slot = add_node(
         bus_type::PCI,
         pci.device as u32,
         pci.function as u32,
         &hw_id,
         &compatible,
+        Some(pci_identity),
     )?;
     REGISTERED_DEVICES.fetch_add(1, Ordering::Relaxed);
     Some(slot)
@@ -438,7 +449,7 @@ pub fn register_acpi_device(hid: &[u8], uid: u32) -> Option<usize> {
     // PnP registration paths and stays consistent with the
     // hand-rolled comment that originally lived here.
     let _n = copy_string_into(&mut hw_id, hid);
-    let slot = add_node(bus_type::ACPI, uid, 0, &hw_id, &hw_id);
+    let slot = add_node(bus_type::ACPI, uid, 0, &hw_id, &hw_id, None);
     if slot.is_some() {
         REGISTERED_DEVICES.fetch_add(1, Ordering::Relaxed);
     }
@@ -449,7 +460,7 @@ pub fn register_acpi_device(hid: &[u8], uid: u32) -> Option<usize> {
 pub fn register_usb_device(vid: u16, pid: u16, address: u32) -> Option<usize> {
     let mut hw_id = [0u8; MAX_DEVICE_ID_LEN];
     format_usb_id(vid, pid, &mut hw_id);
-    let slot = add_node(bus_type::USB, address, 0, &hw_id, &hw_id)?;
+    let slot = add_node(bus_type::USB, address, 0, &hw_id, &hw_id, None)?;
     REGISTERED_DEVICES.fetch_add(1, Ordering::Relaxed);
     Some(slot)
 }
@@ -460,6 +471,7 @@ fn add_node(
     function: u32,
     hw_id: &[u8; MAX_DEVICE_ID_LEN],
     compatible_id: &[u8; MAX_DEVICE_ID_LEN],
+    pci_identity: Option<PciIdentity>,
 ) -> Option<usize> {
     unsafe {
         for (i, n) in (*core::ptr::addr_of_mut!(DEVICE_NODES))
@@ -475,6 +487,7 @@ fn add_node(
             n.function = function;
             n.hw_id = *hw_id;
             n.compatible_id = *compatible_id;
+            n.pci_identity = pci_identity;
             n.driver = null_mut();
             n.device_object = null_mut();
             n.state = pnp_state::ENUMERATED;
@@ -783,30 +796,13 @@ fn format_pci_hw_id(pci: &PciDevice, out: &mut [u8]) {
     }
 }
 
-/// Format a PCI class ID into a fixed-size byte array.
-/// Format: "PCI\\CC_XX_XX_XX" (14 chars + null)
-/// Writes at most 16 bytes, fills the rest with null.
-fn format_pci_class(pci: &PciDevice, out: &mut [u8]) {
-    out[0] = b'P';
-    out[1] = b'C';
-    out[2] = b'I';
-    out[3] = b'\\';
-    out[4] = b'C';
-    out[5] = b'C';
-    out[6] = b'_';
+/// Format the six-digit PCI class compatible ID in Windows syntax.
+fn format_pci_class(pci: &PciDevice, out: &mut [u8; MAX_DEVICE_ID_LEN]) {
+    out[..7].copy_from_slice(b"PCI\\CC_");
     write_hex2(pci.class_code as u32, &mut out[7..9]);
-    out[9] = b'_';
-    write_hex2(pci.subclass as u32, &mut out[10..12]);
-    out[12] = b'_';
-    write_hex2(pci.prog_if as u32, &mut out[13..15]);
-    // Null-terminate
-    if out.len() > 15 {
-        out[15] = 0;
-    }
-    // Fill rest with null
-    for i in 16..out.len() {
-        out[i] = 0;
-    }
+    write_hex2(pci.subclass as u32, &mut out[9..11]);
+    write_hex2(pci.prog_if as u32, &mut out[11..13]);
+    out[13..].fill(0);
 }
 
 /// Format a USB device ID into a fixed-size byte array.
@@ -900,6 +896,7 @@ mod tests {
             function: 0,
             hw_id: hw_id_bytes,
             compatible_id: compatible_bytes,
+            pci_identity: None,
             driver: null_mut(),
             device_object: null_mut(),
             state: pnp_state::ENUMERATED,
@@ -909,15 +906,15 @@ mod tests {
     #[test]
     fn pci_driver_matches_hw_id_prefix() {
         init();
-        let node = pci_node(b"PCI\\VEN_8086&DEV_100E", b"PCI\\CC_02_00_00");
+        let node = pci_node(b"PCI\\VEN_8086&DEV_100E", b"PCI\\CC_020000");
         assert!(find_driver(&node).is_some());
     }
 
     #[test]
     fn pci_driver_matches_compatible_id_prefix() {
         init();
-        let node = pci_node(b"PCI\\VEN_1AF4&DEV_1000", b"PCI\\CC_02_00_00");
+        let node = pci_node(b"PCI\\VEN_1AF4&DEV_1000", b"PCI\\CC_020000");
         let driver = find_driver(&node).expect("network class driver");
-        assert_eq!(driver.name, "PCI\\CC_02_");
+        assert_eq!(driver.name, "PCI\\CC_02");
     }
 }

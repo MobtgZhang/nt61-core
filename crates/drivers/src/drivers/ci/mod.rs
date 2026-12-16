@@ -105,17 +105,38 @@ pub(crate) fn validate_driver_catalog_members(
     catalog_bytes: &[u8],
     policy: &TrustPolicy<'_>,
 ) -> Result<(), DriverPackageError> {
+    validate_catalog_members(inf, payloads, catalog_bytes, policy, MemberKind::RawFile)
+}
+
+/// The SP1 CBS catalog labels INF and resource file digests as Cabinet.
+/// The caller has already bound the filenames to the original media bytes.
+pub(crate) fn validate_cbs_driver_catalog_members(
+    inf: &[u8],
+    payloads: &[DriverPackagePayload<'_>],
+    catalog_bytes: &[u8],
+    policy: &TrustPolicy<'_>,
+) -> Result<(), DriverPackageError> {
+    validate_catalog_members(inf, payloads, catalog_bytes, policy, MemberKind::Cabinet)
+}
+
+fn validate_catalog_members(
+    inf: &[u8],
+    payloads: &[DriverPackagePayload<'_>],
+    catalog_bytes: &[u8],
+    policy: &TrustPolicy<'_>,
+    raw_kind: MemberKind,
+) -> Result<(), DriverPackageError> {
     let authenticated = Catalog::parse(catalog_bytes)
         .and_then(|catalog| catalog.authenticate(policy))
         .map_err(DriverPackageError::Catalog)?;
-    validate_raw_file(inf, &authenticated).map_err(DriverPackageError::Inf)?;
+    validate_raw_file(inf, &authenticated, raw_kind).map_err(DriverPackageError::Inf)?;
     for (index, payload) in payloads.iter().enumerate() {
         match payload {
             DriverPackagePayload::PeImage(bytes) => {
                 validate_catalog_member(bytes, &authenticated).map(|_| ())
             }
             DriverPackagePayload::RawFile(bytes) => {
-                validate_raw_file(bytes, &authenticated).map_err(CatalogImageError::Catalog)
+                validate_raw_file(bytes, &authenticated, raw_kind).map_err(CatalogImageError::Catalog)
             }
         }
         .map_err(|error| DriverPackageError::Payload { index, error })?;
@@ -126,9 +147,10 @@ pub(crate) fn validate_driver_catalog_members(
 fn validate_raw_file(
     bytes: &[u8],
     catalog: &AuthenticatedCatalog<'_>,
+    kind: MemberKind,
 ) -> Result<(), catalog::Error> {
     for algorithm in [DigestAlgorithm::Sha256, DigestAlgorithm::Sha1] {
-        match catalog.require_member(MemberKind::RawFile, algorithm, &algorithm.hash(bytes)) {
+        match catalog.require_member(kind, algorithm, &algorithm.hash(bytes)) {
             Ok(()) => return Ok(()),
             Err(catalog::Error::MemberNotFound) => (),
             Err(error) => return Err(error),

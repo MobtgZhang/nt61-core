@@ -52,7 +52,9 @@ pub unsafe fn probe_virtio_devices() -> VirtioDevices {
                     // The shared disk backend owns block queues and disk numbering.
                 }
                 device_id::NET => {
-            if !nt61_boot_types::boot_options::active().network_enabled() { continue; }
+                    if !nt61_boot_types::boot_options::active().network_enabled() {
+                        continue;
+                    }
                     let idx = transports.len();
                     transports.push(transport);
                     let t = transports.last_mut().unwrap();

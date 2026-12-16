@@ -98,11 +98,11 @@ pub fn hid_emit(usage: u8, shift: bool, caps_lock: bool) {
 }
 
 /// Forward all USB modifiers through the shared desktop key protocol.
-pub fn hid_emit_modifiers(usage:u8,modifiers:u8,caps_lock:bool){
-    #[cfg(target_arch="x86_64")]
-    crate::hal::x86_64::keyboard_unified::hid_emit_modifiers(usage,modifiers,caps_lock);
-    #[cfg(not(target_arch="x86_64"))]
-    let _=(usage,modifiers,caps_lock);
+pub fn hid_emit_modifiers(usage: u8, modifiers: u8, caps_lock: bool) {
+    #[cfg(target_arch = "x86_64")]
+    crate::hal::x86_64::keyboard_unified::hid_emit_modifiers(usage, modifiers, caps_lock);
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (usage, modifiers, caps_lock);
 }
 
 /// Enqueue a decoded keyboard character into the unified keyboard queue.
@@ -413,9 +413,13 @@ pub fn storage_smoke_test() -> bool {
 pub fn init_machine_specific_drivers() {
     #[cfg(target_arch = "x86_64")]
     {
-        if nt61_boot_types::boot_options::active().has(nt61_boot_types::boot_options::BootOptions::DEBUG) {
+        if nt61_boot_types::boot_options::active()
+            .has(nt61_boot_types::boot_options::BootOptions::DEBUG)
+        {
             kdcom::kd_init_system();
-        } else { kdcom::init(); }
+        } else {
+            kdcom::init();
+        }
         x86_64::pshed::init();
         crate::drivers::volsnap::init();
     }

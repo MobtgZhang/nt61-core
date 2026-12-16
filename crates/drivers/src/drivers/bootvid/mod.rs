@@ -67,41 +67,6 @@ static FB_WIDTH: AtomicU32 = AtomicU32::new(0);
 static FB_HEIGHT: AtomicU32 = AtomicU32::new(0);
 static FB_PITCH: AtomicU32 = AtomicU32::new(0);
 
-/// Optional off-screen render target used by the boot animation.
-/// When set, pixel blending goes to this buffer instead of the
-/// visible framebuffer; the animation then copies the finished frame
-/// back once per refresh to avoid clearing-induced flicker.
-static RENDER_BASE: AtomicU64 = AtomicU64::new(0);
-static RENDER_PITCH: AtomicU32 = AtomicU32::new(0);
-
-fn render_base() -> u64 {
-    let base = RENDER_BASE.load(Ordering::Acquire);
-    if base != 0 {
-        base
-    } else {
-        FB_BASE.load(Ordering::Acquire)
-    }
-}
-
-fn render_pitch() -> u32 {
-    let pitch = RENDER_PITCH.load(Ordering::Acquire);
-    if pitch != 0 {
-        pitch
-    } else {
-        FB_PITCH.load(Ordering::Acquire)
-    }
-}
-
-pub fn set_render_target(base: u64, pitch: u32) {
-    RENDER_BASE.store(base, Ordering::Release);
-    RENDER_PITCH.store(pitch, Ordering::Release);
-}
-
-pub fn clear_render_target() {
-    RENDER_BASE.store(0, Ordering::Release);
-    RENDER_PITCH.store(0, Ordering::Release);
-}
-
 /// Boot display mode - controls what is shown on screen
 static BOOT_DISPLAY_MODE: AtomicI32 = AtomicI32::new(0);
 
@@ -223,26 +188,9 @@ pub fn init() {
         let height = FB_HEIGHT.load(Ordering::Acquire);
         let pitch = FB_PITCH.load(Ordering::Acquire);
         if base != 0 && width != 0 && height != 0 && pitch != 0 {
-            // Paint the WHOLE framebuffer solid black so the OVMF
-            // "Loading..." pixels / boot-manager UI that the
-            // firmware left on the LFB are wiped. Without this
-            // step the kernel's text overlays on top of the stale
-            // OVMF splash which makes the boot log unreadable.
-            // Then park the cursor at (0, 0) with the standard
-            // light-grey-on-black attribute (0x07) so subsequent
-            // `boot_println!` writes paint readable text.
-            unsafe {
-                let bg = colour_for_attr(0); // black BGRA
-                let bytes_per_row = pitch as usize;
-                let total_bytes = (height as usize) * bytes_per_row;
-                let dst = base as *mut u8;
-                for off in (0..total_bytes).step_by(4) {
-                    let p = dst.add(off);
-                    core::ptr::write_volatile(p, bg[0]); // B
-                    core::ptr::write_volatile(p.add(1), bg[1]); // G
-                    core::ptr::write_volatile(p.add(2), bg[2]); // R
-                                                                // Alpha stays at 0xFF.
-                }
+            // Preserve the loader's frame while the graphical boot owns scanout.
+            if !gui_console_active() {
+                vid_clear_black();
             }
             CURSOR_X.store(0, Ordering::Release);
             CURSOR_Y.store(0, Ordering::Release);
@@ -440,7 +388,12 @@ fn putchar(ch: u8) {
         if ch == b'\n' || CURSOR_Y.load(Ordering::Acquire) != y {
             crate::hal::common::framebuffer_impl::mark_damage(0, 0, width, height);
         } else if ch >= b' ' {
-            crate::hal::common::framebuffer_impl::mark_damage(x, y, glyph_cell_width(), FONT_HEIGHT);
+            crate::hal::common::framebuffer_impl::mark_damage(
+                x,
+                y,
+                glyph_cell_width(),
+                FONT_HEIGHT,
+            );
         }
         return;
     }
@@ -606,10 +559,13 @@ fn putchar_lfb(ch: u8) {
         // RISC-V bring-up path. Still paint real glyphs, not empty cells.
         for row in 0..FONT_HEIGHT {
             let bits = crate::hal::common::framebuffer_impl::bitmap_glyph_row(
-                ch, (row * 16 / FONT_HEIGHT) as usize,
+                ch,
+                (row * 16 / FONT_HEIGHT) as usize,
             );
             for col in 0..cell_width {
-                if bits & (0x80 >> (col * 8 / cell_width)) == 0 { continue; }
+                if bits & (0x80 >> (col * 8 / cell_width)) == 0 {
+                    continue;
+                }
                 let (x, y) = (px + col, py + row);
                 if x < width && y < height {
                     unsafe {
@@ -932,7 +888,10 @@ pub fn vid_scroll_up() {
     if MODE_LFB.load(Ordering::Acquire) {
         scroll_up_lfb();
         crate::hal::common::framebuffer_impl::mark_damage(
-            0, 0, FB_WIDTH.load(Ordering::Acquire), FB_HEIGHT.load(Ordering::Acquire),
+            0,
+            0,
+            FB_WIDTH.load(Ordering::Acquire),
+            FB_HEIGHT.load(Ordering::Acquire),
         );
     } else {
         scroll_up_vga();
@@ -1056,18 +1015,12 @@ pub fn paint_phase_banner(title: &str) {
     CURSOR_Y.store(y0 + FONT_LINE_HEIGHT * 2, Ordering::Release);
 }
 
-/// Paint the Windows 7 normal-boot screen: black background, glowing
-/// four-pane logo, "Starting Windows" text and a centered progress bar.
-pub fn paint_boot_screen(percent: u32) {
-    win7::paint_boot_screen(percent);
-}
+pub const BOOT_ANIMATION_FADE_MS: u32 = win7::FADE_MS;
+pub const BOOT_ANIMATION_FRAME_INTERVAL_MS: u64 = win7::FRAME_INTERVAL_MS;
 
-pub fn paint_boot_screen_time(t_ms: u32) {
-    win7::paint_boot_screen_time(t_ms);
-}
-
-pub fn poll_animation_strip(cpu: u32) -> bool {
-    win7::poll_animation_strip(cpu)
+/// Paint a complete normal-boot frame into the active scanout.
+pub fn paint_boot_screen_time(elapsed_ms: u32, fade_ms: u32) {
+    win7::paint_boot_screen_time(elapsed_ms, fade_ms);
 }
 
 pub fn present_desktop_frame() -> bool {
@@ -1504,8 +1457,8 @@ fn boot_rounded_inside(column: u32, row: u32, width: u32, height: u32, radius: u
 }
 
 fn boot_blend_pixel(x: u32, y: u32, blue: u32, green: u32, red: u32, alpha: u32) {
-    let base = render_base();
-    let pitch = render_pitch();
+    let base = FB_BASE.load(Ordering::Acquire);
+    let pitch = FB_PITCH.load(Ordering::Acquire);
     let fb_width = FB_WIDTH.load(Ordering::Acquire);
     let fb_height = FB_HEIGHT.load(Ordering::Acquire);
     if base == 0 || pitch == 0 || x >= fb_width || y >= fb_height {

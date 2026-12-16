@@ -140,7 +140,10 @@ fn itoa(mut v: u32) -> String {
 
 fn add_volume(_name: String, disk: usize, lba: u64, sc: u64, sig: u32, fs: String) {
     unsafe {
-        if let Some(slot) = (*core::ptr::addr_of_mut!(VOLUMES)).iter_mut().find(|v| v.valid && v.disk_index == disk && v.starting_lba == lba) {
+        if let Some(slot) = (*core::ptr::addr_of_mut!(VOLUMES))
+            .iter_mut()
+            .find(|v| v.valid && v.disk_index == disk && v.starting_lba == lba)
+        {
             slot.sector_count = sc;
             slot.fs_signature = sig;
             slot.fs_name = fs;
@@ -254,8 +257,12 @@ pub fn refresh_disk(disk_index: usize) {
         let _g = LOCK.lock();
         unsafe {
             for slot in (*core::ptr::addr_of_mut!(VOLUMES)).iter_mut() {
-                if slot.valid && slot.disk_index == disk_index
-                    && !partitions.iter().any(|p| p.starting_offset == slot.starting_lba) {
+                if slot.valid
+                    && slot.disk_index == disk_index
+                    && !partitions
+                        .iter()
+                        .any(|p| p.starting_offset == slot.starting_lba)
+                {
                     *slot = Volume::new();
                     VOLUME_COUNT.fetch_sub(1, Ordering::Relaxed);
                 }

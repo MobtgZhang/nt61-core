@@ -116,7 +116,9 @@ pub fn post_mouse_event(device_id: usize, dx: i16, dy: i16, dz: i16, buttons: u8
             return;
         }
 
-        if !crate::libs::win32k::input_services::hardware_allowed() { return; }
+        if !crate::libs::win32k::input_services::hardware_allowed() {
+            return;
+        }
         let position = crate::libs::win32k::input_services::move_hardware_cursor(dx, dy);
         mouse.x = position.0;
         mouse.y = position.1;

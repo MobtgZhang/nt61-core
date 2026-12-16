@@ -343,8 +343,6 @@ pub fn init() {
         interfaces[0].up = true;
         interfaces[0].loopback = true;
         interfaces[0].multicast = false;
-
-
     }
 
     crate::netstack::init();

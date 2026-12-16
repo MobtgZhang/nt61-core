@@ -85,8 +85,7 @@ impl VirtioBlk {
         // Negotiate the base spec version plus the features the driver
         // understands. Only F_FLUSH and F_BLK_SIZE influence our I/O
         // path; everything else is optional and left unset.
-        let features =
-            device_features & (FEATURE_VERSION_1 | F_FLUSH | F_BLK_SIZE | F_RO);
+        let features = device_features & (FEATURE_VERSION_1 | F_FLUSH | F_BLK_SIZE | F_RO);
         transport.write_driver_features(features);
         transport.write_status(status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK);
         crate::hal::serial::write_string_always("[VBLK] features ok written\r\n");
@@ -99,8 +98,11 @@ impl VirtioBlk {
 
         let max = transport.max_queue_size(0);
         crate::hal::serial::write_string_always("[VBLK] max read\r\n");
-        if max < 3 { return None; }
-        let queue = super::queue::QueueLayout::allocate(1u16 << (31 - max.min(128).leading_zeros()))?;
+        if max < 3 {
+            return None;
+        }
+        let queue =
+            super::queue::QueueLayout::allocate(1u16 << (31 - max.min(128).leading_zeros()))?;
         crate::hal::serial::write_string_always("[VBLK] queue allocated\r\n");
         if !transport.setup_queue(0, &queue) {
             return None;
@@ -113,14 +115,19 @@ impl VirtioBlk {
 
         let capacity = transport.config_read_u64(CFG_CAPACITY);
         crate::hal::serial::write_string_always("[VBLK] capacity read\r\n");
-        let dma=crate::mm::allocate_pages(1)?;
-        if !crate::arch::identity_map_region(dma & !0x1f_ffff,0x20_0000){crate::mm::free_pages(dma,1);return None;}
-        core::ptr::write_bytes(dma as *mut u8,0,4096);
+        let dma = crate::mm::allocate_pages(1)?;
+        if !crate::arch::identity_map_region(dma & !0x1f_ffff, 0x20_0000) {
+            crate::mm::free_pages(dma, 1);
+            return None;
+        }
+        core::ptr::write_bytes(dma as *mut u8, 0, 4096);
         Some(VirtioBlk {
             transport_index,
             queue,
             capacity_sectors: capacity,
-            features, dma, failed:false,
+            features,
+            dma,
+            failed: false,
         })
     }
 
@@ -173,17 +180,29 @@ impl VirtioBlk {
 
     /// A page-owned bounce buffer avoids handing noncontiguous or temporary
     /// caller memory to DMA. The owner serializes requests on this queue.
-    fn request(&mut self,transport:&mut dyn Transport,kind:u32,lba:u64)->Option<()> {
-        if self.failed || (kind==TYPE_OUT && self.features & F_RO!=0){return None;}
+    fn request(&mut self, transport: &mut dyn Transport, kind: u32, lba: u64) -> Option<()> {
+        if self.failed || (kind == TYPE_OUT && self.features & F_RO != 0) {
+            return None;
+        }
         unsafe {
-            let base=self.dma as *mut u8;
-            core::ptr::write_volatile(base as *mut RequestHeader,RequestHeader{req_type:kind,ioprio:0,sector:lba});
-            core::ptr::write_volatile(base.add(528),S_IOERR);
-            let header=QueueBuffer::new(base,16,false);
-            let data=QueueBuffer::new(base.add(16),512,kind==TYPE_IN);
-            let status=QueueBuffer::new(base.add(528),1,true);
-            let head=if kind==TYPE_FLUSH{self.queue.add_chain(&[header,status])}
-                else{self.queue.add_chain(&[header,data,status])}?;
+            let base = self.dma as *mut u8;
+            core::ptr::write_volatile(
+                base as *mut RequestHeader,
+                RequestHeader {
+                    req_type: kind,
+                    ioprio: 0,
+                    sector: lba,
+                },
+            );
+            core::ptr::write_volatile(base.add(528), S_IOERR);
+            let header = QueueBuffer::new(base, 16, false);
+            let data = QueueBuffer::new(base.add(16), 512, kind == TYPE_IN);
+            let status = QueueBuffer::new(base.add(528), 1, true);
+            let head = if kind == TYPE_FLUSH {
+                self.queue.add_chain(&[header, status])
+            } else {
+                self.queue.add_chain(&[header, data, status])
+            }?;
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
             let started = crate::hal::pit::get_system_time_ms();
             transport.notify(0);
@@ -200,7 +219,8 @@ impl VirtioBlk {
                     }
                     core::hint::spin_loop();
                 }
-                if crate::hal::pit::get_system_time_ms().wrapping_sub(started) >= REQUEST_TIMEOUT_MS {
+                if crate::hal::pit::get_system_time_ms().wrapping_sub(started) >= REQUEST_TIMEOUT_MS
+                {
                     break;
                 }
             }
@@ -209,30 +229,63 @@ impl VirtioBlk {
             crate::hal::serial::write_string_always("[VBLK] request timed out, type=");
             crate::hal::serial::write_hex_u64_always(kind as u64);
             crate::hal::serial::write_string_always("\r\n");
-            self.failed=true;transport.reset();None
+            self.failed = true;
+            transport.reset();
+            None
         }
     }
-    fn valid_range(&self,lba:u64,len:usize)->bool{
-        len.is_multiple_of(512) && lba.checked_add((len/512)as u64).is_some_and(|end|end<=self.capacity_sectors)
+    fn valid_range(&self, lba: u64, len: usize) -> bool {
+        len.is_multiple_of(512)
+            && lba
+                .checked_add((len / 512) as u64)
+                .is_some_and(|end| end <= self.capacity_sectors)
     }
-    fn submit(&mut self,transport:&mut dyn Transport,kind:u32,lba:u64,buffer:&mut[u8])->Option<usize>{
-        if !self.valid_range(lba,buffer.len()){return None;}
-        for (i,sector) in buffer.chunks_exact_mut(512).enumerate(){
-            self.request(transport,kind,lba+i as u64)?;
-            unsafe{core::ptr::copy_nonoverlapping((self.dma+16)as *const u8,sector.as_mut_ptr(),512);}
+    fn submit(
+        &mut self,
+        transport: &mut dyn Transport,
+        kind: u32,
+        lba: u64,
+        buffer: &mut [u8],
+    ) -> Option<usize> {
+        if !self.valid_range(lba, buffer.len()) {
+            return None;
+        }
+        for (i, sector) in buffer.chunks_exact_mut(512).enumerate() {
+            self.request(transport, kind, lba + i as u64)?;
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (self.dma + 16) as *const u8,
+                    sector.as_mut_ptr(),
+                    512,
+                );
+            }
         }
         Some(buffer.len())
     }
-    fn submit_write(&mut self,transport:&mut dyn Transport,kind:u32,lba:u64,buffer:&[u8])->Option<usize>{
-        if !self.valid_range(lba,buffer.len()){return None;}
-        for (i,sector) in buffer.chunks_exact(512).enumerate(){
-            unsafe{core::ptr::copy_nonoverlapping(sector.as_ptr(),(self.dma+16)as *mut u8,512);}
-            self.request(transport,kind,lba+i as u64)?;
+    fn submit_write(
+        &mut self,
+        transport: &mut dyn Transport,
+        kind: u32,
+        lba: u64,
+        buffer: &[u8],
+    ) -> Option<usize> {
+        if !self.valid_range(lba, buffer.len()) {
+            return None;
+        }
+        for (i, sector) in buffer.chunks_exact(512).enumerate() {
+            unsafe {
+                core::ptr::copy_nonoverlapping(sector.as_ptr(), (self.dma + 16) as *mut u8, 512);
+            }
+            self.request(transport, kind, lba + i as u64)?;
         }
         Some(buffer.len())
     }
-    fn submit_flush(&mut self,transport:&mut dyn Transport)->Option<usize>{
-        if !self.has_flush(){return None;}self.request(transport,TYPE_FLUSH,0)?;Some(0)
+    fn submit_flush(&mut self, transport: &mut dyn Transport) -> Option<usize> {
+        if !self.has_flush() {
+            return None;
+        }
+        self.request(transport, TYPE_FLUSH, 0)?;
+        Some(0)
     }
 
     pub fn transport_index(&self) -> usize {

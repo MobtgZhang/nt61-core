@@ -154,7 +154,11 @@ fn write_to_device(index: usize, offset: u64, buffer: &[u8], flush_after_write: 
         }
         done += count;
     }
-    if flush_after_write && done != 0 && d.block.has_flush() && !unsafe { d.block.flush(d.transport.as_mut()) } {
+    if flush_after_write
+        && done != 0
+        && d.block.has_flush()
+        && !unsafe { d.block.flush(d.transport.as_mut()) }
+    {
         return 0;
     }
     done
@@ -163,7 +167,9 @@ fn write_to_device(index: usize, offset: u64, buffer: &[u8], flush_after_write: 
 /// Disk class facade for architectures whose storage is carried by VirtIO.
 pub fn flush(index: usize) -> bool {
     let mut state = STATE.lock();
-    let Some(device) = state.devices.get_mut(index) else { return false; };
+    let Some(device) = state.devices.get_mut(index) else {
+        return false;
+    };
     // A device without FLUSH advertises write-through operation. With FLUSH
     // negotiated, explicitly wait for completion before reporting durability.
     !device.block.has_flush() || unsafe { device.block.flush(device.transport.as_mut()) }
@@ -201,7 +207,9 @@ impl super::disk::DiskBackend for VirtioDiskBackend {
     fn write_unflushed(&self, index: usize, offset: u64, buffer: &[u8]) -> usize {
         write_unflushed(index, offset, buffer)
     }
-    fn flush(&self, index: usize) -> bool { flush(index) }
+    fn flush(&self, index: usize) -> bool {
+        flush(index)
+    }
     fn smoke_test(&self) -> bool {
         (0..count()).all(|index| read(index, 0, &mut [0; 512]) == 512)
     }

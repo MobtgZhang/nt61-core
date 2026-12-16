@@ -98,7 +98,11 @@ const MBR_SIGNATURE: [u8; 2] = [0x55, 0xAA];
 pub fn init() {
     let _g = LOCK.lock();
     // A rescan replaces the snapshot, including partitions that were removed.
-    unsafe { for slot in (*core::ptr::addr_of_mut!(PARTITIONS)).iter_mut() { *slot = Partition::new(); } }
+    unsafe {
+        for slot in (*core::ptr::addr_of_mut!(PARTITIONS)).iter_mut() {
+            *slot = Partition::new();
+        }
+    }
     TOTAL_PARTITIONS.store(0, Ordering::Relaxed);
     for i in 0..disk::disk_count() {
         let mut mbr = [0u8; 512];

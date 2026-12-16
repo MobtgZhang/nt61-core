@@ -159,8 +159,8 @@ pub fn init() {
                 crate::drivers::bus::pci_bus::find_pci(dev.bus, dev.device, dev.function)
             {
                 if let Some(bar0) = first_mmio_bar(&info) {
-                    let command=pci::read_config_word(dev.bus,dev.device,dev.function,4);
-                    pci::write_config_word(dev.bus,dev.device,dev.function,4,command|6);
+                    let command = pci::read_config_word(dev.bus, dev.device, dev.function, 4);
+                    pci::write_config_word(dev.bus, dev.device, dev.function, 4, command | 6);
                     let mut n = Nic {
                         bar0_phys: bar0,
                         ..Default::default()
@@ -218,7 +218,11 @@ fn init_nic(n: &mut Nic) -> bool {
             }
         }
 
-        if core::ptr::read_volatile((mmio as *const u32).add((REG_CTRL / 4) as usize)) & CTRL_RST != 0 {return false;}
+        if core::ptr::read_volatile((mmio as *const u32).add((REG_CTRL / 4) as usize)) & CTRL_RST
+            != 0
+        {
+            return false;
+        }
 
         // Set the link up.
         let ctrl = core::ptr::read_volatile((mmio as *const u32).add((REG_CTRL / 4) as usize));
@@ -250,10 +254,10 @@ fn init_nic(n: &mut Nic) -> bool {
         let aligned_size = (desc_size + 4095) & !4095;
 
         crate::hal::serial::write_string("NET:e1000:alloc_desc\r\n");
-        n.tx_desc = pool::allocate_aligned(PoolType::NonPaged, aligned_size, 4096)
-            as *mut E1000TxDesc;
-        n.rx_desc = pool::allocate_aligned(PoolType::NonPaged, aligned_size, 4096)
-            as *mut E1000RxDesc;
+        n.tx_desc =
+            pool::allocate_aligned(PoolType::NonPaged, aligned_size, 4096) as *mut E1000TxDesc;
+        n.rx_desc =
+            pool::allocate_aligned(PoolType::NonPaged, aligned_size, 4096) as *mut E1000RxDesc;
         crate::hal::serial::write_string("NET:e1000:desc_ok\r\n");
 
         if n.tx_desc.is_null() || n.rx_desc.is_null() {
@@ -269,7 +273,9 @@ fn init_nic(n: &mut Nic) -> bool {
                 // kprintln!("  [e1000] Failed to allocate TX buffer {}", i);
                 return false;
             }
-            let Some(phys) = virt_to_phys(buf as u64) else {return false;};
+            let Some(phys) = virt_to_phys(buf as u64) else {
+                return false;
+            };
             core::ptr::write_bytes(&mut (*n.tx_desc.add(i)), 0, 1);
             (*n.tx_desc.add(i)).buffer_addr = phys;
             // Software owns every descriptor until its first submission.
@@ -285,14 +291,17 @@ fn init_nic(n: &mut Nic) -> bool {
                 // kprintln!("  [e1000] Failed to allocate RX buffer {}", i);
                 return false;
             }
-            let Some(phys) = virt_to_phys(buf as u64) else {return false;};
+            let Some(phys) = virt_to_phys(buf as u64) else {
+                return false;
+            };
             core::ptr::write_bytes(&mut (*n.rx_desc.add(i)), 0, 1);
             (*n.rx_desc.add(i)).buffer_addr = phys;
-
         }
 
         // Program TX descriptor ring
-        let Some(tx_phys) = virt_to_phys(n.tx_desc as u64) else {return false;};
+        let Some(tx_phys) = virt_to_phys(n.tx_desc as u64) else {
+            return false;
+        };
         core::ptr::write_volatile(
             (mmio as *mut u32).add((REG_TDBAL / 4) as usize),
             (tx_phys & 0xFFFFFFFF) as u32,
@@ -309,7 +318,9 @@ fn init_nic(n: &mut Nic) -> bool {
         core::ptr::write_volatile((mmio as *mut u32).add((REG_TDT / 4) as usize), 0);
 
         // Program RX descriptor ring
-        let Some(rx_phys) = virt_to_phys(n.rx_desc as u64) else {return false;};
+        let Some(rx_phys) = virt_to_phys(n.rx_desc as u64) else {
+            return false;
+        };
         core::ptr::write_volatile(
             (mmio as *mut u32).add((REG_RDBAL / 4) as usize),
             (rx_phys & 0xFFFFFFFF) as u32,
@@ -333,17 +344,20 @@ fn init_nic(n: &mut Nic) -> bool {
             // the receiver out of promiscuous mode: defaulting to
             // RCTL_UPE/RCTL_MPE would listen to every frame on the
             // wire, so explicitly clear those bits here.
-            (rctl | RCTL_EN | RCTL_BAM | (1<<26)) & !(RCTL_UPE | RCTL_MPE),
+            (rctl | RCTL_EN | RCTL_BAM | (1 << 26)) & !(RCTL_UPE | RCTL_MPE),
         );
 
         // Enable transmitter
         let tctl = core::ptr::read_volatile((mmio as *const u32).add((REG_TCTL / 4) as usize));
         core::ptr::write_volatile(
             (mmio as *mut u32).add((REG_TCTL / 4) as usize),
-            tctl | TCTL_EN | TCTL_PSP | (0x10<<4) | (0x40<<12),
+            tctl | TCTL_EN | TCTL_PSP | (0x10 << 4) | (0x40 << 12),
         );
 
-        core::ptr::write_volatile((mmio as *mut u32).add(0x410/4),10|(8<<10)|(6<<20));
+        core::ptr::write_volatile(
+            (mmio as *mut u32).add(0x410 / 4),
+            10 | (8 << 10) | (6 << 20),
+        );
         n.initialised = true;
     }
     true
@@ -367,7 +381,9 @@ pub fn smoke_test() -> bool {
 /// Send a packet through the e1000 NIC
 pub fn send(nic_idx: usize, data: &[u8]) -> bool {
     let nics = get_nics();
-    if data.is_empty() || data.len()>1518 {return false;}
+    if data.is_empty() || data.len() > 1518 {
+        return false;
+    }
     let n = match nics.get_mut(nic_idx).and_then(Option::as_mut) {
         Some(n) => n,
         None => return false,
@@ -388,12 +404,18 @@ pub fn send(nic_idx: usize, data: &[u8]) -> bool {
         // live descriptor corrupts the TX ring, so bail out if it does
         // not complete promptly.
         for _ in 0..100 {
-            if core::ptr::read_volatile(core::ptr::addr_of!((*n.tx_desc.add(desc_idx)).status)) & TSTA_DD as u8 != 0 {
+            if core::ptr::read_volatile(core::ptr::addr_of!((*n.tx_desc.add(desc_idx)).status))
+                & TSTA_DD as u8
+                != 0
+            {
                 break;
             }
             core::hint::spin_loop();
         }
-        if core::ptr::read_volatile(core::ptr::addr_of!((*n.tx_desc.add(desc_idx)).status)) & TSTA_DD as u8 == 0 {
+        if core::ptr::read_volatile(core::ptr::addr_of!((*n.tx_desc.add(desc_idx)).status))
+            & TSTA_DD as u8
+            == 0
+        {
             return false;
         }
 
@@ -406,7 +428,9 @@ pub fn send(nic_idx: usize, data: &[u8]) -> bool {
         core::ptr::copy_nonoverlapping(data.as_ptr(), buf, copy_len);
 
         // Setup TX descriptor
-        let Some(phys) = virt_to_phys(buf as u64) else {return false;};
+        let Some(phys) = virt_to_phys(buf as u64) else {
+            return false;
+        };
         let desc = &mut *n.tx_desc.add(desc_idx);
         desc.buffer_addr = phys;
         desc.length = copy_len as u16;
@@ -439,7 +463,8 @@ pub fn receive(nic_idx: usize, buffer: &mut [u8]) -> Option<usize> {
     unsafe {
         // Check for received packets
         let desc_idx = n.rx_next as usize % 32;
-        let status=core::ptr::read_volatile(core::ptr::addr_of!((*n.rx_desc.add(desc_idx)).status));
+        let status =
+            core::ptr::read_volatile(core::ptr::addr_of!((*n.rx_desc.add(desc_idx)).status));
         if status & RX_STATUS_DD == 0 {
             return None;
         }
@@ -447,8 +472,11 @@ pub fn receive(nic_idx: usize, buffer: &mut [u8]) -> Option<usize> {
         // read packet length
         let len = (*n.rx_desc.add(desc_idx)).length as usize;
         core::sync::atomic::compiler_fence(Ordering::Acquire);
-        let valid=status&2!=0 && (*n.rx_desc.add(desc_idx)).errors==0 && len<=2048 && len<=buffer.len();
-        let copy_len = if valid {len}else{0};
+        let valid = status & 2 != 0
+            && (*n.rx_desc.add(desc_idx)).errors == 0
+            && len <= 2048
+            && len <= buffer.len();
+        let copy_len = if valid { len } else { 0 };
 
         // Copy data
         let buf = n.rx_buf[desc_idx];
@@ -457,7 +485,10 @@ pub fn receive(nic_idx: usize, buffer: &mut [u8]) -> Option<usize> {
         }
 
         // Reset descriptor
-        core::ptr::write_volatile(core::ptr::addr_of_mut!((*n.rx_desc.add(desc_idx)).status),0);
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!((*n.rx_desc.add(desc_idx)).status),
+            0,
+        );
         core::sync::atomic::compiler_fence(Ordering::Release);
 
         // Advance RX tail pointer
@@ -468,7 +499,11 @@ pub fn receive(nic_idx: usize, buffer: &mut [u8]) -> Option<usize> {
         );
 
         n.rx_count.fetch_add(1, Ordering::Relaxed);
-        if copy_len>0 {Some(copy_len)}else{None}
+        if copy_len > 0 {
+            Some(copy_len)
+        } else {
+            None
+        }
     }
 }
 
@@ -481,13 +516,17 @@ pub fn get_mac(nic_idx: usize) -> Option<[u8; 6]> {
 /// Get link status for a NIC
 pub fn is_link_up(nic_idx: usize) -> bool {
     let nics = get_nics();
-    nics.get(nic_idx).and_then(Option::as_ref).map(|n| n.link_up).unwrap_or(false)
+    nics.get(nic_idx)
+        .and_then(Option::as_ref)
+        .map(|n| n.link_up)
+        .unwrap_or(false)
 }
 
 /// Get TX packet count
 pub fn get_tx_count(nic_idx: usize) -> u32 {
     let nics = get_nics();
-    nics.get(nic_idx).and_then(Option::as_ref)
+    nics.get(nic_idx)
+        .and_then(Option::as_ref)
         .map(|n| n.tx_count.load(Ordering::Relaxed))
         .unwrap_or(0)
 }
@@ -495,7 +534,8 @@ pub fn get_tx_count(nic_idx: usize) -> u32 {
 /// Get RX packet count
 pub fn get_rx_count(nic_idx: usize) -> u32 {
     let nics = get_nics();
-    nics.get(nic_idx).and_then(Option::as_ref)
+    nics.get(nic_idx)
+        .and_then(Option::as_ref)
         .map(|n| n.rx_count.load(Ordering::Relaxed))
         .unwrap_or(0)
 }

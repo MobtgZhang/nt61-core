@@ -25,7 +25,9 @@ pub trait DiskBackend: Sync {
     }
     /// Complete outstanding writes on persistent media. Unsupported backends
     /// return false instead of promising that volatile writes are durable.
-    fn flush(&self, _index: usize) -> bool { false }
+    fn flush(&self, _index: usize) -> bool {
+        false
+    }
     fn get_disk(&self, index: usize) -> Option<DiskInfo>;
     fn smoke_test(&self) -> bool;
     fn read_count(&self) -> u32;

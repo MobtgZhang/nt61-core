@@ -14,14 +14,14 @@
 extern crate alloc;
 
 pub mod ac97;
-pub mod hda_pcm;
-pub mod system_sounds;
 pub mod capture;
+pub mod hda_pcm;
 pub mod intel_hda;
 pub mod mixer;
 pub mod playback;
 pub mod portcls;
 pub mod stream_buffer;
+pub mod system_sounds;
 pub mod uac;
 
 pub mod smoke;
@@ -29,7 +29,9 @@ pub mod smoke;
 pub fn init() {
     // kprintln!("    Audio drivers: Intel HDA, AC'97, PortCls");
     crate::hal::serial::write_string_always("[AUDIO] hda enter\r\n");
-    if !hda_pcm::init(){intel_hda::init();}
+    if !hda_pcm::init() {
+        intel_hda::init();
+    }
     crate::hal::serial::write_string_always("[AUDIO] hda done\r\n");
     crate::hal::serial::write_string_always("[AUDIO] ac97 enter\r\n");
     ac97::init();
