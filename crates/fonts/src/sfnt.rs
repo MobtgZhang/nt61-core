@@ -37,20 +37,29 @@ pub struct SfntFont<'a> {
 }
 
 fn word(data: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(data.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_be_bytes(
+        data.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn dword(data: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(data.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(
+        data.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 impl<'a> SfntFont<'a> {
     pub fn parse(data: &'a [u8]) -> Option<Self> {
-        Some(Self { data, face: Face::parse(data, 0).ok()? })
+        Some(Self {
+            data,
+            face: Face::parse(data, 0).ok()?,
+        })
     }
 
     pub fn table(&self, tag: [u8; 4]) -> Option<&'a [u8]> {
-        RawFace::parse(self.data, 0).ok()?.table(Tag::from_bytes(&tag))
+        RawFace::parse(self.data, 0)
+            .ok()?
+            .table(Tag::from_bytes(&tag))
     }
 
     pub fn data(&self) -> &'a [u8] {
@@ -60,19 +69,30 @@ impl<'a> SfntFont<'a> {
     /// Family names in Unicode SFNT name records, without a terminating NUL.
     pub fn family_name(&self) -> Option<alloc::vec::Vec<u16>> {
         let names = self.face.names();
-        let name = names.into_iter().find(|name| name.name_id == 1
-            && name.is_unicode() && name.language_id == 0x0409)
-            .or_else(|| names.into_iter().find(|name| name.name_id == 1 && name.is_unicode()))?;
-        if name.name.is_empty() || name.name.len() % 2 != 0 { return None; }
+        let name = names
+            .into_iter()
+            .find(|name| name.name_id == 1 && name.is_unicode() && name.language_id == 0x0409)
+            .or_else(|| {
+                names
+                    .into_iter()
+                    .find(|name| name.name_id == 1 && name.is_unicode())
+            })?;
+        if name.name.is_empty() || name.name.len() % 2 != 0 {
+            return None;
+        }
         let mut units = alloc::vec::Vec::new();
         units.try_reserve_exact(name.name.len() / 2).ok()?;
         for pair in name.name.chunks_exact(2) {
             let unit = u16::from_be_bytes([pair[0], pair[1]]);
-            if unit == 0 { return None; }
+            if unit == 0 {
+                return None;
+            }
             units.push(unit);
         }
         // Validate paired surrogates before accepting the name for matching.
-        if char::decode_utf16(units.iter().copied()).any(|unit| unit.is_err()) { return None; }
+        if char::decode_utf16(units.iter().copied()).any(|unit| unit.is_err()) {
+            return None;
+        }
         Some(units)
     }
 
@@ -95,7 +115,9 @@ impl<'a> SfntFont<'a> {
     }
 
     pub fn glyph_metrics(&self, index: u16) -> Option<OutlineMetrics> {
-        if index >= self.glyph_count() { return None; }
+        if index >= self.glyph_count() {
+            return None;
+        }
         let id = GlyphId(index);
         let bounds = self.face.glyph_bounding_box(id);
         Some(OutlineMetrics {
@@ -114,7 +136,9 @@ impl<'a> SfntFont<'a> {
     /// Enumerate horizontal, non-contextual kerning in the installed face.
     /// GDI's legacy KERNINGPAIR interface does not expose GPOS shaping rules.
     pub fn for_each_kerning_pair(&self, mut visit: impl FnMut(u16, u16, i16)) {
-        let Some(table) = self.face.tables().kern else { return };
+        let Some(table) = self.face.tables().kern else {
+            return;
+        };
         for subtable in table.subtables {
             if !subtable.horizontal || subtable.variable || subtable.has_cross_stream {
                 continue;
@@ -139,7 +163,9 @@ impl<'a> SfntFont<'a> {
         }
         let code_page_ranges = if version >= 1 {
             [dword(os2, 78)?, dword(os2, 82)?]
-        } else { [0; 2] };
+        } else {
+            [0; 2]
+        };
         Some(FontDescription {
             units_per_em: self.face.units_per_em(),
             ascent: word(os2, 74)?,
@@ -172,8 +198,12 @@ mod tests {
         assert!(font.table(*b"head").is_some());
         assert!(font.table(*b"xxxx").is_none());
         assert!(font.glyph_index(0xd800).is_none());
-        let narrow = font.glyph_metrics(font.glyph_index(b'i' as u16).unwrap()).unwrap();
-        let wide = font.glyph_metrics(font.glyph_index(b'W' as u16).unwrap()).unwrap();
+        let narrow = font
+            .glyph_metrics(font.glyph_index(b'i' as u16).unwrap())
+            .unwrap();
+        let wide = font
+            .glyph_metrics(font.glyph_index(b'W' as u16).unwrap())
+            .unwrap();
         assert!(wide.advance > narrow.advance);
         assert!(font.glyph_metrics(font.glyph_count()).is_none());
     }
