@@ -26,12 +26,23 @@ fn granted_file_access_and_process_ownership_are_enforced_at_reference_and_close
     let handle = unsafe {
         ntdll::file::alloc_authorized_file_handle(payload, read_control, Some(30), cleanup, retire)
     };
-    let reference = unsafe { ntdll::file::reference_file_handle_with_access(handle, read_control, retire) }.unwrap();
-    assert!(matches!(unsafe { ntdll::file::reference_file_handle_with_access(handle, write_dac, retire) }, Err(STATUS_ACCESS_DENIED)));
+    let reference =
+        unsafe { ntdll::file::reference_file_handle_with_access(handle, read_control, retire) }
+            .unwrap();
+    assert!(matches!(
+        unsafe { ntdll::file::reference_file_handle_with_access(handle, write_dac, retire) },
+        Err(STATUS_ACCESS_DENIED)
+    ));
     ntdll::file::FILE_PROCESS.with(|process| process.set(Some(31)));
     assert!(ntdll::file::lookup_handle(handle).is_none());
-    assert!(matches!(unsafe { ntdll::file::reference_file_handle_with_access(handle, 0, retire) }, Err(STATUS_INVALID_HANDLE)));
-    assert!(matches!(ntdll::file::close_handle(handle), Err(STATUS_INVALID_HANDLE)));
+    assert!(matches!(
+        unsafe { ntdll::file::reference_file_handle_with_access(handle, 0, retire) },
+        Err(STATUS_INVALID_HANDLE)
+    ));
+    assert!(matches!(
+        ntdll::file::close_handle(handle),
+        Err(STATUS_INVALID_HANDLE)
+    ));
     ntdll::file::FILE_PROCESS.with(|process| process.set(Some(30)));
     ntdll::file::close_handle(handle).unwrap();
     assert_eq!(CLEANED.load(Ordering::Relaxed), 1);
@@ -63,7 +74,9 @@ unsafe fn cleanup_dropping_final_io_pin(entry: ntdll::file::HandleEntry) {
     drop(CLEANUP_PIN.lock().unwrap().take());
     // Without the close path's temporary reference the drop above destroys
     // the payload before the cleanup callback has finished using it.
-    unsafe { cleanup(entry); }
+    unsafe {
+        cleanup(entry);
+    }
 }
 
 #[test]
@@ -72,15 +85,17 @@ fn cleanup_can_drop_last_io_reference_without_closing_its_own_storage() {
     RETIRED.store(0, Ordering::Relaxed);
     CLEANED.store(0, Ordering::Relaxed);
     let payload = Box::into_raw(Box::new(0x1234usize)) as u64;
-    let handle = unsafe {
-        ntdll::file::alloc_file_handle(payload, cleanup_dropping_final_io_pin, retire)
-    };
+    let handle =
+        unsafe { ntdll::file::alloc_file_handle(payload, cleanup_dropping_final_io_pin, retire) };
     *CLEANUP_PIN.lock().unwrap() =
         Some(unsafe { ntdll::file::reference_file_handle(handle, retire) }.unwrap());
     assert!(ntdll::file::close_handle(handle).is_ok());
     assert_eq!(CLEANED.load(Ordering::Relaxed), 1);
     assert_eq!(RETIRED.load(Ordering::Relaxed), 1);
-    assert!(matches!(ntdll::file::close_handle(handle), Err(STATUS_INVALID_HANDLE)));
+    assert!(matches!(
+        ntdll::file::close_handle(handle),
+        Err(STATUS_INVALID_HANDLE)
+    ));
 }
 
 #[test]
@@ -91,7 +106,10 @@ fn protected_file_defers_cleanup_and_unpinned_close_runs_both_callbacks() {
     let payload = Box::into_raw(Box::new(0x1234usize)) as u64;
     let handle = unsafe { ntdll::file::alloc_file_handle(payload, cleanup, retire) };
     ntdll::file::update_handle_flags(handle, 2, 2).unwrap();
-    assert!(matches!(ntdll::file::close_handle(handle), Err(STATUS_HANDLE_NOT_CLOSABLE)));
+    assert!(matches!(
+        ntdll::file::close_handle(handle),
+        Err(STATUS_HANDLE_NOT_CLOSABLE)
+    ));
     assert_eq!(CLEANED.load(Ordering::Relaxed), 0);
     assert_eq!(RETIRED.load(Ordering::Relaxed), 0);
     ntdll::file::update_handle_flags(handle, 2, 0).unwrap();
@@ -137,7 +155,13 @@ fn racing_file_close_and_reference_release_run_each_callback_once() {
         drop(pin);
         let outcomes = [first.join().unwrap(), second.join().unwrap()];
         assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 1);
-        assert_eq!(outcomes.iter().filter(|result| matches!(result, Err(STATUS_INVALID_HANDLE))).count(), 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|result| matches!(result, Err(STATUS_INVALID_HANDLE)))
+                .count(),
+            1
+        );
         assert_eq!(CLEANED.load(Ordering::Relaxed), 1);
         assert_eq!(RETIRED.load(Ordering::Relaxed), 1);
     }
@@ -148,9 +172,8 @@ fn file_pin_checks_required_access_before_acquiring_payload() {
     let _guard = state_guard();
     RETIRED.store(0, Ordering::Relaxed);
     let payload = Box::into_raw(Box::new(0x1234usize)) as u64;
-    let handle = ntdll::file::alloc_access_handle(
-        ntdll::file::HandleKind::File, payload, 2, false,
-    ).unwrap();
+    let handle =
+        ntdll::file::alloc_access_handle(ntdll::file::HandleKind::File, payload, 2, false).unwrap();
     assert!(matches!(
         unsafe { ntdll::file::reference_file_handle_with_access(handle, 1, retire) },
         Err(STATUS_ACCESS_DENIED)

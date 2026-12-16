@@ -49,7 +49,11 @@ pub(super) fn shared_branch(levels: u8, index: usize, prefix: u64) -> bool {
         shift + 9
     };
     let prefix_mask = ((1u64 << root_bits) - 1) & !((1u64 << shift) - 1);
-    let base = if cfg!(target_arch = "mips64") { BASE | (1 << 47) } else { BASE };
+    let base = if cfg!(target_arch = "mips64") {
+        BASE | (1 << 47)
+    } else {
+        BASE
+    };
     (prefix | ((index as u64) << shift)) == base & prefix_mask
 }
 

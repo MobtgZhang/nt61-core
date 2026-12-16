@@ -64,12 +64,21 @@ pub fn cmd_pfn_dump() {
 /// Keep a readable report and a one-time desktop notification payload.
 pub fn publish_boot_result(info: &crate::boot_types::BootInfo) {
     use nt61_boot_types::memory_diagnostic as md;
-    if info.memtest_signature != md::SIGNATURE || info.memtest_size != md::SIZE as u64 || info.memtest_base == 0 { return; }
+    if info.memtest_signature != md::SIGNATURE
+        || info.memtest_size != md::SIZE as u64
+        || info.memtest_base == 0
+    {
+        return;
+    }
     // SAFETY: winload reserves this exact payload in runtime memory before EBS;
     // BootInfo is the trusted loader contract and size/signature are checked above.
     let bytes = unsafe { core::slice::from_raw_parts(info.memtest_base as *const u8, md::SIZE) };
-    let Some(record) = md::ResultRecord::decode(bytes) else { return; };
-    if record.status != info.memtest_status { return; }
+    let Some(record) = md::ResultRecord::decode(bytes) else {
+        return;
+    };
+    if record.status != info.memtest_status {
+        return;
+    }
     // Windows 7 exposes completed diagnostics through the System channel.
     // Use the repository's event backend and the corresponding provider/IDs.
     if matches!(record.status, md::PASSED | md::FAILED) {
@@ -80,19 +89,44 @@ pub fn publish_boot_result(info: &crate::boot_types::BootInfo) {
         } else {
             (1202, EventLevel::Error)
         };
-        eventlog::write_system_event(id, level, b"Microsoft-Windows-MemoryDiagnostics-Results", record.summary());
-        crate::hal::serial::write_string_always(&alloc::format!("[MEMORY-RESULT] system event={}\r\n", id));
+        eventlog::write_system_event(
+            id,
+            level,
+            b"Microsoft-Windows-MemoryDiagnostics-Results",
+            record.summary(),
+        );
+        crate::hal::serial::write_string_always(&alloc::format!(
+            "[MEMORY-RESULT] system event={}\r\n",
+            id
+        ));
     }
     let report = alloc::format!("Windows Memory Diagnostic\r\n{}\r\nStatus: {}\r\nCompleted passes: {}\r\nTested bytes per pass: {}\r\nAvailable bytes: {}\r\nExcluded bytes: {}\r\nErrors: {}\r\nFirst failure: address={:#x} expected={:#x} actual={:#x}\r\n", record.summary(), record.status, record.passes, record.tested, record.available, record.excluded, record.errors, record.address, record.expected, record.actual);
-    let write = |path, data: &[u8]| crate::fs::system_volume::write(path, data).or_else(|_| crate::fs::system_volume::create(path, data));
-    let saved = write("C:\\Windows\\MemoryDiagnosticResults.txt", report.as_bytes()).is_ok();
+    let write = |path, data: &[u8]| {
+        crate::fs::system_volume::write(path, data)
+            .or_else(|_| crate::fs::system_volume::create(path, data))
+    };
+    let saved = write(
+        "C:\\Windows\\MemoryDiagnosticResults.txt",
+        report.as_bytes(),
+    )
+    .is_ok();
     let pending = write("C:\\Windows\\MemoryDiagnosticResults.bin", bytes).is_ok();
     // Only acknowledge after both durable outputs exist. Winload retries an
     // unacknowledged result on the next boot rather than losing it on a crash.
     if saved && pending && crate::fs::system_volume::flush().is_ok() {
         let acknowledged = write("C:\\Windows\\MemoryDiagnosticResults.ack", bytes)
-            .and_then(|()| crate::fs::system_volume::flush()).is_ok();
-        crate::hal::serial::write_string_always(&alloc::format!("[MEMORY-RESULT] acknowledged={} run={}\r\n", acknowledged, record.run_id));
+            .and_then(|()| crate::fs::system_volume::flush())
+            .is_ok();
+        crate::hal::serial::write_string_always(&alloc::format!(
+            "[MEMORY-RESULT] acknowledged={} run={}\r\n",
+            acknowledged,
+            record.run_id
+        ));
     }
-    crate::hal::serial::write_string_always(&alloc::format!("[MEMORY-RESULT] published status={} report={} notification={}\r\n", record.status, saved, pending));
+    crate::hal::serial::write_string_always(&alloc::format!(
+        "[MEMORY-RESULT] published status={} report={} notification={}\r\n",
+        record.status,
+        saved,
+        pending
+    ));
 }

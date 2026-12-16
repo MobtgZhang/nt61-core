@@ -43,8 +43,11 @@ fn copy_user_by_page(
         let page_offset = va & 0xFFF;
         let chunk = (len - offset).min((0x1000 - page_offset) as usize);
         let frames = PFN_DB.lock();
-        let physical = crate::arch::user_copy_physical(va, to_user).ok_or(STATUS_ACCESS_VIOLATION)?;
-        let frame = frames.entry(physical >> 12).ok_or(STATUS_ACCESS_VIOLATION)?;
+        let physical =
+            crate::arch::user_copy_physical(va, to_user).ok_or(STATUS_ACCESS_VIOLATION)?;
+        let frame = frames
+            .entry(physical >> 12)
+            .ok_or(STATUS_ACCESS_VIOLATION)?;
         if unsafe { (*frame).state() } != MMPFNSTATE::Active {
             return Err(STATUS_ACCESS_VIOLATION);
         }
@@ -181,7 +184,10 @@ pub fn write_user_object<T: Copy>(dst: u64, value: &T) -> Result<(), i32> {
 /// `max_bytes` limits the trusted `length` field before any buffer read.
 pub fn read_user_unicode_string(src: u64, max_bytes: usize) -> Result<alloc::vec::Vec<u16>, i32> {
     let header: UnicodeString = read_user_object(src)?;
-    if header.length == 0 || !header.length.is_multiple_of(2) || header.length > header.maximum_length {
+    if header.length == 0
+        || !header.length.is_multiple_of(2)
+        || header.length > header.maximum_length
+    {
         return Err(STATUS_ACCESS_VIOLATION);
     }
     if header.length as usize > max_bytes || header.buffer.is_null() {
@@ -254,6 +260,9 @@ mod tests {
 
     #[test]
     fn counted_path_rejects_unbounded_allocation() {
-        assert_eq!(read_user_utf16(USER_BASE, u64::MAX), Err(STATUS_ACCESS_VIOLATION));
+        assert_eq!(
+            read_user_utf16(USER_BASE, u64::MAX),
+            Err(STATUS_ACCESS_VIOLATION)
+        );
     }
 }

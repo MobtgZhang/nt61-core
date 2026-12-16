@@ -3,12 +3,12 @@
 //! Process and thread management
 
 pub mod cmdline;
+pub(crate) mod execution_request;
 pub mod process;
 pub mod smoke;
+pub(crate) mod stack_reaper;
 pub mod thread;
 pub(crate) mod thread_list;
-pub(crate) mod stack_reaper;
-pub(crate) mod execution_request;
 pub mod wow64_process;
 pub mod wow64_thread;
 

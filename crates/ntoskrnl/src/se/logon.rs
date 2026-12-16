@@ -83,17 +83,25 @@ pub fn interactive_logon(name: &str, password: &[u8], session_id: u32) -> Option
     if account.rid >= users::FIRST_DYNAMIC_RID {
         crate::fs::system_volume::prepare_interactive_profile(name, &account.sid).ok()?;
     }
-    create_interactive_token(account, session_id).ok().map(core::ptr::NonNull::as_ptr)
+    create_interactive_token(account, session_id)
+        .ok()
+        .map(core::ptr::NonNull::as_ptr)
 }
 
-fn create_interactive_token(account: users::AccountEntry, session_id: u32)
-    -> Result<core::ptr::NonNull<Token>, u32>
-{
+fn create_interactive_token(
+    account: users::AccountEntry,
+    session_id: u32,
+) -> Result<core::ptr::NonNull<Token>, u32> {
     let mut id = super::token::luid::new();
     // SAFETY: id and account.sid are valid for the call.
-    if !unsafe { super::logonsession::se_create_logon_session(
-        &mut id, &account.sid, super::logonsession::LogonType::Interactive, session_id,
-    ) } {
+    if !unsafe {
+        super::logonsession::se_create_logon_session(
+            &mut id,
+            &account.sid,
+            super::logonsession::LogonType::Interactive,
+            session_id,
+        )
+    } {
         return Err(8);
     }
     let mut token = primary_token(account);
@@ -159,7 +167,9 @@ pub fn create_impersonation(primary_user_sid: sid, level: ImpersonationLevel) ->
 /// Returns `None` for SIDs we don't know.
 pub fn name_for_sid(sid: &sid) -> Option<&'static str> {
     let account = users::lookup_by_sid(sid)?;
-    if account.rid == 500 { return Some("Administrator"); }
+    if account.rid == 500 {
+        return Some("Administrator");
+    }
     Some(match account.kind {
         users::AccountKind::System => "SYSTEM",
         users::AccountKind::Administrators => "Administrators",

@@ -121,11 +121,18 @@ static AUTO_REBOOT: AtomicBool = AtomicBool::new(false);
 /// Cache policy while the registry is available; the crash path must not lock it.
 pub fn configure_restart_policy() {
     let configured = crate::registry::cm::query_dword(
-        "System\\CurrentControlSet\\Control\\CrashControl", "AutoReboot",
-    ).unwrap_or(1) != 0;
+        "System\\CurrentControlSet\\Control\\CrashControl",
+        "AutoReboot",
+    )
+    .unwrap_or(1)
+        != 0;
     let enabled = nt61_boot_types::boot_options::active().automatic_restart(configured);
     AUTO_REBOOT.store(enabled, Ordering::Release);
-    crate::hal::serial::write_string_always(if enabled { "[CRASH-POLICY] automatic restart enabled\r\n" } else { "[CRASH-POLICY] automatic restart disabled\r\n" });
+    crate::hal::serial::write_string_always(if enabled {
+        "[CRASH-POLICY] automatic restart enabled\r\n"
+    } else {
+        "[CRASH-POLICY] automatic restart disabled\r\n"
+    });
 }
 
 static LAST_CODE: AtomicU32 = AtomicU32::new(0);
@@ -147,7 +154,11 @@ pub fn init() {
 /// Record the last bugcheck that fired. The crash path calls
 /// this just before halting. Returns the count after the call.
 pub fn record(code: BugCheckCode, p1: u64, p2: u64, p3: u64, p4: u64) -> u32 {
-    LAST_CODE.store(code.as_u32(), Ordering::SeqCst);
+    record_parameters(code.as_u32(), p1, p2, p3, p4)
+}
+
+fn record_parameters(code: u32, p1: u64, p2: u64, p3: u64, p4: u64) -> u32 {
+    LAST_CODE.store(code, Ordering::SeqCst);
     LAST_P1.store(p1, Ordering::SeqCst);
     LAST_P2.store(p2, Ordering::SeqCst);
     LAST_P3.store(p3, Ordering::SeqCst);
@@ -182,12 +193,21 @@ pub fn bugcheck(code: BugCheckCode) -> ! {
 /// Trigger a real bugcheck with parameters. This is the full
 /// surface that the kernel uses for fatal errors.
 pub fn bugcheck_with(code: BugCheckCode, p1: u64, p2: u64, p3: u64, p4: u64) -> ! {
-    record(code, p1, p2, p3, p4);
+    stop_system(code.as_u32(), code.name(), p1, p2, p3, p4)
+}
+
+/// Drivers may report codes outside the kernel's named set.
+pub(crate) fn driver_bugcheck(code: u32, p1: u64, p2: u64, p3: u64, p4: u64) -> ! {
+    stop_system(code, "DRIVER_BUGCHECK", p1, p2, p3, p4)
+}
+
+fn stop_system(code: u32, name: &str, p1: u64, p2: u64, p3: u64, p4: u64) -> ! {
+    record_parameters(code, p1, p2, p3, p4);
 
     crate::hal::serial::write_string_always(&alloc::format!(
         "[FATAL] bugcheck 0x{:08X} ({}) p1=0x{:x} p2=0x{:x} p3=0x{:x} p4=0x{:x}\r\n",
-        code.as_u32(),
-        code.name(),
+        code,
+        name,
         p1,
         p2,
         p3,
@@ -203,7 +223,7 @@ pub fn bugcheck_with(code: BugCheckCode, p1: u64, p2: u64, p3: u64, p4: u64) -> 
     {
         panic!(
             "bugcheck 0x{:08X} p1=0x{:x} p2=0x{:x} p3=0x{:x} p4=0x{:x}",
-            code.as_u32(),
+            code,
             p1,
             p2,
             p3,
@@ -218,12 +238,11 @@ pub fn bugcheck_with(code: BugCheckCode, p1: u64, p2: u64, p3: u64, p4: u64) -> 
 }
 
 #[cfg(not(test))]
-fn paint_bugcheck(code: BugCheckCode, p1: u64, p2: u64, p3: u64, p4: u64) -> ! {
+fn paint_bugcheck(code: u32, p1: u64, p2: u64, p3: u64, p4: u64) -> ! {
     // Paint the Win7-style BSOD via BOOTVID before we halt.
     // The hex representation of the bugcheck code is also the
     // top-line message; parameters are folded into the secondary
     // status line.
-    let code_u32 = code.as_u32();
     let mut secondary = [0u8; 64];
     let label = b"KERNEL BUGCHECK";
     let mut i = 0;
@@ -233,7 +252,7 @@ fn paint_bugcheck(code: BugCheckCode, p1: u64, p2: u64, p3: u64, p4: u64) -> ! {
     }
     let _ = (p1, p2, p3, p4); // fold into secondary if needed
     let secondary_str = core::str::from_utf8(&secondary[..i]).unwrap_or("KERNEL BUGCHECK");
-    crate::drivers::bootvid::bugcheck_screen(code_u32, secondary_str);
+    crate::drivers::bootvid::bugcheck_screen(code, secondary_str);
     // Stop scheduling and interrupts before examining the cached crash policy.
     crate::ke::dispatch::set_panic_stop();
     crate::arch::disable_interrupts();
@@ -244,9 +263,13 @@ fn paint_bugcheck(code: BugCheckCode, p1: u64, p2: u64, p3: u64, p4: u64) -> ! {
         while crate::hal::common::pit::get_system_time_ms().wrapping_sub(start) < 5_000 {
             core::hint::spin_loop();
         }
-        crate::hal::common::power::return_to_firmware(crate::hal::common::power::FirmwareAction::Reboot);
+        crate::hal::common::power::return_to_firmware(
+            crate::hal::common::power::FirmwareAction::Reboot,
+        );
     }
-    crate::hal::serial::write_string_always("[BUGCHECK] automatic restart disabled; system halted\r\n");
+    crate::hal::serial::write_string_always(
+        "[BUGCHECK] automatic restart disabled; system halted\r\n",
+    );
     loop {
         crate::arch::halt();
     }

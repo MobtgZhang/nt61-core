@@ -217,17 +217,29 @@ fn owner_rights_aces_control_the_owners_implicit_rights() {
     let other = sid::well_known(WellKnownSid::World);
     let owner_rights = sid::with_subs([0, 0, 0, 0, 0, 3], 4, 0, 0, 0, 0, 0, 0, 0);
     let handle = handle(&mut token, 8);
-    let acl_bytes = acl(&[(1, 0, WRITE_DAC, owner_rights), (0, 0, READ_CONTROL, owner_rights)]);
+    let acl_bytes = acl(&[
+        (1, 0, WRITE_DAC, owner_rights),
+        (0, 0, READ_CONTROL, owner_rights),
+    ]);
     let owned = descriptor(&user, Some(&acl_bytes), true);
     let unowned = descriptor(&other, Some(&acl_bytes), true);
-    assert_eq!((call(&owned, handle, MAXIMUM).1, call(&owned, handle, MAXIMUM).2), (READ_CONTROL, STATUS_SUCCESS));
+    assert_eq!(
+        (
+            call(&owned, handle, MAXIMUM).1,
+            call(&owned, handle, MAXIMUM).2
+        ),
+        (READ_CONTROL, STATUS_SUCCESS)
+    );
     assert_eq!(call(&owned, handle, WRITE_DAC).2, STATUS_ACCESS_DENIED);
     assert_eq!(call(&unowned, handle, READ_CONTROL).2, STATUS_ACCESS_DENIED);
 
     let acl_bytes = acl(&[(1, 8, WRITE_DAC, owner_rights)]);
     let owned = descriptor(&user, Some(&acl_bytes), true);
     let (_, granted, status, _) = call(&owned, handle, READ_CONTROL | WRITE_DAC);
-    assert_eq!((granted, status), (READ_CONTROL | WRITE_DAC, STATUS_SUCCESS));
+    assert_eq!(
+        (granted, status),
+        (READ_CONTROL | WRITE_DAC, STATUS_SUCCESS)
+    );
     assert!(free_handle(handle));
 }
 
@@ -237,13 +249,18 @@ fn restricted_access_requires_both_sid_sets_and_intersects_maximum_access() {
     let mut token = token();
     let user = token.user;
     let restricted = sid::well_known(WellKnownSid::Users);
-    token.filter(0, &[], &[], &[TokenGroup::new(restricted, 0)]).unwrap();
+    token
+        .filter(0, &[], &[], &[TokenGroup::new(restricted, 0)])
+        .unwrap();
     let handle = handle(&mut token, 8);
     let other = sid::well_known(WellKnownSid::World);
     for entries in [vec![(0, 0, 7, user)], vec![(0, 0, 7, restricted)]] {
         let entries = acl(&entries);
         let sd = descriptor(&other, Some(&entries), true);
-        assert_eq!((call(&sd, handle, 1).1, call(&sd, handle, 1).2), (0, STATUS_ACCESS_DENIED));
+        assert_eq!(
+            (call(&sd, handle, 1).1, call(&sd, handle, 1).2),
+            (0, STATUS_ACCESS_DENIED)
+        );
     }
     let entries = acl(&[(0, 0, 3, user), (0, 0, 6, restricted)]);
     let sd = descriptor(&other, Some(&entries), true);
@@ -261,16 +278,24 @@ fn restricting_deny_aces_and_disabled_user_cannot_be_bypassed_by_ordinary_grants
     let restricted = sid::well_known(WellKnownSid::Users);
     let mut token = token();
     let user = token.user;
-    token.filter(0, &[], &[], &[TokenGroup::new(restricted, 0)]).unwrap();
+    token
+        .filter(0, &[], &[], &[TokenGroup::new(restricted, 0)])
+        .unwrap();
     let handle = handle(&mut token, 8);
-    let entries = acl(&[(1, 0, 1, restricted), (0, 0, 7, user), (0, 0, 7, restricted)]);
+    let entries = acl(&[
+        (1, 0, 1, restricted),
+        (0, 0, 7, user),
+        (0, 0, 7, restricted),
+    ]);
     let sd = descriptor(&other, Some(&entries), true);
     let (_, granted, status, _) = call(&sd, handle, 1);
     assert_eq!((granted, status), (0, STATUS_ACCESS_DENIED));
     let (_, granted, status, _) = call(&sd, handle, MAXIMUM);
     assert_eq!((granted, status), (6, STATUS_SUCCESS));
     assert!(free_handle(handle));
-    token.filter(0, &[TokenGroup::new(user, 0)], &[], &[]).unwrap();
+    token
+        .filter(0, &[TokenGroup::new(user, 0)], &[], &[])
+        .unwrap();
     let handle = self::handle(&mut token, 8);
     let entries = acl(&[(0, 0, 7, user), (0, 0, 7, restricted)]);
     let sd = descriptor(&user, Some(&entries), true);
@@ -286,13 +311,24 @@ fn empty_restricting_intersection_stays_restricted_through_duplicate_and_query()
     let _guard = state_guard();
     let mut token = token();
     let user = token.user;
-    token.filter(0, &[], &[], &[TokenGroup::new(user, 0)]).unwrap();
-    token.filter(0, &[], &[], &[TokenGroup::new(sid::well_known(WellKnownSid::World), 0)]).unwrap();
+    token
+        .filter(0, &[], &[], &[TokenGroup::new(user, 0)])
+        .unwrap();
+    token
+        .filter(
+            0,
+            &[],
+            &[],
+            &[TokenGroup::new(sid::well_known(WellKnownSid::World), 0)],
+        )
+        .unwrap();
     assert_eq!(token.restricted_count, 0);
     let handle = handle(&mut token, 0xa);
     let mut copy = ptr::null_mut();
-    assert_eq!(crate::ntdll::token_duplicate::nt_duplicate_token_kernel(
-        handle, 8, 0, 2, &mut copy), STATUS_SUCCESS);
+    assert_eq!(
+        crate::ntdll::token_duplicate::nt_duplicate_token_kernel(handle, 8, 0, 2, &mut copy),
+        STATUS_SUCCESS
+    );
     let entries = acl(&[(0, 0, 7, user)]);
     let sd = descriptor(&user, Some(&entries), true);
     for value in [handle, copy] {

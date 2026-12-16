@@ -110,11 +110,17 @@ impl DriverReference {
     pub fn acquire(driver: *mut DriverObject) -> Result<Self, i32> {
         let pointer = NonNull::new(driver).ok_or(STATUS_NO_SUCH_DEVICE)?;
         let mut registry = DRIVER_REGISTRY.lock();
-        let entry = registry.iter_mut().flatten()
-            .find(|entry| entry.driver_object == driver
-                && entry.load_state == DriverLoadState::Loaded)
+        let entry = registry
+            .iter_mut()
+            .flatten()
+            .find(|entry| {
+                entry.driver_object == driver && entry.load_state == DriverLoadState::Loaded
+            })
             .ok_or(STATUS_NO_SUCH_DEVICE)?;
-        let next = entry.ref_count.load(Ordering::Relaxed).checked_add(1)
+        let next = entry
+            .ref_count
+            .load(Ordering::Relaxed)
+            .checked_add(1)
             .ok_or(STATUS_INSUFFICIENT_RESOURCES)?;
         entry.ref_count.store(next, Ordering::Relaxed);
         Ok(Self(pointer))

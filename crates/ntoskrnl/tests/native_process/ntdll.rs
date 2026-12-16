@@ -43,7 +43,13 @@ pub mod alert_state;
 
 pub mod apc {
     use super::types::{HANDLE, NTSTATUS, PVOID};
-    pub unsafe fn nt_queue_apc_thread(_: HANDLE, _: PVOID, _: PVOID, _: PVOID, _: PVOID) -> NTSTATUS {
+    pub unsafe fn nt_queue_apc_thread(
+        _: HANDLE,
+        _: PVOID,
+        _: PVOID,
+        _: PVOID,
+        _: PVOID,
+    ) -> NTSTATUS {
         super::status::STATUS_NOT_IMPLEMENTED
     }
 }

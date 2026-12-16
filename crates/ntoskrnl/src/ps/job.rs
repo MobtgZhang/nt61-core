@@ -207,7 +207,9 @@ impl JobObject {
             return STATUS_SUCCESS;
         }
 
-        if list.try_reserve(1).is_err() { return 0xc0000017; }
+        if list.try_reserve(1).is_err() {
+            return 0xc0000017;
+        }
         list.push(process_id);
         self.active_process_count.fetch_add(1, Ordering::Release);
         self.total_process_count.fetch_add(1, Ordering::Release);
@@ -294,7 +296,9 @@ impl JobObject {
         }
 
         let current = self.active_process_memory.load(Ordering::Acquire);
-        current.checked_add(additional_bytes).is_some_and(|total| total <= limit)
+        current
+            .checked_add(additional_bytes)
+            .is_some_and(|total| total <= limit)
     }
 
     /// Check whether the job's CPU time limit has been exceeded.
@@ -437,8 +441,10 @@ pub fn remove_process_from_all_jobs(process_id: u64) {
             job.remove_process(process_id);
         }
     }
-    table.retain(|job| job.flags.load(Ordering::Acquire) & flags::NATIVE_CLOSED == 0
-        || job.active_process_count() != 0);
+    table.retain(|job| {
+        job.flags.load(Ordering::Acquire) & flags::NATIVE_CLOSED == 0
+            || job.active_process_count() != 0
+    });
 }
 
 /// Called once when the handle object retires, including close-source duplicate.
@@ -453,12 +459,18 @@ pub fn close_native_job(job_id: u64) {
 /// Snapshot or update job state while retaining its table-owned lifetime.
 pub fn with_job<T>(job_id: u64, operation: impl FnOnce(&JobObject) -> T) -> Option<T> {
     let table = JOB_TABLE.lock();
-    table.iter().find(|job| job.job_id == job_id).map(|job| operation(job))
+    table
+        .iter()
+        .find(|job| job.job_id == job_id)
+        .map(|job| operation(job))
 }
 
 pub fn process_job(process_id: u64) -> Option<u64> {
     let table = JOB_TABLE.lock();
-    table.iter().find(|job| job.contains_process(process_id)).map(|job| job.job_id)
+    table
+        .iter()
+        .find(|job| job.contains_process(process_id))
+        .map(|job| job.job_id)
 }
 
 /// Open an existing job object by ID
@@ -509,7 +521,9 @@ pub fn terminate_job(job_id: u64, exit_code: u32) -> u32 {
         };
         let list = job.process_list.lock();
         let mut snapshot = Vec::new();
-        if snapshot.try_reserve_exact(list.len()).is_err() { return 0xc0000017; }
+        if snapshot.try_reserve_exact(list.len()).is_err() {
+            return 0xc0000017;
+        }
         snapshot.extend_from_slice(&list);
         job.flags.fetch_or(flags::TERMINATING, Ordering::Release);
         snapshot

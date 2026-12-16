@@ -18,6 +18,7 @@ pub mod bugcheck;
 pub mod dispatch;
 pub mod dpc;
 pub mod exception;
+pub mod instruction_shootdown;
 pub mod interrupt;
 pub mod irql;
 pub mod memdiag;
@@ -31,7 +32,6 @@ pub mod sync;
 pub mod time;
 pub mod timer;
 pub mod tlb_shootdown;
-pub mod instruction_shootdown;
 
 /// Initialize the kernel executive.
 ///

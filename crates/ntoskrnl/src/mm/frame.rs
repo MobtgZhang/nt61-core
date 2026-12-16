@@ -280,13 +280,17 @@ impl BuddyAllocator {
             while cur_order > order {
                 cur_order -= 1;
                 let upper = cur_frame + (1u32 << cur_order);
-                let buddy = if selected < upper { upper } else {
+                let buddy = if selected < upper {
+                    upper
+                } else {
                     let lower = cur_frame;
                     cur_frame = upper;
                     lower
                 };
                 let mut sub_lock = self.free_lists[cur_order].lock();
-                unsafe { (*self.frame_infos.add(buddy as usize)).order = cur_order as u8; }
+                unsafe {
+                    (*self.frame_infos.add(buddy as usize)).order = cur_order as u8;
+                }
                 push_head(&mut sub_lock, buddy, self.buddy_nodes);
             }
             // Mark the block as used.
@@ -309,14 +313,22 @@ impl BuddyAllocator {
     /// Find a requested-order extent within a free block and atomically claim
     /// its PFNs. Keep the rest available, including around live PFN allocations.
     /// Lock order is buddy -> PFN; the PFN allocator never takes the buddy lock.
-    fn take_allocatable(&self, list: &mut FreeListHead, order: usize, requested: usize, min: u64, end: u64) -> Option<(u32, u32)> {
+    fn take_allocatable(
+        &self,
+        list: &mut FreeListHead,
+        order: usize,
+        requested: usize,
+        min: u64,
+        end: u64,
+    ) -> Option<(u32, u32)> {
         let mut cur = list.head;
         while cur != FREE_LIST_END {
             let pages = 1u64 << requested;
             for offset in (0..1u64 << order).step_by(pages as usize) {
                 let selected = cur + offset as u32;
                 let physical = self.base_address + u64::from(selected) * PAGE_SIZE;
-                if physical >= min && physical + pages * PAGE_SIZE <= end
+                if physical >= min
+                    && physical + pages * PAGE_SIZE <= end
                     && !self.block_contains_reserved(selected, requested)
                     && crate::mm::pfn::frame_sync_claim(physical / PAGE_SIZE, pages)
                 {
@@ -387,7 +399,9 @@ impl BuddyAllocator {
                 let _lock = self.free_lists[cur_order].lock();
                 unsafe { (*self.buddy_nodes.add(buddy as usize)).on_list }
             };
-            if on_list == 0 || unsafe { (*self.frame_infos.add(buddy as usize)).order } as usize != cur_order {
+            if on_list == 0
+                || unsafe { (*self.frame_infos.add(buddy as usize)).order } as usize != cur_order
+            {
                 break;
             }
             // Remove buddy from the free list and merge.
@@ -398,7 +412,9 @@ impl BuddyAllocator {
             cur_order += 1;
             cur_frame = core::cmp::min(cur_frame, buddy);
         }
-        unsafe { (*self.frame_infos.add(cur_frame as usize)).order = cur_order as u8; }
+        unsafe {
+            (*self.frame_infos.add(cur_frame as usize)).order = cur_order as u8;
+        }
         let mut lock = self.free_lists[cur_order].lock();
         push_head(&mut lock, cur_frame, self.buddy_nodes);
         drop(lock);
@@ -413,7 +429,9 @@ impl BuddyAllocator {
             list.head = FREE_LIST_END;
             list.count = 0;
         }
-        unsafe { core::ptr::write_bytes(self.buddy_nodes, 0, self.num_frames as usize); }
+        unsafe {
+            core::ptr::write_bytes(self.buddy_nodes, 0, self.num_frames as usize);
+        }
         let mut frame = 0u64;
         let mut free = 0u64;
         while frame < self.num_frames {
@@ -427,14 +445,22 @@ impl BuddyAllocator {
                 if frame % pages != 0 || frame + pages > self.num_frames {
                     break;
                 }
-                if (frame..frame + pages).any(|i| unsafe {
-                    (*self.frame_infos.add(i as usize)).flags != FRAME_FREE
-                }) { break; }
+                if (frame..frame + pages)
+                    .any(|i| unsafe { (*self.frame_infos.add(i as usize)).flags != FRAME_FREE })
+                {
+                    break;
+                }
                 order += 1;
             }
             let pages = 1u64 << order;
-            unsafe { (*self.frame_infos.add(frame as usize)).order = order as u8; }
-            push_head(&mut self.free_lists[order].lock(), frame as u32, self.buddy_nodes);
+            unsafe {
+                (*self.frame_infos.add(frame as usize)).order = order as u8;
+            }
+            push_head(
+                &mut self.free_lists[order].lock(),
+                frame as u32,
+                self.buddy_nodes,
+            );
             frame += pages;
             free += pages;
         }
@@ -511,8 +537,7 @@ static FREE_PAGES: AtomicU64 = AtomicU64::new(0);
 const FRAME_TABLE_ENTRIES: usize = 131072;
 pub(super) const STATIC_COVERAGE: u64 = FRAME_TABLE_ENTRIES as u64 * PAGE_SIZE;
 const ENTRY_BYTES: usize = core::mem::size_of::<FrameInfo>() + core::mem::size_of::<BuddyNode>();
-const FRAME_TABLE_BYTES: usize =
-    FRAME_TABLE_ENTRIES * ENTRY_BYTES;
+const FRAME_TABLE_BYTES: usize = FRAME_TABLE_ENTRIES * ENTRY_BYTES;
 
 // Static bookkeeping buffer.  Kept as `static mut` (rather than
 // `static` + interior mutability) because every accessor already
@@ -574,7 +599,11 @@ pub(super) fn init_dynamic(base: u64, size: u64, physical: u64) -> bool {
     let Some(mapped) = super::bootstrap_ram_address(physical, bytes) else {
         return false;
     };
-    unsafe { BUDDY_ALLOCATOR.lock().init(base, size, mapped as *mut u8, bytes as usize) };
+    unsafe {
+        BUDDY_ALLOCATOR
+            .lock()
+            .init(base, size, mapped as *mut u8, bytes as usize)
+    };
     reserve_range_deferred(physical, bytes);
     DYNAMIC_TABLE_PHYS.store(physical, Ordering::Relaxed);
     true
@@ -586,11 +615,14 @@ pub(super) fn protect_table() -> bool {
         return true;
     }
     let mut buddy = BUDDY_ALLOCATOR.lock();
-    let Some(alias) = super::kernel_heap_map::address(physical, table_bytes(buddy.num_frames * PAGE_SIZE)) else {
+    let Some(alias) =
+        super::kernel_heap_map::address(physical, table_bytes(buddy.num_frames * PAGE_SIZE))
+    else {
         return false;
     };
     buddy.frame_infos = alias as *mut FrameInfo;
-    buddy.buddy_nodes = (alias + buddy.num_frames * core::mem::size_of::<FrameInfo>() as u64) as *mut BuddyNode;
+    buddy.buddy_nodes =
+        (alias + buddy.num_frames * core::mem::size_of::<FrameInfo>() as u64) as *mut BuddyNode;
     true
 }
 
@@ -642,7 +674,10 @@ pub(super) fn reserve_range_deferred(base: u64, size: u64) {
 
 fn mark_reserved(alloc: &mut BuddyAllocator, base: u64, size: u64) -> bool {
     let aligned_base = base & !0xFFF;
-    let Some(aligned_end) = base.checked_add(size).and_then(|end| end.checked_next_multiple_of(4096)) else {
+    let Some(aligned_end) = base
+        .checked_add(size)
+        .and_then(|end| end.checked_next_multiple_of(4096))
+    else {
         return false;
     };
     let start_frame = aligned_base / 4096;

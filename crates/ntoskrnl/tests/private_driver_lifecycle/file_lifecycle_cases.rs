@@ -16,7 +16,9 @@ unsafe fn finish(request: *mut Irp) {
 fn complete_pending() {
     let request = REQUEST.swap(0, Ordering::AcqRel) as *mut Irp;
     assert!(!request.is_null());
-    unsafe { finish(request); }
+    unsafe {
+        finish(request);
+    }
 }
 
 unsafe extern "C" fn handler(device: *mut DeviceObject, request: *mut Irp) -> i32 {
@@ -51,7 +53,10 @@ fn file_lifecycle_requests_retain_same_file_through_pending_cleanup_and_close() 
     let mut requests = file_lifecycle::Requests::reserve().unwrap();
     unsafe {
         for major in [io::major::IRP_MJ_CLEANUP, io::major::IRP_MJ_CLOSE] {
-            assert_eq!(requests.take(major).unwrap().submit(device, &mut *file), STATUS_ACCESS_DENIED);
+            assert_eq!(
+                requests.take(major).unwrap().submit(device, &mut *file),
+                STATUS_ACCESS_DENIED
+            );
             assert_eq!(REQUEST.load(Ordering::Acquire), 0);
         }
         drop(Box::from_raw(device));
@@ -89,11 +94,12 @@ fn opened_file_teardown_still_dispatches_when_pool_is_exhausted() {
     FILE.store(&mut *file as *mut _ as usize, Ordering::Relaxed);
     let mut requests = file_lifecycle::Requests::reserve().unwrap();
     mm::pool::FAIL_AFTER.store(0, Ordering::Relaxed);
-    let statuses = [io::major::IRP_MJ_CLEANUP, io::major::IRP_MJ_CLOSE].map(|major| {
-        unsafe { requests.take(major).unwrap().submit(device, &mut *file) }
-    });
+    let statuses = [io::major::IRP_MJ_CLEANUP, io::major::IRP_MJ_CLOSE]
+        .map(|major| unsafe { requests.take(major).unwrap().submit(device, &mut *file) });
     mm::pool::FAIL_AFTER.store(-1, Ordering::Relaxed);
-    unsafe { drop(Box::from_raw(device)); }
+    unsafe {
+        drop(Box::from_raw(device));
+    }
     assert_eq!(statuses, [STATUS_ACCESS_DENIED; 2]);
     assert_eq!(*SEEN.lock().unwrap(), [18, 2]);
     assert_eq!(mm::pool::live(), baseline);

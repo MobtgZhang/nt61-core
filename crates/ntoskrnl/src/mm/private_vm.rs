@@ -1,4 +1,7 @@
-use crate::libs::ntdll::{status::*, types::{mem, page, NTSTATUS}};
+use crate::libs::ntdll::{
+    status::*,
+    types::{mem, page, NTSTATUS},
+};
 use crate::mm::vas::{self, MmStatus};
 use alloc::vec::Vec;
 use spin::Mutex;
@@ -48,9 +51,15 @@ impl PrivateVm {
         Self(Mutex::new(Vec::new()))
     }
 
-    pub fn allocate(&self, root: u64, requested: u64, size: u64, flags: u32, protect: u32, zero_bits: usize)
-        -> Result<(u64, u64), NTSTATUS>
-    {
+    pub fn allocate(
+        &self,
+        root: u64,
+        requested: u64,
+        size: u64,
+        flags: u32,
+        protect: u32,
+        zero_bits: usize,
+    ) -> Result<(u64, u64), NTSTATUS> {
         let permissions = protection_bits(protect)?;
         if zero_bits != 0 || flags & !(mem::MEM_RESERVE | mem::MEM_COMMIT) != 0 || flags == 0 {
             return Err(STATUS_NOT_IMPLEMENTED);
@@ -59,7 +68,9 @@ impl PrivateVm {
         let commit = flags & mem::MEM_COMMIT != 0;
         if flags == mem::MEM_COMMIT && requested != 0 {
             let (start, end) = aligned_extent(requested, size, PAGE_SIZE)?;
-            let region = regions.iter_mut().find(|region| region.contains(start, end))
+            let region = regions
+                .iter_mut()
+                .find(|region| region.contains(start, end))
                 .ok_or(STATUS_CONFLICTING_ADDRESSES)?;
             commit_pages(root, region, start, end, protect, permissions)?;
             return Ok((start, end - start));
@@ -74,21 +85,34 @@ impl PrivateVm {
                 }
                 start = region.end().next_multiple_of(RESERVE_ALIGNMENT);
             }
-            (start, start.checked_add(size).ok_or(STATUS_INVALID_PARAMETER)?)
+            (
+                start,
+                start.checked_add(size).ok_or(STATUS_INVALID_PARAMETER)?,
+            )
         } else {
             aligned_extent(requested, size, RESERVE_ALIGNMENT)?
         };
-        if start < ARENA_START || end > ARENA_END
-            || regions.iter().any(|region| start < region.end() && region.base < end)
+        if start < ARENA_START
+            || end > ARENA_END
+            || regions
+                .iter()
+                .any(|region| start < region.end() && region.base < end)
             || !vas::private_range_empty(root, start, end - start)
         {
             return Err(STATUS_CONFLICTING_ADDRESSES);
         }
 
         let count = ((end - start) / PAGE_SIZE) as usize;
-        let mut region = Allocation { base: start, initial_protect: protect, pages: Vec::new() };
+        let mut region = Allocation {
+            base: start,
+            initial_protect: protect,
+            pages: Vec::new(),
+        };
         regions.try_reserve(1).map_err(|_| STATUS_NO_MEMORY)?;
-        region.pages.try_reserve_exact(count).map_err(|_| STATUS_NO_MEMORY)?;
+        region
+            .pages
+            .try_reserve_exact(count)
+            .map_err(|_| STATUS_NO_MEMORY)?;
         region.pages.resize(count, 0);
         if commit {
             commit_pages(root, &mut region, start, end, protect, permissions)?;
@@ -98,11 +122,19 @@ impl PrivateVm {
         Ok((start, end - start))
     }
 
-    pub fn free(&self, root: u64, base: u64, size: u64, flags: u32) -> Result<(u64, u64), NTSTATUS> {
+    pub fn free(
+        &self,
+        root: u64,
+        base: u64,
+        size: u64,
+        flags: u32,
+    ) -> Result<(u64, u64), NTSTATUS> {
         let mut regions = self.0.try_lock().ok_or(STATUS_UNSUCCESSFUL)?;
         match flags {
             mem::MEM_RELEASE if size == 0 => {
-                let index = regions.iter().position(|region| region.base == base)
+                let index = regions
+                    .iter()
+                    .position(|region| region.base == base)
                     .ok_or(STATUS_UNABLE_TO_FREE_VM)?;
                 let region = &mut regions[index];
                 let size = region.end() - region.base;
@@ -112,7 +144,9 @@ impl PrivateVm {
             }
             mem::MEM_DECOMMIT => {
                 let (start, end) = aligned_extent(base, size, PAGE_SIZE)?;
-                let region = regions.iter_mut().find(|region| region.contains(start, end))
+                let region = regions
+                    .iter_mut()
+                    .find(|region| region.contains(start, end))
                     .ok_or(STATUS_UNABLE_TO_DECOMMIT_VM)?;
                 decommit_pages(root, region, start, end)?;
                 Ok((start, end - start))
@@ -121,13 +155,19 @@ impl PrivateVm {
         }
     }
 
-    pub fn protect(&self, root: u64, base: u64, size: u64, protect: u32)
-        -> Result<(u64, u64, u32), NTSTATUS>
-    {
+    pub fn protect(
+        &self,
+        root: u64,
+        base: u64,
+        size: u64,
+        protect: u32,
+    ) -> Result<(u64, u64, u32), NTSTATUS> {
         protection_bits(protect)?;
         let (start, end) = aligned_extent(base, size, PAGE_SIZE)?;
         let mut regions = self.0.try_lock().ok_or(STATUS_UNSUCCESSFUL)?;
-        let region = regions.iter_mut().find(|region| region.contains(start, end))
+        let region = regions
+            .iter_mut()
+            .find(|region| region.contains(start, end))
             .ok_or(STATUS_CONFLICTING_ADDRESSES)?;
         let first = region.index(start);
         let last = region.index(end);
@@ -141,7 +181,13 @@ impl PrivateVm {
             if vas::protect_user_range(root, address, PAGE_SIZE, protect) != MmStatus::Ok {
                 for rollback in (first..changed).rev() {
                     let address = region.base + rollback as u64 * PAGE_SIZE;
-                    if vas::protect_user_range(root, address, PAGE_SIZE, u32::from(region.pages[rollback])) != MmStatus::Ok {
+                    if vas::protect_user_range(
+                        root,
+                        address,
+                        PAGE_SIZE,
+                        u32::from(region.pages[rollback]),
+                    ) != MmStatus::Ok
+                    {
                         region.pages[rollback] = protect as u8;
                     }
                 }
@@ -156,14 +202,26 @@ impl PrivateVm {
     pub fn query(&self, root: u64, address: u64) -> Result<Region, NTSTATUS> {
         let base = address & !(PAGE_SIZE - 1);
         let regions = self.0.try_lock().ok_or(STATUS_UNSUCCESSFUL)?;
-        if let Some(region) = regions.iter().find(|region| region.contains(base, base.saturating_add(PAGE_SIZE))) {
+        if let Some(region) = regions
+            .iter()
+            .find(|region| region.contains(base, base.saturating_add(PAGE_SIZE)))
+        {
             let index = region.index(base);
             let protect = region.pages[index];
-            let count = region.pages[index..].iter().take_while(|&&entry| entry == protect).count();
+            let count = region.pages[index..]
+                .iter()
+                .take_while(|&&entry| entry == protect)
+                .count();
             return Ok(Region {
-                base, size: count as u64 * PAGE_SIZE, allocation_base: region.base,
+                base,
+                size: count as u64 * PAGE_SIZE,
+                allocation_base: region.base,
                 allocation_protect: region.initial_protect,
-                state: if protect == 0 { mem::MEM_RESERVE } else { mem::MEM_COMMIT },
+                state: if protect == 0 {
+                    mem::MEM_RESERVE
+                } else {
+                    mem::MEM_COMMIT
+                },
                 protect: u32::from(protect),
             });
         }
@@ -184,10 +242,19 @@ impl PrivateVm {
 }
 
 fn free_region(base: u64) -> Region {
-    Region { base, size: PAGE_SIZE, allocation_base: 0, allocation_protect: 0, state: mem::MEM_FREE, protect: 0 }
+    Region {
+        base,
+        size: PAGE_SIZE,
+        allocation_base: 0,
+        allocation_protect: 0,
+        state: mem::MEM_FREE,
+        protect: 0,
+    }
 }
 
-pub fn with_current<T>(operation: impl FnOnce(&PrivateVm, u64) -> Result<T, NTSTATUS>) -> Result<T, NTSTATUS> {
+pub fn with_current<T>(
+    operation: impl FnOnce(&PrivateVm, u64) -> Result<T, NTSTATUS>,
+) -> Result<T, NTSTATUS> {
     let process = crate::arch::common::percpu::get_current_process();
     let process = unsafe { process.as_ref() }.ok_or(STATUS_ACCESS_DENIED)?;
     let root = process.pml4_phys;
@@ -201,7 +268,9 @@ fn aligned_extent(base: u64, size: u64, alignment: u64) -> Result<(u64, u64), NT
     if size == 0 {
         return Err(STATUS_INVALID_PARAMETER);
     }
-    let end = base.checked_add(size).and_then(|end| end.checked_next_multiple_of(PAGE_SIZE))
+    let end = base
+        .checked_add(size)
+        .and_then(|end| end.checked_next_multiple_of(PAGE_SIZE))
         .ok_or(STATUS_INVALID_PARAMETER)?;
     Ok((base & !(alignment - 1), end))
 }
@@ -217,9 +286,14 @@ fn protection_bits(protect: u32) -> Result<u64, NTSTATUS> {
     Ok(flags | vas::PTE_US)
 }
 
-fn commit_pages(root: u64, region: &mut Allocation, start: u64, end: u64, protect: u32, bits: u64)
-    -> Result<(), NTSTATUS>
-{
+fn commit_pages(
+    root: u64,
+    region: &mut Allocation,
+    start: u64,
+    end: u64,
+    protect: u32,
+    bits: u64,
+) -> Result<(), NTSTATUS> {
     let first = region.index(start);
     let last = region.index(end);
     for index in first..last {
@@ -267,7 +341,12 @@ fn unmap(root: u64, base: u64, size: u64) -> Result<(), NTSTATUS> {
     }
 }
 
-fn decommit_pages(root: u64, region: &mut Allocation, start: u64, end: u64) -> Result<(), NTSTATUS> {
+fn decommit_pages(
+    root: u64,
+    region: &mut Allocation,
+    start: u64,
+    end: u64,
+) -> Result<(), NTSTATUS> {
     let mut index = region.index(start);
     let last = region.index(end);
     while index < last {

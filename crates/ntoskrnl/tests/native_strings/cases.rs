@@ -7,6 +7,46 @@ const INIT: InitAnsi = super::api::nt61_export_RtlInitAnsiString;
 const COPY: CopyUnicode = super::api::nt61_export_RtlCopyUnicodeString;
 
 #[test]
+fn display_driver_crt_string_exports_observe_counts_and_terminators() {
+    use super::api::*;
+
+    let mut bytes = [0x55; 9];
+    let mut wide = [0x5555; 5];
+    let copy: unsafe extern "efiapi" fn(*mut u8, *const u8, usize) -> *mut u8 =
+        nt61_export_strncpy;
+    let text = b"AB\xE9\0unused";
+    unsafe {
+        assert_eq!(nt61_export_strlen(text.as_ptr()), 3);
+        assert_eq!(nt61_export_strchr(text.as_ptr(), 0), text.as_ptr().add(3));
+        assert!(nt61_export_strchr(text.as_ptr(), i32::from(b'u')).is_null());
+        assert_eq!(nt61_export_strcmp(b"\xFF\0".as_ptr(), b"\x7F\0".as_ptr()), 1);
+        assert_eq!(nt61_export__strnicmp(text.as_ptr(), b"ab\xC9\0".as_ptr(), 2), 0);
+        assert_eq!(nt61_export__strnicmp(text.as_ptr(), b"ab\xC9\0".as_ptr(), 3), 32);
+        assert_eq!(nt61_export_strstr(text.as_ptr(), b"B\xE9\0".as_ptr()), text.as_ptr().add(1));
+        assert!(nt61_export_strstr(text.as_ptr(), b"unused\0".as_ptr()).is_null());
+
+        assert_eq!(copy(bytes.as_mut_ptr(), text.as_ptr(), 5), bytes.as_mut_ptr());
+        assert_eq!(&bytes, b"AB\xE9\0\0UUUU");
+        assert_eq!(copy(bytes.as_mut_ptr(), b"xy".as_ptr(), 2), bytes.as_mut_ptr());
+        assert_eq!(&bytes, b"xy\xE9\0\0UUUU");
+        nt61_export_strcpy(bytes.as_mut_ptr(), b"one\0".as_ptr());
+        nt61_export_strcat(bytes.as_mut_ptr(), b"two\0".as_ptr());
+        nt61_export_strncat(bytes.as_mut_ptr(), b"12".as_ptr(), 1);
+        assert_eq!(&bytes, b"onetwo1\0U");
+
+        let text = [0x41, 0xe9, 0, 0x61];
+        nt61_export_wcsncpy(wide.as_mut_ptr(), text.as_ptr(), 4);
+        assert_eq!(wide, [0x41, 0xe9, 0, 0, 0x5555]);
+        assert_eq!(nt61_export__wcsnicmp(text.as_ptr(), [0x61, 0xe9, 0].as_ptr(), 3), 0);
+        assert_eq!(nt61_export__wcsnicmp(text.as_ptr(), [0x61, 0xc9, 0].as_ptr(), 3), 32);
+        assert_eq!(nt61_export_wcsstr(text.as_ptr(), [0xe9, 0].as_ptr()), text.as_ptr().add(1));
+        assert_eq!(nt61_export_wcsstr(text.as_ptr(), [0].as_ptr()), text.as_ptr());
+    }
+    assert_eq!(nt61_export_tolower(i32::from(b'Z')), i32::from(b'z'));
+    assert_eq!(nt61_export_tolower(-1), -1);
+}
+
+#[test]
 fn native_version_and_counted_unicode_contracts_used_by_display_drivers() {
     let (mut major, mut minor, mut build) = (0, 0, 0);
     let mut csd = UnicodeString { length: 0, maximum_length: 0, buffer: null() };
@@ -29,6 +69,20 @@ fn native_version_and_counted_unicode_contracts_used_by_display_drivers() {
     assert_eq!(unsafe { compare(&left, &right_same_size, 1) }, 0);
     let right_different_suffix = UnicodeString { buffer: b[1..].as_ptr(), ..left };
     assert_eq!(unsafe { compare(&left, &right_different_suffix, 1) }, 0xC9);
+
+    let equal = super::api::nt61_export_RtlEqualUnicodeString;
+    let right_same_count = UnicodeString { length: 6, ..right };
+    assert_eq!(unsafe { equal(&left, &right_same_count, 0) }, 0);
+    assert_eq!(unsafe { equal(&left, &right_same_count, 1) }, 1);
+    assert_eq!(unsafe { equal(&left, &right_same_size, 1) }, 0);
+    assert_eq!(unsafe { equal(&left, &right_different_suffix, 1) }, 0);
+    let empty = UnicodeString { length: 0, maximum_length: 0, buffer: null() };
+    assert_eq!(unsafe { equal(&empty, &empty, 0) }, 1);
+
+    let odd_left = UnicodeString { length: 1, maximum_length: 2, buffer: [0x0061].as_ptr() };
+    let odd_right = UnicodeString { buffer: [0x0161].as_ptr(), ..odd_left };
+    assert_eq!(unsafe { equal(&odd_left, &odd_right, 0) }, 1);
+    assert_eq!(unsafe { equal(&odd_left, &odd_right, 1) }, 0);
 }
 
 #[test]

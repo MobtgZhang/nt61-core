@@ -57,11 +57,7 @@ impl TestStats {
         if !self.started {
             self.started = true;
             crate::boot_println!("========================================");
-            crate::boot_println!(
-                "[{} SMOKE] Running {} smoke tests...",
-                self.name,
-                self.name
-            );
+            crate::boot_println!("[{} SMOKE] Running {} smoke tests...", self.name, self.name);
             crate::boot_println!("========================================");
         }
     }

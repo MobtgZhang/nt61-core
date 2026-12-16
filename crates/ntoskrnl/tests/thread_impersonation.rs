@@ -18,17 +18,17 @@ pub mod impersonation;
 pub mod production_token;
 #[path = "../src/se/sid.rs"]
 pub mod sid;
+#[path = "../src/ps/stack_reaper.rs"]
+pub mod stack_reaper;
 #[path = "../src/se/subject_context.rs"]
 pub mod subject_context;
 #[path = "../src/ps/thread.rs"]
 pub mod thread_code;
 #[path = "../src/ps/thread_list.rs"]
 pub mod thread_list;
-#[path = "../src/ps/stack_reaper.rs"]
-pub mod stack_reaper;
 mod ps {
-    pub use crate::{stack_reaper, thread_list};
     pub use crate::{execution_request, impersonation, thread_code as thread};
+    pub use crate::{stack_reaper, thread_list};
     pub mod process {
         use crate::thread_code::Ethread;
         #[repr(C)]
@@ -135,11 +135,18 @@ mod ke {
     }
     pub mod scheduler {
         pub const QUANTUM_DEFAULT: u32 = 6;
-        pub enum Quantum { Standard }
-        pub fn init_thread_quantum(thread: *mut crate::thread_code::Ethread, _: Quantum) {
-            unsafe { (*thread).kthread.quantum_initial = 6; (*thread).kthread.quantum_remaining = 6; }
+        pub enum Quantum {
+            Standard,
         }
-        pub fn get_current_cpu() -> usize { 0 }
+        pub fn init_thread_quantum(thread: *mut crate::thread_code::Ethread, _: Quantum) {
+            unsafe {
+                (*thread).kthread.quantum_initial = 6;
+                (*thread).kthread.quantum_remaining = 6;
+            }
+        }
+        pub fn get_current_cpu() -> usize {
+            0
+        }
         pub unsafe fn add_ready(_: *mut crate::thread_code::Ethread, _: u8) {}
         pub unsafe fn set_priority(thread: *mut crate::thread_code::Ethread, priority: i8) {
             (*thread).kthread.priority = priority;
@@ -331,7 +338,11 @@ mod mm {
             }
             pointer
         }
-        pub fn free_aligned(pointer: *mut u8) { unsafe { free(pointer); } }
+        pub fn free_aligned(pointer: *mut u8) {
+            unsafe {
+                free(pointer);
+            }
+        }
         pub unsafe fn free(pointer: *mut u8) {
             let layout = allocations()
                 .lock()
@@ -578,16 +589,29 @@ fn created_threads_keep_process_membership_when_ready_nodes_move() {
     let mut ready = ps::process::ListEntry::new();
     ready.init();
     unsafe {
-        ready.insert_tail(core::ptr::addr_of_mut!(second.kthread.global_thread_list_entry));
-        ready.insert_tail(core::ptr::addr_of_mut!(first.kthread.global_thread_list_entry));
+        ready.insert_tail(core::ptr::addr_of_mut!(
+            second.kthread.global_thread_list_entry
+        ));
+        ready.insert_tail(core::ptr::addr_of_mut!(
+            first.kthread.global_thread_list_entry
+        ));
         assert_eq!((*first_member).flink, second_member);
         assert_eq!((*second_member).flink, process_head);
         assert_eq!((*first_member).blink, process_head);
         assert_eq!((*second_member).blink, first_member);
         assert_eq!(thread_list::count(&mut process), 2);
-        assert_eq!(thread_list::find(&mut process, first.client_id.unique_thread), Some(first as *mut _));
-        assert_eq!(thread_list::find(&mut process, second.client_id.unique_thread), Some(second as *mut _));
-        assert!(!thread_list::attach(&mut process, first), "duplicate attach must not splice a linked node");
+        assert_eq!(
+            thread_list::find(&mut process, first.client_id.unique_thread),
+            Some(first as *mut _)
+        );
+        assert_eq!(
+            thread_list::find(&mut process, second.client_id.unique_thread),
+            Some(second as *mut _)
+        );
+        assert!(
+            !thread_list::attach(&mut process, first),
+            "duplicate attach must not splice a linked node"
+        );
         // Remove the ready nodes before calling termination. The scheduler
         // boundary in this host harness does not manipulate a real PRCB.
         ready.init();
@@ -621,7 +645,10 @@ fn membership_rejects_wrong_owner_and_detach_is_idempotent() {
         assert!(thread_list::attach(&mut process, &mut thread));
         assert!(!thread_list::attach(&mut process, &mut thread));
         assert_eq!(thread_list::count(&mut process), 1);
-        assert_eq!(thread_list::find(&mut process, 900), Some(&mut thread as *mut _));
+        assert_eq!(
+            thread_list::find(&mut process, 900),
+            Some(&mut thread as *mut _)
+        );
         thread_list::detach(&mut thread);
         thread_list::detach(&mut thread);
         assert_eq!(thread_list::count(&mut process), 0);
@@ -640,14 +667,19 @@ fn concurrent_membership_publication_lookup_and_removal_preserves_links() {
         token: ps::process::TokenFastRef(0),
     });
     let process_address = (&mut *process as *mut ps::process::Eprocess) as usize;
-    let mut threads: Vec<_> = (0..8).map(|id| {
-        let mut thread = Box::new(thread_code::Ethread::new());
-        thread.client_id.unique_thread = id + 1000;
-        thread.threads_process = process_address as *mut _;
-        thread.kthread.process = process_address as *mut _;
-        thread
-    }).collect();
-    let addresses: Vec<_> = threads.iter_mut().map(|thread| (&mut **thread as *mut thread_code::Ethread) as usize).collect();
+    let mut threads: Vec<_> = (0..8)
+        .map(|id| {
+            let mut thread = Box::new(thread_code::Ethread::new());
+            thread.client_id.unique_thread = id + 1000;
+            thread.threads_process = process_address as *mut _;
+            thread.kthread.process = process_address as *mut _;
+            thread
+        })
+        .collect();
+    let addresses: Vec<_> = threads
+        .iter_mut()
+        .map(|thread| (&mut **thread as *mut thread_code::Ethread) as usize)
+        .collect();
     // All owner allocations remain stable until every worker has joined.
     // Only production helpers access links while workers are running.
     std::thread::scope(|scope| {
@@ -658,7 +690,10 @@ fn concurrent_membership_publication_lookup_and_removal_preserves_links() {
                         let process = process_address as *mut ps::process::Eprocess;
                         let thread = address as *mut thread_code::Ethread;
                         assert!(thread_list::attach(process, thread));
-                        assert_eq!(thread_list::find(process, index as u64 + 1000), Some(thread));
+                        assert_eq!(
+                            thread_list::find(process, index as u64 + 1000),
+                            Some(thread)
+                        );
                         let count = thread_list::count(process);
                         assert!((1..=8).contains(&count));
                         thread_list::detach(thread);
@@ -667,7 +702,9 @@ fn concurrent_membership_publication_lookup_and_removal_preserves_links() {
             });
         }
     });
-    unsafe { assert_eq!(thread_list::count(&mut *process), 0); }
+    unsafe {
+        assert_eq!(thread_list::count(&mut *process), 0);
+    }
     let head = core::ptr::addr_of_mut!(process.kprocess_thread_list_head);
     assert_eq!(process.kprocess_thread_list_head.flink, head);
     assert_eq!(process.kprocess_thread_list_head.blink, head);
@@ -687,13 +724,17 @@ fn asynchronous_worker_keeps_submitting_identity_and_restores_its_token() {
     arch::common::percpu::CURRENT.with(|current| current.set(&mut caller));
     // A primary token is copied, rather than borrowed by the queued request.
     let primary_request = effective_token::get_current_thread_token()
-        .snapshot_for_worker().unwrap();
+        .snapshot_for_worker()
+        .unwrap();
     assert_ne!(primary_request.token.token() as *const Token, primary);
-    assert_eq!(primary_request.token.token().token_type,
-        production_token::TokenTypeEnum::TokenImpersonation);
+    assert_eq!(
+        primary_request.token.token().token_type,
+        production_token::TokenTypeEnum::TokenImpersonation
+    );
     caller.impersonation.replace(snapshot()).unwrap();
     let request = effective_token::get_current_thread_token()
-        .snapshot_for_worker().unwrap();
+        .snapshot_for_worker()
+        .unwrap();
     caller.impersonation.revert();
     let mut worker = thread_code::Ethread::new();
     worker.threads_process = &mut process;
@@ -701,10 +742,14 @@ fn asynchronous_worker_keeps_submitting_identity_and_restores_its_token() {
     assert!(privilege::system_logon());
     impersonation::with_current_thread_token(request, || {
         let effective = effective_token::get_current_thread_token();
-        assert!(effective.as_ref().unwrap().user.equals(
-            &sid::sid::well_known(sid::WellKnownSid::AnonymousLogon)));
+        assert!(effective
+            .as_ref()
+            .unwrap()
+            .user
+            .equals(&sid::sid::well_known(sid::WellKnownSid::AnonymousLogon)));
         assert!(!privilege::system_logon());
-    }).unwrap();
+    })
+    .unwrap();
     assert!(privilege::system_logon());
     assert!(worker.impersonation.reference().is_none());
     // Existing worker impersonation also survives a failed/unwinding command.
@@ -717,12 +762,16 @@ fn asynchronous_worker_keeps_submitting_identity_and_restores_its_token() {
         });
     }));
     assert!(failure.is_err());
-    assert_eq!(worker.impersonation.reference().unwrap().token.token() as *const Token,
-        original.token.token() as *const Token);
+    assert_eq!(
+        worker.impersonation.reference().unwrap().token.token() as *const Token,
+        original.token.token() as *const Token
+    );
     drop(original);
     worker.impersonation.revert();
     arch::common::percpu::CURRENT.with(|current| current.set(core::ptr::null_mut()));
-    unsafe { mm::pool::free(primary.cast()); }
+    unsafe {
+        mm::pool::free(primary.cast());
+    }
     assert_eq!(mm::pool::live(), 0);
 }
 

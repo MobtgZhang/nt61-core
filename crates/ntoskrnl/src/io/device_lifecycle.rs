@@ -3,7 +3,8 @@ use super::{DeviceObject, DevicePnPState, MAX_DEVICES};
 use crate::mm::pool;
 use core::sync::atomic::Ordering;
 
-pub(super) static DEVICE_GRAPH_LOCK: crate::ke::sync::Spinlock<()> = crate::ke::sync::Spinlock::new(());
+pub(super) static DEVICE_GRAPH_LOCK: crate::ke::sync::Spinlock<()> =
+    crate::ke::sync::Spinlock::new(());
 
 /// Publish a fully initialized caller-owned device in its driver's list.
 ///
@@ -24,7 +25,9 @@ pub(super) unsafe fn publish_device_with(
     device: *mut DeviceObject,
     initialize: impl FnOnce(),
 ) -> bool {
-    if device.is_null() { return false; }
+    if device.is_null() {
+        return false;
+    }
     let _graph = DEVICE_GRAPH_LOCK.lock();
     let driver = (*device).driver_object;
     if driver.is_null() || (*device).ref_count.load(Ordering::Acquire) != 1 {
@@ -34,7 +37,9 @@ pub(super) unsafe fn publish_device_with(
     let mut count = 0;
     while !current.is_null() {
         count += 1;
-        if current == device || count >= MAX_DEVICES { return false; }
+        if current == device || count >= MAX_DEVICES {
+            return false;
+        }
         current = (*current).next_device;
     }
     initialize();

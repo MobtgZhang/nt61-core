@@ -20,7 +20,10 @@ fn binding_prevents_unload_callback_and_device_delete_until_final_drop() {
     let target = device(pointer, 0);
     unsafe {
         assert!(device_lifecycle::publish_device(target));
-        assert!(register_start_type_driver(pointer, ServiceStartType::DemandStart));
+        assert!(register_start_type_driver(
+            pointer,
+            ServiceStartType::DemandStart
+        ));
     }
     let before = CALLED.load(Ordering::Relaxed);
     let binding = FileDeviceBinding::find(b"FB1").unwrap();
@@ -34,12 +37,19 @@ fn binding_prevents_unload_callback_and_device_delete_until_final_drop() {
     }
     assert_eq!(CALLED.load(Ordering::Relaxed), before);
     drop(binding);
-    unsafe { assert!(!unload_driver(pointer)); }
+    unsafe {
+        assert!(!unload_driver(pointer));
+    }
     drop(clone);
-    unsafe { assert!(unload_driver(pointer)); }
+    unsafe {
+        assert!(unload_driver(pointer));
+    }
     assert_eq!(CALLED.load(Ordering::Relaxed), before + 1);
     assert!(owner.device_object.is_null());
-    assert!(matches!(FileDeviceBinding::find(b"FB1"), Err(STATUS_OBJECT_NAME_NOT_FOUND)));
+    assert!(matches!(
+        FileDeviceBinding::find(b"FB1"),
+        Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    ));
 }
 
 #[test]
@@ -48,14 +58,25 @@ fn missing_device_and_overflow_roll_back_driver_ownership() {
     let mut name = [0x46, 0x42, 0x32];
     let mut owner = driver(&mut name);
     let pointer = &mut *owner as *mut _;
-    unsafe { assert!(register_start_type_driver(pointer, ServiceStartType::DemandStart)); }
-    assert!(matches!(FileDeviceBinding::find(b"FB2"), Err(STATUS_NO_SUCH_DEVICE)));
+    unsafe {
+        assert!(register_start_type_driver(
+            pointer,
+            ServiceStartType::DemandStart
+        ));
+    }
+    assert!(matches!(
+        FileDeviceBinding::find(b"FB2"),
+        Err(STATUS_NO_SUCH_DEVICE)
+    ));
     let target = device(pointer, 0);
     unsafe {
         assert!(device_lifecycle::publish_device(target));
         (*target).ref_count.store(u32::MAX, Ordering::Relaxed);
     }
-    assert!(matches!(FileDeviceBinding::find(b"FB2"), Err(STATUS_INSUFFICIENT_RESOURCES)));
+    assert!(matches!(
+        FileDeviceBinding::find(b"FB2"),
+        Err(STATUS_INSUFFICIENT_RESOURCES)
+    ));
     unsafe {
         assert_eq!((*target).ref_count.load(Ordering::Relaxed), u32::MAX);
         (*target).ref_count.store(1, Ordering::Relaxed);
@@ -67,15 +88,27 @@ fn missing_device_and_overflow_roll_back_driver_ownership() {
 #[test]
 fn disabled_or_uninitialized_driver_cannot_be_bound() {
     let _lock = TEST_LOCK.lock();
-    for (suffix, start_type) in [(0x33, ServiceStartType::Disabled), (0x34, ServiceStartType::DemandStart)] {
+    for (suffix, start_type) in [
+        (0x33, ServiceStartType::Disabled),
+        (0x34, ServiceStartType::DemandStart),
+    ] {
         let mut name = [0x46, 0x42, suffix];
         let mut owner = driver(&mut name);
-        if suffix == 0x34 { owner.driver_init = Some(failure); }
+        if suffix == 0x34 {
+            owner.driver_init = Some(failure);
+        }
         let pointer = &mut *owner as *mut _;
-        unsafe { assert!(register_start_type_driver(pointer, start_type)); }
+        unsafe {
+            assert!(register_start_type_driver(pointer, start_type));
+        }
         let ascii = [b'F', b'B', suffix as u8];
-        assert!(matches!(DriverReference::find(&ascii), Err(STATUS_OBJECT_NAME_NOT_FOUND)));
-        unsafe { assert!(unload_driver(pointer)); }
+        assert!(matches!(
+            DriverReference::find(&ascii),
+            Err(STATUS_OBJECT_NAME_NOT_FOUND)
+        ));
+        unsafe {
+            assert!(unload_driver(pointer));
+        }
     }
 }
 
@@ -88,11 +121,16 @@ fn binding_clone_retains_original_device_when_list_head_changes() {
     let first = device(pointer, 0);
     unsafe {
         assert!(device_lifecycle::publish_device(first));
-        assert!(register_start_type_driver(pointer, ServiceStartType::DemandStart));
+        assert!(register_start_type_driver(
+            pointer,
+            ServiceStartType::DemandStart
+        ));
     }
     let binding = FileDeviceBinding::find(b"FB5").unwrap();
     let second = device(pointer, 0);
-    unsafe { assert!(device_lifecycle::publish_device(second)); }
+    unsafe {
+        assert!(device_lifecycle::publish_device(second));
+    }
     let clone = binding.try_clone().unwrap();
     let newer = FileDeviceBinding::find(b"FB5").unwrap();
     assert_eq!(clone.device_ptr(), first);
@@ -113,7 +151,10 @@ fn retained_lookup_blocks_concurrent_unload_before_callback() {
     let target = device(pointer, 0);
     unsafe {
         assert!(device_lifecycle::publish_device(target));
-        assert!(register_start_type_driver(pointer, ServiceStartType::DemandStart));
+        assert!(register_start_type_driver(
+            pointer,
+            ServiceStartType::DemandStart
+        ));
     }
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let (drop_tx, drop_rx) = std::sync::mpsc::channel();
@@ -125,11 +166,15 @@ fn retained_lookup_blocks_concurrent_unload_before_callback() {
     });
     held_rx.recv().unwrap();
     let before = CALLED.load(Ordering::Relaxed);
-    unsafe { assert!(!unload_driver(pointer)); }
+    unsafe {
+        assert!(!unload_driver(pointer));
+    }
     assert_eq!(CALLED.load(Ordering::Relaxed), before);
     drop_tx.send(()).unwrap();
     worker.join().unwrap();
-    unsafe { assert!(unload_driver(pointer)); }
+    unsafe {
+        assert!(unload_driver(pointer));
+    }
 }
 
 #[test]
@@ -142,14 +187,20 @@ fn retained_device_lookup_races_actual_graph_locked_deletion() {
         let target = device(pointer, 0);
         unsafe {
             assert!(device_lifecycle::publish_device(target));
-            assert!(register_start_type_driver(pointer, ServiceStartType::DemandStart));
+            assert!(register_start_type_driver(
+                pointer,
+                ServiceStartType::DemandStart
+            ));
         }
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
         let worker_barrier = barrier.clone();
         let worker = std::thread::spawn(move || {
             worker_barrier.wait();
             match FileDeviceBinding::find(b"FB7") {
-                Ok(binding) => { assert!(!binding.device_ptr().is_null()); drop(binding); }
+                Ok(binding) => {
+                    assert!(!binding.device_ptr().is_null());
+                    drop(binding);
+                }
                 Err(status) => assert_eq!(status, STATUS_NO_SUCH_DEVICE),
             }
         });
@@ -157,7 +208,9 @@ fn retained_device_lookup_races_actual_graph_locked_deletion() {
         let deleted = unsafe { delete_device(target) };
         worker.join().unwrap();
         unsafe {
-            if !deleted { assert!(delete_device(target)); }
+            if !deleted {
+                assert!(delete_device(target));
+            }
             assert!(owner.device_object.is_null());
             assert!(unload_driver(pointer));
         }
@@ -174,7 +227,10 @@ fn lookup_cannot_enter_driver_after_unload_reservation() {
     let target = device(pointer, 0);
     unsafe {
         assert!(device_lifecycle::publish_device(target));
-        assert!(register_start_type_driver(pointer, ServiceStartType::DemandStart));
+        assert!(register_start_type_driver(
+            pointer,
+            ServiceStartType::DemandStart
+        ));
     }
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     *UNLOAD_GATE.lock().unwrap() = Some(barrier.clone());
@@ -184,7 +240,10 @@ fn lookup_cannot_enter_driver_after_unload_reservation() {
     barrier.wait();
     // The callback has entered but has not deleted its device. Lookup must
     // reject the Unloading record even though both allocations still exist.
-    assert!(matches!(FileDeviceBinding::find(b"FB9"), Err(STATUS_OBJECT_NAME_NOT_FOUND)));
+    assert!(matches!(
+        FileDeviceBinding::find(b"FB9"),
+        Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    ));
     barrier.wait();
     assert!(worker.join().unwrap());
     *UNLOAD_GATE.lock().unwrap() = None;
@@ -204,17 +263,23 @@ fn graph_publication_rejects_duplicates_and_device_limit_atomically() {
             (*first).namespace_handle = 1;
         }));
         assert_eq!((*owner.device_object).namespace_handle, 1);
-        assert!(!device_lifecycle::publish_device_with(first, || panic!("duplicate was published")));
+        assert!(!device_lifecycle::publish_device_with(first, || panic!(
+            "duplicate was published"
+        )));
         for _ in 1..MAX_DEVICES {
             let next = device(pointer, 0);
             assert!(device_lifecycle::publish_device(next));
         }
         let rejected = device(pointer, 0);
         let original_head = owner.device_object;
-        assert!(!device_lifecycle::publish_device_with(rejected, || panic!("full list was published")));
+        assert!(!device_lifecycle::publish_device_with(rejected, || panic!(
+            "full list was published"
+        )));
         assert_eq!(owner.device_object, original_head);
         assert!((*rejected).next_device.is_null());
         drop(Box::from_raw(rejected));
-        while !owner.device_object.is_null() { assert!(delete_device(owner.device_object)); }
+        while !owner.device_object.is_null() {
+            assert!(delete_device(owner.device_object));
+        }
     }
 }

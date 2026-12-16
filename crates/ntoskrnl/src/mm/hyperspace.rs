@@ -47,20 +47,23 @@ fn hyperspace_pte(slot: u64) -> *mut MMPTE {
     }
     // The permanent bank map is inherited by every process. Low identity
     // pointers cease to name physical tables once a user image replaces them.
-    let table_address = |physical| {
-        crate::mm::kernel_physical_alias(physical, 4096).unwrap_or(physical)
-    };
+    let table_address =
+        |physical| crate::mm::kernel_physical_alias(physical, 4096).unwrap_or(physical);
     // SAFETY: the current root and its present non-large descendants remain
     // allocated while the caller holds the hyperspace slot lock.
-    let pml4e = unsafe { core::ptr::read_volatile((table_address(root) as *const u64).add(MI_HYPERSPACE_INDEX)) };
+    let pml4e = unsafe {
+        core::ptr::read_volatile((table_address(root) as *const u64).add(MI_HYPERSPACE_INDEX))
+    };
     if pml4e & PTE_P == 0 {
         return core::ptr::null_mut();
     }
-    let pdpte = unsafe { core::ptr::read_volatile(table_address(pml4e & PTE_ADDR_MASK) as *const u64) };
+    let pdpte =
+        unsafe { core::ptr::read_volatile(table_address(pml4e & PTE_ADDR_MASK) as *const u64) };
     if pdpte & PTE_P == 0 || pdpte & PTE_PS != 0 {
         return core::ptr::null_mut();
     }
-    let pde = unsafe { core::ptr::read_volatile(table_address(pdpte & PTE_ADDR_MASK) as *const u64) };
+    let pde =
+        unsafe { core::ptr::read_volatile(table_address(pdpte & PTE_ADDR_MASK) as *const u64) };
     if pde & PTE_P == 0 || pde & PTE_PS != 0 {
         return core::ptr::null_mut();
     }
@@ -81,23 +84,35 @@ static HYPERSPACE_SLOTS: Spinlock<[bool; HYPERSPACE_ENTRIES as usize]> =
 /// Exhaustion or a missing window fails without replacing an active mapping.
 #[cfg(target_arch = "x86_64")]
 pub fn map_hyperspace_pages(pfn: u64, pages: u64) -> u64 {
-    if pages == 0 || pages > HYPERSPACE_ENTRIES ||
-        pfn.checked_add(pages - 1).filter(|&last| last <= (0x000f_ffff_ffff_f000 >> 12)).is_none() {
+    if pages == 0
+        || pages > HYPERSPACE_ENTRIES
+        || pfn
+            .checked_add(pages - 1)
+            .filter(|&last| last <= (0x000f_ffff_ffff_f000 >> 12))
+            .is_none()
+    {
         return 0;
     }
     let mut slots = HYPERSPACE_SLOTS.lock();
     let count = pages as usize;
-    let Some(start) = slots.windows(count).position(|span| span.iter().all(|&used| !used)) else {
+    let Some(start) = slots
+        .windows(count)
+        .position(|span| span.iter().all(|&used| !used))
+    else {
         return 0;
     };
     // Preflight the whole range before changing the shared page tables.
     for offset in 0..count {
-        if hyperspace_pte((start + offset) as u64).is_null() { return 0; }
+        if hyperspace_pte((start + offset) as u64).is_null() {
+            return 0;
+        }
     }
     for offset in 0..count {
         let slot = start + offset;
         let va = HYPERSPACE_BASE + slot as u64 * 4096;
-        unsafe { (*hyperspace_pte(slot as u64)).set_hardware((pfn + offset as u64) << 12, 0x63); }
+        unsafe {
+            (*hyperspace_pte(slot as u64)).set_hardware((pfn + offset as u64) << 12, 0x63);
+        }
         crate::mm::vas::invalidate_tlb(va);
         slots[slot] = true;
     }
@@ -111,11 +126,17 @@ pub fn map_hyperspace(pfn: u64) -> u64 {
 /// Non-x86 targets expose RAM through a boot-time physical identity map.
 #[cfg(not(target_arch = "x86_64"))]
 pub fn map_hyperspace_pages(pfn: u64, pages: u64) -> u64 {
-    if pages == 0 || pages > HYPERSPACE_ENTRIES { return 0; }
-    let Some(end) = pfn.checked_add(pages) else { return 0; };
+    if pages == 0 || pages > HYPERSPACE_ENTRIES {
+        return 0;
+    }
+    let Some(end) = pfn.checked_add(pages) else {
+        return 0;
+    };
     for frame in pfn..end {
         let pa = crate::mm::pte::pfn_to_phys(frame);
-        if !crate::arch::map_page(pa, pa, crate::mm::pte::PTE_RW) { return 0; }
+        if !crate::arch::map_page(pa, pa, crate::mm::pte::PTE_RW) {
+            return 0;
+        }
     }
     crate::mm::pte::pfn_to_phys(pfn)
 }
@@ -128,8 +149,12 @@ pub fn unmap_hyperspace(va: u64) {
     let slot = (va - HYPERSPACE_BASE) / 4096;
     let mut slots = HYPERSPACE_SLOTS.lock();
     let pte_ptr = hyperspace_pte(slot);
-    if pte_ptr.is_null() || !slots[slot as usize] { return; }
-    unsafe { (*pte_ptr).clear(); }
+    if pte_ptr.is_null() || !slots[slot as usize] {
+        return;
+    }
+    unsafe {
+        (*pte_ptr).clear();
+    }
     crate::mm::vas::invalidate_tlb(va);
     slots[slot as usize] = false;
 }

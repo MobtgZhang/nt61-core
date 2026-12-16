@@ -2,86 +2,88 @@
 //! a host. Memory probes and the clock are supplied by the host fixture.
 #![allow(dead_code, non_camel_case_types)]
 extern crate alloc;
-#[path = "../../fs/src/fs/ntfs/relative_security_descriptor.rs"]
-pub mod relative_security_descriptor;
 #[path = "../../fs/src/fs/ntfs/bootstrap_security.rs"]
 pub mod bootstrap_security;
 #[path = "../../fs/src/fs/ntfs/creation_security.rs"]
 pub mod creation_security;
+#[path = "../../fs/src/fs/ntfs/relative_security_descriptor.rs"]
+pub mod relative_security_descriptor;
 pub mod fs {
     pub mod ntfs {
         pub(crate) use crate::relative_security_descriptor;
     }
 }
-#[path = "native_sync/legacy_service_cases.rs"]
-mod legacy_service_cases;
+#[path = "../src/se/acl.rs"]
+pub mod acl;
 #[path = "native_sync/file_pin_cases.rs"]
 mod file_pin_cases;
 #[path = "native_sync/ktm_cases.rs"]
 mod ktm_cases;
+#[path = "native_sync/legacy_service_cases.rs"]
+mod legacy_service_cases;
+#[path = "../src/se/token.rs"]
+pub mod production_token;
+#[path = "../src/se/sid.rs"]
+pub mod sid;
 #[path = "../../libs/ntdll/src/ntdll/tls_slots.rs"]
 mod tls_slots;
 #[path = "native_sync/uuid_cases.rs"]
 mod uuid_cases;
-#[path = "../src/se/acl.rs"]
-pub mod acl;
-#[path = "../src/se/sid.rs"]
-pub mod sid;
-#[path = "../src/se/token.rs"]
-pub mod production_token;
 pub mod se {
-    pub use crate::{acl, sid, production_token as token};
+    pub use crate::{acl, production_token as token, sid};
 }
 #[path = "native_sync/token_duplicate_cases.rs"]
 mod token_duplicate_cases;
 #[path = "native_sync/token_filter_cases.rs"]
 mod token_filter_cases;
-#[path = "native_sync/token_privilege_cases.rs"]
-mod token_privilege_cases;
-#[path = "native_sync/token_information_cases.rs"]
-mod token_information_cases;
 #[path = "native_sync/token_group_cases.rs"]
 mod token_group_cases;
+#[path = "native_sync/token_information_cases.rs"]
+mod token_information_cases;
+#[path = "native_sync/token_privilege_cases.rs"]
+mod token_privilege_cases;
 pub mod crypto {
     pub mod csprng {
         pub fn fill(bytes: &mut [u8]) -> bool {
-            for (index, byte) in bytes.iter_mut().enumerate() { *byte = index as u8 + 1; }
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                *byte = index as u8 + 1;
+            }
             true
         }
     }
 }
-#[path = "native_sync/coalescable_timer_cases.rs"]
-mod coalescable_timer_cases;
-#[path = "native_sync/section_cases.rs"]
-mod section_cases;
-#[path = "native_sync/namespace_cases.rs"]
-mod namespace_cases;
 #[path = "native_sync/alert_cases.rs"]
 mod alert_cases;
+#[path = "native_sync/coalescable_timer_cases.rs"]
+mod coalescable_timer_cases;
 #[path = "native_sync/debug_filter_cases.rs"]
 mod debug_filter_cases;
-#[path = "native_sync/timer_resolution_cases.rs"]
-mod timer_resolution_cases;
-#[path = "native_sync/job_cases.rs"]
-mod job_cases;
 #[path = "native_sync/io_completion_cases.rs"]
 mod io_completion_cases;
+#[path = "native_sync/job_cases.rs"]
+mod job_cases;
 #[path = "native_sync/kernel32.rs"]
 mod kernel32;
+#[path = "native_sync/namespace_cases.rs"]
+mod namespace_cases;
 #[path = "native_sync/ntdll.rs"]
 pub mod ntdll;
+#[path = "native_sync/section_cases.rs"]
+mod section_cases;
+#[path = "native_sync/timer_resolution_cases.rs"]
+mod timer_resolution_cases;
 pub mod libs {
     pub use crate::ntdll;
     pub mod kernel32 {
         pub use crate::kernel32::error;
     }
 }
+#[path = "native_sync/access_check_cases.rs"]
+mod access_check_cases;
 #[path = "../../libs/advapi32/src/advapi32/token_calls.rs"]
 mod advapi_token_calls;
 #[path = "native_sync/advapi_token_cases.rs"]
 mod advapi_token_cases;
-#[path = "native_sync/access_check_cases.rs"]
-mod access_check_cases;
 pub mod ke {
     pub mod sync {
         pub struct Spinlock<T>(std::sync::Mutex<T>);
@@ -173,7 +175,10 @@ pub mod ps {
             let thread = get_current_ethread();
             (unsafe { (*thread).client_id.unique_thread } == tid).then_some(thread)
         }
-        pub fn with_thread_user_alert(tid: u64, operation: impl FnOnce(&crate::ntdll::alert_state::UserAlertState) -> i32) -> Option<i32> {
+        pub fn with_thread_user_alert(
+            tid: u64,
+            operation: impl FnOnce(&crate::ntdll::alert_state::UserAlertState) -> i32,
+        ) -> Option<i32> {
             find_thread_by_tid(tid).map(|thread| operation(unsafe { &(*thread).user_alert }))
         }
         pub fn set_tid(tid: u64) {
@@ -197,7 +202,9 @@ pub mod arch {
 }
 pub mod mm {
     pub mod pool {
-        pub enum PoolType { NonPaged }
+        pub enum PoolType {
+            NonPaged,
+        }
         std::thread_local! {
             pub static FAIL_AFTER: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
         }
@@ -205,14 +212,23 @@ pub mod mm {
         pub fn allocate(_: PoolType, size: usize) -> *mut u8 {
             let fail = FAIL_AFTER.with(|limit| match limit.get() {
                 Some(0) => true,
-                Some(value) => { limit.set(Some(value - 1)); false }
+                Some(value) => {
+                    limit.set(Some(value - 1));
+                    false
+                }
                 None => false,
             });
-            if fail { return core::ptr::null_mut(); }
+            if fail {
+                return core::ptr::null_mut();
+            }
             let layout = std::alloc::Layout::from_size_align(size + 16, 16).unwrap();
             let allocation = unsafe { std::alloc::alloc(layout) };
-            if allocation.is_null() { return allocation; }
-            unsafe { allocation.cast::<usize>().write(size + 16); }
+            if allocation.is_null() {
+                return allocation;
+            }
+            unsafe {
+                allocation.cast::<usize>().write(size + 16);
+            }
             LIVE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             unsafe { allocation.add(16) }
         }
@@ -220,12 +236,16 @@ pub mod mm {
             let allocation = unsafe { pointer.sub(16) };
             let size = unsafe { allocation.cast::<usize>().read() };
             let layout = std::alloc::Layout::from_size_align(size, 16).unwrap();
-            unsafe { std::alloc::dealloc(allocation, layout); }
+            unsafe {
+                std::alloc::dealloc(allocation, layout);
+            }
             LIVE.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
         }
     }
     pub mod user_copy {
-        pub fn probe_user_read(address: u64, size: usize) -> Result<(), i32> { probe_user_write(address, size) }
+        pub fn probe_user_read(address: u64, size: usize) -> Result<(), i32> {
+            probe_user_write(address, size)
+        }
         std::thread_local! { pub static FAIL_WRITE: core::cell::Cell<u64> = const { core::cell::Cell::new(0) }; }
         pub fn probe_user_write(address: u64, size: usize) -> Result<(), i32> {
             if size != 0 && address < 0x1000 {
@@ -240,7 +260,9 @@ pub mod mm {
         }
         pub fn write_user_object<T: Copy>(address: u64, value: &T) -> Result<(), i32> {
             probe_user_write(address, core::mem::size_of::<T>())?;
-            if FAIL_WRITE.with(|value| value.get() == address) { return Err(0xc0000005u32 as i32); }
+            if FAIL_WRITE.with(|value| value.get() == address) {
+                return Err(0xc0000005u32 as i32);
+            }
             unsafe {
                 (address as *mut T).write_unaligned(*value);
             }
@@ -248,7 +270,9 @@ pub mod mm {
         }
         pub fn copy_to_user(target: u64, bytes: &[u8]) -> Result<(), i32> {
             probe_user_write(target, bytes.len())?;
-            if FAIL_WRITE.with(|value| value.get() == target) { return Err(0xc0000005u32 as i32); }
+            if FAIL_WRITE.with(|value| value.get() == target) {
+                return Err(0xc0000005u32 as i32);
+            }
             unsafe {
                 core::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
             }
@@ -578,7 +602,13 @@ fn section_basic_information_matches_native_layout_and_close_lifetime() {
         );
         assert_eq!(length, 0);
         assert_eq!(
-            nt_query_section(section, 0, bytes.as_mut_ptr().cast(), 24, 1usize as *mut usize),
+            nt_query_section(
+                section,
+                0,
+                bytes.as_mut_ptr().cast(),
+                24,
+                1usize as *mut usize
+            ),
             STATUS_ACCESS_VIOLATION
         );
         assert_eq!(bytes, [0xcc; 32]);
@@ -764,7 +794,7 @@ fn mutant_recursion_ownership_aliases_and_abandonment() {
             STATUS_TIMEOUT
         );
         ps::thread::set_tid(701);
-    ntdll::alert::take_current_alert();
+        ntdll::alert::take_current_alert();
         assert_eq!(
             nt_query_mutant(
                 alias,
@@ -827,7 +857,7 @@ fn mutant_recursion_ownership_aliases_and_abandonment() {
         assert_eq!(nt_close_sync(alias), STATUS_SUCCESS);
         assert_eq!(nt_close_sync(event), STATUS_SUCCESS);
         ps::thread::set_tid(701);
-    ntdll::alert::take_current_alert();
+        ntdll::alert::take_current_alert();
     }
 }
 
@@ -1095,7 +1125,10 @@ fn notification_event_reference_signals_original_object_after_handle_reuse() {
     assert_eq!(replacement, event);
     reference.signal();
     assert_eq!(wait.poll(), Some(STATUS_SUCCESS));
-    assert_eq!(nt_wait_for_single_object_kernel(replacement, 0, Some(0)), STATUS_TIMEOUT);
+    assert_eq!(
+        nt_wait_for_single_object_kernel(replacement, 0, Some(0)),
+        STATUS_TIMEOUT
+    );
     drop((wait, reference));
     assert!(ntdll::file::free_handle(replacement));
 }

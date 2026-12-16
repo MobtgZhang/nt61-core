@@ -14,14 +14,20 @@ pub(crate) struct Requests {
 
 impl Requests {
     pub const fn new() -> Self {
-        Self { cleanup: None, close: None }
+        Self {
+            cleanup: None,
+            close: None,
+        }
     }
 
     pub fn reserve() -> Result<Self, i32> {
         // Locals own each allocation so a partially acquired pair rolls back.
         let cleanup = Request::allocate(super::major::IRP_MJ_CLEANUP)?;
         let close = Request::allocate(super::major::IRP_MJ_CLOSE)?;
-        Ok(Self { cleanup: Some(cleanup), close: Some(close) })
+        Ok(Self {
+            cleanup: Some(cleanup),
+            close: Some(close),
+        })
     }
 
     /// Transfer just one request, ending the FILE_OBJECT field borrow before
@@ -31,7 +37,8 @@ impl Requests {
             super::major::IRP_MJ_CLEANUP => self.cleanup.take(),
             super::major::IRP_MJ_CLOSE => self.close.take(),
             _ => None,
-        }.ok_or(STATUS_INVALID_DEVICE_REQUEST)
+        }
+        .ok_or(STATUS_INVALID_DEVICE_REQUEST)
     }
 }
 
@@ -44,7 +51,9 @@ pub(crate) struct Request {
 impl Request {
     fn allocate(major: u8) -> Result<Self, i32> {
         let irp = super::allocate_irp(1);
-        if irp.is_null() { return Err(STATUS_NO_MEMORY); }
+        if irp.is_null() {
+            return Err(STATUS_NO_MEMORY);
+        }
         Ok(Self { irp, major })
     }
 
@@ -55,7 +64,9 @@ impl Request {
     /// without a lock needed by the driver or pending I/O: cleanup may cancel
     /// and complete those requests itself.
     pub unsafe fn submit(mut self, device: *mut DeviceObject, file: *mut FileObject) -> i32 {
-        if device.is_null() { return STATUS_INVALID_DEVICE_REQUEST; }
+        if device.is_null() {
+            return STATUS_INVALID_DEVICE_REQUEST;
+        }
         let irp = core::mem::replace(&mut self.irp, ptr::null_mut());
         // SAFETY: this request owns one unused stack slot; the caller retains
         // its targets. submit_and_wait takes ownership and frees after completion.

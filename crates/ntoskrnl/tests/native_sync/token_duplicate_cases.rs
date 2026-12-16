@@ -265,12 +265,21 @@ fn process_token_handles_aliases_and_copies_preserve_isolation() {
     let baseline = pool::LIVE.load(Ordering::Relaxed);
     let mut token = Token::new_primary(SID_USERS);
     let target = &mut token as *mut Token as u64;
-    assert_eq!(alloc_token_handle(target, 8, false), Err(STATUS_INVALID_HANDLE));
+    assert_eq!(
+        alloc_token_handle(target, 8, false),
+        Err(STATUS_INVALID_HANDLE)
+    );
 
     FILE_PROCESS.with(|process| process.set(Some(731)));
     let query = alloc_token_handle(target, 8, false).unwrap();
-    assert_eq!(with_sync_access(query, 0x20, |_| Ok(())), Err(STATUS_ACCESS_DENIED));
-    assert_eq!(duplicate_token(query, 8, 0, 1, false, None), Err(STATUS_ACCESS_DENIED));
+    assert_eq!(
+        with_sync_access(query, 0x20, |_| Ok(())),
+        Err(STATUS_ACCESS_DENIED)
+    );
+    assert_eq!(
+        duplicate_token(query, 8, 0, 1, false, None),
+        Err(STATUS_ACCESS_DENIED)
+    );
     let original = alloc_token_handle(target, TOKEN_ALL_ACCESS, false).unwrap();
     let copy = duplicate_token(original, 8, 0, 1, false, None).unwrap();
     let alias = duplicate_sync_handle_with_access(copy, 8, 0, 0).unwrap();
@@ -278,10 +287,19 @@ fn process_token_handles_aliases_and_copies_preserve_isolation() {
     FILE_PROCESS.with(|process| process.set(Some(932)));
     for handle in [query, original, copy, alias] {
         assert!(lookup_handle(handle).is_none());
-        assert_eq!(with_sync_access(handle, 8, |_| Ok(())), Err(STATUS_INVALID_HANDLE));
+        assert_eq!(
+            with_sync_access(handle, 8, |_| Ok(())),
+            Err(STATUS_INVALID_HANDLE)
+        );
         assert_eq!(sync_object_name(handle), Err(STATUS_INVALID_HANDLE));
-        assert_eq!(duplicate_sync_handle_with_access(handle, 0, 0, 3), Err(STATUS_INVALID_HANDLE));
-        assert_eq!(duplicate_token(handle, 8, 0, 1, false, None), Err(STATUS_INVALID_HANDLE));
+        assert_eq!(
+            duplicate_sync_handle_with_access(handle, 0, 0, 3),
+            Err(STATUS_INVALID_HANDLE)
+        );
+        assert_eq!(
+            duplicate_token(handle, 8, 0, 1, false, None),
+            Err(STATUS_INVALID_HANDLE)
+        );
         assert_eq!(close_sync_handle(handle), Err(STATUS_INVALID_HANDLE));
     }
 

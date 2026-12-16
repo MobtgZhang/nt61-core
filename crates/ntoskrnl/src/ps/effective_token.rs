@@ -27,7 +27,9 @@ impl EffectiveTokenReference {
         if let Some(reference) = &self.impersonation {
             return Ok(reference.clone());
         }
-        let source = self.as_ref().ok_or(super::impersonation::ImpersonationError::WrongTokenType)?;
+        let source = self
+            .as_ref()
+            .ok_or(super::impersonation::ImpersonationError::WrongTokenType)?;
         Ok(ImpersonationReference {
             token: super::impersonation::ImpersonationTokenReference::copy_for_worker(source)?,
             level: source.impersonation_level,

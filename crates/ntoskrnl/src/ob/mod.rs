@@ -2064,19 +2064,28 @@ pub fn remove_object_by_name(path: &[u8]) -> bool {
 /// # Safety
 /// The caller owns `body` and serializes its publication/deletion lifecycle.
 pub(crate) unsafe fn remove_external_io_object(handle: u64, body: *mut ()) -> bool {
-    let Some(slot) = handle.checked_sub(1).and_then(|v| usize::try_from(v).ok())
-    else { return false; };
-    if slot >= MAX_HANDLES || body.is_null() { return false; }
+    let Some(slot) = handle.checked_sub(1).and_then(|v| usize::try_from(v).ok()) else {
+        return false;
+    };
+    if slot >= MAX_HANDLES || body.is_null() {
+        return false;
+    }
     let _guard = OB_DELETE_LOCK.lock();
     let header = {
         let mut table = HANDLE_TABLE.lock();
-        if table.valid[slot] == 0 { return false; }
+        if table.valid[slot] == 0 {
+            return false;
+        }
         let header = table.slots[slot];
-        if header.is_null() || header.body() != body
+        if header.is_null()
+            || header.body() != body
             || !matches!(header.type_index(), 30 | 31)
-            || header.ref_count() != 2 || header.handle_count() != 1
+            || header.ref_count() != 2
+            || header.handle_count() != 1
             || header.is_deleting()
-        { return false; }
+        {
+            return false;
+        }
         // One creation reference plus one reference from this sole handle.
         // Detach the external body before the type-specific deletion callback.
         (*header).body = null_mut();

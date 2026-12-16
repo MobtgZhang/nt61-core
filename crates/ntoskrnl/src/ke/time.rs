@@ -99,7 +99,9 @@ pub fn init() {
     crate::hal::serial::write_string("[ke.time] enter\r\n");
     let wall_clock = wall_clock_100ns();
     #[cfg(all(target_arch = "mips64", target_endian = "little"))]
-    crate::hal::serial::write_string_always(&alloc::format!("[RTC] NT epoch 100ns={wall_clock}\r\n"));
+    crate::hal::serial::write_string_always(&alloc::format!(
+        "[RTC] NT epoch 100ns={wall_clock}\r\n"
+    ));
     let _guard = CLOCK_UPDATE.lock();
     WALL_CLOCK_BASE.store(wall_clock, Ordering::SeqCst);
     SYSTEM_TIME.store(wall_clock, Ordering::SeqCst);
@@ -153,7 +155,9 @@ pub fn report_boot_clock() {
     let rtc = wall_clock_100ns();
     let clock = get_time_snapshot();
     crate::hal::serial::write_string_always(&alloc::format!(
-        "[RTC] Ready rtc={rtc} system={} uptime={}\r\n", clock.system_time, clock.interrupt_time,
+        "[RTC] Ready rtc={rtc} system={} uptime={}\r\n",
+        clock.system_time,
+        clock.interrupt_time,
     ));
 }
 

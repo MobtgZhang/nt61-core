@@ -43,8 +43,7 @@ fn mirror_tick() -> &'static DispatcherHeader {
 }
 
 extern "C" fn boot_animation_thread_entry(_context: u64) {
-    // Animation phase: paint one frame per tick until the desktop hands
-    // the display over (or the sequence completes in CMD mode).
+    // Advance playback until LogonUI or CMD takes over the display.
     loop {
         let _ = wait_single(animation_tick(), 15);
         crate::arch::boot::poll_boot_animation();
@@ -83,9 +82,8 @@ pub fn start_basic_display_thread() {
     }
 }
 
-/// Start the boot-animation system thread.  Idempotent: the timer-ISR
-/// fallback in `poll_services()` still works if the scheduler is not
-/// ready yet during early boot.
+/// Start the boot-animation thread once the scheduler is ready. Early boot
+/// advances playback between initialization stages.
 pub fn start_animation_thread() {
     if THREAD_STARTED.swap(true, Ordering::AcqRel) {
         return;

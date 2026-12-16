@@ -916,7 +916,8 @@ pub fn init(base_pfn: PfnNumber, pfn_count: PfnNumber) {
             crate::hal::serial::write_string_always(" pages=");
             crate::mm::write_decimal_u64(pages as u64);
             crate::hal::serial::write_string_always("\r\n");
-            let Some(storage) = crate::mm::bootstrap_ram_address(phys, (pages * 4096) as u64) else {
+            let Some(storage) = crate::mm::bootstrap_ram_address(phys, (pages * 4096) as u64)
+            else {
                 crate::hal::serial::write_string_always(
                     "[FATAL] pfn::init: storage map failed\r\n",
                 );
@@ -1016,7 +1017,6 @@ pub fn init(base_pfn: PfnNumber, pfn_count: PfnNumber) {
                 "[mm] WARN: AArch64 static page-table range unavailable\r\n",
             );
         }
-
     }
 
     reserve_static_page(
@@ -1136,21 +1136,32 @@ pub fn frame_sync_is_initialized() -> bool {
 /// Called with the buddy lock held; this function must never call back into it.
 #[doc(hidden)]
 pub fn frame_sync_claim(base: PfnNumber, count: PfnNumber) -> bool {
-    let Some(end) = base.checked_add(count) else { return false; };
-    if count == 0 { return false; }
+    let Some(end) = base.checked_add(count) else {
+        return false;
+    };
+    if count == 0 {
+        return false;
+    }
     let mut db = PFN_DB.lock();
-    if !db.initialized { return true; }
+    if !db.initialized {
+        return true;
+    }
     let start = base.max(db.lowest_pfn);
     let end = end.min(db.highest_pfn);
     for pfn in start..end {
         let entry = db.entry(pfn).unwrap();
-        if !matches!(unsafe { (*entry).state() }, MMPFNSTATE::Free | MMPFNSTATE::Zeroed) {
+        if !matches!(
+            unsafe { (*entry).state() },
+            MMPFNSTATE::Free | MMPFNSTATE::Zeroed
+        ) {
             return false;
         }
     }
     for pfn in start..end {
         let entry = db.entry(pfn).unwrap();
-        unsafe { db.unlink_entry(entry, pfn); }
+        unsafe {
+            db.unlink_entry(entry, pfn);
+        }
         db.allocate_pfn(pfn);
     }
     true
@@ -1347,10 +1358,9 @@ pub(super) unsafe fn protect_database() -> bool {
         // Static fallback is part of the protected kernel image.
         return true;
     }
-    let Some(alias) = crate::mm::kernel_heap_map::address(
-        PFN_STORAGE_PHYS,
-        PFN_STORAGE_USED as u64,
-    ) else {
+    let Some(alias) =
+        crate::mm::kernel_heap_map::address(PFN_STORAGE_PHYS, PFN_STORAGE_USED as u64)
+    else {
         return false;
     };
     db.pfn_array = alias as *mut MMPFN;

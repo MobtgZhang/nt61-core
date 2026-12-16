@@ -286,7 +286,10 @@ impl KernelHeap {
         let base = self.base.load(Ordering::Relaxed);
         let heap_end = base + self.size.load(Ordering::Relaxed);
         let ptr_addr = ptr as usize;
-        ptr_addr >= base && ptr_addr.checked_add(size).is_some_and(|end| end <= heap_end)
+        ptr_addr >= base
+            && ptr_addr
+                .checked_add(size)
+                .is_some_and(|end| end <= heap_end)
     }
 
     /// # Safety
@@ -410,7 +413,9 @@ impl KernelHeap {
             // handing out memory that may contain live allocations.
             let block_addr = cur as usize;
             let valid_length = cur_size >= core::mem::size_of::<FreeBlock>()
-                && block_addr.checked_add(cur_size).is_some_and(|end| end <= frontier);
+                && block_addr
+                    .checked_add(cur_size)
+                    .is_some_and(|end| end <= frontier);
             if !valid_length {
                 // Unlink the corrupt block in place so it can never be
                 // selected, then keep walking from its successor.
@@ -519,7 +524,9 @@ unsafe impl GlobalAlloc for KernelHeapAllocator {
         // Large PE buffers must not exhaust the fixed boot heap while physical
         // pages are available. Retain the fallback for early MM startup.
         let pages = super::large_heap::allocate(layout);
-        if !pages.is_null() { return pages; }
+        if !pages.is_null() {
+            return pages;
+        }
         let heap = KERNEL_HEAP.alloc(layout);
         if !heap.is_null() || layout.size() >= super::large_heap::THRESHOLD {
             return heap;
@@ -531,7 +538,9 @@ unsafe impl GlobalAlloc for KernelHeapAllocator {
     ///
     /// Caller must ensure every raw-pointer argument is valid and that the accessed memory obeys the kernel aliasing and lifetime rules.
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ptr.is_null() { return; }
+        if ptr.is_null() {
+            return;
+        }
         if KERNEL_HEAP.is_in_heap_range(ptr, layout.size()) {
             KERNEL_HEAP.dealloc(ptr, layout);
         } else {

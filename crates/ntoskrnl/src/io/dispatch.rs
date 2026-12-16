@@ -110,8 +110,9 @@ pub unsafe fn dispatch_irp(device: *mut DeviceObject, irp: *mut Irp) -> i32 {
     } else {
         None
     };
-    let driver = dispatch_guard.as_ref().map_or_else(
-        || (*device).driver_object, |guard| guard.driver());
+    let driver = dispatch_guard
+        .as_ref()
+        .map_or_else(|| (*device).driver_object, |guard| guard.driver());
     if driver.is_null() {
         return complete_irp_with(irp, STATUS_NO_SUCH_DEVICE);
     }
@@ -133,8 +134,11 @@ pub unsafe fn dispatch_irp(device: *mut DeviceObject, irp: *mut Irp) -> i32 {
 /// (wdm.h IoAttachDeviceToDeviceStack).
 pub unsafe fn attach_device(device: *mut DeviceObject, lower: *mut DeviceObject) {
     let _graph = super::device_lifecycle::DEVICE_GRAPH_LOCK.lock();
-    if device.is_null() || lower.is_null() || device == lower
-        || !(*device).attached_device.is_null() || (*lower).attached_to.is_some()
+    if device.is_null()
+        || lower.is_null()
+        || device == lower
+        || !(*device).attached_device.is_null()
+        || (*lower).attached_to.is_some()
     {
         return;
     }

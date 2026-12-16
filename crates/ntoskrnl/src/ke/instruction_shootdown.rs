@@ -15,7 +15,12 @@ static FETCH_DONE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPU
 fn wait_for_all(done: &[AtomicU64; MAX_CPUS], generation: u64) {
     let count = crate::arch::common::smp::cpu_count() as usize;
     assert!((1..=MAX_CPUS).contains(&count));
-    while done.iter().filter(|value| value.load(Ordering::Acquire) >= generation).count() < count {
+    while done
+        .iter()
+        .filter(|value| value.load(Ordering::Acquire) >= generation)
+        .count()
+        < count
+    {
         core::hint::spin_loop();
     }
 }
@@ -39,7 +44,9 @@ pub fn service_pending() {
         FETCH_DONE[cpu].store(generation, Ordering::Release);
         wait_for_all(&FETCH_DONE, generation);
     }
-    if restore { crate::arch::enable_interrupts(); }
+    if restore {
+        crate::arch::enable_interrupts();
+    }
 }
 
 /// Flush all code caches, including aliases and other process address spaces.
@@ -51,14 +58,22 @@ pub fn flush_all() {
     // syscall sender on the same CPU between acquisition and publication.
     let restore = crate::arch::interrupts_enabled();
     crate::arch::disable_interrupts();
-    while BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    while BUSY
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
         service_pending();
         core::hint::spin_loop();
     }
-    GENERATION.try_update(Ordering::AcqRel, Ordering::Acquire, |value| value.checked_add(1))
+    GENERATION
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+            value.checked_add(1)
+        })
         .expect("instruction cache generation exhausted");
     crate::arch::send_tlb_shootdown_ipi();
     service_pending();
     BUSY.store(false, Ordering::Release);
-    if restore { crate::arch::enable_interrupts(); }
+    if restore {
+        crate::arch::enable_interrupts();
+    }
 }

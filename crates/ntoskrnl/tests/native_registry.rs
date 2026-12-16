@@ -51,7 +51,11 @@ pub mod se {
         impl SecuritySubjectContext {
             pub fn capture() -> Self {
                 let client = CLIENT.with(Cell::get);
-                Self(if client.is_null() { crate::ps::process::current().get_token() } else { client })
+                Self(if client.is_null() {
+                    crate::ps::process::current().get_token()
+                } else {
+                    client
+                })
             }
 
             pub fn effective_token(&self) -> *mut Token {
@@ -90,7 +94,10 @@ pub mod libs {
     pub mod ntdll {
         pub use crate::{registry, status, types};
         pub mod file {
-            use crate::{status, types::{HANDLE, NTSTATUS}};
+            use crate::{
+                status,
+                types::{HANDLE, NTSTATUS},
+            };
             use core::sync::atomic::{AtomicUsize, Ordering};
 
             pub static SIGNALED: AtomicUsize = AtomicUsize::new(0);
@@ -116,8 +123,12 @@ pub mod ps {
         pub struct Eprocess {
             pub unique_process_id_full: u64,
         }
-        static FIRST: Eprocess = Eprocess { unique_process_id_full: 1025 };
-        static SECOND: Eprocess = Eprocess { unique_process_id_full: 1026 };
+        static FIRST: Eprocess = Eprocess {
+            unique_process_id_full: 1025,
+        };
+        static SECOND: Eprocess = Eprocess {
+            unique_process_id_full: 1026,
+        };
         std::thread_local! {
             static CURRENT: core::cell::Cell<&'static Eprocess> = const { core::cell::Cell::new(&FIRST) };
         }
@@ -405,12 +416,23 @@ mod mutation_cases {
         let watched = create("AsyncNotify", KEY_NOTIFY);
         let event = 7usize as HANDLE;
         SIGNALED.store(0, Ordering::Relaxed);
-        assert_eq!(unsafe {
-            nt_notify_change_key(
-                watched, event, null_mut(), null_mut(), null_mut(), REG_NOTIFY_CHANGE_NAME,
-                0, null_mut(), 0, 1,
-            )
-        }, STATUS_PENDING);
+        assert_eq!(
+            unsafe {
+                nt_notify_change_key(
+                    watched,
+                    event,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    REG_NOTIFY_CHANGE_NAME,
+                    0,
+                    null_mut(),
+                    0,
+                    1,
+                )
+            },
+            STATUS_PENDING
+        );
         crate::ps::process::with_other_process(|| {
             let child = create("AsyncNotify\\First", 0);
             assert_eq!(unsafe { nt_reg_close_key(child) }, STATUS_SUCCESS);
@@ -429,18 +451,33 @@ mod mutation_cases {
 
         let _serial = REGISTRY_TEST_LOCK.lock();
         let watched = create("SyncNotify", 0x10);
-        ON_YIELD.with(|hook| hook.set(Some(|| {
-            crate::ps::process::with_other_process(|| {
-                let child = create("SyncNotify\\Child", 0);
-                assert_eq!(unsafe { nt_reg_close_key(child) }, STATUS_SUCCESS);
-            });
-        })));
+        ON_YIELD.with(|hook| {
+            hook.set(Some(|| {
+                crate::ps::process::with_other_process(|| {
+                    let child = create("SyncNotify\\Child", 0);
+                    assert_eq!(unsafe { nt_reg_close_key(child) }, STATUS_SUCCESS);
+                });
+            }))
+        });
         let mut completion = [usize::MAX; 2];
         let output = pointer(&mut completion, true) as _;
-        assert_eq!(unsafe {
-            nt_notify_change_key(watched, null_mut(), null_mut(), null_mut(), output,
-                                 1, 0, null_mut(), 0, 0)
-        }, STATUS_SUCCESS);
+        assert_eq!(
+            unsafe {
+                nt_notify_change_key(
+                    watched,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    output,
+                    1,
+                    0,
+                    null_mut(),
+                    0,
+                    0,
+                )
+            },
+            STATUS_SUCCESS
+        );
         ON_YIELD.with(|hook| assert!(hook.get().is_none()));
         assert_eq!(completion, [0, 0]);
         assert_eq!(unsafe { nt_reg_close_key(watched) }, STATUS_SUCCESS);
@@ -458,16 +495,31 @@ mod mutation_cases {
         let _serial = REGISTRY_TEST_LOCK.lock();
         let watched = create("CloseNotify", 0x10);
         WATCHED.with(|handle| handle.set(watched));
-        ON_YIELD.with(|hook| hook.set(Some(|| {
-            let handle = WATCHED.with(|handle| handle.replace(null_mut()));
-            assert_eq!(unsafe { nt_reg_close_key(handle) }, STATUS_SUCCESS);
-        })));
+        ON_YIELD.with(|hook| {
+            hook.set(Some(|| {
+                let handle = WATCHED.with(|handle| handle.replace(null_mut()));
+                assert_eq!(unsafe { nt_reg_close_key(handle) }, STATUS_SUCCESS);
+            }))
+        });
         let mut completion = [usize::MAX; 2];
         let output = pointer(&mut completion, true) as _;
-        assert_eq!(unsafe {
-            nt_notify_change_key(watched, null_mut(), null_mut(), null_mut(), output,
-                                 1, 0, null_mut(), 0, 0)
-        }, STATUS_NOTIFY_CLEANUP);
+        assert_eq!(
+            unsafe {
+                nt_notify_change_key(
+                    watched,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    output,
+                    1,
+                    0,
+                    null_mut(),
+                    0,
+                    0,
+                )
+            },
+            STATUS_NOTIFY_CLEANUP
+        );
         assert_eq!(completion, [STATUS_NOTIFY_CLEANUP as usize, 0]);
     }
 
@@ -528,7 +580,10 @@ mod mutation_cases {
             assert_eq!(nt_open_key(output, 1, attr), STATUS_SUCCESS);
             assert_eq!(nt_reg_close_key(opened), STATUS_SUCCESS);
         });
-        assert_eq!(unsafe { nt_open_key(output, 0x1000f, attr) }, STATUS_SUCCESS);
+        assert_eq!(
+            unsafe { nt_open_key(output, 0x1000f, attr) },
+            STATUS_SUCCESS
+        );
         assert_eq!(unsafe { nt_reg_close_key(opened) }, STATUS_SUCCESS);
         assert_eq!(unsafe { nt_delete_key(created) }, STATUS_SUCCESS);
     }
@@ -558,20 +613,38 @@ mod mutation_cases {
         }
         .encode()
         .unwrap();
-        assert_eq!(key_security::set(reader, ACCESS_WRITE_DAC, 4, &replacement), Err(STATUS_ACCESS_DENIED));
-        assert_eq!(key_security::set(key, ACCESS_WRITE_DAC, 0x8000_0004, &replacement), Ok(()));
+        assert_eq!(
+            key_security::set(reader, ACCESS_WRITE_DAC, 4, &replacement),
+            Err(STATUS_ACCESS_DENIED)
+        );
+        assert_eq!(
+            key_security::set(key, ACCESS_WRITE_DAC, 0x8000_0004, &replacement),
+            Ok(())
+        );
         let updated = key_security::query(reader, ACCESS_READ_CONTROL, 7).unwrap();
         let updated = RelativeDescriptor::parse(&updated).unwrap();
         assert_eq!(&updated.components[..2], &descriptor.components[..2]);
         assert_eq!(updated.components[3], Some(empty_acl.as_slice()));
         assert_eq!(updated.control & SE_DACL_PROTECTED, SE_DACL_PROTECTED);
-        assert_eq!(unsafe { nt_open_key(output, 1, attr) }, STATUS_ACCESS_DENIED);
-        assert_eq!(key_security::set(key, ACCESS_WRITE_DAC, 0x2000_0004, &original), Ok(()));
-        assert_eq!(key_security::query(reader, ACCESS_READ_CONTROL, 7).unwrap(), original);
+        assert_eq!(
+            unsafe { nt_open_key(output, 1, attr) },
+            STATUS_ACCESS_DENIED
+        );
+        assert_eq!(
+            key_security::set(key, ACCESS_WRITE_DAC, 0x2000_0004, &original),
+            Ok(())
+        );
+        assert_eq!(
+            key_security::query(reader, ACCESS_READ_CONTROL, 7).unwrap(),
+            original
+        );
         assert_eq!(unsafe { nt_open_key(output, 1, attr) }, STATUS_SUCCESS);
         assert_eq!(unsafe { nt_reg_close_key(opened) }, STATUS_SUCCESS);
         assert_eq!(unsafe { nt_delete_key(key) }, STATUS_SUCCESS);
-        assert_eq!(key_security::query(reader, ACCESS_READ_CONTROL, 7), Err(STATUS_INVALID_HANDLE));
+        assert_eq!(
+            key_security::query(reader, ACCESS_READ_CONTROL, 7),
+            Err(STATUS_INVALID_HANDLE)
+        );
     }
 
     fn query(handle: HANDLE) -> (i64, Vec<u16>) {

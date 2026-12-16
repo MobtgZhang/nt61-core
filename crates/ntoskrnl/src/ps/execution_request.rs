@@ -109,7 +109,9 @@ impl ThreadExecutionRequest {
 
     /// Called before the owning thread becomes signaled or its pool storage is
     /// freed. Idempotence also makes ordinary Rust destruction safe afterwards.
-    pub(crate) fn is_terminating(&self) -> bool { self.state.lock().terminating }
+    pub(crate) fn is_terminating(&self) -> bool {
+        self.state.lock().terminating
+    }
 
     pub(crate) fn terminate(&self) {
         let mut state = self.state.lock();

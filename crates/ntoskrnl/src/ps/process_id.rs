@@ -6,7 +6,8 @@ const LAST_DYNAMIC_PID: u64 = i32::MAX as u64;
 pub(super) fn allocate(next: &AtomicU64) -> Option<u64> {
     next.try_update(Ordering::Relaxed, Ordering::Relaxed, |pid| {
         (pid <= LAST_DYNAMIC_PID).then(|| pid + 1)
-    }).ok()
+    })
+    .ok()
 }
 
 #[cfg(test)]
@@ -28,12 +29,23 @@ mod tests {
     fn concurrent_creators_receive_distinct_ids() {
         let next = AtomicU64::new(FIRST_DYNAMIC_PID);
         let mut ids: Vec<_> = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..4).map(|_| scope.spawn(|| {
-                (0..128).map(|_| allocate(&next).unwrap()).collect::<Vec<_>>()
-            })).collect();
-            workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..128)
+                            .map(|_| allocate(&next).unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect()
         });
         ids.sort_unstable();
-        assert!(ids.into_iter().eq(FIRST_DYNAMIC_PID..FIRST_DYNAMIC_PID + 512));
+        assert!(ids
+            .into_iter()
+            .eq(FIRST_DYNAMIC_PID..FIRST_DYNAMIC_PID + 512));
     }
 }

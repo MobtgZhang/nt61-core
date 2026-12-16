@@ -48,7 +48,7 @@ static SYSTEM_PTE_LOCK: Spinlock<()> = Spinlock::new(());
 /// cover. The PTEs are installed as 4-KiB pages mapping consecutive
 /// physical pages (the caller is responsible for the contents).
 #[cfg(target_arch = "x86_64")]
-    pub fn reserve_system_ptes(count: u64) -> Option<u64> {
+pub fn reserve_system_ptes(count: u64) -> Option<u64> {
     if count == 0 {
         return None;
     }
@@ -153,7 +153,10 @@ pub fn map_io_space(pa: u64, count: u64) -> Option<u64> {
         let end = pa.checked_add(count.checked_mul(4096)?)?;
         return (pa != 0 && end <= 1 << 48).then(|| crate::arch::mips64el::paging::io_alias(pa));
     }
-    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "mips64", target_endian = "little"))))]
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "mips64", target_endian = "little")
+    )))]
     {
         // Non-x86: identity-map (VA == PA) — the kernel already maps
         // RAM and MMIO identity, so returning PA directly works.

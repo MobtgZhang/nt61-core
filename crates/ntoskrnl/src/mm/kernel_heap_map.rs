@@ -31,12 +31,19 @@ static ALIASES: Spinlock<RamAliases> = Spinlock::new(RamAliases {
 /// Partial failure leaves the page backend disabled. Installed aliases do not
 /// own their target frames; only the page-table pages remain reserved by MM.
 pub(super) fn init(physical: u64, bytes: u64, ram: impl Iterator<Item = (u64, u64)>) -> bool {
-    if bytes == 0 || bytes > CAPACITY || physical % PAGE != 0 || bytes % PAGE != 0
+    if bytes == 0
+        || bytes > CAPACITY
+        || physical % PAGE != 0
+        || bytes % PAGE != 0
         || physical.checked_add(bytes).is_none()
     {
         return false;
     }
-    let mut aliases = RamAliases { base: physical, count: 0, ranges: [(0, 0); MAX_RANGES] };
+    let mut aliases = RamAliases {
+        base: physical,
+        count: 0,
+        ranges: [(0, 0); MAX_RANGES],
+    };
     for (start, end) in ram {
         let start = start.max(physical);
         let end = end.min(physical + bytes);
@@ -89,8 +96,17 @@ pub(super) fn address(physical: u64, bytes: u64) -> Option<u64> {
     let end = physical.checked_add(bytes)?;
     let aliases = ALIASES.lock();
     let ranges = &aliases.ranges[..aliases.count];
-    let index = ranges.partition_point(|range| range.0 <= physical).checked_sub(1)?;
-    (ranges[index].1 >= end).then(|| extent_address(aliases.base, ranges[index].1 - aliases.base, physical, bytes))?
+    let index = ranges
+        .partition_point(|range| range.0 <= physical)
+        .checked_sub(1)?;
+    (ranges[index].1 >= end).then(|| {
+        extent_address(
+            aliases.base,
+            ranges[index].1 - aliases.base,
+            physical,
+            bytes,
+        )
+    })?
 }
 
 fn extent_address(bank: u64, mapped: u64, physical: u64, bytes: u64) -> Option<u64> {
@@ -111,10 +127,16 @@ mod tests {
     fn accepts_only_complete_owned_bank_extents() {
         let bank = 0x1_2000_0000;
         assert_eq!(extent_address(bank, 0x20_0000, bank, 0x20_0000), Some(BASE));
-        assert_eq!(extent_address(bank, 0x20_0000, bank + 4096, 4096), Some(BASE + 4096));
+        assert_eq!(
+            extent_address(bank, 0x20_0000, bank + 4096, 4096),
+            Some(BASE + 4096)
+        );
         for (mapped, physical, bytes) in [
-            (0, bank, 4096), (4096, bank, 0), (4096, bank - 1, 1),
-            (4096, bank, 4097), (4096, bank + 4096, 1),
+            (0, bank, 4096),
+            (4096, bank, 0),
+            (4096, bank - 1, 1),
+            (4096, bank, 4097),
+            (4096, bank + 4096, 1),
             (4096, u64::MAX, 4096),
         ] {
             assert_eq!(extent_address(bank, mapped, physical, bytes), None);

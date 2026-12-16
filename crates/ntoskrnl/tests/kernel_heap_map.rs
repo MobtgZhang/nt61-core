@@ -6,7 +6,9 @@ static FAIL_AT: Mutex<Option<usize>> = Mutex::new(None);
 pub mod arch {
     pub fn map_page(virtual_address: u64, physical: u64, flags: u64) -> bool {
         let mut maps = super::MAPS.lock().unwrap();
-        if *super::FAIL_AT.lock().unwrap() == Some(maps.len()) { return false; }
+        if *super::FAIL_AT.lock().unwrap() == Some(maps.len()) {
+            return false;
+        }
         maps.push((virtual_address, physical, flags));
         true
     }

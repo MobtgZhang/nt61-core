@@ -18,17 +18,17 @@ pub mod impersonation;
 pub mod production_token;
 #[path = "../src/se/sid.rs"]
 pub mod sid;
+#[path = "../src/ps/stack_reaper.rs"]
+pub mod stack_reaper;
 #[path = "../src/se/subject_context.rs"]
 pub mod subject_context;
 #[path = "../src/ps/thread.rs"]
 pub mod thread_code;
 #[path = "../src/ps/thread_list.rs"]
 pub mod thread_list;
-#[path = "../src/ps/stack_reaper.rs"]
-pub mod stack_reaper;
 mod ps {
-    pub use crate::{stack_reaper, thread_list};
     pub use crate::{execution_request, impersonation, thread_code as thread};
+    pub use crate::{stack_reaper, thread_list};
     pub mod process {
         use crate::thread_code::Ethread;
         #[repr(C)]
@@ -135,11 +135,18 @@ mod ke {
     }
     pub mod scheduler {
         pub const QUANTUM_DEFAULT: u32 = 6;
-        pub enum Quantum { Standard }
-        pub fn init_thread_quantum(thread: *mut crate::thread_code::Ethread, _: Quantum) {
-            unsafe { (*thread).kthread.quantum_initial = 6; (*thread).kthread.quantum_remaining = 6; }
+        pub enum Quantum {
+            Standard,
         }
-        pub fn get_current_cpu() -> usize { 0 }
+        pub fn init_thread_quantum(thread: *mut crate::thread_code::Ethread, _: Quantum) {
+            unsafe {
+                (*thread).kthread.quantum_initial = 6;
+                (*thread).kthread.quantum_remaining = 6;
+            }
+        }
+        pub fn get_current_cpu() -> usize {
+            0
+        }
         pub unsafe fn add_ready(_: *mut crate::thread_code::Ethread, _: u8) {}
         pub unsafe fn set_priority(thread: *mut crate::thread_code::Ethread, priority: i8) {
             (*thread).kthread.priority = priority;
@@ -331,7 +338,11 @@ mod mm {
             }
             pointer
         }
-        pub fn free_aligned(pointer: *mut u8) { unsafe { free(pointer); } }
+        pub fn free_aligned(pointer: *mut u8) {
+            unsafe {
+                free(pointer);
+            }
+        }
         pub unsafe fn free(pointer: *mut u8) {
             let layout = allocations()
                 .lock()
@@ -357,12 +368,21 @@ fn exiting_worker_retains_its_stack_until_another_thread_dispatches() {
     arch::common::percpu::CURRENT.with(|current| current.set(&mut thread));
     // SAFETY: this test owns the active ETHREAD and its allocated stack.
     unsafe { thread_code::ps_terminate_system_thread(&mut thread, 0) };
-    assert!(mm::pool::owns(stack), "termination freed the executing stack");
+    assert!(
+        mm::pool::owns(stack),
+        "termination freed the executing stack"
+    );
     stack_reaper::reap(0, stack as u64);
-    assert!(mm::pool::owns(stack), "first dispatch still uses the outgoing stack");
+    assert!(
+        mm::pool::owns(stack),
+        "first dispatch still uses the outgoing stack"
+    );
     arch::common::percpu::CURRENT.with(|current| current.set(core::ptr::null_mut()));
     stack_reaper::reap(0, 0);
-    assert!(!mm::pool::owns(stack), "next dispatch did not reclaim the retired stack");
+    assert!(
+        !mm::pool::owns(stack),
+        "next dispatch did not reclaim the retired stack"
+    );
     stack_reaper::reap(0, 0); // Repeated dispatch must not double-free.
 }
 

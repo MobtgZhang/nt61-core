@@ -1,12 +1,12 @@
 //! Execute the production token constructor and effective-identity checks.
 #![allow(dead_code, non_camel_case_types)]
 extern crate alloc;
+#[path = "../src/se/acl.rs"]
+pub mod acl;
 #[path = "../src/se/tokenmgmt/adjust.rs"]
 mod adjust;
 #[path = "native_security_token/adjust_cases.rs"]
 mod adjust_cases;
-#[path = "../src/se/acl.rs"]
-pub mod acl;
 #[path = "../../libs/ntdll/src/ntdll/privilege.rs"]
 mod privilege;
 #[path = "../src/se/sid.rs"]

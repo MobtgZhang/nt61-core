@@ -5,12 +5,13 @@
 //! cannot inherit a retired file's search. Source positions are internal vector
 //! positions, never filesystem FileIndex tokens. Directory mutation/reordering
 //! requires a filesystem-owned stable enumeration cookie before full equivalence.
-use alloc::vec::Vec;
 use crate::libs::ntdll::status::{STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_PARAMETER};
+use alloc::vec::Vec;
 
 fn bools(length: usize) -> Result<Vec<bool>, i32> {
     let mut row = Vec::new();
-    row.try_reserve_exact(length).map_err(|_| STATUS_INSUFFICIENT_RESOURCES)?;
+    row.try_reserve_exact(length)
+        .map_err(|_| STATUS_INSUFFICIENT_RESOURCES)?;
     row.resize(length, false);
     Ok(row)
 }
@@ -49,11 +50,15 @@ pub fn matches_expression(
             current[position] = match token {
                 0x2a => next[position] || (!at_end && current[position + 1]),
                 // DOS_STAR cannot remain active after consuming the final dot.
-                0x3c => next[position] || (!at_end && if last_dot == Some(position) {
-                    next[position + 1]
-                } else {
-                    current[position + 1]
-                }),
+                0x3c => {
+                    next[position]
+                        || (!at_end
+                            && if last_dot == Some(position) {
+                                next[position + 1]
+                            } else {
+                                current[position + 1]
+                            })
+                }
                 // DOS_QM skips the complete adjacent run at a dot or name end.
                 // Win7 also accepts a final dot when that run ends the expression.
                 0x3e if at_end || name[position] == b'.' as u16 => {
@@ -61,8 +66,10 @@ pub fn matches_expression(
                         || (!at_end && position + 1 == name.len() && after_qm[name.len()])
                 }
                 0x3e => next[position + 1],
-                0x22 => (at_end && next[position])
-                    || (!at_end && name[position] == b'.' as u16 && next[position + 1]),
+                0x22 => {
+                    (at_end && next[position])
+                        || (!at_end && name[position] == b'.' as u16 && next[position + 1])
+                }
                 0x3f => !at_end && next[position + 1],
                 literal => !at_end && literal == upcase(name[position]) && next[position + 1],
             };
@@ -81,7 +88,11 @@ pub struct SearchState {
 
 impl SearchState {
     pub const fn new() -> Self {
-        Self { expression: None, source_position: 0, returned_entry: false }
+        Self {
+            expression: None,
+            source_position: 0,
+            returned_entry: false,
+        }
     }
 
     /// Capture the first search expression (None means `*`). Later caller
@@ -97,7 +108,9 @@ impl SearchState {
         if self.expression.is_none() {
             let input = expression.unwrap_or(&[b'*' as u16]);
             let mut captured = Vec::new();
-            captured.try_reserve_exact(input.len()).map_err(|_| STATUS_INSUFFICIENT_RESOURCES)?;
+            captured
+                .try_reserve_exact(input.len())
+                .map_err(|_| STATUS_INSUFFICIENT_RESOURCES)?;
             captured.extend(input.iter().map(|unit| upcase(*unit)));
             self.expression = Some(captured);
         }
@@ -107,9 +120,15 @@ impl SearchState {
         Ok(())
     }
 
-    pub fn position(&self) -> usize { self.source_position }
-    pub fn returned_entry(&self) -> bool { self.returned_entry }
-    pub fn expression(&self) -> Option<&[u16]> { self.expression.as_deref() }
+    pub fn position(&self) -> usize {
+        self.source_position
+    }
+    pub fn returned_entry(&self) -> bool {
+        self.returned_entry
+    }
+    pub fn expression(&self) -> Option<&[u16]> {
+        self.expression.as_deref()
+    }
 
     pub fn matches(&self, name: &[u16], upcase: impl Fn(u16) -> u16) -> Result<bool, i32> {
         let expression = self.expression.as_deref().ok_or(STATUS_INVALID_PARAMETER)?;

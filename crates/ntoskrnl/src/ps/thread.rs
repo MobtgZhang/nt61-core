@@ -1546,13 +1546,18 @@ pub fn create_idle_thread(cpu_id: u32) -> Option<&'static mut Ethread> {
 pub unsafe fn terminate(thread: *mut Ethread, exit_code: u32) {
     unsafe {
         (*thread).execution_request.terminate();
-        crate::libs::ntdll::tls::thread_exit((*thread).client_id.unique_process, (*thread).client_id.unique_thread);
+        crate::libs::ntdll::tls::thread_exit(
+            (*thread).client_id.unique_process,
+            (*thread).client_id.unique_thread,
+        );
         (*thread).impersonation.terminate();
         (*thread).exit_time = crate::ke::time::get_system_time() as i64;
         crate::libs::ntdll::file::terminate_user_alert(&(*thread).user_alert);
         crate::libs::ntdll::file::abandon_mutants((*thread).client_id.unique_thread);
         crate::libs::win32k::input_services::release_thread((*thread).client_id.unique_thread);
-        crate::libs::win32k::window::session_services::release_thread((*thread).client_id.unique_thread);
+        crate::libs::win32k::window::session_services::release_thread(
+            (*thread).client_id.unique_thread,
+        );
         crate::libs::win32k::message::release_thread((*thread).client_id.unique_thread);
         crate::libs::win32k::raw_input::release_thread((*thread).client_id.unique_thread);
         (*thread).kthread.state = KThreadState::Terminated;
@@ -1573,7 +1578,11 @@ pub unsafe fn terminate(thread: *mut Ethread, exit_code: u32) {
             let _ = crate::mm::pool::free(stack_base as *mut u8);
         }
         THREAD_COUNT.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
-        crate::libs::ntdll::thread::publish_thread_exit(&*thread, exit_code, (*thread).kthread.teb as u64);
+        crate::libs::ntdll::thread::publish_thread_exit(
+            &*thread,
+            exit_code,
+            (*thread).kthread.teb as u64,
+        );
     }
 }
 
@@ -1672,10 +1681,7 @@ pub fn ps_create_system_thread_affinity(
         (*ethread).kthread.state = KThreadState::Initialized;
         (*ethread).kthread.base_priority = 8;
         (*ethread).kthread.priority = 8;
-        crate::ke::scheduler::init_thread_quantum(
-            ethread,
-            crate::ke::scheduler::Quantum::Standard,
-        );
+        crate::ke::scheduler::init_thread_quantum(ethread, crate::ke::scheduler::Quantum::Standard);
         (*ethread).kthread.ideal_processor = 0;
         // Initialize affinity: default to all CPUs, home CPU = 0
         (*ethread).kthread.affinity_mask = !0u64;
@@ -1765,13 +1771,18 @@ pub unsafe fn ps_terminate_system_thread(ethread: *mut Ethread, exit_code: u32) 
     }
     unsafe {
         (*ethread).execution_request.terminate();
-        crate::libs::ntdll::tls::thread_exit((*ethread).client_id.unique_process, (*ethread).client_id.unique_thread);
+        crate::libs::ntdll::tls::thread_exit(
+            (*ethread).client_id.unique_process,
+            (*ethread).client_id.unique_thread,
+        );
         (*ethread).impersonation.terminate();
         (*ethread).exit_time = crate::ke::time::get_system_time() as i64;
         crate::libs::ntdll::file::terminate_user_alert(&(*ethread).user_alert);
         crate::libs::ntdll::file::abandon_mutants((*ethread).client_id.unique_thread);
         crate::libs::win32k::input_services::release_thread((*ethread).client_id.unique_thread);
-        crate::libs::win32k::window::session_services::release_thread((*ethread).client_id.unique_thread);
+        crate::libs::win32k::window::session_services::release_thread(
+            (*ethread).client_id.unique_thread,
+        );
         crate::libs::win32k::message::release_thread((*ethread).client_id.unique_thread);
         crate::libs::win32k::raw_input::release_thread((*ethread).client_id.unique_thread);
         (*ethread).kthread.state = KThreadState::Terminated;
@@ -1792,7 +1803,11 @@ pub unsafe fn ps_terminate_system_thread(ethread: *mut Ethread, exit_code: u32) 
             }
         }
         THREAD_COUNT.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
-        crate::libs::ntdll::thread::publish_thread_exit(&*ethread, exit_code, (*ethread).kthread.teb as u64);
+        crate::libs::ntdll::thread::publish_thread_exit(
+            &*ethread,
+            exit_code,
+            (*ethread).kthread.teb as u64,
+        );
     }
     // // kprintln!(
     // //         "[PS] PsTerminateSystemThread: TID {} terminated with exit code 0x{:x}",
@@ -2132,7 +2147,9 @@ pub(crate) fn with_thread_user_alert(
 ) -> Option<i32> {
     let list = crate::ps::process::get_process_list_ptr().lock();
     for &process in &list.processes[..list.process_count] {
-        if process.is_null() { continue; }
+        if process.is_null() {
+            continue;
+        }
         // SAFETY: the registry lock pins listed process allocations. Thread
         // termination can unlink an ETHREAD but does not free it; process
         // teardown waits to remove the registry entry before freeing threads.

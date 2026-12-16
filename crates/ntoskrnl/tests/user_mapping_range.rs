@@ -3,8 +3,12 @@ mod policy;
 
 #[test]
 fn presence_checks_reject_overflow_before_touching_page_tables() {
-    assert!(!policy::all_pages(u64::MAX - 0xfff, 0x2000, |_| panic!("wrapped walk")));
-    assert!(!policy::all_pages(u64::MAX - 1, 1, |_| panic!("rounded walk")));
+    assert!(!policy::all_pages(u64::MAX - 0xfff, 0x2000, |_| panic!(
+        "wrapped walk"
+    )));
+    assert!(!policy::all_pages(u64::MAX - 1, 1, |_| panic!(
+        "rounded walk"
+    )));
     assert!(policy::all_pages(u64::MAX, 0, |_| panic!("empty walk")));
 }
 
@@ -20,8 +24,16 @@ fn presence_checks_visit_both_sides_of_an_unaligned_boundary_and_stop_at_a_hole(
 
 #[test]
 fn explorer_cannot_replace_the_running_loongarch_stack() {
-    assert!(!policy::available(0x1f0000, 0x42bf000, &[(0x433f000, 0x100000)]));
-    assert!(policy::available(0x1f0000, 0x42bf000, &[(0x239000000, 0x100000)]));
+    assert!(!policy::available(
+        0x1f0000,
+        0x42bf000,
+        &[(0x433f000, 0x100000)]
+    ));
+    assert!(policy::available(
+        0x1f0000,
+        0x42bf000,
+        &[(0x239000000, 0x100000)]
+    ));
 }
 
 #[test]
@@ -57,7 +69,10 @@ fn wrapped_user_and_reserved_extents_fail_closed() {
 
 #[test]
 fn physical_extent_includes_all_rounded_pages_without_wrapping() {
-    assert_eq!(policy::physical_extent(1, 0x1000, 0x7001), Some((0x7000, 0x9000)));
+    assert_eq!(
+        policy::physical_extent(1, 0x1000, 0x7001),
+        Some((0x7000, 0x9000))
+    );
     assert_eq!(policy::physical_extent(1, 0xfff, u64::MAX - 0xfff), None);
     assert_eq!(policy::physical_extent(1, 0x1000, u64::MAX - 0x1fff), None);
 }

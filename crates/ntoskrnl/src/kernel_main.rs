@@ -236,6 +236,8 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     // state, so they must only run after the kernel memory manager is
     // live. Early boot diagnostics stay on raw UART until this point.
     // ====================================================================
+    let boot_mode = BootMode::from_u32(boot_info.boot_mode);
+    crate::drivers::bootvid::set_gui_console_active(boot_mode.suppress_boot_log());
     if crate::arch::boot::adopt_bootinfo_framebuffer(boot_info) {
         crate::arch::boot::early_write_str(b"FRAMEBUFFER READY\r\n");
     } else {
@@ -258,7 +260,6 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     // ========================================================================
     let boot_options = nt61_boot_types::boot_options::BootOptions(boot_info.boot_flags);
     nt61_boot_types::boot_options::install(boot_options);
-    let boot_mode = BootMode::from_u32(boot_info.boot_mode);
     crate::arch::boot::configure_boot_display(boot_mode);
     if boot_options.has(nt61_boot_types::boot_options::BootOptions::BOOT_LOG) {
         crate::rtl::ntbtlog::enable_boot_log();
@@ -267,9 +268,16 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
         crate::rtl::ntbtlog::log_hal();
         for record in unsafe { boot_info.driver_records() } {
             if record.native.virtual_base == 0 {
-                let length = record.name.iter().position(|&b| b == 0).unwrap_or(record.name.len());
-                if record.loaded { crate::rtl::ntbtlog::log_driver_load(&record.name[..length]); }
-                else { crate::rtl::ntbtlog::log_driver_not_load(&record.name[..length]); }
+                let length = record
+                    .name
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(record.name.len());
+                if record.loaded {
+                    crate::rtl::ntbtlog::log_driver_load(&record.name[..length]);
+                } else {
+                    crate::rtl::ntbtlog::log_driver_not_load(&record.name[..length]);
+                }
             }
         }
     }
@@ -334,6 +342,21 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     crate::arch::boot::early_write_str(b"[TRACE] hal-done\r\n");
     boot_println!("OK");
 
+    #[cfg(target_arch = "x86_64")]
+    if boot_info.ntoskrnl_image_base != 0 && boot_info.hal_image_base != 0 {
+        // Winload passes the resident, identity-mapped kernel and HAL images.
+        unsafe { crate::loader::register_boot_kernel_exports(boot_info) };
+        let verified = crate::native_exports::boot_lookup_smoke(
+            boot_info.hal_image_base,
+            boot_info.hal_image_size,
+        );
+        crate::hal::serial::write_string_always(if verified {
+            "[PE] MmGetSystemRoutineAddress kernel/HAL lookup passed\r\n"
+        } else {
+            "[PE] MmGetSystemRoutineAddress kernel/HAL lookup failed\r\n"
+        });
+    }
+
     // Bring up the abstract text console *before* any subsequent
     // `boot_println!` call. This enables the graphical mirror path
     // where available, and otherwise sets up the in-RAM log ring that the SafeBootMode CMD
@@ -353,15 +376,13 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     ke::init();
     crate::arch::boot::early_write_str(b"[TRACE] ke-done\r\n");
 
-    // Windows 7 plays the "Starting Windows" sequence while the rest of
-    // the kernel is still coming up. The first frame is visible as soon
-    // as HAL/PIT are live and SMP startup has finished. The dedicated
-    // thread is attached once the process/thread manager is ready.
+    // Resume playback once HAL and the executive can present a kernel frame.
+    // Until the scheduler runs, phase boundaries give playback time on the BSP.
     if matches!(
         boot_mode,
         crate::boot_types::BootMode::Desktop | crate::boot_types::BootMode::Cmd
     ) {
-        crate::arch::boot::run_boot_animation();
+        crate::arch::boot::start_boot_animation(boot_info.boot_animation_elapsed_ms);
     }
 
     // ============================================================================
@@ -370,6 +391,7 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
 
     phase_header!(2, "Object Manager");
     ob::init();
+    crate::arch::boot::poll_boot_animation();
 
     // ============================================================================
     // PHASE 4: Registry / Configuration Manager
@@ -380,6 +402,7 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     // winload loaded into memory and published via BootInfo.hives.
     // Without this call every cm::query_* path silently returns None.
     registry::cm::init(boot_info);
+    crate::arch::boot::poll_boot_animation();
     crate::se::init();
     crate::ke::bugcheck::configure_restart_policy();
     crate::hal::common::power::init();
@@ -389,6 +412,7 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     // ============================================================================
     phase_header!(4, "I/O Manager");
     io::init();
+    crate::arch::boot::poll_boot_animation();
 
     // ============================================================================
     // PHASE 6: File System (fs)
@@ -409,7 +433,9 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     // for disk-booted configurations this is a no-op.
     fs::mount_ramdisk_from_bootinfo(boot_info);
     io::native_boot_driver::initialize(boot_info);
+    crate::arch::boot::poll_boot_animation();
     fs::init();
+    crate::arch::boot::poll_boot_animation();
 
     // ============================================================================
     // PHASE 7: LPC / ALPC
@@ -428,18 +454,22 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     }
     crate::rtl::klog::phase_trace_marker(701);
     drivers::init();
+    crate::arch::boot::poll_boot_animation();
     crate::rtl::klog::phase_trace_marker(702);
 
     // Bring the TCP/IP protocol stack up immediately after its NIC
     // miniports are registered; otherwise `ethif` has no MAC/interface
     // bindings and DHCP cannot transmit.
-    if boot_options.network_enabled() { crate::netstack::init(); }
+    if boot_options.network_enabled() {
+        crate::netstack::init();
+    }
 
     // ============================================================================
     // PHASE 9: Process / Thread Subsystem (ps)
     // ============================================================================
     phase_header!(8, "Process Subsystem");
     ps::init();
+    crate::arch::boot::poll_boot_animation();
     crate::rtl::klog::phase_trace_marker(801);
 
     // Start the zero-page system thread now that the PS subsystem can
@@ -464,12 +494,14 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
         "System Image Loader (reserved - disk ntoskrnl manages this)"
     );
     load_system_files();
+    crate::arch::boot::poll_boot_animation();
 
     // ============================================================================
     // PHASE 10: create system processes (System process, Idle thread)
     // ============================================================================
     phase_header!(10, "System Processes");
     create_system_processes();
+    crate::arch::boot::poll_boot_animation();
 
     if matches!(
         boot_mode,
@@ -539,7 +571,11 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
         if let Some(log) = crate::rtl::ntbtlog::get_log_contents() {
             let result = crate::fs::system_volume::write("C:\\Windows\\ntbtlog.txt", log)
                 .or_else(|_| crate::fs::system_volume::create("C:\\Windows\\ntbtlog.txt", log));
-            crate::hal::serial::write_string_always(if result.is_ok() { "[BOOTLOG] ntbtlog.txt written\r\n" } else { "[BOOTLOG] ntbtlog.txt write failed\r\n" });
+            crate::hal::serial::write_string_always(if result.is_ok() {
+                "[BOOTLOG] ntbtlog.txt written\r\n"
+            } else {
+                "[BOOTLOG] ntbtlog.txt write failed\r\n"
+            });
         }
     }
     crate::ke::memdiag::publish_boot_result(boot_info);
@@ -557,6 +593,7 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
     // desktop or the alternate command shell after reducing driver policy.
     // ============================================================================
     crate::rtl::klog::phase_trace_marker(15);
+    crate::arch::boot::poll_boot_animation();
     let mode = BootMode::from_u32(boot_info.boot_mode);
     crate::hal::serial::write_string_always("[KERNEL] phase15 mode\r\n");
     crate::hal::serial::write_string_always(" mode=");
@@ -575,10 +612,6 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
             crate::rtl::klog::phase_trace_marker(151);
             crate::arch::mark_interrupts_ready();
             crate::arch::enable_interrupts();
-            crate::hal::serial::write_string_always("[KERNEL] desktop animation begin\r\n");
-            crate::arch::boot::run_boot_animation();
-            crate::arch::boot::wait_boot_animation_finished();
-            crate::hal::serial::write_string_always("[KERNEL] desktop animation done\r\n");
             crate::rtl::klog::phase_trace_marker(152);
             // From this point the GUI owns the framebuffer. Ring-3
             // diagnostics still go to serial, but they must never draw
@@ -595,9 +628,6 @@ pub extern "C" fn kernel_main(boot_info: &BootInfo) -> ! {
             crate::rtl::klog::phase_trace_marker(151);
             crate::arch::mark_interrupts_ready();
             crate::arch::enable_interrupts();
-            crate::arch::boot::run_boot_animation();
-            crate::arch::boot::wait_boot_animation_finished();
-            crate::arch::boot::mark_boot_animation_complete();
             crate::rtl::klog::phase_trace_marker(152);
             crate::hal::keyboard_input::init();
             crate::rtl::klog::phase_trace_marker(153);
@@ -847,7 +877,11 @@ fn load_system_files() {
         };
         boot_milestone!("KERNEL", "system image read complete");
         match crate::loader::load_native_system_image(
-            name, &raw_pe, db, preferred_base, name.ends_with(".dll"),
+            name,
+            &raw_pe,
+            db,
+            preferred_base,
+            name.ends_with(".dll"),
         ) {
             Some(image) => {
                 if !crate::loader::map_loaded_image_into_kernel_space(&image) {
@@ -857,7 +891,10 @@ fn load_system_files() {
                 db.register(&image, &raw_pe);
                 boot_ok!(alloc::format!(
                     "Loaded {}: base=0x{:x} entry=0x{:x} size=0x{:x}",
-                    name, image.image_base, image.entry_point, image.image_size
+                    name,
+                    image.image_base,
+                    image.entry_point,
+                    image.image_size
                 ));
                 loaded_count += 1;
                 boot_milestone!("KERNEL", "system image load complete");
@@ -1132,7 +1169,6 @@ fn init_system_process_working_set(sys: *mut ps::process::Eprocess) {
 /// - Session 0 is the system session (services, lsass)
 /// - Session 1+ are user sessions (interactive logon)
 fn start_session_manager(_mode: BootMode) {
-
     boot_println!("  Phase 12: Starting Session Manager (smss.exe)...");
 
     // 1. create SMSS process

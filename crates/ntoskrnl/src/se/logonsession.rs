@@ -199,7 +199,10 @@ fn access_session_credential(
     }
 }
 
-fn credential_session(table: &LogonSessionTable, token: &super::token::Token) -> Result<usize, u32> {
+fn credential_session(
+    table: &LogonSessionTable,
+    token: &super::token::Token,
+) -> Result<usize, u32> {
     table
         .sessions
         .iter()

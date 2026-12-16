@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
-#[path = "../src/ke/tlb_shootdown.rs"]
-pub mod shootdown;
 #[path = "../src/ke/instruction_shootdown.rs"]
 pub mod instruction_shootdown;
+#[path = "../src/ke/tlb_shootdown.rs"]
+pub mod shootdown;
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 static CPUS: AtomicU32 = AtomicU32::new(1);
@@ -17,7 +17,9 @@ static INVALIDATED: AtomicU64 = AtomicU64::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 
 mod arch {
-    pub fn interrupts_enabled() -> bool { false }
+    pub fn interrupts_enabled() -> bool {
+        false
+    }
     pub fn disable_interrupts() {}
     pub fn enable_interrupts() {}
     pub mod common {
@@ -122,7 +124,10 @@ fn simultaneous_senders_service_each_other_without_an_irq_disabled_lock() {
     // while the other still needs its final acknowledgement.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while shootdown::stats().0 < target {
-        assert!(std::time::Instant::now() < deadline, "concurrent flush deadlock");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "concurrent flush deadlock"
+        );
         std::thread::yield_now();
     }
     STOP.store(true, Ordering::Release);

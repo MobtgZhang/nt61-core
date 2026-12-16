@@ -1958,25 +1958,12 @@ fn tick_current_processor(user: bool) -> bool {
 /// idle loop, so syscall entry and the clock path both call this as a
 /// deferred-work opportunity.
 pub fn poll_services() {
-    if crate::arch::boot::is_boot_animation_running() {
-        crate::arch::boot::poll_boot_animation();
-    }
     crate::drivers::net::poll_all();
     crate::drivers::audio::hda_pcm::poll();
 }
 
 /// Per-CPU reschedule requests raised by the clock ISR.
 static PENDING_RESCHEDULE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
-
-/// TCG can fail to deliver the early boot IPI while an AP is parked in
-/// HLT. The boot animation enables this bounded polling window and clears
-/// it after the sequence has handed off or completed.
-static EARLY_AP_POLLING: AtomicBool = AtomicBool::new(true);
-
-/// Enable or disable the early boot-animation polling fallback.
-pub fn set_early_ap_polling(enabled: bool) {
-    EARLY_AP_POLLING.store(enabled, Ordering::Release);
-}
 
 /// Record that the dispatcher must run on `cpu` once IRQL drops to
 /// DISPATCH_LEVEL.
@@ -2105,17 +2092,8 @@ pub fn idle_loop() -> ! {
             dispatch_pending_reschedule();
         } else if has_work() {
             schedule();
-        } else if cpu > 0
-            && EARLY_AP_POLLING.load(Ordering::Acquire)
-            && crate::arch::boot::is_boot_animation_running()
-        {
-            crate::arch::boot::poll_boot_animation();
         } else {
-            if crate::arch::boot::is_boot_animation_running() {
-                core::hint::spin_loop();
-            } else {
-                crate::arch::wait_for_interrupt();
-            }
+            crate::arch::wait_for_interrupt();
         }
     }
 }

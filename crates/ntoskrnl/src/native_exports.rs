@@ -23,6 +23,11 @@ mod unicode;
 #[cfg(not(test))]
 use nt61_boot_types::unicode;
 
+#[cfg(not(test))]
+mod driver;
+#[cfg(not(test))]
+mod spin_lock;
+
 const NT_VERSION: [u32; 3] = [6, 1, 7601];
 static SERVICE_PACK: [u16; 15] = [
     83, 101, 114, 118, 105, 99, 101, 32, 80, 97, 99, 107, 32, 49, 0,
@@ -152,6 +157,66 @@ unsafe fn acl_used_bytes(
         used += size;
     }
     Some(used)
+}
+
+/// Read at most `limit` units and stop before the first terminator.
+unsafe fn c_string_length<T: Copy + PartialEq + Default>(source: *const T, limit: usize) -> usize {
+    (0..limit)
+        .find(|&index| unsafe { source.add(index).read() } == T::default())
+        .unwrap_or(limit)
+}
+
+unsafe fn c_string_search<T: Copy + PartialEq + Default>(
+    haystack: *const T,
+    needle: *const T,
+) -> *const T {
+    let needle_len = unsafe { c_string_length(needle, usize::MAX) };
+    if needle_len == 0 {
+        return haystack;
+    }
+    let haystack_len = unsafe { c_string_length(haystack, usize::MAX) };
+    let pattern = unsafe { core::slice::from_raw_parts(needle, needle_len) };
+    let text = unsafe { core::slice::from_raw_parts(haystack, haystack_len) };
+    text.windows(needle_len)
+        .position(|window| window == pattern)
+        .map_or(core::ptr::null(), |index| unsafe { haystack.add(index) })
+}
+
+unsafe fn c_string_copy_padded<T: Copy + PartialEq + Default>(
+    destination: *mut T,
+    source: *const T,
+    count: usize,
+) -> *mut T {
+    if count != 0 {
+        let length = unsafe { c_string_length(source, count) };
+        unsafe { core::ptr::copy_nonoverlapping(source, destination, length) };
+        for index in length..count {
+            unsafe { destination.add(index).write(T::default()) };
+        }
+    }
+    destination
+}
+
+fn ascii_lowercase(value: u16) -> u16 {
+    match value {
+        0x41..=0x5a => value + 0x20,
+        _ => value,
+    }
+}
+
+unsafe fn c_string_compare_ascii<T: Copy + Into<u16>>(
+    left: *const T,
+    right: *const T,
+    count: usize,
+) -> i32 {
+    for index in 0..count {
+        let left = ascii_lowercase(unsafe { left.add(index).read() }.into());
+        let right = ascii_lowercase(unsafe { right.add(index).read() }.into());
+        if left != right || left == 0 {
+            return i32::from(left) - i32::from(right);
+        }
+    }
+    0
 }
 
 macro_rules! define_native_exports {
@@ -698,6 +763,42 @@ pub unsafe extern $abi fn nt61_export_RtlCompareUnicodeString(
     left_len - right_len
 }
 
+/// # Safety
+/// Both descriptors and their counted buffers must be readable. In an
+/// insensitive comparison an odd length must include a readable final WCHAR.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern $abi fn nt61_export_RtlEqualUnicodeString(
+    left: *const UnicodeString,
+    right: *const UnicodeString,
+    insensitive: u8,
+) -> u8 {
+    let left = unsafe { left.read_unaligned() };
+    let right = unsafe { right.read_unaligned() };
+    if left.length != right.length {
+        return 0;
+    }
+    let bytes = usize::from(left.length);
+    if insensitive == 0 {
+        for index in 0..bytes {
+            if unsafe { left.buffer.cast::<u8>().add(index).read() }
+                != unsafe { right.buffer.cast::<u8>().add(index).read() }
+            {
+                return 0;
+            }
+        }
+    } else {
+        for index in 0..bytes.div_ceil(2) {
+            let a = unsafe { left.buffer.add(index).read_unaligned() };
+            let b = unsafe { right.buffer.add(index).read_unaligned() };
+            if a != b && unicode::uppercase_unit(a) != unicode::uppercase_unit(b) {
+                return 0;
+            }
+        }
+    }
+    1
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct AnsiString {
@@ -1009,6 +1110,136 @@ pub unsafe extern $abi fn nt61_export_strncmp(left: *const u8, right: *const u8,
         }
     }
     0
+}
+
+/// # Safety
+/// Each pointer must reference a readable NUL-terminated byte string.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_strcmp(left: *const u8, right: *const u8) -> i32 {
+    unsafe { nt61_export_strncmp(left, right, usize::MAX) }
+}
+
+/// # Safety
+/// The pointer must reference a readable NUL-terminated byte string.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_strlen(source: *const u8) -> usize {
+    unsafe { c_string_length(source, usize::MAX) }
+}
+
+/// # Safety
+/// The pointer must reference a readable NUL-terminated byte string.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_strchr(mut source: *const u8, needle: i32) -> *const u8 {
+    loop {
+        let byte = unsafe { source.read() };
+        if byte == needle as u8 {
+            return source;
+        }
+        if byte == 0 {
+            return core::ptr::null();
+        }
+        source = unsafe { source.add(1) };
+    }
+}
+
+/// # Safety
+/// Both pointers must reference readable NUL-terminated byte strings.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_strstr(haystack: *const u8, needle: *const u8) -> *const u8 {
+    unsafe { c_string_search(haystack, needle) }
+}
+
+/// # Safety
+/// Both pointers must reference readable NUL-terminated WCHAR strings.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_wcsstr(haystack: *const u16, needle: *const u16) -> *const u16 {
+    unsafe { c_string_search(haystack, needle) }
+}
+
+/// # Safety
+/// Destination must have room for the source string and its terminator, without overlap.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_strcpy(destination: *mut u8, source: *const u8) -> *mut u8 {
+    let length = unsafe { nt61_export_strlen(source) };
+    unsafe { core::ptr::copy_nonoverlapping(source, destination, length + 1) };
+    destination
+}
+
+/// # Safety
+/// Destination must hold `count` bytes. Source is readable through the first
+/// NUL or `count` bytes, whichever comes first, and must not overlap it.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_strncpy(
+    destination: *mut u8,
+    source: *const u8,
+    count: usize,
+) -> *mut u8 {
+    unsafe { c_string_copy_padded(destination, source, count) }
+}
+
+/// # Safety
+/// Destination must hold `count` WCHARs. Source is readable through the first
+/// NUL or `count` WCHARs, whichever comes first, and must not overlap it.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_wcsncpy(
+    destination: *mut u16,
+    source: *const u16,
+    count: usize,
+) -> *mut u16 {
+    unsafe { c_string_copy_padded(destination, source, count) }
+}
+
+/// # Safety
+/// Both strings are NUL-terminated. Destination must hold both strings and
+/// the terminator. The buffers must not overlap.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_strcat(destination: *mut u8, source: *const u8) -> *mut u8 {
+    let end = unsafe { destination.add(nt61_export_strlen(destination)) };
+    unsafe { nt61_export_strcpy(end, source) };
+    destination
+}
+
+/// # Safety
+/// Source is readable through its first NUL or `count` bytes. Destination is
+/// NUL-terminated with space for the appended bytes and a NUL, without overlap.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export_strncat(
+    destination: *mut u8,
+    source: *const u8,
+    count: usize,
+) -> *mut u8 {
+    if count != 0 {
+        let end = unsafe { destination.add(nt61_export_strlen(destination)) };
+        let length = unsafe { c_string_length(source, count) };
+        unsafe {
+            core::ptr::copy_nonoverlapping(source, end, length);
+            end.add(length).write(0);
+        }
+    }
+    destination
+}
+
+/// # Safety
+/// Both strings must be readable through the first NUL or `count` bytes.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export__strnicmp(left: *const u8, right: *const u8, count: usize) -> i32 {
+    unsafe { c_string_compare_ascii(left, right, count) }
+}
+
+/// # Safety
+/// Both strings must be readable through the first NUL or `count` WCHARs.
+#[no_mangle]
+pub unsafe extern $abi fn nt61_export__wcsnicmp(left: *const u16, right: *const u16, count: usize) -> i32 {
+    unsafe { c_string_compare_ascii(left, right, count) }
+}
+
+#[no_mangle]
+pub extern $abi fn nt61_export_tolower(character: i32) -> i32 {
+    if (0..=0xff).contains(&character) {
+        i32::from(ascii_lowercase(character as u16))
+    } else {
+        character
+    }
 }
 
 #[no_mangle]
@@ -1344,7 +1575,7 @@ define_native_exports!("C");
 struct ExportRoot(*const ());
 unsafe impl Sync for ExportRoot {}
 #[used]
-static EXPORT_ROOTS: [ExportRoot; 70] = [
+static EXPORT_ROOTS: &[ExportRoot] = &[
     ExportRoot(nt61_export_KeQueryTimeIncrement as *const ()),
     ExportRoot(nt61_export_PsGetVersion as *const ()),
     ExportRoot(nt61_export_RtlAddAccessAllowedAce as *const ()),
@@ -1368,6 +1599,7 @@ static EXPORT_ROOTS: [ExportRoot; 70] = [
     ExportRoot(nt61_export_RtlCreateAcl as *const ()),
     ExportRoot(nt61_export_RtlCreateSecurityDescriptor as *const ()),
     ExportRoot(nt61_export_RtlEqualString as *const ()),
+    ExportRoot(nt61_export_RtlEqualUnicodeString as *const ()),
     ExportRoot(nt61_export_RtlFillMemory as *const ()),
     ExportRoot(nt61_export_RtlFindClearBits as *const ()),
     ExportRoot(nt61_export_RtlFindClearBitsAndSet as *const ()),
@@ -1412,15 +1644,36 @@ static EXPORT_ROOTS: [ExportRoot; 70] = [
     ExportRoot(nt61_export_RtlUnicodeStringToInteger as *const ()),
     ExportRoot(nt61_export_RtlValidateUnicodeString as *const ()),
     ExportRoot(nt61_export_RtlZeroMemory as *const ()),
+    ExportRoot(nt61_export__strnicmp as *const ()),
+    ExportRoot(nt61_export__wcsnicmp as *const ()),
+    ExportRoot(nt61_export_strcat as *const ()),
+    ExportRoot(nt61_export_strchr as *const ()),
+    ExportRoot(nt61_export_strcmp as *const ()),
+    ExportRoot(nt61_export_strcpy as *const ()),
+    ExportRoot(nt61_export_strlen as *const ()),
+    ExportRoot(nt61_export_strncat as *const ()),
     ExportRoot(nt61_export_strncmp as *const ()),
+    ExportRoot(nt61_export_strncpy as *const ()),
+    ExportRoot(nt61_export_strstr as *const ()),
+    ExportRoot(nt61_export_tolower as *const ()),
     ExportRoot(nt61_export_wcschr as *const ()),
+    ExportRoot(nt61_export_wcsncpy as *const ()),
     ExportRoot(nt61_export_wcsrchr as *const ()),
+    ExportRoot(nt61_export_wcsstr as *const ()),
 ];
 
 pub fn retain() {
-    for root in &EXPORT_ROOTS {
+    #[cfg(not(test))]
+    driver::retain();
+    for root in EXPORT_ROOTS {
         unsafe {
             core::ptr::read_volatile(&root.0);
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[cfg(not(test))]
+pub(crate) fn boot_lookup_smoke(hal_base: u64, hal_size: u64) -> bool {
+    driver::boot_lookup_smoke(hal_base, hal_size)
 }

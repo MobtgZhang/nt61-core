@@ -5,7 +5,13 @@ mod protection;
 use protection::{protect_range, Architecture as Arch, Protection};
 use std::{cell::RefCell, collections::BTreeMap};
 
-const ARCHES: [Arch; 5] = [Arch::X64, Arch::Arm64, Arch::Riscv64, Arch::Loong64, Arch::Mips64];
+const ARCHES: [Arch; 5] = [
+    Arch::X64,
+    Arch::Arm64,
+    Arch::Riscv64,
+    Arch::Loong64,
+    Arch::Mips64,
+];
 type Tables = BTreeMap<(u64, usize), u64>;
 
 fn shifts(arch: Arch) -> &'static [u32] {
@@ -78,11 +84,20 @@ fn change(arch: Arch, map: &RefCell<Tables>, base: u64, size: u64, flags: u32) -
 fn an_empty_slot_must_not_cover_software_owned_descriptors() {
     for arch in ARCHES {
         let (mut map, leaf) = tables(arch, 0);
-        assert!(arch.empty_slot(4096, 4096, |table, index| map.get(&(table, index)).copied().or(Some(0))));
+        assert!(arch.empty_slot(4096, 4096, |table, index| map
+            .get(&(table, index))
+            .copied()
+            .or(Some(0))));
         map.insert((leaf, 1), 0x80);
-        assert!(!arch.empty_slot(4096, 4096, |table, index| map.get(&(table, index)).copied().or(Some(0))));
+        assert!(!arch.empty_slot(4096, 4096, |table, index| map
+            .get(&(table, index))
+            .copied()
+            .or(Some(0))));
         map.insert((4096, 0), 0x80);
-        assert!(!arch.empty_slot(4096, 4096, |table, index| map.get(&(table, index)).copied().or(Some(0))));
+        assert!(!arch.empty_slot(4096, 4096, |table, index| map
+            .get(&(table, index))
+            .copied()
+            .or(Some(0))));
     }
 }
 fn accessible(arch: Arch, value: u64) -> bool {

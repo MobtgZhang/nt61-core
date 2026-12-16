@@ -6,8 +6,8 @@ extern crate alloc;
 mod types {
     pub type NTSTATUS = i32;
 }
-use std::sync::Mutex;
 use irp_pool_complete::TEST_LOCK;
+use std::sync::Mutex;
 mod ke {
     pub mod scheduler {
         pub fn yield_() {
@@ -42,7 +42,9 @@ mod mm {
         pub struct HostHeap;
         pub static KERNEL_HEAP: HostHeap = HostHeap;
         impl HostHeap {
-            pub fn configured_region(&self) -> Option<()> { Some(()) }
+            pub fn configured_region(&self) -> Option<()> {
+                Some(())
+            }
             pub fn configure(&self, _: *mut u8, _: usize) {}
         }
     }
@@ -59,7 +61,9 @@ mod mm {
             NonPaged,
         }
         #[repr(C, align(16))]
-        pub struct PoolHeader { pub block_size: u32 }
+        pub struct PoolHeader {
+            pub block_size: u32,
+        }
         impl PoolHeader {
             pub const HEADER_SIZE: usize = core::mem::size_of::<Self>();
         }
@@ -84,9 +88,13 @@ mod mm {
             }
             let layout = Layout::from_size_align(size + PoolHeader::HEADER_SIZE, 16).unwrap();
             let allocation = unsafe { alloc_zeroed(layout) };
-            if allocation.is_null() { return allocation; }
+            if allocation.is_null() {
+                return allocation;
+            }
             let ptr = unsafe {
-                allocation.cast::<PoolHeader>().write(PoolHeader { block_size: layout.size() as u32 });
+                allocation.cast::<PoolHeader>().write(PoolHeader {
+                    block_size: layout.size() as u32,
+                });
                 allocation.add(PoolHeader::HEADER_SIZE)
             };
             if !ptr.is_null() {
@@ -125,38 +133,38 @@ pub mod device_power_state;
 pub mod device_reference;
 #[path = "../src/io/device_stack.rs"]
 pub mod device_stack;
-#[path = "../src/io/file_device_binding.rs"]
-pub mod file_device_binding;
-#[path = "../src/io/file_request_lock.rs"]
-pub(crate) mod file_request_lock;
-#[path = "private_driver_lifecycle/file_request_lock_cases.rs"]
-mod file_request_lock_cases;
-#[path = "private_driver_lifecycle/file_binding_cases.rs"]
-mod file_binding_cases;
 #[path = "../src/io/dispatch.rs"]
 pub mod dispatch;
 #[path = "../src/io/driver_loader.rs"]
 pub mod driver_loader;
-#[path = "../src/io/irp_stack.rs"]
-pub mod irp_stack;
-#[path = "../src/io/irp_pool_complete.rs"]
-pub mod irp_pool_complete;
-#[path = "../src/io/synchronous_request.rs"]
-pub mod synchronous_request;
+#[path = "private_driver_lifecycle/file_binding_cases.rs"]
+mod file_binding_cases;
+#[path = "../src/io/file_device_binding.rs"]
+pub mod file_device_binding;
 #[path = "../src/io/file_lifecycle.rs"]
 pub(crate) mod file_lifecycle;
 #[path = "private_driver_lifecycle/file_lifecycle_cases.rs"]
 mod file_lifecycle_cases;
-#[path = "private_driver_lifecycle/synchronous_request_cases.rs"]
-mod synchronous_request_cases;
+#[path = "../src/io/file_request_lock.rs"]
+pub(crate) mod file_request_lock;
+#[path = "private_driver_lifecycle/file_request_lock_cases.rs"]
+mod file_request_lock_cases;
+#[path = "../src/io/irp_pool_complete.rs"]
+pub mod irp_pool_complete;
+#[path = "../src/io/irp_stack.rs"]
+pub mod irp_stack;
 #[path = "private_driver_lifecycle/device_power_cases.rs"]
 mod power_cases;
-#[path = "../src/io/target_device.rs"]
-pub mod target_device;
 #[path = "../src/io/request_route.rs"]
 pub mod request_route;
 #[path = "private_driver_lifecycle/request_route_cases.rs"]
 mod request_route_cases;
+#[path = "../src/io/synchronous_request.rs"]
+pub mod synchronous_request;
+#[path = "private_driver_lifecycle/synchronous_request_cases.rs"]
+mod synchronous_request_cases;
+#[path = "../src/io/target_device.rs"]
+pub mod target_device;
 mod io {
     use core::ptr::null_mut;
     use core::sync::atomic::AtomicU32;
@@ -252,7 +260,9 @@ mod io {
         pub completion_context: *mut (),
     }
     impl IoStackLocation {
-        pub fn new() -> Self { crate::stack() }
+        pub fn new() -> Self {
+            crate::stack()
+        }
     }
     pub struct IoStatus {
         pub status: u32,
@@ -271,7 +281,9 @@ mod io {
         pub(crate) route: Option<crate::request_route::RequestRoute>,
     }
     impl Irp {
-        pub fn new() -> Self { crate::irp(null_mut(), 0) }
+        pub fn new() -> Self {
+            crate::irp(null_mut(), 0)
+        }
     }
     pub unsafe fn io_complete_request(irp: *mut Irp, _: i32) {
         if crate::mm::pool::owns(irp.cast()) {
@@ -367,7 +379,10 @@ unsafe extern "C" fn unload(driver: *mut DriverObject) {
     // Reentry would deadlock if callback ran under the registry lock.
     let _ = loaded_driver_count();
     assert!(!reference_driver(driver));
-    assert!(matches!(DriverReference::acquire(driver), Err(STATUS_NO_SUCH_DEVICE)));
+    assert!(matches!(
+        DriverReference::acquire(driver),
+        Err(STATUS_NO_SUCH_DEVICE)
+    ));
     if !(*driver).device_object.is_null() {
         assert!(delete_device((*driver).device_object));
     }

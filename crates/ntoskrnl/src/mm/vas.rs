@@ -38,12 +38,12 @@ use crate::mm::vad::VadTree;
 // Locally-defined constants that duplicate these are removed below.
 pub use crate::mm::constants::*;
 
+#[path = "native_user_protection.rs"]
+mod native_user_protection;
 #[path = "user_mapping_range.rs"]
 mod user_mapping_range;
 #[path = "user_page_protection.rs"]
 mod user_page_protection;
-#[path = "native_user_protection.rs"]
-mod native_user_protection;
 #[cfg(target_arch = "x86_64")]
 #[path = "x64_mapping_presence.rs"]
 mod x64_mapping_presence;
@@ -69,21 +69,34 @@ pub fn user_mapping_available(base: u64, size: u64) -> bool {
             return false;
         }
         let hardware = crate::arch::common::device_tree::hardware();
-        let discovered = [hardware.gicd, hardware.gicc, hardware.uart, hardware.pci_ecam]
-            .map(|range| range.map_or((0, 0), |range| (range.base, range.size)));
+        let discovered = [
+            hardware.gicd,
+            hardware.gicc,
+            hardware.uart,
+            hardware.pci_ecam,
+        ]
+        .map(|range| range.map_or((0, 0), |range| (range.base, range.size)));
         if !user_mapping_range::available(base, size, &discovered) {
             return false;
         }
     }
     let image = crate::arch::kernel_image_range();
-    let heap = crate::mm::heap::KERNEL_HEAP.configured_region()
+    let heap = crate::mm::heap::KERNEL_HEAP
+        .configured_region()
         .map_or((0, 0), |(base, size)| (base as u64, size as u64));
-    user_mapping_range::available(base, size, &[
-        image, heap,
-        (BOOT_STACK_BASE.load(Ordering::Acquire), BOOT_STACK_SIZE.load(Ordering::Acquire)),
-    ])
+    user_mapping_range::available(
+        base,
+        size,
+        &[
+            image,
+            heap,
+            (
+                BOOT_STACK_BASE.load(Ordering::Acquire),
+                BOOT_STACK_SIZE.load(Ordering::Acquire),
+            ),
+        ],
+    )
 }
-
 
 /// Index into the PML4 for the self-map slot.
 pub const MI_SELF_MAP_INDEX: usize = 0x1ED;
@@ -468,9 +481,16 @@ unsafe fn copy_native_tables(src: *const u64, dst: *mut u64, levels: u8, prefix:
             let address = entry & 0x0000_ffff_ffff_f000;
             #[cfg(target_arch = "riscv64")]
             let address = ((entry & 0x003f_ffff_ffff_fc00) >> 10) << 12;
-            let Some(copy) = alloc_zeroed_page() else { return false; };
+            let Some(copy) = alloc_zeroed_page() else {
+                return false;
+            };
             let next_prefix = prefix | ((index as u64) << (12 + 9 * (levels - 1)));
-            if !copy_native_tables(address as *const u64, copy as *mut u64, levels - 1, next_prefix) {
+            if !copy_native_tables(
+                address as *const u64,
+                copy as *mut u64,
+                levels - 1,
+                next_prefix,
+            ) {
                 return false;
             }
             #[cfg(any(target_arch = "aarch64", target_arch = "loongarch64"))]
@@ -1212,7 +1232,13 @@ pub fn map_page_in_pml4(pml4_phys: u64, va: u64, pa: u64, flags: u64) -> MmStatu
     map_leaf_in_pml4(pml4_phys, va, pa, flags, None)
 }
 
-fn map_leaf_in_pml4(pml4_phys: u64, va: u64, pa: u64, flags: u64, software: Option<u64>) -> MmStatus {
+fn map_leaf_in_pml4(
+    pml4_phys: u64,
+    va: u64,
+    pa: u64,
+    flags: u64,
+    software: Option<u64>,
+) -> MmStatus {
     if flags & PTE_US != 0 && !user_mapping_available(va, PAGE_SIZE as u64) {
         return MmStatus::InvalidAddress;
     }
@@ -1220,7 +1246,9 @@ fn map_leaf_in_pml4(pml4_phys: u64, va: u64, pa: u64, flags: u64, software: Opti
         return MmStatus::InvalidAddress;
     }
     if !crate::arch::common::self_map::current_recursive_self_map_is_supported() {
-        if software.is_some() { return MmStatus::InvalidAddress; }
+        if software.is_some() {
+            return MmStatus::InvalidAddress;
+        }
         return if unsafe {
             crate::arch::map_page_in_root(crate::mm::pfn::phys_to_pfn(pml4_phys), va, pa, flags)
         } {
@@ -1521,7 +1549,8 @@ pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
             );
             #[cfg(target_arch = "loongarch64")]
             let (present, pa, leaf) = (
-                entry != 0, entry & 0x000F_FFFF_FFFF_F000,
+                entry != 0,
+                entry & 0x000F_FFFF_FFFF_F000,
                 level + 1 == SHIFTS.len(),
             );
             if !present {
@@ -1555,7 +1584,9 @@ pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
     };
     let mut released = UnmappedUserFrames::new();
     for page in (start..end).step_by(4096) {
-        if let Some(physical) = crate::arch::mips64el::paging::unmap_page_in_root(root_phys >> 12, page, true) {
+        if let Some(physical) =
+            crate::arch::mips64el::paging::unmap_page_in_root(root_phys >> 12, page, true)
+        {
             released.push(physical);
         }
     }
@@ -1564,7 +1595,10 @@ pub fn unmap_user_pages(root_phys: u64, va: u64, size: u64) -> MmStatus {
 }
 
 fn user_unmap_extent(root: u64, base: u64, size: u64) -> Option<(u64, u64)> {
-    if root == 0 || root & 0xfff != 0 || !user_mapping_range::user_extent(base, size, user_address_limit()) {
+    if root == 0
+        || root & 0xfff != 0
+        || !user_mapping_range::user_extent(base, size, user_address_limit())
+    {
         return None;
     }
     user_mapping_range::page_extent(base, size)
@@ -1577,7 +1611,10 @@ struct UnmappedUserFrames {
 
 impl UnmappedUserFrames {
     fn new() -> Self {
-        Self { frames: [0; 64], count: 0 }
+        Self {
+            frames: [0; 64],
+            count: 0,
+        }
     }
 
     fn push(&mut self, physical: u64) {
@@ -2379,7 +2416,11 @@ pub fn init() {
             (db.lowest_pfn << 12, db.highest_pfn << 12)
         };
         if ram_end > ram_base {
-            ensure_identity_or_log(ram_base, ram_end - ram_base, "LoongArch64 tracked RAM range");
+            ensure_identity_or_log(
+                ram_base,
+                ram_end - ram_base,
+                "LoongArch64 tracked RAM range",
+            );
         }
         ensure_identity_or_log(0x1FE0_0000, 0x20_0000, "LoongArch64 MMIO (UART/EXTIOI)");
         ensure_identity_or_log(0x2000_0000, 0x1000_0000, "LoongArch64 MMIO (ECAM)");

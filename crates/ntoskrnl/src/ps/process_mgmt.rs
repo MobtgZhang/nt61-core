@@ -100,7 +100,9 @@ pub fn get_all_processes() -> Result<Vec<KernelProcessInfo>, NTSTATUS> {
             pid: process.unique_process_id,
             name: String::from_utf8_lossy(process.image_name()).into_owned(),
             memory_usage: process.mm_size_of_working_set,
-            cpu_time: process.activity_ticks.load(core::sync::atomic::Ordering::Relaxed),
+            cpu_time: process
+                .activity_ticks
+                .load(core::sync::atomic::Ordering::Relaxed),
             session_id: process.session_id,
             status: String::from(if terminated {
                 ProcessState::Terminated.as_str()

@@ -4,7 +4,10 @@ use ntdll::{event_pair::*, file};
 fn pair(access: u32) -> HANDLE {
     let mut handle = core::ptr::null_mut();
     unsafe {
-        assert_eq!(nt_create_event_pair(&mut handle, access, core::ptr::null_mut()), STATUS_SUCCESS);
+        assert_eq!(
+            nt_create_event_pair(&mut handle, access, core::ptr::null_mut()),
+            STATUS_SUCCESS
+        );
     }
     handle
 }
@@ -66,17 +69,28 @@ fn atomic_set_and_wait_hands_off_to_opposite_half() {
 fn pair_access_and_object_type_are_checked_before_signaling() {
     let _guard = state_guard();
     let denied = pair(0x20000);
-    for operation in [nt_set_low_event_pair, nt_set_high_event_pair,
-        nt_wait_low_event_pair, nt_wait_high_event_pair,
-        nt_set_low_wait_high_event_pair, nt_set_high_wait_low_event_pair] {
+    for operation in [
+        nt_set_low_event_pair,
+        nt_set_high_event_pair,
+        nt_wait_low_event_pair,
+        nt_wait_high_event_pair,
+        nt_set_low_wait_high_event_pair,
+        nt_set_high_wait_low_event_pair,
+    ] {
         assert_eq!(operation(denied), STATUS_ACCESS_DENIED);
         assert_eq!(operation(core::ptr::null_mut()), STATUS_INVALID_HANDLE);
     }
     let event = create_event_kernel(1, false).unwrap();
     assert_eq!(nt_set_low_event_pair(event), STATUS_OBJECT_TYPE_MISMATCH);
-    assert_eq!(nt_wait_for_single_object_kernel(denied, 0, Some(0)), STATUS_ACCESS_DENIED);
+    assert_eq!(
+        nt_wait_for_single_object_kernel(denied, 0, Some(0)),
+        STATUS_ACCESS_DENIED
+    );
     let handle = pair(0x100000);
-    assert_eq!(nt_wait_for_single_object_kernel(handle, 0, Some(0)), STATUS_OBJECT_TYPE_MISMATCH);
+    assert_eq!(
+        nt_wait_for_single_object_kernel(handle, 0, Some(0)),
+        STATUS_OBJECT_TYPE_MISMATCH
+    );
     for handle in [denied, event, handle] {
         assert_eq!(unsafe { nt_close_sync(handle) }, STATUS_SUCCESS);
     }
@@ -113,12 +127,30 @@ fn wow64_wait_captures_four_byte_elements_and_validates_types() {
     let handles = [first as u32, second as u32];
     let timeout = 0i64;
     unsafe {
-        assert_eq!(nt_wait_for_multiple_objects32(2, handles.as_ptr(), 1, 0, &timeout), 1);
-        assert_eq!(nt_wait_for_multiple_objects32(2, handles.as_ptr(), 0, 0, &timeout), STATUS_TIMEOUT);
-        assert_eq!(nt_wait_for_multiple_objects32(65, handles.as_ptr(), 1, 0, &timeout), STATUS_INVALID_PARAMETER);
-        assert_eq!(nt_wait_for_multiple_objects32(1, core::ptr::null(), 1, 0, &timeout), STATUS_ACCESS_VIOLATION);
-        assert_eq!(nt_wait_for_multiple_objects32(1, handles.as_ptr(), 2, 0, &timeout), STATUS_INVALID_PARAMETER);
-        assert_eq!(nt_wait_for_multiple_objects32(1, [u32::MAX].as_ptr(), 1, 0, &timeout), STATUS_INVALID_HANDLE);
+        assert_eq!(
+            nt_wait_for_multiple_objects32(2, handles.as_ptr(), 1, 0, &timeout),
+            1
+        );
+        assert_eq!(
+            nt_wait_for_multiple_objects32(2, handles.as_ptr(), 0, 0, &timeout),
+            STATUS_TIMEOUT
+        );
+        assert_eq!(
+            nt_wait_for_multiple_objects32(65, handles.as_ptr(), 1, 0, &timeout),
+            STATUS_INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_wait_for_multiple_objects32(1, core::ptr::null(), 1, 0, &timeout),
+            STATUS_ACCESS_VIOLATION
+        );
+        assert_eq!(
+            nt_wait_for_multiple_objects32(1, handles.as_ptr(), 2, 0, &timeout),
+            STATUS_INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_wait_for_multiple_objects32(1, [u32::MAX].as_ptr(), 1, 0, &timeout),
+            STATUS_INVALID_HANDLE
+        );
     }
     for handle in [first, second] {
         assert_eq!(unsafe { nt_close_sync(handle) }, STATUS_SUCCESS);

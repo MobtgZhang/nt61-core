@@ -13,8 +13,13 @@ const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 /// regular handler. Every non-present image leaf is checked here, including
 /// unknown software owners; none falls through to anonymous zero allocation.
 pub fn resolve(root: u64, va: u64, access: AccessFlags, vad: &VadEntry) -> Option<FaultStatus> {
-    if !access.user || access.reserved_bit || va < 4096 || va >= 1 << 47
-        || root == 0 || root & 4095 != 0 || !vad.contains(va)
+    if !access.user
+        || access.reserved_bit
+        || va < 4096
+        || va >= 1 << 47
+        || root == 0
+        || root & 4095 != 0
+        || !vad.contains(va)
         || vad.vad_type != VadType::VadImage
     {
         return Some(FaultStatus::AccessViolation);
@@ -26,9 +31,12 @@ pub fn resolve(root: u64, va: u64, access: AccessFlags, vad: &VadEntry) -> Optio
             Err(_) => return Some(FaultStatus::AccessViolation),
         };
         let index = ((va >> shift) & 511) as usize;
-        let raw = unsafe { (&*((guard.va() as *const AtomicU64).add(index))).load(Ordering::Acquire) };
+        let raw =
+            unsafe { (&*((guard.va() as *const AtomicU64).add(index))).load(Ordering::Acquire) };
         // A block mapping is already present; regular protection handling.
-        if shift != 39 && raw & 0x81 == 0x81 { return None; }
+        if shift != 39 && raw & 0x81 == 0x81 {
+            return None;
+        }
         if raw & 7 != 7 || raw & ADDRESS == 0 {
             return Some(FaultStatus::AccessViolation);
         }
@@ -40,21 +48,32 @@ pub fn resolve(root: u64, va: u64, access: AccessFlags, vad: &VadEntry) -> Optio
     };
     let leaf = unsafe { &*((guard.va() as *const AtomicU64).add(((va >> 12) & 511) as usize)) };
     let raw = leaf.load(Ordering::Acquire);
-    if raw & 1 != 0 { return None; }
-    if raw != ZERO_RW || !vad.flags.contains(VadFlags::SEC_COMMIT)
+    if raw & 1 != 0 {
+        return None;
+    }
+    if raw != ZERO_RW
+        || !vad.flags.contains(VadFlags::SEC_COMMIT)
         || vad.protection != VadProtection::READWRITE
-        || access.execute || access.instruction_fetch || !(access.read || access.write)
+        || access.execute
+        || access.instruction_fetch
+        || !(access.read || access.write)
     {
         return Some(FaultStatus::AccessViolation);
     }
-    if vad.flags.is_guard() { return Some(FaultStatus::CheckVad); }
-    let Some(pfn) = crate::mm::pfn::allocate_pfn() else { return Some(FaultStatus::OutOfMemory); };
+    if vad.flags.is_guard() {
+        return Some(FaultStatus::CheckVad);
+    }
+    let Some(pfn) = crate::mm::pfn::allocate_pfn() else {
+        return Some(FaultStatus::OutOfMemory);
+    };
     let pa = pfn << 12;
     let zeroed = match crate::mm::vm::direct_map_guard(pa, 4096) {
         Ok(page) => {
             // SAFETY: the frame is private to this fault until the atomic PTE
             // installation. A hyperspace alias avoids any user identity map.
-            unsafe { core::ptr::write_bytes(page.va() as *mut u8, 0, 4096); }
+            unsafe {
+                core::ptr::write_bytes(page.va() as *mut u8, 0, 4096);
+            }
             true
         }
         Err(_) => false,
@@ -78,7 +97,9 @@ pub fn resolve(root: u64, va: u64, access: AccessFlags, vad: &VadEntry) -> Optio
             if winner & (NX | 7) == (NX | 7) && winner & ADDRESS != 0 {
                 crate::mm::vas::invalidate_tlb(va & !4095);
                 Some(FaultStatus::Handled)
-            } else { Some(FaultStatus::AccessViolation) }
+            } else {
+                Some(FaultStatus::AccessViolation)
+            }
         }
     }
 }

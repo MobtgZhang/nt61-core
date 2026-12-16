@@ -22,10 +22,10 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::ke::sync::Spinlock;
 use crate::mm::pool;
 
+pub(crate) mod directory_search;
 pub mod named_pipe;
 pub mod pipe;
 pub mod smoke;
-pub(crate) mod directory_search;
 
 // ---------------------------------------------------------------------------
 // I/O system constants
@@ -123,8 +123,8 @@ pub enum SystemPowerState {
 }
 
 mod device_power_state;
-pub use device_power_state::DevicePowerState;
 use device_power_state::CachedDevicePowerState;
+pub use device_power_state::DevicePowerState;
 
 /// power action types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -854,9 +854,9 @@ pub unsafe fn io_call_driver(device: *mut DeviceObject, irp: *mut Irp) -> i32 {
 }
 
 mod completion;
-pub mod synchronous_request;
-pub(crate) mod native_boot_driver;
 pub(crate) mod file_lifecycle;
+pub(crate) mod native_boot_driver;
+pub mod synchronous_request;
 use completion::invoke_completion_routines;
 
 /// # Safety
@@ -1039,7 +1039,9 @@ pub fn allocate_driver(name: &[u8]) -> *mut DriverObject {
         Ok(s) => s.encode_utf16().count(),
         Err(_) => name.len(),
     };
-    if name_units > (u16::MAX as usize / 2) - 1 { return null_mut(); }
+    if name_units > (u16::MAX as usize / 2) - 1 {
+        return null_mut();
+    }
     let block_size = core::mem::size_of::<DriverObject>() + (name_units + 1) * 2;
     let raw = pool::allocate(pool::PoolType::NonPaged, block_size) as *mut DriverObject;
     if raw.is_null() {
@@ -1079,19 +1081,38 @@ pub unsafe fn register_driver(driver: *mut DriverObject) -> bool {
     }
     let descriptor = &(*driver).driver_name;
     let count = usize::from(descriptor.length) / 2;
-    if descriptor.buffer.is_null() || descriptor.length % 2 != 0
-        || descriptor.length > descriptor.maximum_length || count == 0 || count > 32
-    { return false; }
+    if descriptor.buffer.is_null()
+        || descriptor.length % 2 != 0
+        || descriptor.length > descriptor.maximum_length
+        || count == 0
+        || count > 32
+    {
+        return false;
+    }
     let mut name = [0u8; 32];
     for (i, byte) in name.iter_mut().enumerate().take(count) {
         let ch = *descriptor.buffer.add(i);
-        if ch == 0 || ch > 0x7f { return false; }
+        if ch == 0 || ch > 0x7f {
+            return false;
+        }
         *byte = ch as u8;
     }
     let mut list = DRIVER_LIST.lock();
-    if list.iter().flatten().any(|e| e.driver == driver || e.name == name) { return false; }
-    let Some(slot) = list.iter_mut().find(|e| e.is_none()) else { return false; };
-    *slot = Some(DriverEntry { name, driver, next: null_mut() });
+    if list
+        .iter()
+        .flatten()
+        .any(|e| e.driver == driver || e.name == name)
+    {
+        return false;
+    }
+    let Some(slot) = list.iter_mut().find(|e| e.is_none()) else {
+        return false;
+    };
+    *slot = Some(DriverEntry {
+        name,
+        driver,
+        next: null_mut(),
+    });
     (*driver).namespace_handle = register_driver_in_object_manager(driver, &name[..count]);
     true
 }
@@ -1102,7 +1123,9 @@ pub unsafe fn register_driver(driver: *mut DriverObject) -> bool {
 /// # Safety
 /// The caller owns `driver`, with no devices or concurrent registration changes.
 pub unsafe fn unregister_driver(driver: *mut DriverObject) -> bool {
-    if driver.is_null() || !(*driver).device_object.is_null() { return false; }
+    if driver.is_null() || !(*driver).device_object.is_null() {
+        return false;
+    }
     let mut list = DRIVER_LIST.lock();
     if (*driver).namespace_handle != 0 {
         if !crate::ob::remove_external_io_object((*driver).namespace_handle, driver.cast()) {
@@ -1111,7 +1134,9 @@ pub unsafe fn unregister_driver(driver: *mut DriverObject) -> bool {
         (*driver).namespace_handle = 0;
     }
     for entry in list.iter_mut() {
-        if entry.as_ref().is_some_and(|entry| entry.driver == driver) { *entry = None; }
+        if entry.as_ref().is_some_and(|entry| entry.driver == driver) {
+            *entry = None;
+        }
     }
     true
 }
@@ -1143,7 +1168,9 @@ fn register_driver_in_object_manager(driver: *mut DriverObject, driver_name: &[u
         return 0;
     }
 
-    let driver_name = driver_name.strip_prefix(b"\\Driver\\").unwrap_or(driver_name);
+    let driver_name = driver_name
+        .strip_prefix(b"\\Driver\\")
+        .unwrap_or(driver_name);
     // create an object header for the driver
     let header = crate::ob::create_object(
         b"\\Driver",
@@ -1188,7 +1215,9 @@ pub unsafe fn create_device(
         Ok(s) => s.encode_utf16().count(),
         Err(_) => device_name.len(),
     };
-    if driver.is_null() || name_units > (u16::MAX as usize / 2) - 1 { return null_mut(); }
+    if driver.is_null() || name_units > (u16::MAX as usize / 2) - 1 {
+        return null_mut();
+    }
     let block_size = core::mem::size_of::<DeviceObject>() + (name_units + 1) * 2;
     let raw = pool::allocate(pool::PoolType::NonPaged, block_size) as *mut DeviceObject;
     if raw.is_null() {
@@ -1288,9 +1317,8 @@ pub use device_reference::DeviceReference;
 pub mod file_device_binding;
 pub(crate) mod file_request_lock;
 pub use file_device_binding::FileDeviceBinding;
-pub mod target_device;
 pub mod request_route;
-
+pub mod target_device;
 
 /// # Safety
 ///
@@ -1369,7 +1397,8 @@ pub fn init() {
             (*fs_driver).major_functions[major::IRP_MJ_CLOSE as usize] = Some(fs_close_dispatch);
             (*fs_driver).major_functions[major::IRP_MJ_READ as usize] = Some(fs_read_dispatch);
             (*fs_driver).major_functions[major::IRP_MJ_WRITE as usize] = Some(fs_write_dispatch);
-            (*fs_driver).major_functions[major::IRP_MJ_FLUSH_BUFFERS as usize] = Some(fs_flush_dispatch);
+            (*fs_driver).major_functions[major::IRP_MJ_FLUSH_BUFFERS as usize] =
+                Some(fs_flush_dispatch);
             (*fs_driver).major_functions[major::IRP_MJ_CLEANUP as usize] =
                 Some(fs_cleanup_dispatch);
             (*fs_driver).major_functions[major::IRP_MJ_DEVICE_CONTROL as usize] =
@@ -1419,15 +1448,20 @@ pub fn init() {
 // ---------------------------------------------------------------------------
 
 use crate::libs::ntdll::status::{
-    STATUS_ACCESS_VIOLATION, STATUS_DEVICE_NOT_READY,
-    STATUS_END_OF_FILE, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER,
-    STATUS_NOT_IMPLEMENTED, STATUS_NO_MEMORY, STATUS_OBJECT_NAME_COLLISION,
-    STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
+    STATUS_ACCESS_VIOLATION, STATUS_DEVICE_NOT_READY, STATUS_END_OF_FILE,
+    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED,
+    STATUS_NO_MEMORY, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS,
 };
 
 unsafe extern "C" fn fs_flush_dispatch(device: *mut DeviceObject, irp: *mut Irp) -> i32 {
-    let Some(request) = irp.as_mut() else { return STATUS_INVALID_PARAMETER; };
-    let status = match request.current_stack.as_ref().and_then(|stack| stack.file_object.as_ref()) {
+    let Some(request) = irp.as_mut() else {
+        return STATUS_INVALID_PARAMETER;
+    };
+    let status = match request
+        .current_stack
+        .as_ref()
+        .and_then(|stack| stack.file_object.as_ref())
+    {
         Some(file) if file.device_object == device && !file.fcb.is_null() => {
             crate::fs::system_volume::flush().map_or_else(|error| error as i32, |()| STATUS_SUCCESS)
         }
@@ -1585,21 +1619,39 @@ unsafe extern "C" fn fs_create_dispatch(device: *mut DeviceObject, irp: *mut Irp
     // and FILE_CREATED (0x02) — wdm.h FILE_CREATE* result codes.
     let mut information: usize = 0x01;
     if let Some(desired) = (*file_obj_ptr).native_file_access.take() {
-        let result = requested_path.as_deref().ok_or(STATUS_INVALID_PARAMETER).and_then(|path| {
-            let subject = crate::se::refmon::SecuritySubjectContext::capture();
-            use crate::libs::ntdll::status::{STATUS_ACCESS_DENIED, STATUS_BAD_IMPERSONATION_LEVEL};
-            use crate::se::token::ImpersonationLevel;
-            if !subject.client_token.is_null() && matches!(subject.impersonation_level,
-                ImpersonationLevel::SecurityAnonymous | ImpersonationLevel::SecurityIdentification)
-            {
-                return Err(STATUS_BAD_IMPERSONATION_LEVEL);
-            }
-            let token = subject.effective_token().as_ref().ok_or(STATUS_ACCESS_DENIED)?;
-            let create = (*stack).parameters.create;
-            crate::fs::system_volume::open_native_file(path, create.disposition, create.options,
-                token, desired, (*file_obj_ptr).native_file_share)
+        let result = requested_path
+            .as_deref()
+            .ok_or(STATUS_INVALID_PARAMETER)
+            .and_then(|path| {
+                let subject = crate::se::refmon::SecuritySubjectContext::capture();
+                use crate::libs::ntdll::status::{
+                    STATUS_ACCESS_DENIED, STATUS_BAD_IMPERSONATION_LEVEL,
+                };
+                use crate::se::token::ImpersonationLevel;
+                if !subject.client_token.is_null()
+                    && matches!(
+                        subject.impersonation_level,
+                        ImpersonationLevel::SecurityAnonymous
+                            | ImpersonationLevel::SecurityIdentification
+                    )
+                {
+                    return Err(STATUS_BAD_IMPERSONATION_LEVEL);
+                }
+                let token = subject
+                    .effective_token()
+                    .as_ref()
+                    .ok_or(STATUS_ACCESS_DENIED)?;
+                let create = (*stack).parameters.create;
+                crate::fs::system_volume::open_native_file(
+                    path,
+                    create.disposition,
+                    create.options,
+                    token,
+                    desired,
+                    (*file_obj_ptr).native_file_share,
+                )
                 .map_err(|status| status as i32)
-        });
+            });
         match result {
             Ok((handle, opened, granted, lease)) => {
                 let context = pool::allocate(
@@ -1958,10 +2010,10 @@ unsafe extern "C" fn fs_write_dispatch(_device: *mut DeviceObject, irp: *mut Irp
                 unsafe { core::slice::from_raw_parts_mut(staging, length as usize) };
             // Probing does not pin user pages: capture can still fault. Never
             // send an incompletely captured write buffer to the filesystem.
-            transfer = crate::mm::user_copy::copy_from_user(kernel_buffer, buffer as u64)
-                .and_then(|()| {
-                    let filesystem = crate::fs::ntfs::get_mounted_fs()
-                        .ok_or(STATUS_DEVICE_NOT_READY)?;
+            transfer =
+                crate::mm::user_copy::copy_from_user(kernel_buffer, buffer as u64).and_then(|()| {
+                    let filesystem =
+                        crate::fs::ntfs::get_mounted_fs().ok_or(STATUS_DEVICE_NOT_READY)?;
                     crate::fs::ntfs::write_file(filesystem, unsafe { &mut *handle }, kernel_buffer)
                 });
             pool::free(staging);
@@ -2010,8 +2062,7 @@ unsafe extern "C" fn fs_write_dispatch(_device: *mut DeviceObject, irp: *mut Irp
             io_complete_request(irp, 0);
             return STATUS_NO_MEMORY;
         }
-        let kernel_buffer =
-            unsafe { core::slice::from_raw_parts_mut(staging, length as usize) };
+        let kernel_buffer = unsafe { core::slice::from_raw_parts_mut(staging, length as usize) };
         if let Err(status) = crate::mm::user_copy::copy_from_user(kernel_buffer, buffer as u64) {
             pool::free(staging);
             (*irp).io_status.status = status as u32;
@@ -2055,7 +2106,11 @@ unsafe extern "C" fn fs_close_dispatch(_device: *mut DeviceObject, irp: *mut Irp
     // removes only its own object; it cannot invalidate unrelated opens.
     let retired = if !irp.is_null() {
         let stack = (*irp).current_stack;
-        let target = if stack.is_null() { null_mut() } else { (*stack).file_object };
+        let target = if stack.is_null() {
+            null_mut()
+        } else {
+            (*stack).file_object
+        };
         let mut open = OPEN_FILE_OBJECTS.lock();
         let position = if target.is_null() {
             (!open.is_empty()).then_some(0)
@@ -2483,19 +2538,11 @@ pub struct FastIoDispatch {
     >,
     /// FastIoQueryBasicInfo - query basic file information.
     pub fast_io_query_basic_info: Option<
-        unsafe extern "C" fn(
-            device: *mut DeviceObject,
-            file: *mut FileObject,
-            wait: bool,
-        ) -> bool,
+        unsafe extern "C" fn(device: *mut DeviceObject, file: *mut FileObject, wait: bool) -> bool,
     >,
     /// FastIoQueryStandardInfo - query standard file information.
     pub fast_io_query_standard_info: Option<
-        unsafe extern "C" fn(
-            device: *mut DeviceObject,
-            file: *mut FileObject,
-            wait: bool,
-        ) -> bool,
+        unsafe extern "C" fn(device: *mut DeviceObject, file: *mut FileObject, wait: bool) -> bool,
     >,
     /// FastIoLock - lock a region of a file.
     pub fast_io_lock: Option<

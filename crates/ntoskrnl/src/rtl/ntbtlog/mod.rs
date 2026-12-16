@@ -209,7 +209,11 @@ pub fn log_driver_load(path: &[u8]) {
 
     let entry = BootLogEntry::new(BootEntryType::Loaded, path);
     let line = entry.format_line();
-    let length = line.iter().position(|&b| b == b'\n').map(|n| n + 1).unwrap_or(line.len());
+    let length = line
+        .iter()
+        .position(|&b| b == b'\n')
+        .map(|n| n + 1)
+        .unwrap_or(line.len());
     writer::write_line(&line[..length]);
 }
 
@@ -221,7 +225,11 @@ pub fn log_driver_not_load(path: &[u8]) {
 
     let entry = BootLogEntry::new(BootEntryType::NotLoaded, path);
     let line = entry.format_line();
-    let length = line.iter().position(|&b| b == b'\n').map(|n| n + 1).unwrap_or(line.len());
+    let length = line
+        .iter()
+        .position(|&b| b == b'\n')
+        .map(|n| n + 1)
+        .unwrap_or(line.len());
     writer::write_line(&line[..length]);
 }
 

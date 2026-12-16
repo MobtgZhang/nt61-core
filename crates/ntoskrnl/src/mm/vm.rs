@@ -329,7 +329,11 @@ pub fn direct_map_phys(phys: u64, size: u64) -> Result<u64, NTSTATUS> {
         return Err(STATUS_UNSUCCESSFUL);
     }
     let mapped = crate::mm::hyperspace::map_hyperspace_pages(phys >> PAGE_SHIFT, page_count);
-    if mapped == 0 { Err(STATUS_UNSUCCESSFUL) } else { Ok(mapped) }
+    if mapped == 0 {
+        Err(STATUS_UNSUCCESSFUL)
+    } else {
+        Ok(mapped)
+    }
 }
 
 /// Release a direct mapping created by `direct_map_phys`.

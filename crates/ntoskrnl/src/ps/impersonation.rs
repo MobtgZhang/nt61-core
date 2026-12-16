@@ -211,7 +211,10 @@ impl ThreadImpersonation {
             }
             state.token.replace(token)
         };
-        let _restore = Restore { owner: self, previous };
+        let _restore = Restore {
+            owner: self,
+            previous,
+        };
         Ok(action())
     }
 

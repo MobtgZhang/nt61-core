@@ -47,7 +47,12 @@ pub struct Leaf {
 }
 
 impl Architecture {
-    pub fn empty_slot(self, root: u64, va: u64, mut read: impl FnMut(u64, usize) -> Option<u64>) -> bool {
+    pub fn empty_slot(
+        self,
+        root: u64,
+        va: u64,
+        mut read: impl FnMut(u64, usize) -> Option<u64>,
+    ) -> bool {
         const ADDRESS: u64 = 0x0000_ffff_ffff_f000;
         if root == 0 || root & 0xfff != 0 {
             return false;

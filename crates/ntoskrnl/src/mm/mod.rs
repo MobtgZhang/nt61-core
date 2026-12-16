@@ -64,20 +64,20 @@ pub mod memtest;
 pub mod pagefile;
 pub mod pager; // Pager subsystem - memory pressure detection and pageout
 pub mod pfn;
+pub mod private_vm;
 pub mod pte;
 pub mod smoke;
 pub mod syspte;
 pub mod vas;
-pub mod private_vm;
 pub mod working_set;
 pub mod writer;
 pub mod zeropage; // Memory test engine for Windows Memory Diagnostic
 
 pub mod frame;
 pub mod heap;
-mod large_heap;
-mod kernel_heap_map;
 pub mod jit_code;
+mod kernel_heap_map;
+mod large_heap;
 
 /// Stable supervisor address for a complete extent of the managed RAM bank.
 /// Bootstrap/firmware memory outside this bank has no alias here.
@@ -466,14 +466,23 @@ pub fn init(boot_info: &BootInfo) {
     } else {
         core::mem::size_of::<MemoryDescriptor>()
     };
-    let count = if boot_info.memory_map == 0 { 0 } else { boot_info.memory_map_entries as usize };
+    let count = if boot_info.memory_map == 0 {
+        0
+    } else {
+        boot_info.memory_map_entries as usize
+    };
     let descriptor = |index| unsafe {
-        core::ptr::read_unaligned((boot_info.memory_map as *const u8).add(index * stride).cast::<MemoryDescriptor>())
+        core::ptr::read_unaligned(
+            (boot_info.memory_map as *const u8)
+                .add(index * stride)
+                .cast::<MemoryDescriptor>(),
+        )
     };
     let installed = if boot_info.installed_ram_bytes != 0 {
         boot_info.installed_ram_bytes
     } else {
-        (0..count).map(descriptor)
+        (0..count)
+            .map(descriptor)
             .filter(|entry| matches!(entry.memory_type, 1..=10 | 14))
             .fold(0u64, |sum, entry| sum.saturating_add(entry.length))
     };
@@ -493,10 +502,14 @@ pub fn init(boot_info: &BootInfo) {
     // bounded bank covering multiple usable islands. The reservation passes
     // below exclude every non-usable descriptor and unlisted hole again.
     if count != 0 {
-        if let Some(region) = bootstrap_region::select(count, |index| {
-            let entry = descriptor(index);
-            (entry.base_address, entry.length, entry.memory_type)
-        }, span_limit) {
+        if let Some(region) = bootstrap_region::select(
+            count,
+            |index| {
+                let entry = descriptor(index);
+                (entry.base_address, entry.length, entry.memory_type)
+            },
+            span_limit,
+        ) {
             if region.usable >= chosen_size || region.size > frame::STATIC_COVERAGE {
                 chosen_base = region.base;
                 chosen_size = region.size;
@@ -548,12 +561,21 @@ pub fn init(boot_info: &BootInfo) {
     } else {
         let bytes = frame::table_bytes(chosen_size);
         let storage_in = |floor: u64, ceiling: u64| {
-            (0..count).map(descriptor).filter(|entry| entry.memory_type == 7)
+            (0..count)
+                .map(descriptor)
+                .filter(|entry| entry.memory_type == 7)
                 .filter_map(|entry| {
-                    let start = entry.base_address.max(chosen_base).max(floor)
+                    let start = entry
+                        .base_address
+                        .max(chosen_base)
+                        .max(floor)
                         .checked_next_multiple_of(4096)?;
-                    let mut end = entry.base_address.checked_add(entry.length)?
-                        .min(chosen_base + chosen_size).min(ceiling) & !4095;
+                    let mut end = entry
+                        .base_address
+                        .checked_add(entry.length)?
+                        .min(chosen_base + chosen_size)
+                        .min(ceiling)
+                        & !4095;
                     loop {
                         let physical = end.checked_sub(bytes)?;
                         if physical < start {
@@ -570,7 +592,9 @@ pub fn init(boot_info: &BootInfo) {
                     }
                 })
                 .max()
-                .is_some_and(|(_, physical)| frame::init_dynamic(chosen_base, chosen_size, physical))
+                .is_some_and(|(_, physical)| {
+                    frame::init_dynamic(chosen_base, chosen_size, physical)
+                })
         };
         // The firmware may already provide page tables for RAM above 4 GiB.
         // Use that range if snapshots and boot images leave no usable low run.
@@ -578,8 +602,10 @@ pub fn init(boot_info: &BootInfo) {
         let initialized = storage_in(0, 1 << 32) || storage_in(1 << 32, u64::MAX);
         #[cfg(not(target_arch = "x86_64"))]
         let initialized = storage_in(0, u64::MAX);
-        assert!(initialized,
-            "cannot map physical frame metadata for {chosen_size:#x} bytes of RAM");
+        assert!(
+            initialized,
+            "cannot map physical frame metadata for {chosen_size:#x} bytes of RAM"
+        );
     }
 
     // The loader places ntoskrnl/HAL/BOOTVID inside the same physical
@@ -600,10 +626,7 @@ pub fn init(boot_info: &BootInfo) {
         && boot_info.kernel_physical_base != 0
         && boot_info.kernel_size != 0
     {
-        crate::arch::set_kernel_image_range(
-            boot_info.kernel_physical_base,
-            boot_info.kernel_size,
-        );
+        crate::arch::set_kernel_image_range(boot_info.kernel_physical_base, boot_info.kernel_size);
     } else if boot_info.ntoskrnl_image_base != 0 && boot_info.ntoskrnl_image_size != 0 {
         crate::arch::set_kernel_image_range(
             boot_info.ntoskrnl_image_base,
@@ -923,9 +946,15 @@ pub fn init(boot_info: &BootInfo) {
     #[cfg(target_arch = "riscv64")]
     unsafe {
         let handoff_ranges = [
-            (boot_info as *const BootInfo as u64, core::mem::size_of::<BootInfo>() as u64),
+            (
+                boot_info as *const BootInfo as u64,
+                core::mem::size_of::<BootInfo>() as u64,
+            ),
             (boot_info.memory_map, boot_info.memory_map_size_bytes),
-            (boot_info.device_tree_base, u64::from(boot_info.device_tree_size)),
+            (
+                boot_info.device_tree_base,
+                u64::from(boot_info.device_tree_size),
+            ),
             (
                 boot_info.boot_driver_records,
                 u64::from(boot_info.boot_driver_records_count.min(64))
@@ -934,7 +963,10 @@ pub fn init(boot_info: &BootInfo) {
         ];
         for (base, size) in handoff_ranges {
             if base != 0 && size != 0 {
-                assert!(vas::ensure_low_identity_map(base, size), "Sv39 boot handoff at {base:#x}");
+                assert!(
+                    vas::ensure_low_identity_map(base, size),
+                    "Sv39 boot handoff at {base:#x}"
+                );
             }
         }
         let root = crate::arch::riscv64::paging::read_page_root_pfn();
@@ -944,9 +976,15 @@ pub fn init(boot_info: &BootInfo) {
     // Every future process inherits these immutable supervisor aliases.
     // Allocate backing frames on demand, without adding root-local mappings
     // from inside the global allocator after process creation.
-    let ram = (0..count).map(descriptor)
+    let ram = (0..count)
+        .map(descriptor)
         .filter(|entry| matches!(entry.memory_type, 1..=10 | 14))
-        .map(|entry| (entry.base_address, entry.base_address.saturating_add(entry.length)));
+        .map(|entry| {
+            (
+                entry.base_address,
+                entry.base_address.saturating_add(entry.length),
+            )
+        });
     let fallback = (count == 0).then_some((chosen_base, chosen_base + chosen_size));
     if kernel_heap_map::init(chosen_base, chosen_size, ram.chain(fallback)) {
         crate::hal::serial::write_string_always("[mm] shared kernel heap aliases ready\r\n");
@@ -1023,7 +1061,11 @@ pub fn get_installed_physical() -> u64 {
     INSTALLED_RAM_BYTES.load(Ordering::Relaxed)
 }
 pub fn get_free_physical() -> u64 {
-    if pfn::is_initialized() { pfn::get_free_pfns() * 4096 } else { frame::get_free_physical() }
+    if pfn::is_initialized() {
+        pfn::get_free_pfns() * 4096
+    } else {
+        frame::get_free_physical()
+    }
 }
 
 fn report_boot_ram() {
@@ -1036,7 +1078,8 @@ fn report_boot_ram() {
     crate::hal::serial::write_string_always("\r\n");
 
     if let Some(physical) = frame::allocate_pages_in(1, 1 << 32, u64::MAX) {
-        let high_page = kernel_physical_alias(physical, 4096).expect("missing high RAM alias") as *mut u64;
+        let high_page =
+            kernel_physical_alias(physical, 4096).expect("missing high RAM alias") as *mut u64;
         unsafe {
             high_page.write_volatile(physical);
             assert_eq!(high_page.read_volatile(), physical);

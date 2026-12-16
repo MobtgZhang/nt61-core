@@ -86,8 +86,10 @@ pub unsafe fn init_shadow_services() {
                     "win32k argument count differs from the original W32pArgumentTable"
                 );
                 let exact = nt61_abi::syscall_metadata::WIN32K_ARGUMENTS[index];
-                assert!(exact == 255 || exact == $arguments,
-                    "win32k argument count differs from the original WOW64 stub");
+                assert!(
+                    exact == 255 || exact == $arguments,
+                    "win32k argument count differs from the original WOW64 stub"
+                );
                 register_shadow_service(
                     index as u32,
                     syscall::$handler as *const (),
@@ -102,32 +104,88 @@ pub unsafe fn init_shadow_services() {
     register!("NtGdiUnloadPrinterDriver", nt_gdi_unload_printer_driver, 2);
     register!("NtGdiInit", nt_gdi_init, 0);
     register!("NtGdiInitSpool", nt_gdi_init_spool, 0);
-    register!("NtUserWaitForMsgAndEvent", nt_user_wait_for_msg_and_event, 1);
-    register!("NtGdiAddFontMemResourceEx", nt_gdi_add_font_mem_resource_ex, 5);
-    register!("NtGdiRemoveFontMemResourceEx", nt_gdi_remove_font_mem_resource_ex, 1);
-    register!("NtUserSetLayeredWindowAttributes", nt_user_set_layered_window_attributes, 4);
-    register!("NtUserGetLayeredWindowAttributes", nt_user_get_layered_window_attributes, 4);
-    register!("NtUserGetWindowDisplayAffinity", nt_user_get_window_display_affinity, 2);
-    register!("NtUserSetWindowDisplayAffinity", nt_user_set_window_display_affinity, 2);
+    register!(
+        "NtUserWaitForMsgAndEvent",
+        nt_user_wait_for_msg_and_event,
+        1
+    );
+    register!(
+        "NtGdiAddFontMemResourceEx",
+        nt_gdi_add_font_mem_resource_ex,
+        5
+    );
+    register!(
+        "NtGdiRemoveFontMemResourceEx",
+        nt_gdi_remove_font_mem_resource_ex,
+        1
+    );
+    register!(
+        "NtUserSetLayeredWindowAttributes",
+        nt_user_set_layered_window_attributes,
+        4
+    );
+    register!(
+        "NtUserGetLayeredWindowAttributes",
+        nt_user_get_layered_window_attributes,
+        4
+    );
+    register!(
+        "NtUserGetWindowDisplayAffinity",
+        nt_user_get_window_display_affinity,
+        2
+    );
+    register!(
+        "NtUserSetWindowDisplayAffinity",
+        nt_user_set_window_display_affinity,
+        2
+    );
     register!("NtUserGetTopLevelWindow", nt_user_get_top_level_window, 1);
     register!("NtUserIsTopLevelWindow", nt_user_is_top_level_window, 1);
-    register!("NtUserGetWindowMinimizeRect", nt_user_get_window_minimize_rect, 2);
-    register!("NtUserInternalGetWindowIcon", nt_user_internal_get_window_icon, 2);
-    register!("NtUserSetChildWindowNoActivate", nt_user_set_child_window_no_activate, 1);
+    register!(
+        "NtUserGetWindowMinimizeRect",
+        nt_user_get_window_minimize_rect,
+        2
+    );
+    register!(
+        "NtUserInternalGetWindowIcon",
+        nt_user_internal_get_window_icon,
+        2
+    );
+    register!(
+        "NtUserSetChildWindowNoActivate",
+        nt_user_set_child_window_no_activate,
+        1
+    );
     register!("NtUserSetProcessDPIAware", nt_user_set_process_dpi_aware, 0);
     register!("NtUserSetShellWindowEx", nt_user_set_shell_window_ex, 2);
     register!("NtUserNotifyIMEStatus", nt_user_notify_ime_status, 3);
     register!("NtUserGetWindowRgnEx", nt_user_get_window_rgn_ex, 3);
     register!("NtUserSetWindowRgnEx", nt_user_set_window_rgn_ex, 3);
     register!("NtUserIsTouchWindow", nt_user_is_touch_window, 2);
-    register!("NtUserModifyWindowTouchCapability", nt_user_modify_window_touch_capability, 3);
+    register!(
+        "NtUserModifyWindowTouchCapability",
+        nt_user_modify_window_touch_capability,
+        3
+    );
     register!("NtUserSetGestureConfig", nt_user_set_gesture_config, 5);
     register!("NtUserGetGestureConfig", nt_user_get_gesture_config, 6);
     register!("NtGdiSetBitmapAttributes", nt_gdi_set_bitmap_attributes, 2);
-    register!("NtGdiClearBitmapAttributes", nt_gdi_clear_bitmap_attributes, 2);
+    register!(
+        "NtGdiClearBitmapAttributes",
+        nt_gdi_clear_bitmap_attributes,
+        2
+    );
     register!("NtGdiSetBrushAttributes", nt_gdi_set_brush_attributes, 2);
-    register!("NtGdiClearBrushAttributes", nt_gdi_clear_brush_attributes, 2);
-    register!("NtGdiGetObjectBitmapHandle", nt_gdi_get_object_bitmap_handle, 2);
+    register!(
+        "NtGdiClearBrushAttributes",
+        nt_gdi_clear_brush_attributes,
+        2
+    );
+    register!(
+        "NtGdiGetObjectBitmapHandle",
+        nt_gdi_get_object_bitmap_handle,
+        2
+    );
     register!("NtGdiDescribePixelFormat", nt_gdi_describe_pixel_format, 4);
     register!("NtGdiSetPixelFormat", nt_gdi_set_pixel_format, 2);
     register!("NtGdiSwapBuffers", nt_gdi_swap_buffers, 1);
@@ -137,60 +195,156 @@ pub unsafe fn init_shadow_services() {
     register!("NtGdiQueryFontAssocInfo", nt_gdi_query_font_assoc_info, 1);
     register!("NtUserClipCursor", nt_user_clip_cursor, 1);
     register!("NtUserGetClipCursor", nt_user_get_clip_cursor, 1);
-    register!("NtUserGetMouseMovePointsEx", nt_user_get_mouse_move_points_ex, 5);
+    register!(
+        "NtUserGetMouseMovePointsEx",
+        nt_user_get_mouse_move_points_ex,
+        5
+    );
     register!("NtUserBlockInput", nt_user_block_input, 1);
-    register!("NtUserGetKeyboardLayoutName", nt_user_get_keyboard_layout_name, 1);
-    register!("NtUserUnloadKeyboardLayout", nt_user_unload_keyboard_layout, 1);
+    register!(
+        "NtUserGetKeyboardLayoutName",
+        nt_user_get_keyboard_layout_name,
+        1
+    );
+    register!(
+        "NtUserUnloadKeyboardLayout",
+        nt_user_unload_keyboard_layout,
+        1
+    );
     register!("NtUserGetKeyNameText", nt_user_get_key_name_text, 3);
     register!("NtUserGetThreadState", nt_user_get_thread_state, 1);
     register!("NtUserGetCaretPos", nt_user_get_caret_pos, 1);
-    register!("NtUserRegisterRawInputDevices", nt_user_register_raw_input_devices, 3);
-    register!("NtUserGetRegisteredRawInputDevices", nt_user_get_registered_raw_input_devices, 3);
-    register!("NtUserGetRawInputDeviceList", nt_user_get_raw_input_device_list, 3);
-    register!("NtUserGetRawInputDeviceInfo", nt_user_get_raw_input_device_info, 4);
+    register!(
+        "NtUserRegisterRawInputDevices",
+        nt_user_register_raw_input_devices,
+        3
+    );
+    register!(
+        "NtUserGetRegisteredRawInputDevices",
+        nt_user_get_registered_raw_input_devices,
+        3
+    );
+    register!(
+        "NtUserGetRawInputDeviceList",
+        nt_user_get_raw_input_device_list,
+        3
+    );
+    register!(
+        "NtUserGetRawInputDeviceInfo",
+        nt_user_get_raw_input_device_info,
+        4
+    );
     register!("NtUserGetRawInputData", nt_user_get_raw_input_data, 5);
     register!("NtUserGetRawInputBuffer", nt_user_get_raw_input_buffer, 3);
-    register!("NtUserGetDisplayConfigBufferSizes", nt_user_get_display_config_buffer_sizes, 3);
+    register!(
+        "NtUserGetDisplayConfigBufferSizes",
+        nt_user_get_display_config_buffer_sizes,
+        3
+    );
     register!("NtUserQueryDisplayConfig", nt_user_query_display_config, 6);
-    register!("NtUserDisplayConfigGetDeviceInfo", nt_user_display_config_get_device_info, 1);
+    register!(
+        "NtUserDisplayConfigGetDeviceInfo",
+        nt_user_display_config_get_device_info,
+        1
+    );
     register!("NtGdiCreateColorSpace", nt_gdi_create_color_space, 1);
     register!("NtGdiDeleteColorSpace", nt_gdi_delete_color_space, 1);
     register!("NtGdiSetColorSpace", nt_gdi_set_color_space, 2);
     register!("NtGdiSetIcmMode", nt_gdi_set_icm_mode, 3);
-    register!("NtUserCheckDesktopByThreadId", nt_user_check_desktop_by_thread_id, 1);
-    register!("NtUserCheckWindowThreadDesktop", nt_user_check_window_thread_desktop, 2);
+    register!(
+        "NtUserCheckDesktopByThreadId",
+        nt_user_check_desktop_by_thread_id,
+        1
+    );
+    register!(
+        "NtUserCheckWindowThreadDesktop",
+        nt_user_check_window_thread_desktop,
+        2
+    );
     register!("NtUserOpenInputDesktop", nt_user_open_input_desktop, 3);
     register!("NtUserSwitchDesktop", nt_user_switch_desktop, 2);
-    register!("NtUserGetWindowCompositionAttribute", nt_user_get_window_composition_attribute, 2);
-    register!("NtUserSetWindowCompositionAttribute", nt_user_set_window_composition_attribute, 2);
-    register!("NtUserCalculatePopupWindowPosition", nt_user_calculate_popup_window_position, 5);
+    register!(
+        "NtUserGetWindowCompositionAttribute",
+        nt_user_get_window_composition_attribute,
+        2
+    );
+    register!(
+        "NtUserSetWindowCompositionAttribute",
+        nt_user_set_window_composition_attribute,
+        2
+    );
+    register!(
+        "NtUserCalculatePopupWindowPosition",
+        nt_user_calculate_popup_window_position,
+        5
+    );
     register!("NtUserGetGuiResources", nt_user_get_gui_resources, 2);
     register!("NtUserSetMenuFlagRtoL", nt_user_set_menu_flag_rto_l, 1);
-    register!("NtUserLogicalToPhysicalPoint", nt_user_logical_to_physical_point, 2);
-    register!("NtUserPhysicalToLogicalPoint", nt_user_physical_to_logical_point, 2);
+    register!(
+        "NtUserLogicalToPhysicalPoint",
+        nt_user_logical_to_physical_point,
+        2
+    );
+    register!(
+        "NtUserPhysicalToLogicalPoint",
+        nt_user_physical_to_logical_point,
+        2
+    );
     register!("NtUserGetMenuIndex", nt_user_get_menu_index, 2);
-    register!("NtUserSetMenuContextHelpId", nt_user_set_menu_context_help_id, 2);
+    register!(
+        "NtUserSetMenuContextHelpId",
+        nt_user_set_menu_context_help_id,
+        2
+    );
     register!("NtUserHiliteMenuItem", nt_user_hilite_menu_item, 4);
     register!("NtGdiFlush", nt_gdi_flush, 0);
-    register!("NtUserAddClipboardFormatListener", nt_user_add_clipboard_format_listener, 1);
-    register!("NtUserRemoveClipboardFormatListener", nt_user_remove_clipboard_format_listener, 1);
+    register!(
+        "NtUserAddClipboardFormatListener",
+        nt_user_add_clipboard_format_listener,
+        1
+    );
+    register!(
+        "NtUserRemoveClipboardFormatListener",
+        nt_user_remove_clipboard_format_listener,
+        1
+    );
     register!("NtUserGetClipboardViewer", nt_user_get_clipboard_viewer, 0);
     register!("NtUserSetClassLongPtr", nt_user_set_class_long_ptr, 4);
     register!("NtUserSetClassWord", nt_user_set_class_word, 3);
     register!("NtUserCreateInputContext", nt_user_create_input_context, 1);
-    register!("NtUserDestroyInputContext", nt_user_destroy_input_context, 1);
+    register!(
+        "NtUserDestroyInputContext",
+        nt_user_destroy_input_context,
+        1
+    );
     register!("NtUserQueryInputContext", nt_user_query_input_context, 2);
     register!("NtUserUpdateInputContext", nt_user_update_input_context, 3);
     register!("NtUserBuildHimcList", nt_user_build_himc_list, 4);
-    register!("NtUserAssociateInputContext", nt_user_associate_input_context, 3);
+    register!(
+        "NtUserAssociateInputContext",
+        nt_user_associate_input_context,
+        3
+    );
     register!("NtUserGetAppImeLevel", nt_user_get_app_ime_level, 1);
     register!("NtUserSetAppImeLevel", nt_user_set_app_ime_level, 2);
     register!("NtUserDisableThreadIme", nt_user_disable_thread_ime, 1);
     register!("NtUserBuildPropList", nt_user_build_prop_list, 4);
     register!("NtUserSetWindowLongPtr", nt_user_set_window_long_ptr, 4);
-    register!("NtUserGetInternalWindowPos", nt_user_get_internal_window_pos, 3);
-    register!("NtUserSetInternalWindowPos", nt_user_set_internal_window_pos, 4);
-    register!("NtUserWindowFromPhysicalPoint", nt_user_window_from_physical_point, 2);
+    register!(
+        "NtUserGetInternalWindowPos",
+        nt_user_get_internal_window_pos,
+        3
+    );
+    register!(
+        "NtUserSetInternalWindowPos",
+        nt_user_set_internal_window_pos,
+        4
+    );
+    register!(
+        "NtUserWindowFromPhysicalPoint",
+        nt_user_window_from_physical_point,
+        2
+    );
     register!("NtGdiGetStockObject", nt_gdi_get_stock_object, 1);
     register!("NtGdiMonoBitmap", nt_gdi_mono_bitmap, 1);
     register!("NtGdiGetRealizationInfo", nt_gdi_get_realization_info, 2);
@@ -198,25 +352,49 @@ pub unsafe fn init_shadow_services() {
     register!("NtGdiGetFontFileInfo", nt_gdi_get_font_file_info, 5);
     register!("NtGdiPolyTextOutW", nt_gdi_poly_text_out, 4);
     register!("NtGdiGetGlyphOutline", nt_gdi_get_glyph_outline, 8);
-    register!("NtGdiSetTextJustification", nt_gdi_set_text_justification, 3);
+    register!(
+        "NtGdiSetTextJustification",
+        nt_gdi_set_text_justification,
+        3
+    );
     register!("NtGdiGetFontData", nt_gdi_get_font_data, 5);
     register!("NtGdiGetCharWidthInfo", nt_gdi_get_char_width_info, 2);
     register!("NtGdiGetKerningPairs", nt_gdi_get_kerning_pairs, 3);
     register!("NtGdiGetRasterizerCaps", nt_gdi_get_rasterizer_caps, 2);
-    register!("NtGdiGetFontUnicodeRanges", nt_gdi_get_font_unicode_ranges, 2);
+    register!(
+        "NtGdiGetFontUnicodeRanges",
+        nt_gdi_get_font_unicode_ranges,
+        2
+    );
     register!("NtGdiGetGlyphIndicesW", nt_gdi_get_glyph_indices_w, 5);
-    register!("NtGdiGetGlyphIndicesWInternal", nt_gdi_get_glyph_indices_w_internal, 6);
+    register!(
+        "NtGdiGetGlyphIndicesWInternal",
+        nt_gdi_get_glyph_indices_w_internal,
+        6
+    );
     register!("NtGdiGetCharWidthW", nt_gdi_get_char_width_w, 6);
     register!("NtGdiGetCharABCWidthsW", nt_gdi_get_char_abc_widths_w, 6);
     register!("NtGdiGetTextExtentExW", nt_gdi_get_text_extent_ex_w, 8);
     register!("NtGdiGetDeviceCaps", nt_gdi_get_device_caps, 2);
     register!("NtGdiGetDeviceCapsAll", nt_gdi_get_device_caps_all, 2);
-    register!("NtGdiGetNearestPaletteIndex", nt_gdi_get_nearest_palette_index, 2);
+    register!(
+        "NtGdiGetNearestPaletteIndex",
+        nt_gdi_get_nearest_palette_index,
+        2
+    );
     register!("NtGdiResizePalette", nt_gdi_resize_palette, 2);
     register!("NtGdiGetSystemPaletteUse", nt_gdi_get_system_palette_use, 1);
     register!("NtGdiSetSystemPaletteUse", nt_gdi_set_system_palette_use, 2);
-    register!("NtGdiCreateHalftonePalette", nt_gdi_create_halftone_palette, 1);
-    register!("NtGdiSetVirtualResolution", nt_gdi_set_virtual_resolution, 5);
+    register!(
+        "NtGdiCreateHalftonePalette",
+        nt_gdi_create_halftone_palette,
+        1
+    );
+    register!(
+        "NtGdiSetVirtualResolution",
+        nt_gdi_set_virtual_resolution,
+        5
+    );
     register!("NtGdiGetDeviceWidth", nt_gdi_get_device_width, 1);
     register!("NtGdiSetSizeDevice", nt_gdi_set_size_device, 3);
     register!("NtGdiCreateEllipticRgn", nt_gdi_create_elliptic_rgn, 4);
@@ -406,10 +584,26 @@ pub unsafe fn init_shadow_services() {
     register!("NtGdiTransformPoints", nt_gdi_transform_points, 5);
     register!("NtGdiCombineTransform", nt_gdi_combine_transform, 3);
     register!("NtGdiConvertMetafileRect", nt_gdi_convert_metafile_rect, 2);
-    register!("NtGdiCreateServerMetaFile", nt_gdi_create_server_meta_file, 6);
-    register!("NtGdiGetServerMetaFileBits", nt_gdi_get_server_meta_file_bits, 7);
-    register!("NtGdiHT_Get8BPPFormatPalette", nt_gdi_ht_get_8bpp_format_palette, 4);
-    register!("NtGdiHT_Get8BPPMaskPalette", nt_gdi_ht_get_8bpp_mask_palette, 6);
+    register!(
+        "NtGdiCreateServerMetaFile",
+        nt_gdi_create_server_meta_file,
+        6
+    );
+    register!(
+        "NtGdiGetServerMetaFileBits",
+        nt_gdi_get_server_meta_file_bits,
+        7
+    );
+    register!(
+        "NtGdiHT_Get8BPPFormatPalette",
+        nt_gdi_ht_get_8bpp_format_palette,
+        4
+    );
+    register!(
+        "NtGdiHT_Get8BPPMaskPalette",
+        nt_gdi_ht_get_8bpp_mask_palette,
+        6
+    );
     register!("NtGdiGetTransform", nt_gdi_get_transform, 3);
     register!("NtGdiMoveTo", nt_gdi_move_to, 4);
     register!("NtGdiBeginPath", nt_gdi_begin_path, 1);
@@ -456,7 +650,11 @@ pub unsafe fn init_shadow_services() {
     register!("NtUserSendInput", nt_user_send_input, 3);
     register!("NtUserGetThreadDesktop", nt_user_get_thread_desktop, 1);
     register!("NtGdiCreateRectRgn", nt_gdi_create_rect_rgn, 4);
-    register!("NtGdiCreateHatchBrushInternal", nt_gdi_create_hatch_brush_internal, 3);
+    register!(
+        "NtGdiCreateHatchBrushInternal",
+        nt_gdi_create_hatch_brush_internal,
+        3
+    );
     register!("NtGdiGetColorAdjustment", nt_gdi_get_color_adjustment, 2);
     register!("NtGdiSetColorAdjustment", nt_gdi_set_color_adjustment, 2);
     register!("NtGdiGetDIBitsInternal", nt_gdi_get_dibits_internal, 9);
@@ -543,8 +741,16 @@ pub unsafe fn init_shadow_services() {
         3
     );
     register!("NtUserGetAncestor", nt_user_get_ancestor, 2);
-    register!("NtUserChildWindowFromPointEx", nt_user_child_window_from_point_ex, 4);
-    register!("NtUserRealChildWindowFromPoint", nt_user_real_child_window_from_point, 3);
+    register!(
+        "NtUserChildWindowFromPointEx",
+        nt_user_child_window_from_point_ex,
+        4
+    );
+    register!(
+        "NtUserRealChildWindowFromPoint",
+        nt_user_real_child_window_from_point,
+        3
+    );
     register!(
         "NtGdiGetOutlineTextMetricsInternalW",
         nt_gdi_get_outline_text_metrics_internal_w,
@@ -636,8 +842,16 @@ pub unsafe fn init_shadow_services() {
     register!("NtUserGetCaretBlinkTime", nt_user_get_caret_blink_time, 0);
     register!("NtUserProcessConnect", nt_user_process_connect, 2);
     register!("NtUserEnumDisplayDevices", nt_user_enum_display_devices, 4);
-    register!("NtUserGetPriorityClipboardFormat", nt_user_get_priority_clipboard_format, 2);
-    register!("NtUserGetUpdatedClipboardFormats", nt_user_get_updated_clipboard_formats, 3);
+    register!(
+        "NtUserGetPriorityClipboardFormat",
+        nt_user_get_priority_clipboard_format,
+        2
+    );
+    register!(
+        "NtUserGetUpdatedClipboardFormats",
+        nt_user_get_updated_clipboard_formats,
+        3
+    );
     register!("NtUserEmptyClipboard", nt_user_empty_clipboard, 0);
     register!("NtUserGetClipboardData", nt_user_get_clipboard_data, 2);
     register!("NtUserRemoveMenu", nt_user_remove_menu, 3);
