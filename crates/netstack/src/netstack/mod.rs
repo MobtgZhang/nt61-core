@@ -21,9 +21,9 @@ pub mod ipv6;
 pub mod iscsi;
 pub mod socket;
 pub mod tcp;
-pub mod udp;
 pub mod telnet;
 pub mod tftp;
+pub mod udp;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

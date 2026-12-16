@@ -307,7 +307,9 @@ pub fn resolve_af(name: &str, family: u16) -> Result<u32, DnsError> {
 fn cache_insert(name: &str, family: u16, addr: u32, ttl_ms: u64) {
     let expires_at_ms = crate::hal::common::pit::get_system_time_ms() + ttl_ms;
     let mut cache = CACHE.lock();
-    if !CACHE_SERVICE_ENABLED.load(Ordering::Acquire) { return; }
+    if !CACHE_SERVICE_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
     if cache.len() >= MAX_CACHE {
         // Drop the entry with the earliest expiry.
         if let Some((k, _)) = cache

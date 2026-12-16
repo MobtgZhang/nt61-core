@@ -708,9 +708,18 @@ impl DhcpClient {
                 }
             }
             Some(DhcpMessageType::Ack) => {
-                if matches!(self.state, DhcpState::Requesting | DhcpState::Renewing | DhcpState::Rebinding) {
-                    let address = if your_ip == 0 { self.lease.ip_address } else { your_ip };
-                    if address == 0 || address == u32::MAX || address >> 24 == 127 { return false; }
+                if matches!(
+                    self.state,
+                    DhcpState::Requesting | DhcpState::Renewing | DhcpState::Rebinding
+                ) {
+                    let address = if your_ip == 0 {
+                        self.lease.ip_address
+                    } else {
+                        your_ip
+                    };
+                    if address == 0 || address == u32::MAX || address >> 24 == 127 {
+                        return false;
+                    }
                     self.lease.set_ip(address);
                     self.lease
                         .set_subnet_mask(options.subnet_mask.unwrap_or(0xFFFFFF00));
@@ -792,7 +801,10 @@ impl DhcpClient {
     pub fn check_lease(&mut self) {
         use crate::hal::common::pit;
 
-        if !matches!(self.state, DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding) {
+        if !matches!(
+            self.state,
+            DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding
+        ) {
             return;
         }
 

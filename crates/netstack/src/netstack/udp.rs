@@ -192,8 +192,12 @@ pub fn create_socket(mut local_port: Port, local_ip: u32) -> Option<usize> {
     // Allocate before the duplicate check so a caller can simply pass
     // zero and receive a port that no other UDP socket owns.
     if local_port == 0 {
-        local_port = (49152..=u16::MAX)
-            .find(|candidate| !sockets.iter().flatten().any(|socket| socket.local_port == *candidate))?;
+        local_port = (49152..=u16::MAX).find(|candidate| {
+            !sockets
+                .iter()
+                .flatten()
+                .any(|socket| socket.local_port == *candidate)
+        })?;
     }
 
     // Check if port is already in use
@@ -351,8 +355,7 @@ pub fn udp_input(src_ip: u32, dst_ip: u32, data: &[u8]) -> bool {
     // Look for exact match and deliver
     if let Some(socket) = sockets_mut.iter_mut().flatten().find(|socket| {
         socket.local_port == header.dst_port && (socket.local_ip == 0 || socket.local_ip == dst_ip)
-    })
-    {
+    }) {
         // Deliver to socket
         let packet = UdpPacket {
             src_ip,
@@ -510,7 +513,10 @@ mod tests {
             ));
         }
         let sockets = UDP_SOCKETS.lock();
-        assert_eq!(sockets[socket_idx].as_ref().unwrap().rx_buf.len(), UDP_RX_QUEUE_MAX);
+        assert_eq!(
+            sockets[socket_idx].as_ref().unwrap().rx_buf.len(),
+            UDP_RX_QUEUE_MAX
+        );
         // FIFO: the newest datagram must be at the back.
         let back = sockets[socket_idx].as_ref().unwrap().rx_buf.back().unwrap();
         assert_eq!(back.data, [((UDP_RX_QUEUE_MAX + 7) as u8); 4]);
