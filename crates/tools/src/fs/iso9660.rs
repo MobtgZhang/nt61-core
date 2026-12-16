@@ -820,7 +820,9 @@ impl IsoImage {
         for (dir, lba) in core::iter::once(&root).chain(dirs) {
             let (name_bytes, parent) = match dir.rsplit_once('/') {
                 Some((parent, name)) => {
-                    let index = dirs.iter().position(|(path, _)| path == parent)
+                    let index = dirs
+                        .iter()
+                        .position(|(path, _)| path == parent)
                         .expect("subdirectory has a parent");
                     (name.as_bytes(), (index + 2) as u16)
                 }
@@ -944,7 +946,9 @@ impl IsoImage {
         // and Type M (big-endian) at sector 11.
         let (path_table_l, path_table_m) = self.build_path_tables(&path_table_dirs);
         if path_table_l.len() > ISO_SECTOR_SIZE {
-            return Err(BuildError::IsoError("ISO path table exceeds one sector".into()));
+            return Err(BuildError::IsoError(
+                "ISO path table exceeds one sector".into(),
+            ));
         }
         image[10 * ISO_SECTOR_SIZE..10 * ISO_SECTOR_SIZE + path_table_l.len()]
             .copy_from_slice(&path_table_l);

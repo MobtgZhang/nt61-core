@@ -377,12 +377,12 @@ fn run_build(sub: &str, m: &ArgMatches) -> error::Result<()> {
             Ok(())
         }
         "repair-iso" => {
-            let path = fs::repair_media::stage(
-                &build_dir.join("esp"),
-                &build_dir.join("system"),
-                &arch,
-            )?;
-            logger::success(&format!("System repair disc image built: {}", path.display()));
+            let path =
+                fs::repair_media::stage(&build_dir.join("esp"), &build_dir.join("system"), &arch)?;
+            logger::success(&format!(
+                "System repair disc image built: {}",
+                path.display()
+            ));
             Ok(())
         }
         other => Err(error::BuildError::InvalidParam(format!(

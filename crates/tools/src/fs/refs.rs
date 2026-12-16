@@ -61,19 +61,36 @@ impl RefsImage {
             ));
         }
         let cluster_size = u32::from(data[13]) * 512;
-        let mut image = Self { size_bytes: data.len() as u64, cluster_size, entries: Vec::new() };
+        let mut image = Self {
+            size_bytes: data.len() as u64,
+            cluster_size,
+            entries: Vec::new(),
+        };
         let table_len = u64::from_le_bytes(data[0x1058..0x1060].try_into().unwrap()) as usize;
-        let end = 0x2000usize.checked_add(table_len).filter(|end| *end <= data.len())
+        let end = 0x2000usize
+            .checked_add(table_len)
+            .filter(|end| *end <= data.len())
             .ok_or_else(|| BuildError::ImageCreateFailed("invalid ReFS extension table".into()))?;
         for entry in data[0x2000..end].chunks_exact(272) {
-            if entry[0] == 0 { break; }
+            if entry[0] == 0 {
+                break;
+            }
             let name_len = entry[..256].iter().position(|b| *b == 0).unwrap_or(256);
-            let path = std::str::from_utf8(&entry[..name_len]).map_err(|_| BuildError::ImageCreateFailed("invalid path".into()))?;
-            let start = u64::from_le_bytes(entry[256..264].try_into().unwrap()).checked_mul(512)
-                .and_then(|x| usize::try_from(x).ok()).ok_or_else(|| BuildError::ImageCreateFailed("invalid extent".into()))?;
+            let path = std::str::from_utf8(&entry[..name_len])
+                .map_err(|_| BuildError::ImageCreateFailed("invalid path".into()))?;
+            let start = u64::from_le_bytes(entry[256..264].try_into().unwrap())
+                .checked_mul(512)
+                .and_then(|x| usize::try_from(x).ok())
+                .ok_or_else(|| BuildError::ImageCreateFailed("invalid extent".into()))?;
             let len = usize::try_from(u64::from_le_bytes(entry[264..272].try_into().unwrap()))
                 .map_err(|_| BuildError::ImageCreateFailed("invalid length".into()))?;
-            let bytes = data.get(start..start.checked_add(len).ok_or_else(|| BuildError::ImageCreateFailed("extent overflow".into()))?)
+            let bytes = data
+                .get(
+                    start
+                        ..start.checked_add(len).ok_or_else(|| {
+                            BuildError::ImageCreateFailed("extent overflow".into())
+                        })?,
+                )
                 .ok_or_else(|| BuildError::ImageCreateFailed("extent outside volume".into()))?;
             image.write_path(path, false, bytes)?;
         }
@@ -243,7 +260,11 @@ impl RefsImage {
             file_layout.push((entry.path.clone(), start_lba, bytes));
 
             let path_bytes = entry.path.as_bytes();
-            if path_bytes.len() >= 256 { return Err(BuildError::ImageCreateFailed("ReFS extension path exceeds 255 bytes".into())); }
+            if path_bytes.len() >= 256 {
+                return Err(BuildError::ImageCreateFailed(
+                    "ReFS extension path exceeds 255 bytes".into(),
+                ));
+            }
             index_buf.extend_from_slice(path_bytes);
             index_buf.push(0);
             // Pad path to 256 bytes
@@ -329,12 +350,22 @@ mod tests {
     fn directory_table_larger_than_one_cluster_preserves_every_extent() {
         let mut volume = RefsImage::new(4, 4096).unwrap();
         for n in 0..48 {
-            volume.write_file(&format!("Windows/System32/app{n}.exe"), &vec![n as u8; 513+n]).unwrap();
+            volume
+                .write_file(
+                    &format!("Windows/System32/app{n}.exe"),
+                    &vec![n as u8; 513 + n],
+                )
+                .unwrap();
         }
         let bytes = volume.finalize().unwrap();
         let reopened = RefsImage::from_bytes(&bytes).unwrap();
         for n in 0..48 {
-            assert_eq!(reopened.read_file(&format!("Windows/System32/app{n}.exe")).unwrap(), vec![n as u8; 513+n]);
+            assert_eq!(
+                reopened
+                    .read_file(&format!("Windows/System32/app{n}.exe"))
+                    .unwrap(),
+                vec![n as u8; 513 + n]
+            );
         }
     }
 }

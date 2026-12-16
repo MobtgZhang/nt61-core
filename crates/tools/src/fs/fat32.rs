@@ -204,7 +204,10 @@ fn decode_sfn(raw: &[u8; 11]) -> String {
 
 /// Decode an LFN sequence (in correct order — first char first) into a String.
 fn decode_lfn(chars: &[u16]) -> String {
-    let end = chars.iter().position(|c| matches!(c, 0 | 0xffff)).unwrap_or(chars.len());
+    let end = chars
+        .iter()
+        .position(|c| matches!(c, 0 | 0xffff))
+        .unwrap_or(chars.len());
     String::from_utf16_lossy(&chars[..end])
 }
 
@@ -241,18 +244,25 @@ fn parse_dir_static<'a>(
     let mut visited = std::collections::HashSet::new();
     loop {
         if !visited.insert(current) {
-            return Err(BuildError::InvalidFormat("cyclic FAT directory chain".into()));
+            return Err(BuildError::InvalidFormat(
+                "cyclic FAT directory chain".into(),
+            ));
         }
-        let bytes = read_cluster(current).ok_or_else(||
-            BuildError::InvalidFormat("directory cluster outside image".into()))?;
+        let bytes = read_cluster(current)
+            .ok_or_else(|| BuildError::InvalidFormat("directory cluster outside image".into()))?;
         buf.extend_from_slice(bytes);
         let fat_offset = fat_start as usize * SECTOR_SIZE as usize + current as usize * 4;
-        let raw = data.get(fat_offset..fat_offset + 4).ok_or_else(||
-            BuildError::InvalidFormat("directory FAT entry outside image".into()))?;
+        let raw = data
+            .get(fat_offset..fat_offset + 4)
+            .ok_or_else(|| BuildError::InvalidFormat("directory FAT entry outside image".into()))?;
         let next = u32::from_le_bytes(raw.try_into().unwrap()) & 0x0fff_ffff;
-        if next >= 0x0fff_fff8 { break; }
+        if next >= 0x0fff_fff8 {
+            break;
+        }
         if next < 2 || next >= 0x0fff_fff0 {
-            return Err(BuildError::InvalidFormat("invalid FAT directory chain".into()));
+            return Err(BuildError::InvalidFormat(
+                "invalid FAT directory chain".into(),
+            ));
         }
         current = next;
     }
@@ -530,7 +540,11 @@ impl ClusterAlloc {
         fat[..4].copy_from_slice(&0x0ffffff8u32.to_le_bytes());
         fat[4..8].copy_from_slice(&0x0fffffffu32.to_le_bytes());
         let max_clusters = (data_clusters as usize + 2).min(fat.len() / 4);
-        Self { fat, max_clusters, next_free: 2 }
+        Self {
+            fat,
+            max_clusters,
+            next_free: 2,
+        }
     }
 
     /// Allocate a new cluster
@@ -639,10 +653,11 @@ impl Fat32ImageBuilder {
         let size_sectors = size_mb * 1024 * 1024 / SECTOR_SIZE;
         // One entry per data cluster plus the two reserved entries. Using the
         // whole volume as an upper bound also accounts for both FAT copies.
-        let fat_sectors = FAT_SIZE_SECTORS.max(
-            (size_sectors / SECTS_PER_CLUSTER as u32 + 2).div_ceil(SECTOR_SIZE / 4));
-        let data_clusters = size_sectors.saturating_sub(
-            RESERVED_SECTORS + NUM_FATS as u32 * fat_sectors) / SECTS_PER_CLUSTER as u32;
+        let fat_sectors = FAT_SIZE_SECTORS
+            .max((size_sectors / SECTS_PER_CLUSTER as u32 + 2).div_ceil(SECTOR_SIZE / 4));
+        let data_clusters = size_sectors
+            .saturating_sub(RESERVED_SECTORS + NUM_FATS as u32 * fat_sectors)
+            / SECTS_PER_CLUSTER as u32;
         Self {
             alloc: ClusterAlloc::for_volume(fat_sectors, data_clusters),
             img: vec![0u8; (size_sectors * SECTOR_SIZE) as usize],
@@ -762,9 +777,12 @@ impl Fat32ImageBuilder {
         });
 
         // Check if we need LFN (same logic as in add_dir_entry)
-        let needs_lfn = force_suffix || filtered_base.is_empty()
-            || filtered_base != base || filtered_ext.as_deref() != ext
-            || filtered_base.len() > 8 || filtered_ext.as_ref().map(|e| e.len() > 3).unwrap_or(false);
+        let needs_lfn = force_suffix
+            || filtered_base.is_empty()
+            || filtered_base != base
+            || filtered_ext.as_deref() != ext
+            || filtered_base.len() > 8
+            || filtered_ext.as_ref().map(|e| e.len() > 3).unwrap_or(false);
 
         let mut sfn = [b' '; 11];
 
@@ -774,8 +792,11 @@ impl Fat32ImageBuilder {
             sfn[..base_bytes.len()].copy_from_slice(&base_bytes);
         } else {
             // Long name: truncated base + ~N suffix
-            let truncated: String = if filtered_base.is_empty() { "_".into() }
-                else { filtered_base.chars().take(6).collect() };
+            let truncated: String = if filtered_base.is_empty() {
+                "_".into()
+            } else {
+                filtered_base.chars().take(6).collect()
+            };
             let suffix = format!("~{}", self.sfn_counter);
             self.sfn_counter += 1;
             let base_bytes = truncated.to_uppercase().into_bytes();
@@ -792,7 +813,8 @@ impl Fat32ImageBuilder {
                 base_bytes.truncate(8 - suffix_bytes.len());
             }
             sfn[..base_bytes.len()].copy_from_slice(&base_bytes);
-            sfn[base_bytes.len()..base_bytes.len() + suffix_bytes.len()].copy_from_slice(suffix_bytes);
+            sfn[base_bytes.len()..base_bytes.len() + suffix_bytes.len()]
+                .copy_from_slice(suffix_bytes);
         }
 
         if let Some(e) = filtered_ext {
@@ -837,7 +859,10 @@ impl Fat32ImageBuilder {
         // Decide whether LFN is required (mirrors make_sfn: anything whose
         // 8.3 representation can't fit in 8+3 needs an LFN slot).
         let mut sfn = self.make_sfn(name);
-        while buf.chunks_exact(32).any(|entry| entry[11] != 0x0f && entry[..11] == sfn) {
+        while buf
+            .chunks_exact(32)
+            .any(|entry| entry[11] != 0x0f && entry[..11] == sfn)
+        {
             sfn = self.make_sfn_alias(name, true);
         }
         let needs_lfn = self.requires_lfn(name) || decode_sfn(&sfn) != name;
@@ -874,7 +899,9 @@ impl Fat32ImageBuilder {
             buf.extend_from_slice(&e.to_bytes());
         } else {
             let mut e = Fat32DirEntry::new_file_from_sfn(&sfn, cluster, size);
-            if kind == EntryKind::Directory { e.attr = 0x10; }
+            if kind == EntryKind::Directory {
+                e.attr = 0x10;
+            }
             buf.extend_from_slice(&e.to_bytes());
         }
     }
@@ -897,9 +924,11 @@ impl Fat32ImageBuilder {
         });
         // The SFN-only writer uppercases and filters characters. Emit an LFN
         // whenever that would change the visible name, including short names.
-        filtered_base.len() > 8 || filtered_ext.as_ref().map(|e| e.len() > 3).unwrap_or(false)
+        filtered_base.len() > 8
+            || filtered_ext.as_ref().map(|e| e.len() > 3).unwrap_or(false)
             || name.chars().any(|c| c.is_ascii_lowercase())
-            || filtered_base != base || filtered_ext.as_deref() != ext
+            || filtered_base != base
+            || filtered_ext.as_deref() != ext
     }
 
     /// Build the filesystem with the given root children
@@ -1412,12 +1441,15 @@ impl Fat32Image {
                 });
                 children.len() - 1
             });
-            if let FsNode::Dir { children: nested, .. } = &mut children[idx] {
+            if let FsNode::Dir {
+                children: nested, ..
+            } = &mut children[idx]
+            {
                 Self::write_file_recursive(nested, remaining, filename, data);
             }
-        } else if let Some(FsNode::File { data: existing, .. }) = children.iter_mut().find(|node| {
-            matches!(node, FsNode::File { name, .. } if name.eq_ignore_ascii_case(filename))
-        }) {
+        } else if let Some(FsNode::File { data: existing, .. }) = children.iter_mut().find(
+            |node| matches!(node, FsNode::File { name, .. } if name.eq_ignore_ascii_case(filename)),
+        ) {
             *existing = data;
         } else {
             children.push(FsNode::file(filename, data));
@@ -1572,15 +1604,25 @@ mod tests {
         let mut image = Fat32Image::new(64);
         image.create_dir("EFI/Boot").unwrap();
         image.write_file("efi/BOOT/BOOTX64.EFI", b"loader").unwrap();
-        image.write_file("Windows/System32/config/SYSTEM", b"hive").unwrap();
-        image.write_file("WINDOWS/system32/CONFIG/system", b"updated").unwrap();
+        image
+            .write_file("Windows/System32/config/SYSTEM", b"hive")
+            .unwrap();
+        image
+            .write_file("WINDOWS/system32/CONFIG/system", b"updated")
+            .unwrap();
         assert_eq!(image.read_file("EFI/Boot/bootx64.efi").unwrap(), b"loader");
-        assert_eq!(image.read_file("Windows/System32/config/SYSTEM").unwrap(), b"updated");
+        assert_eq!(
+            image.read_file("Windows/System32/config/SYSTEM").unwrap(),
+            b"updated"
+        );
         assert_eq!(image.list_dir("/").unwrap().len(), 2);
         let bytes = image.finalize().unwrap();
         let parsed = Fat32Image::from_bytes(&bytes).unwrap();
         assert_eq!(parsed.read_file("EFI/Boot/bootx64.efi").unwrap(), b"loader");
-        assert_eq!(parsed.read_file("Windows/System32/config/SYSTEM").unwrap(), b"updated");
+        assert_eq!(
+            parsed.read_file("Windows/System32/config/SYSTEM").unwrap(),
+            b"updated"
+        );
     }
 
     #[test]
@@ -1589,14 +1631,43 @@ mod tests {
         for name in ["System32", "config", "ABCD", "含中文", "A B"] {
             image.create_dir(name).unwrap();
         }
-        for name in ["ntdll.dll", "Mixed.ExE", "README", "a b.txt", "中文.txt", "😀.txt", "第二个中文.txt"] {
+        for name in [
+            "ntdll.dll",
+            "Mixed.ExE",
+            "README",
+            "a b.txt",
+            "中文.txt",
+            "😀.txt",
+            "第二个中文.txt",
+        ] {
             image.write_file(name, b"data").unwrap();
         }
         let bytes = image.finalize().unwrap();
         let parsed = Fat32Image::from_bytes(&bytes).unwrap();
-        let names: Vec<_> = parsed.list_dir("/").unwrap().into_iter().map(|(name, _)| name).collect();
-        for name in ["System32", "config", "ABCD", "含中文", "A B", "ntdll.dll", "Mixed.ExE", "README", "a b.txt", "中文.txt", "😀.txt", "第二个中文.txt"] {
-            assert!(names.iter().any(|entry| entry == name), "missing exact name {name}: {names:?}");
+        let names: Vec<_> = parsed
+            .list_dir("/")
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        for name in [
+            "System32",
+            "config",
+            "ABCD",
+            "含中文",
+            "A B",
+            "ntdll.dll",
+            "Mixed.ExE",
+            "README",
+            "a b.txt",
+            "中文.txt",
+            "😀.txt",
+            "第二个中文.txt",
+        ] {
+            assert!(
+                names.iter().any(|entry| entry == name),
+                "missing exact name {name}: {names:?}"
+            );
         }
     }
 
@@ -1608,8 +1679,8 @@ mod tests {
         let bytes = image.finalize().unwrap();
         let fat_sectors = u32::from_le_bytes(bytes[36..40].try_into().unwrap());
         let sectors = u32::from_le_bytes(bytes[32..36].try_into().unwrap());
-        let clusters = (sectors - RESERVED_SECTORS - NUM_FATS as u32 * fat_sectors)
-            / SECTS_PER_CLUSTER as u32;
+        let clusters =
+            (sectors - RESERVED_SECTORS - NUM_FATS as u32 * fat_sectors) / SECTS_PER_CLUSTER as u32;
         assert!(fat_sectors * SECTOR_SIZE / 4 >= clusters + 2);
         let parsed = Fat32Image::from_bytes(&bytes).unwrap();
         assert_eq!(parsed.read_file("Windows/large.bin").unwrap(), payload);

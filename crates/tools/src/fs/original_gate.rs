@@ -43,8 +43,11 @@ fn visit(path: &Path, fingerprints: &[(u64, String)]) -> Result<()> {
                 || bytes.starts_with(b"BM")
                 || bytes.starts_with(&[0, 0, 1, 0])
                 || bytes.starts_with(&[0, 0, 2, 0])
-                || (bytes.starts_with(b"RIFF") && matches!(bytes.get(8..12), Some(b"WAVE" | b"ACON")));
-            if media { return Ok(()); }
+                || (bytes.starts_with(b"RIFF")
+                    && matches!(bytes.get(8..12), Some(b"WAVE" | b"ACON")));
+            if media {
+                return Ok(());
+            }
             let digest = hash::sha256(&bytes);
             let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
             if fingerprints

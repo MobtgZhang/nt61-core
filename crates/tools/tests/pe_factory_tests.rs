@@ -123,17 +123,28 @@ fn sparse_exports_preserve_original_ordinals_sorted_names_and_forwarder_slots() 
         // rather than their indices in the list of supplied exports.
         spec.exports = vec![
             ExportSymbol::Forwarder {
-                name: "Beta".into(), ordinal: 1325, target: "kernel32.#17".into(),
+                name: "Beta".into(),
+                ordinal: 1325,
+                target: "kernel32.#17".into(),
             },
             ExportSymbol::ByName {
-                name: "Zebra".into(), ordinal: 1312, rva: 0x1010,
+                name: "Zebra".into(),
+                ordinal: 1312,
+                rva: 0x1010,
             },
             ExportSymbol::ByName {
-                name: "Middle".into(), ordinal: 1320, rva: 0x1020,
+                name: "Middle".into(),
+                ordinal: 1320,
+                rva: 0x1020,
             },
-            ExportSymbol::ByOrdinal { ordinal: 1314, rva: 0x1030 },
+            ExportSymbol::ByOrdinal {
+                ordinal: 1314,
+                rva: 0x1030,
+            },
             ExportSymbol::Forwarder {
-                name: "Alpha".into(), ordinal: 1315, target: "ntdll.RtlZeroMemory".into(),
+                name: "Alpha".into(),
+                ordinal: 1315,
+                target: "ntdll.RtlZeroMemory".into(),
             },
         ];
         let (bytes, report) = pe::emit(&spec);
@@ -141,15 +152,25 @@ fn sparse_exports_preserve_original_ordinals_sorted_names_and_forwarder_slots() 
         assert_eq!(report.forwarder_count, 2);
         let image = pe_read::parse(&bytes).expect("parse sparse exports");
         let file_offset = |rva: u32| {
-            let section = image.sections.iter().find(|s| {
-                rva >= s.virtual_address && rva < s.virtual_address + s.size_of_raw_data
-            }).expect("RVA has file backing");
+            let section = image
+                .sections
+                .iter()
+                .find(|s| rva >= s.virtual_address && rva < s.virtual_address + s.size_of_raw_data)
+                .expect("RVA has file backing");
             (section.pointer_to_raw_data + rva - section.virtual_address) as usize
         };
         let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         let directory = file_offset(image.data_directories[0].0);
-        assert_eq!(u32_at(directory + 16), 1312, "Base must preserve the first ordinal");
-        assert_eq!(u32_at(directory + 20), 14, "EAT includes unassigned ordinals");
+        assert_eq!(
+            u32_at(directory + 16),
+            1312,
+            "Base must preserve the first ordinal"
+        );
+        assert_eq!(
+            u32_at(directory + 20),
+            14,
+            "EAT includes unassigned ordinals"
+        );
         assert_eq!(u32_at(directory + 24), 4);
         let functions = file_offset(u32_at(directory + 28));
         let names = file_offset(u32_at(directory + 32));
@@ -158,13 +179,21 @@ fn sparse_exports_preserve_original_ordinals_sorted_names_and_forwarder_slots() 
             assert_eq!(u32_at(functions + index * 4), 0, "hole {index} stays null");
         }
         for (index, (name, slot)) in [("Alpha", 3u16), ("Beta", 13), ("Middle", 8), ("Zebra", 0)]
-            .into_iter().enumerate()
+            .into_iter()
+            .enumerate()
         {
             let at = file_offset(u32_at(names + index * 4));
             let end = bytes[at..].iter().position(|b| *b == 0).unwrap() + at;
-            assert_eq!(&bytes[at..end], name.as_bytes(), "name table is lexically sorted");
-            let actual_slot = u16::from_le_bytes(bytes[ordinals + index * 2..ordinals + index * 2 + 2]
-                .try_into().unwrap());
+            assert_eq!(
+                &bytes[at..end],
+                name.as_bytes(),
+                "name table is lexically sorted"
+            );
+            let actual_slot = u16::from_le_bytes(
+                bytes[ordinals + index * 2..ordinals + index * 2 + 2]
+                    .try_into()
+                    .unwrap(),
+            );
             assert_eq!(actual_slot, slot, "name ordinal is unbiased EAT slot");
         }
         for (ordinal, rva) in [(1312, 0x1010), (1314, 0x1030), (1320, 0x1020)] {
@@ -172,10 +201,15 @@ fn sparse_exports_preserve_original_ordinals_sorted_names_and_forwarder_slots() 
         }
         assert_eq!(image.exports_by_name.get("Zebra"), Some(&0x1010));
         assert_eq!(image.exports_by_name.get("Middle"), Some(&0x1020));
-        for (name, ordinal, target) in [("Alpha", 1315, "ntdll.RtlZeroMemory"),
-                                      ("Beta", 1325, "kernel32.#17")] {
+        for (name, ordinal, target) in [
+            ("Alpha", 1315, "ntdll.RtlZeroMemory"),
+            ("Beta", 1325, "kernel32.#17"),
+        ] {
             assert_eq!(image.forwarders.get(name).map(String::as_str), Some(target));
-            assert_eq!(image.exports_by_name.get(name), image.exports_by_ordinal.get(&ordinal));
+            assert_eq!(
+                image.exports_by_name.get(name),
+                image.exports_by_ordinal.get(&ordinal)
+            );
         }
     }
 }
@@ -538,7 +572,10 @@ fn boot_set_links_mutual_kernel_and_hal_imports_before_publishing() {
         hal.imports.clear();
         hal.exports.clear();
         hal.export_named("HalRoutine", 4, 0x1010);
-        hal.import("ntoskrnl.exe", vec![ImportSymbol::ByName("KernelRoutine".into())]);
+        hal.import(
+            "ntoskrnl.exe",
+            vec![ImportSymbol::ByName("KernelRoutine".into())],
+        );
         hal.relocations = vec![0x1018];
         hal.sections[0].data[0x18..0x20].copy_from_slice(&(preferred + 0x1010).to_le_bytes());
 
@@ -560,18 +597,32 @@ fn boot_set_links_mutual_kernel_and_hal_imports_before_publishing() {
         let (kernel_header, mut kernel_bytes) = map(&kernel);
         let link = |hal_bytes: &mut [u8], kernel_bytes: &mut [u8]| {
             link_boot_images(&mut [
-                MappedBootImage { name: "hal.dll", header: hal_header, bytes: hal_bytes, load_base: hal_base },
-                MappedBootImage { name: "ntoskrnl.exe", header: kernel_header, bytes: kernel_bytes, load_base: kernel_base },
+                MappedBootImage {
+                    name: "hal.dll",
+                    header: hal_header,
+                    bytes: hal_bytes,
+                    load_base: hal_base,
+                },
+                MappedBootImage {
+                    name: "ntoskrnl.exe",
+                    header: kernel_header,
+                    bytes: kernel_bytes,
+                    load_base: kernel_base,
+                },
             ])
         };
 
         let hal_before = hal_bytes.clone();
-        let (reloc_rva, _) = read_data_directory_pe32plus(&kernel_bytes, kernel_header.optional_offset, 5);
+        let (reloc_rva, _) =
+            read_data_directory_pe32plus(&kernel_bytes, kernel_header.optional_offset, 5);
         let block_size = reloc_rva as usize + 4;
         let valid_size: [u8; 4] = kernel_bytes[block_size..block_size + 4].try_into().unwrap();
         kernel_bytes[block_size..block_size + 4].fill(0);
         let malformed = kernel_bytes.clone();
-        assert_eq!(link(&mut hal_bytes, &mut kernel_bytes), Err(("ntoskrnl.exe", "invalid relocation block size")));
+        assert_eq!(
+            link(&mut hal_bytes, &mut kernel_bytes),
+            Err(("ntoskrnl.exe", "invalid relocation block size"))
+        );
         assert_eq!(hal_bytes, hal_before);
         assert_eq!(kernel_bytes, malformed);
 

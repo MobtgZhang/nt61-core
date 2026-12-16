@@ -1283,7 +1283,12 @@ pub fn create_dual_partition_image_with_fs(
     fs_choice: DualPartitionFs,
 ) -> Result<()> {
     create_dual_partition_image_with_system_guid(
-        output, esp_size_mb, system_size_mb, esp_source, system_source, fs_choice,
+        output,
+        esp_size_mb,
+        system_size_mb,
+        esp_source,
+        system_source,
+        fs_choice,
         *crate::fs::new_guid_v4().as_bytes(),
     )
 }

@@ -41,12 +41,16 @@ pub(super) fn pe_file_header(mut input: impl Read + Seek) -> Option<(u16, u16, u
         _ => return None,
     };
     let section_end = u64::from(offset) + 24 + optional_size + sections * 40;
-    if optional_size < minimum || sections == 0 || flags & 2 == 0
+    if optional_size < minimum
+        || sections == 0
+        || flags & 2 == 0
         || section_end > input.seek(SeekFrom::End(0)).ok()?
     {
         return None;
     }
-    input.seek(SeekFrom::Start(u64::from(offset) + 24 + 68)).ok()?;
+    input
+        .seek(SeekFrom::Start(u64::from(offset) + 24 + 68))
+        .ok()?;
     let mut subsystem = [0; 2];
     input.read_exact(&mut subsystem).ok()?;
     Some((machine, magic, flags, u16::from_le_bytes(subsystem)))
@@ -242,7 +246,9 @@ pub fn parse(bytes: &[u8]) -> Option<PeImage> {
                         None => break,
                     };
                     let rva = read_u32(bytes, at);
-                    let Ok(ordinal) = u16::try_from(ordinal_base as usize + index) else { break };
+                    let Ok(ordinal) = u16::try_from(ordinal_base as usize + index) else {
+                        break;
+                    };
                     if rva == 0 {
                         continue;
                     }
@@ -269,7 +275,10 @@ pub fn parse(bytes: &[u8]) -> Option<PeImage> {
                     let Some(name) = read_cstr(name_rva) else {
                         continue;
                     };
-                    let Ok(ordinal) = u16::try_from(ordinal_base as usize + usize::from(slot)) else { continue };
+                    let Ok(ordinal) = u16::try_from(ordinal_base as usize + usize::from(slot))
+                    else {
+                        continue;
+                    };
                     let Some(&rva) = exports_by_ordinal.get(&ordinal) else {
                         continue;
                     };

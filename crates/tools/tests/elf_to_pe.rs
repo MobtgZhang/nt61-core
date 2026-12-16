@@ -1,5 +1,7 @@
 use nt61_boot_types::boot_image;
-use nt61_tools::fs::elf_to_pe::{append_base_relocations, elf_to_native_dll, elf_to_native_pe, elf_to_pe};
+use nt61_tools::fs::elf_to_pe::{
+    append_base_relocations, elf_to_native_dll, elf_to_native_pe, elf_to_pe,
+};
 use nt61_tools::fs::esp::EspBuilder;
 
 fn w16(b: &mut [u8], o: usize, v: u16) {
@@ -93,18 +95,27 @@ fn esp_installs_only_the_requested_native_efi_application() {
         let esp = root.path().join(arch);
         let canonical = esp.join("EFI/Microsoft/Boot/bootmgfw.efi");
         let fallback = esp.join("EFI/BOOT").join(fallback);
-        let builder = EspBuilder::new(&esp, arch).unwrap().with_boot_efi(Some(&source)).unwrap();
+        let builder = EspBuilder::new(&esp, arch)
+            .unwrap()
+            .with_boot_efi(Some(&source))
+            .unwrap();
         builder.create_structure().unwrap();
 
         std::fs::write(&source, &amd64).unwrap();
         let error = builder.copy_boot_manager().unwrap_err();
-        assert!(error.to_string().contains("PE machine mismatch"), "{arch}: {error}");
+        assert!(
+            error.to_string().contains("PE machine mismatch"),
+            "{arch}: {error}"
+        );
         assert!(!canonical.exists() && !fallback.exists());
 
         let native_elf = fixture(elf_machine);
         std::fs::write(&source, elf_to_native_pe(&native_elf, arch).unwrap()).unwrap();
         let error = builder.copy_boot_manager().unwrap_err();
-        assert!(error.to_string().contains("not an EFI application"), "{arch}: {error}");
+        assert!(
+            error.to_string().contains("not an EFI application"),
+            "{arch}: {error}"
+        );
 
         let native_efi = elf_to_pe(&native_elf, arch).unwrap();
         std::fs::write(&source, &native_efi).unwrap();
@@ -121,8 +132,12 @@ fn standalone_kernel_staging_rejects_foreign_winload_before_writing() {
     let system = root.path().join("system");
     std::fs::write(&source, elf_to_pe(&fixture(62), "x86_64").unwrap()).unwrap();
     for arch in ["aarch64", "riscv64", "loongarch64"] {
-        let error = nt61_tools::fs::build::stage_kernel_and_loader(arch, &system, &source).unwrap_err();
-        assert!(error.to_string().contains("PE machine mismatch"), "{arch}: {error}");
+        let error =
+            nt61_tools::fs::build::stage_kernel_and_loader(arch, &system, &source).unwrap_err();
+        assert!(
+            error.to_string().contains("PE machine mismatch"),
+            "{arch}: {error}"
+        );
         assert!(!system.exists());
     }
 }

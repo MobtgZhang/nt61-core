@@ -589,7 +589,10 @@ fn software_root() -> Node {
     cv.values.push(Value::sz("EditionID", "Ultimate"));
     cv.values.push(Value::dword("InstallationType", 1));
 
-    let policies = ensure_path(&mut root, r"Microsoft\Windows\CurrentVersion\Policies\System");
+    let policies = ensure_path(
+        &mut root,
+        r"Microsoft\Windows\CurrentVersion\Policies\System",
+    );
     policies.values.extend([
         Value::dword("ConsentPromptBehaviorAdmin", 5),
         Value::dword("ConsentPromptBehaviorUser", 3),

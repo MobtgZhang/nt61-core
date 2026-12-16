@@ -187,7 +187,9 @@ fn guest_path(value: &str) -> Option<String> {
 fn parse_event(line: &str, line_number: usize) -> Option<Event> {
     let (line, run) = if line.starts_with("[PE] ") {
         line.rsplit_once(" [run=")
-            .and_then(|(record, suffix)| Some((record, Some(suffix.strip_suffix(']')?.parse().ok()?))))
+            .and_then(|(record, suffix)| {
+                Some((record, Some(suffix.strip_suffix(']')?.parse().ok()?)))
+            })
             .unwrap_or((line, None))
     } else {
         (line, None)
@@ -223,12 +225,15 @@ fn parse_event(line: &str, line_number: usize) -> Option<Event> {
         let (machine, fields) = fields.split_once(" guest_abi=")?;
         let (abi, fields) = fields.split_once(" host_arch=")?;
         let (host_arch, backend) = fields.split_once(" backend=")?;
-        return Some(event(path, EventKind::Image {
-            pe_machine: u16::from_str_radix(machine, 16).ok()?,
-            guest_abi: abi.into(),
-            host_arch: host_arch.into(),
-            backend: backend.into(),
-        }));
+        return Some(event(
+            path,
+            EventKind::Image {
+                pe_machine: u16::from_str_radix(machine, 16).ok()?,
+                guest_abi: abi.into(),
+                host_arch: host_arch.into(),
+                backend: backend.into(),
+            },
+        ));
     }
     if let Some(record) = record.strip_prefix("Context ") {
         let (path, fields) = record.split_once(": pe_machine=")?;
@@ -259,7 +264,12 @@ fn parse_event(line: &str, line_number: usize) -> Option<Event> {
             Some((pc, location)) => match location.split_once(" module=") {
                 Some((tid, module)) => {
                     let (module, rva) = module.rsplit_once(" rva=0x")?;
-                    (pc, Some(tid.parse().ok()?), Some(module.into()), Some(u64::from_str_radix(rva, 16).ok()?))
+                    (
+                        pc,
+                        Some(tid.parse().ok()?),
+                        Some(module.into()),
+                        Some(u64::from_str_radix(rva, 16).ok()?),
+                    )
                 }
                 None => (pc, Some(location.parse().ok()?), None, None),
             },
@@ -269,7 +279,14 @@ fn parse_event(line: &str, line_number: usize) -> Option<Event> {
             Some((pc, counts)) => {
                 let (runnable, counts) = counts.split_once(" waiting=")?;
                 let (waiting, suspended) = counts.split_once(" suspended=")?;
-                (pc, Some((runnable.parse().ok()?, waiting.parse().ok()?, suspended.parse().ok()?)))
+                (
+                    pc,
+                    Some((
+                        runnable.parse().ok()?,
+                        waiting.parse().ok()?,
+                        suspended.parse().ok()?,
+                    )),
+                )
             }
             None => (pc, None),
         };
@@ -328,8 +345,14 @@ fn parse_event(line: &str, line_number: usize) -> Option<Event> {
         ));
     }
     for (prefix, kind) in [
-        ("Guest instruction budget exceeded in ", EventKind::BudgetExceeded),
-        ("Guest wall-clock deadline exceeded in ", EventKind::WallClockTimeout),
+        (
+            "Guest instruction budget exceeded in ",
+            EventKind::BudgetExceeded,
+        ),
+        (
+            "Guest wall-clock deadline exceeded in ",
+            EventKind::WallClockTimeout,
+        ),
     ] {
         if let Some(path) = record.strip_prefix(prefix).and_then(|path| {
             path.strip_suffix("; console invocation stopped.")
@@ -429,10 +452,15 @@ impl Report {
     fn latest_guest_records<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a EventKind> {
         let path = path.replace('/', "\\");
         let matches_path = move |event: &&Event| {
-            event.guest.as_ref().is_some_and(|guest| path.eq_ignore_ascii_case(&guest.replace('/', "\\")))
+            event
+                .guest
+                .as_ref()
+                .is_some_and(|guest| path.eq_ignore_ascii_case(&guest.replace('/', "\\")))
         };
         let records = self.events.iter().rev().filter(matches_path);
-        let latest = records.clone().find(|event| event.kind == EventKind::Loading);
+        let latest = records
+            .clone()
+            .find(|event| event.kind == EventKind::Loading);
         records
             .take_while(move |event| latest.is_none_or(|start| event.line > start.line))
             .filter(move |event| latest.is_none_or(|start| event.run == start.run))

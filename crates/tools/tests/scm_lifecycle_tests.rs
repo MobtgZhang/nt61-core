@@ -191,7 +191,10 @@ fn production_lifecycle_dependencies_callbacks_and_errors() {
     assert!(start_service_result("Dnscache").is_ok());
     assert_eq!(service_snapshot().len(), 145);
     assert!(query_service_info("W3SVC").is_none());
-    let components = [(OptionalService::Telnet, true), (OptionalService::Web, true)];
+    let components = [
+        (OptionalService::Telnet, true),
+        (OptionalService::Web, true),
+    ];
     assert_eq!(update_optional_services(&components, || Err(5)), Err(5));
     assert!(query_service_info("TlntSvr").is_none());
     assert!(query_service_info("W3SVC").is_none());

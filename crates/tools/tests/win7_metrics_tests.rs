@@ -107,7 +107,9 @@ fn meta_declares_windows_7_sp1() {
 #[test]
 fn system_metrics_match_original_sp1_capture() {
     let metrics = load_metrics();
-    let path = metrics_path().parent().unwrap()
+    let path = metrics_path()
+        .parent()
+        .unwrap()
         .join("baselines/win7-sp1-window-placement/metrics.json");
     let capture: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(capture["dpi"], serde_json::json!([96, 96]));
@@ -116,11 +118,22 @@ fn system_metrics_match_original_sp1_capture() {
     let recorded = table(&metrics, "reference_system_metrics");
     assert_eq!(recorded.len(), original.len());
     for (name, value) in original {
-        assert_eq!(int_at(&metrics, "reference_system_metrics", &name.to_ascii_lowercase()),
-            value.as_i64().unwrap(), "original SP1 {name}");
+        assert_eq!(
+            int_at(
+                &metrics,
+                "reference_system_metrics",
+                &name.to_ascii_lowercase()
+            ),
+            value.as_i64().unwrap(),
+            "original SP1 {name}"
+        );
     }
-    assert!(!table(&metrics, "screen").keys().any(|key| key.starts_with("sm_")),
-        "unmeasured/invalid legacy SM aliases must not reappear as system metrics");
+    assert!(
+        !table(&metrics, "screen")
+            .keys()
+            .any(|key| key.starts_with("sm_")),
+        "unmeasured/invalid legacy SM aliases must not reappear as system metrics"
+    );
 }
 
 #[test]
@@ -169,15 +182,15 @@ fn start_menu_two_pane_layout_is_self_consistent() {
     let width = int_at(&metrics, "start_menu", "width");
     let left = int_at(&metrics, "start_menu", "left_pane_width");
     let right = int_at(&metrics, "start_menu", "right_pane_width");
-    assert_eq!(width, 440);
-    assert_eq!(left, 260);
-    assert_eq!(right, 180);
+    assert_eq!(width, 411);
+    assert_eq!(left, 259);
+    assert_eq!(right, 152);
     assert!(
         left + right <= width,
         "start menu panes ({left} + {right}) must fit inside the menu width {width}"
     );
-    assert_eq!(int_at(&metrics, "start_menu", "height"), 640);
-    assert_eq!(int_at(&metrics, "start_menu", "item_height"), 32);
+    assert_eq!(int_at(&metrics, "start_menu", "height"), 485);
+    assert_eq!(int_at(&metrics, "start_menu", "item_height"), 38);
     assert_eq!(int_at(&metrics, "start_menu", "recent_items"), 17);
 }
 

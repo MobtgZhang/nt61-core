@@ -271,12 +271,19 @@ mod tests {
     fn packaged_applications_have_installable_icons() {
         use catalog::AppId;
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/src/applications");
-        for app in catalog::APPLICATIONS.iter().filter(|app| app.install_path().is_some()) {
-            if matches!(app.id, AppId::Explorer | AppId::CommandPrompt | AppId::MediaPlayer | AppId::SoundRecorder) {
+        for app in catalog::APPLICATIONS
+            .iter()
+            .filter(|app| app.install_path().is_some())
+        {
+            if matches!(
+                app.id,
+                AppId::Explorer | AppId::CommandPrompt | AppId::MediaPlayer | AppId::SoundRecorder
+            ) {
                 continue;
             }
             let path = root.join(app.icon).join("resources/icon.ico");
-            let icon = std::fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            let icon =
+                std::fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
             assert!(!ico_resources(&icon).is_empty());
         }
     }

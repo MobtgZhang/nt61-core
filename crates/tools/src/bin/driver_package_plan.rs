@@ -2,8 +2,8 @@
 use clap::Parser;
 use nt61_driver_package::registry_apply::{RegistryBinding, RegistryImage};
 use nt61_driver_package::{
-    Architecture, DependencyPlan, Error, Inf, InfSet, InstallPlan, Model, RegistryPlan, Target,
-    Version,
+    Architecture, DependencyPlan, Error, Inf, InfSet, InstallPlan, Model, PciIdentity, RegistryPlan,
+    Target, Version,
 };
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::PathBuf};
@@ -19,6 +19,12 @@ struct Args {
     arch: String,
     #[arg(long = "hardware-id", action = clap::ArgAction::Append, conflicts_with = "all_models")]
     hardware_ids: Vec<String>,
+    /// Match the Linux host PCI device at DOMAIN:BUS:DEVICE.FUNCTION using sysfs.
+    #[arg(long, conflicts_with_all = ["hardware_ids", "all_models", "pci_identity"])]
+    pci_device: Option<String>,
+    /// Match an offline PCI identity: VENDOR:DEVICE:CLASS:REV[:SUBVENDOR:SUBDEVICE] in hex.
+    #[arg(long, value_parser = parse_pci_identity, conflicts_with_all = ["hardware_ids", "all_models"])]
+    pci_identity: Option<PciIdentity>,
     #[arg(long)]
     all_models: bool,
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3))]
@@ -70,6 +76,8 @@ struct HiveExport {
 struct Selection {
     model: Model,
     plan: InstallPlan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pci_identifier_score: Option<u16>,
     dependency_plan: Option<DependencyPlan>,
     registry_plan: Option<RegistryPlan>,
 }
@@ -82,6 +90,8 @@ struct Report {
     target: Target,
     version: Version,
     available_models: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pci_match: Option<PciMatch>,
     selected: Vec<Selection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     excluded_models: Vec<Model>,
@@ -90,6 +100,82 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     registry_hive_export: Option<HiveExport>,
     limitations: &'static [&'static str],
+}
+
+#[derive(Serialize)]
+struct PciMatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+    device_ids: Vec<String>,
+    #[serde(skip)]
+    identity: PciIdentity,
+}
+
+fn parse_pci_identity(value: &str) -> Result<PciIdentity, String> {
+    fn hex(value: &str, width: usize) -> Result<u32, String> {
+        if value.len() == width && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return u32::from_str_radix(value, 16).map_err(|error| error.to_string());
+        }
+        Err(format!("expected {width} hexadecimal digits, got {value:?}"))
+    }
+
+    let fields: Vec<_> = value.split(':').collect();
+    let [vendor, device, class, revision, subsystem @ ..] = fields.as_slice() else {
+        return Err("PCI identity needs vendor, device, class and revision".into());
+    };
+    let subsystem = match subsystem {
+        [] => None,
+        [vendor, device] => Some((hex(vendor, 4)? as u16, hex(device, 4)? as u16)),
+        _ => return Err("PCI subsystem needs both vendor and device".into()),
+    };
+    Ok(PciIdentity {
+        vendor: hex(vendor, 4)? as u16,
+        device: hex(device, 4)? as u16,
+        class: hex(class, 6)?,
+        revision: hex(revision, 2)? as u8,
+        subsystem,
+    })
+}
+
+impl PciMatch {
+    fn new(identity: PciIdentity, address: Option<String>) -> Self {
+        Self { address, device_ids: identity.match_ids(), identity }
+    }
+}
+
+fn read_pci_match(address: String) -> Result<PciMatch, String> {
+    let valid = address.len() == 12
+        && address.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b':',
+            10 => byte == b'.',
+            11 => matches!(byte, b'0'..=b'7'),
+            _ => byte.is_ascii_hexdigit(),
+        });
+    if !valid {
+        return Err("PCI address must have the form DOMAIN:BUS:DEVICE.FUNCTION".into());
+    }
+    let address = address.to_ascii_lowercase();
+    let directory = std::path::Path::new("/sys/bus/pci/devices").join(&address);
+    let read = |attribute: &str, maximum: u32| {
+        let path = directory.join(attribute);
+        let value = std::fs::read_to_string(&path)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        value.trim().strip_prefix("0x")
+            .and_then(|value| u32::from_str_radix(value, 16).ok())
+            .filter(|&value| value <= maximum)
+            .ok_or_else(|| format!("invalid hexadecimal value in {}", path.display()))
+    };
+    let identity = PciIdentity {
+        vendor: read("vendor", 0xffff)? as u16,
+        device: read("device", 0xffff)? as u16,
+        subsystem: Some((
+            read("subsystem_vendor", 0xffff)? as u16,
+            read("subsystem_device", 0xffff)? as u16,
+        )),
+        revision: read("revision", 0xff)? as u8,
+        class: read("class", 0xff_ffff)?,
+    };
+    Ok(PciMatch::new(identity, Some(address)))
 }
 
 fn read_inf(path: &std::path::Path) -> Result<Inf, String> {
@@ -147,14 +233,17 @@ fn inspect(args: Args) -> Result<Report, String> {
     let available = inf
         .models(target)
         .map_err(|e| format!("INF Models: {e:?}"))?;
-    let ids: Vec<_> = args.hardware_ids.iter().map(String::as_str).collect();
+    let pci_match = args.pci_device.map(read_pci_match).transpose()?
+        .or_else(|| args.pci_identity.map(|identity| PciMatch::new(identity, None)));
+    let device_ids = pci_match.as_ref().map_or(&args.hardware_ids, |pci| &pci.device_ids);
+    let ids: Vec<_> = device_ids.iter().map(String::as_str).collect();
     let models = if args.all_models {
         available.clone()
     } else {
         inf.matching_models(target, &ids)
             .map_err(|e| format!("device matching: {e:?}"))?
     };
-    if !ids.is_empty() && models.is_empty() {
+    if pci_match.is_none() && !ids.is_empty() && models.is_empty() {
         return Err("no matching INF model".into());
     }
     let mut selected = Vec::new();
@@ -164,7 +253,7 @@ fn inspect(args: Args) -> Result<Report, String> {
         let ids = if args.all_models { &model_ids } else { &ids };
         let plan = match inf.plan(&model, target, ids) {
             Ok(plan) => plan,
-            Err(Error::Excluded) if args.all_models => {
+            Err(Error::Excluded) if args.all_models || pci_match.is_some() => {
                 excluded_models.push(model);
                 continue;
             }
@@ -186,9 +275,12 @@ fn inspect(args: Args) -> Result<Report, String> {
         } else {
             None
         };
+        let pci_identifier_score = pci_match.as_ref()
+            .and_then(|pci| pci.identity.identifier_score(&model));
         selected.push(Selection {
             model,
             plan,
+            pci_identifier_score,
             dependency_plan,
             registry_plan,
         });
@@ -237,14 +329,15 @@ fn inspect(args: Args) -> Result<Report, String> {
         None
     };
     Ok(Report {
-        schema: 4, inf_path: args.inf, include_paths: args.include_infs, target, version, available_models: available.len(), selected, excluded_models,
+        schema: 4, inf_path: args.inf, include_paths: args.include_infs, target, version, available_models: available.len(), pci_match, selected, excluded_models,
         package_authenticated: false, installation_executed: false,
         registry_hive_export,
         limitations: &[
             "Partial INF resolver; pending directives require implementation before installation.",
             "Missing CatalogFile in an in-box INF is unresolved trust, not permission to install unsigned.",
             "Include/Needs graph resolution is optional and descriptive; no SetupAPI execution order is claimed.",
-            "No Windows PnP ranking, source media resolution, live registry mutation or installation rollback.",
+            "PCI identifier scores do not include signature, FeatureScore or DriverVer ranking.",
+            "No source media resolution, live registry mutation or installation rollback.",
             "Optional registry plan is supplemental; AddReg/DelReg and AddInterface remain pending in the dependency plan. No SDDL validation or runtime interface creation; omitted data and DIRIDs remain explicit.",
             "No INF/CAT membership, signature-policy decision, driver image loading or WDM execution.",
             "--all-models inspects each model separately; actual device selection must supply all hardware/compatible IDs.",

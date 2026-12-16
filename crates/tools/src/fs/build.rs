@@ -3069,6 +3069,12 @@ pub fn build_userland_images(arch: &str) -> Result<()> {
         .arg("nt61-driver")
         .arg("--no-default-features")
         .arg(format!("--features=driver-{arch}"));
+    if arch == "x86_64" {
+        // The pinned LLVM 23 nightly crashes while optimizing ntoskrnl
+        // with linker-plugin LTO for this target. Keep the normal release
+        // optimization level and link the driver without cross-crate LTO.
+        driver_command.env("CARGO_PROFILE_RELEASE_LTO", "false");
+    }
     if matches!(arch, "riscv64" | "loongarch64") {
         // These two targets link the kernel and loader with the
         // freestanding `kernel_entry` symbol, but a boot driver must be

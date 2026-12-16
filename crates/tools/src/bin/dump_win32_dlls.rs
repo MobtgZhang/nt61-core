@@ -3,12 +3,13 @@
 //!
 //! Usage: `cargo run -p nt61-tools --bin dump_win32_dlls -- <out-dir> [arch]`
 
-use nt61_tools::fs::win32_dlls::{ALL_DLLS, build_dll_image_for_arch};
+use nt61_tools::fs::win32_dlls::{build_dll_image_for_arch, ALL_DLLS};
 use std::path::PathBuf;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let out_dir: PathBuf = args.next()
+    let out_dir: PathBuf = args
+        .next()
         .unwrap_or_else(|| "build/win32-dlls".to_string())
         .into();
     let arch = args.next().unwrap_or_else(|| "x86_64".to_string());

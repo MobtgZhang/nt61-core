@@ -127,7 +127,10 @@ fn records_image_machine_before_an_unassigned_process_fails_to_link() {
     assert_eq!(image["pe_machine"], 0x014c);
     assert_eq!(image["backend"], "btl");
     assert!(image.get("pid").is_none());
-    assert_eq!(report["events"][2]["missing_import"], "advapi32.dll!SetFileSecurityW");
+    assert_eq!(
+        report["events"][2]["missing_import"],
+        "advapi32.dll!SetFileSecurityW"
+    );
 }
 
 #[test]
