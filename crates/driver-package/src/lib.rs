@@ -13,6 +13,8 @@ use alloc::{format, string::String, vec::Vec};
 
 mod inf;
 pub use inf::{Entry, Error, Inf, Section};
+mod pci;
+pub use pci::PciIdentity;
 mod dependency;
 pub use dependency::{CatalogMembers, DependencyPlan, InfSet, InstallContext, PlannedSection};
 mod registry;

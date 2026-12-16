@@ -1,6 +1,6 @@
 //! Behavioral rejection/selection tests over production INF resolution.
 use nt61_driver_package as package;
-use package::{Architecture, Error, Inf, Target};
+use package::{Architecture, Error, Inf, PciIdentity, Target};
 const TARGET: Target = Target::SP1_AMD64;
 
 fn fixture(extra: &str) -> Vec<u8> {
@@ -33,6 +33,58 @@ CopyFiles=@driver.sys
 [DestinationDirs]
 DefaultDestDir=12
 "#
+}
+
+#[test]
+fn pci_identity_matches_vendor_models_and_vga_class_fallback() {
+    let inf = inf(r#"
+[Manufacturer]
+%Vendor%=Models,NTamd64
+[Models.NTamd64]
+Intel=Intel,PCI\VEN_8086&DEV_2982
+AMD=AMD,PCI\VEN_1002&DEV_9616
+NVIDIA=NVIDIA,PCI\VEN_10DE&DEV_00F1
+Board=Board,PCI\VEN_10DE&DEV_00F1&SUBSYS_12341028&REV_07
+VGA=VGA,PCI\CC_0300
+"#);
+    for (vendor, device, expected) in [
+        (0x8086, 0x2982, &["Intel", "VGA"][..]),
+        (0x1002, 0x9616, &["AMD", "VGA"]),
+        (0x10de, 0x00f1, &["NVIDIA", "Board", "VGA"]),
+        (0x8086, 0x9bc8, &["VGA"]),
+    ] {
+        let ids = PciIdentity {
+            vendor,
+            device,
+            subsystem: Some((0x1028, 0x1234)),
+            revision: 7,
+            class: 0x03_00_00,
+        }.match_ids();
+        assert_eq!(ids[0], format!(r"PCI\VEN_{vendor:04X}&DEV_{device:04X}&SUBSYS_12341028&REV_07"));
+        assert_eq!(&ids[ids.len() - 2..], [r"PCI\CC_030000", r"PCI\CC_0300"]);
+        let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+        let models = inf.matching_models(TARGET, &ids).unwrap();
+        assert_eq!(
+            models.iter().map(|model| model.install_section.as_str()).collect::<Vec<_>>(),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn pci_identity_omits_absent_subsystem_and_honors_subclass() {
+    for subsystem in [None, Some((0, 0)), Some((0xffff, 0xffff))] {
+        let ids = PciIdentity {
+            vendor: 0x10de,
+            device: 0x00f1,
+            subsystem,
+            revision: 0xab,
+            class: 0x03_02_01,
+        }.match_ids();
+        assert_eq!(ids[0], r"PCI\VEN_10DE&DEV_00F1&REV_AB");
+        assert!(!ids.iter().any(|id| id.contains("SUBSYS") || id.ends_with("CC_0300")));
+        assert_eq!(&ids[ids.len() - 2..], [r"PCI\CC_030201", r"PCI\CC_0302"]);
+    }
 }
 
 #[test]

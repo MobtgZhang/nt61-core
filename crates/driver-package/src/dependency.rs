@@ -99,6 +99,19 @@ impl<'a> InfSet<'a> {
         target: Target,
         device_ids: &[&str],
     ) -> Result<(DependencyPlan, Vec<CatalogMembers>), Error> {
+        self.resolve_catalog_members_with(root, model, target, device_ids, |_| None)
+    }
+
+    /// Resolve package members with an explicit catalog source for in-box INFs
+    /// that omit CatalogFile. The caller is responsible for authenticating it.
+    pub fn resolve_catalog_members_with(
+        &self,
+        root: &str,
+        model: &Model,
+        target: Target,
+        device_ids: &[&str],
+        inbox_catalog: impl Fn(&str) -> Option<&'static str>,
+    ) -> Result<(DependencyPlan, Vec<CatalogMembers>), Error> {
         let plan = self.resolve(root, model, target, device_ids)?;
         let mut groups = Vec::new();
         for inf in core::iter::once(&plan.root_inf).chain(&plan.included_infs) {
@@ -106,17 +119,27 @@ impl<'a> InfSet<'a> {
                 .1
                 .version(target)?
                 .catalog
+                .or_else(|| inbox_catalog(inf).map(String::from))
                 .ok_or(Error::MissingKey)?;
             let mut copy_sources: Vec<String> = Vec::new();
-            for copy in plan.sections.iter()
+            for copy in plan
+                .sections
+                .iter()
                 .filter(|section| section.inf.eq_ignore_ascii_case(inf))
                 .flat_map(|section| &section.plan.copies)
             {
-                if !copy_sources.iter().any(|source| source.eq_ignore_ascii_case(&copy.source)) {
+                if !copy_sources
+                    .iter()
+                    .any(|source| source.eq_ignore_ascii_case(&copy.source))
+                {
                     copy_sources.push(copy.source.clone());
                 }
             }
-            groups.push(CatalogMembers { inf: inf.clone(), catalog, copy_sources });
+            groups.push(CatalogMembers {
+                inf: inf.clone(),
+                catalog,
+                copy_sources,
+            });
         }
         Ok((plan, groups))
     }
