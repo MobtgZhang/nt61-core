@@ -10,7 +10,10 @@ fn native_metadata_matches_canonical_indices_and_supports_the_longest_call() {
         assert!(x86_numbers.insert(service.x86_number));
         assert!(service.arguments <= 17);
     }
-    assert_eq!(NATIVE_SERVICE_METADATA.iter().map(|s| s.arguments).max(), Some(17));
+    assert_eq!(
+        NATIVE_SERVICE_METADATA.iter().map(|s| s.arguments).max(),
+        Some(17)
+    );
     assert_eq!(NATIVE_SERVICE_METADATA[0xc].name, "NtClose");
     assert_eq!(NATIVE_SERVICE_METADATA[0xc].arguments, 1);
     assert_eq!(NATIVE_SERVICE_METADATA[0x43].arguments, 0);

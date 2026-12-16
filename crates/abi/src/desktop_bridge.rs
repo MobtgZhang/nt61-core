@@ -23,12 +23,12 @@ pub const PROCESSES: u32 = 11;
 /// Caller-owned DiskPart focus: disk/partition/volume u32, u32::MAX means none.
 /// Reply: the same 12 bytes, Win32 exit code u32, then UTF-8 output.
 /// No global interactive state; simultaneous consoles cannot steal one another's focus.
-pub const DISKPART:u32=12;
+pub const DISKPART: u32 = 12;
 /// Mounted volume allocation: total bytes u64, free bytes u64, little endian.
 pub const VOLUME_SPACE: u32 = 13;
 /// Persist pending system-volume mutations to the identified backing disk.
 pub const FLUSH: u32 = 19; // 14..=18 are dialog_bridge operations.
-pub const DISKPART_HEADER:usize=16;
+pub const DISKPART_HEADER: usize = 16;
 pub const PROCESS_HEADER: usize = 36;
 pub const MAX_PROCESSES: usize = 4096;
 pub const MAX_READ_CHUNK: usize = 65536;

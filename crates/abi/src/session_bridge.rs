@@ -7,12 +7,44 @@ pub const SERVICES: u32 = 68;
 pub const SERVICE_CONTROL: u32 = 69;
 pub const DISPLAY_MODES: u32 = 70;
 pub const DISPLAY_SET: u32 = 71;
+pub const DEFAULT_WALLPAPER: &str = "C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg";
 /// Persisted visual styles supported by the non-composited desktop.
-pub const VISUAL_STYLES: [&str; 3] = [
+pub const VISUAL_STYLES: [&str; 6] = [
     "C:\\Windows\\Resources\\Ease of Access Themes\\basic.theme",
     "C:\\Windows\\Resources\\Ease of Access Themes\\classic.theme",
     "C:\\Windows\\Resources\\Ease of Access Themes\\hcblack.theme",
+    "C:\\Windows\\Resources\\Ease of Access Themes\\hc1.theme",
+    "C:\\Windows\\Resources\\Ease of Access Themes\\hc2.theme",
+    "C:\\Windows\\Resources\\Ease of Access Themes\\hcwhite.theme",
 ];
+pub const SYSTEM_COLOR_COUNT: usize = 31;
+pub const SYSTEM_COLOR_BYTES: usize = SYSTEM_COLOR_COUNT * 4;
+
+pub fn decode_system_colors(bytes: &[u8]) -> Option<[u32; SYSTEM_COLOR_COUNT]> {
+    if bytes.len() != SYSTEM_COLOR_BYTES {
+        return None;
+    }
+    let mut colors = [0; SYSTEM_COLOR_COUNT];
+    for (color, bytes) in colors.iter_mut().zip(bytes.chunks_exact(4)) {
+        *color = u32::from_le_bytes(bytes.try_into().ok()?);
+        if *color > 0xFFFFFF {
+            return None;
+        }
+    }
+    Some(colors)
+}
+/// Desktop namespace icons in the same order as the Personalization dialog.
+pub const DESKTOP_ICONS: [&str; 5] = [
+    "{20D04FE0-3AEA-1069-A2D8-08002B30309D}", // Computer
+    "{59031A47-3F72-44A7-89C5-5595FE6B30EE}", // User's Files
+    "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", // Network
+    "{645FF040-5081-101B-9F08-00AA002F954E}", // Recycle Bin
+    "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", // Control Panel
+];
+pub const DESKTOP_ICONS_MASK: u8 = (1 << DESKTOP_ICONS.len()) - 1;
+pub const DESKTOP_ICONS_RECYCLE_BIN: u8 = 1 << 3;
+/// Preserve the icons that were visible before the settings dialog was added.
+pub const DESKTOP_ICONS_UNCONFIGURED: u8 = 0b11101;
 pub const SECURITY: u32 = 1;
 pub const CLOSE: u32 = 2;
 pub const TASK_MANAGER: u32 = 4;
