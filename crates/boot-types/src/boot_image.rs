@@ -207,8 +207,13 @@ impl Header {
         if tls_size < 40 || tls_rva == 0 || self.image_base == 0 {
             return Err(error);
         }
-        let fields = range(self.tls_initialized(data, tls_rva, IMAGE_SCN_MEM_READ).ok_or(error)?, 0, tls_size)
-            .ok_or(error)?;
+        let fields = range(
+            self.tls_initialized(data, tls_rva, IMAGE_SCN_MEM_READ)
+                .ok_or(error)?,
+            0,
+            tls_size,
+        )
+        .ok_or(error)?;
         let to_rva = |offset| {
             let address = u64_at(fields, offset).ok_or(error)?;
             if address == 0 {
@@ -229,21 +234,33 @@ impl Header {
             (Some(start), Some(end)) if start == end => &[][..],
             (Some(start), Some(end)) => {
                 let length = end.checked_sub(start).ok_or(error)?;
-                let backing = self.tls_initialized(data, start, IMAGE_SCN_MEM_READ).ok_or(error)?;
+                let backing = self
+                    .tls_initialized(data, start, IMAGE_SCN_MEM_READ)
+                    .ok_or(error)?;
                 backing.get(..length).ok_or(error)?
             }
             _ => return Err(error),
         };
-        if template.len().checked_add(zero_fill).is_none_or(|length| length > MAX_STATIC_TLS_BYTES) {
+        if template
+            .len()
+            .checked_add(zero_fill)
+            .is_none_or(|length| length > MAX_STATIC_TLS_BYTES)
+        {
             return Err("native static TLS template exceeds the per-module limit");
         }
         let index_rva = to_rva(16)?.filter(|rva| rva % 4 == 0).ok_or(error)?;
-        let index_end = index_rva.checked_add(4).filter(|&end| end <= self.image_size).ok_or(error)?;
+        let index_end = index_rva
+            .checked_add(4)
+            .filter(|&end| end <= self.image_size)
+            .ok_or(error)?;
         let writable_index = (0..self.section_count).any(|section_index| {
             self.section(data, section_index).is_ok_and(|section| {
-                section.characteristics & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE) == IMAGE_SCN_MEM_WRITE
+                section.characteristics & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)
+                    == IMAGE_SCN_MEM_WRITE
                     && index_rva >= section.rva
-                    && section.rva.checked_add(section.virtual_size.max(section.raw_size))
+                    && section
+                        .rva
+                        .checked_add(section.virtual_size.max(section.raw_size))
                         .is_some_and(|end| index_end <= end)
             })
         });
@@ -253,26 +270,47 @@ impl Header {
         let callback_count = match to_rva(24)? {
             None => 0,
             Some(table) if table % 8 == 0 => {
-                let bytes = self.tls_initialized(data, table, IMAGE_SCN_MEM_READ).ok_or(error)?;
+                let bytes = self
+                    .tls_initialized(data, table, IMAGE_SCN_MEM_READ)
+                    .ok_or(error)?;
                 let mut terminator = None;
-                for (index, entry) in bytes.chunks_exact(8).take(MAX_STATIC_TLS_CALLBACKS + 1).enumerate() {
+                for (index, entry) in bytes
+                    .chunks_exact(8)
+                    .take(MAX_STATIC_TLS_CALLBACKS + 1)
+                    .enumerate()
+                {
                     let address = u64_at(entry, 0).ok_or(error)?;
                     if address == 0 {
                         terminator = Some(index);
                         break;
                     }
-                    let rva = address.checked_sub(self.image_base).and_then(|rva| usize::try_from(rva).ok()).ok_or(error)?;
-                    self.tls_initialized(data, rva, IMAGE_SCN_MEM_EXECUTE).ok_or(error)?;
+                    let rva = address
+                        .checked_sub(self.image_base)
+                        .and_then(|rva| usize::try_from(rva).ok())
+                        .ok_or(error)?;
+                    self.tls_initialized(data, rva, IMAGE_SCN_MEM_EXECUTE)
+                        .ok_or(error)?;
                 }
                 terminator.ok_or(error)?
             }
             Some(_) => return Err(error),
         };
         let alignment = alignment_code.checked_sub(1).map(|shift| 1usize << shift);
-        Ok(Some(StaticTls { template, zero_fill, alignment, index_rva, callback_count }))
+        Ok(Some(StaticTls {
+            template,
+            zero_fill,
+            alignment,
+            index_rva,
+            callback_count,
+        }))
     }
 
-    fn tls_initialized<'image>(self, data: &'image [u8], rva: usize, flags: u32) -> Option<&'image [u8]> {
+    fn tls_initialized<'image>(
+        self,
+        data: &'image [u8],
+        rva: usize,
+        flags: u32,
+    ) -> Option<&'image [u8]> {
         for index in 0..self.section_count {
             let section = self.section(data, index).ok()?;
             if section.characteristics & flags != flags || rva < section.rva {
@@ -285,27 +323,40 @@ impl Header {
             };
             let offset = rva - section.rva;
             if offset < initialized && section.rva.checked_add(initialized)? <= self.image_size {
-                return range(data, section.raw_offset.checked_add(offset)?, initialized - offset);
+                return range(
+                    data,
+                    section.raw_offset.checked_add(offset)?,
+                    initialized - offset,
+                );
             }
         }
         None
     }
 
     pub fn native_boot_driver(
-        self, data: &[u8], machine: u16,
+        self,
+        data: &[u8],
+        machine: u16,
     ) -> Result<crate::boot_driver::NativeBootImage, &'static str> {
         use crate::boot_driver::*;
         let base = native_driver_base(machine).ok_or("no native boot driver address")?;
-        if self.machine != machine || self.is_dll || self.subsystem != 1 || self.image_base != base
-            || self.entry_rva == 0 || self.image_size > NATIVE_DRIVER_MAX_PAGES * NATIVE_DRIVER_PAGE
+        if self.machine != machine
+            || self.is_dll
+            || self.subsystem != 1
+            || self.image_base != base
+            || self.entry_rva == 0
+            || self.image_size > NATIVE_DRIVER_MAX_PAGES * NATIVE_DRIVER_PAGE
             || self.headers_size != NATIVE_DRIVER_PAGE
             || range(data, self.optional_offset + 0x70, self.directory_count * 8)
                 .is_none_or(|bytes| bytes.iter().any(|&byte| byte != 0))
         {
             return Err("unsupported native boot driver layout");
         }
-        let mut mapping = NativeBootImage { virtual_base: base, entry_rva: self.entry_rva.into(),
-            ..NativeBootImage::EMPTY };
+        let mut mapping = NativeBootImage {
+            virtual_base: base,
+            entry_rva: self.entry_rva.into(),
+            ..NativeBootImage::EMPTY
+        };
         let mut has_marker = false;
         for index in 0..self.section_count {
             let section = self.section(data, index)?;
@@ -316,14 +367,21 @@ impl Header {
             let execute = section.characteristics & IMAGE_SCN_MEM_EXECUTE != 0;
             let writable = section.characteristics & 0x8000_0000 != 0;
             if !execute && !writable && section.raw_size != 0 {
-                has_marker |= range(data, section.raw_offset, section.raw_size)
-                    .is_some_and(|bytes| bytes.windows(NATIVE_DRIVER_MARKER.len())
-                        .any(|window| window == NATIVE_DRIVER_MARKER));
+                has_marker |=
+                    range(data, section.raw_offset, section.raw_size).is_some_and(|bytes| {
+                        bytes
+                            .windows(NATIVE_DRIVER_MARKER.len())
+                            .any(|window| window == NATIVE_DRIVER_MARKER)
+                    });
             }
             let first = section.rva / NATIVE_DRIVER_PAGE;
             for page in first..first + bytes / NATIVE_DRIVER_PAGE {
-                if execute { mapping.executable |= 1 << page; }
-                if writable { mapping.writable |= 1 << page; }
+                if execute {
+                    mapping.executable |= 1 << page;
+                }
+                if writable {
+                    mapping.writable |= 1 << page;
+                }
             }
         }
         if !has_marker || !mapping.is_valid(self.image_size) {
@@ -461,7 +519,8 @@ impl Header {
 pub fn validate_native_driver_layout(data: &[u8], machine: u16) -> Result<(), &'static str> {
     let magic = if machine == 0x014c { 0x10b } else { 0x20b };
     let header = Header::parse_layout(data, machine, magic)?;
-    let characteristics = u16_at(data, header.optional_offset - 2).ok_or("missing COFF characteristics")?;
+    let characteristics =
+        u16_at(data, header.optional_offset - 2).ok_or("missing COFF characteristics")?;
     if characteristics & 0x0002 == 0 || header.subsystem != 1 || header.entry_rva == 0 {
         return Err("missing Native driver entry point or executable image flag");
     }
@@ -540,17 +599,29 @@ mod tests {
         for machine in [0x8664, 0xaa64, 0x5064, 0x6264] {
             let mut raw = tls_image(machine);
             let header = Header::parse(&raw, machine).unwrap();
-            assert_eq!(header.static_tls(&raw), Ok(Some(StaticTls {
-                template: b"tls!", zero_fill: 12, alignment: Some(16), index_rva: 0x2200,
-                callback_count: 1,
-            })));
+            assert_eq!(
+                header.static_tls(&raw),
+                Ok(Some(StaticTls {
+                    template: b"tls!",
+                    zero_fill: 12,
+                    alignment: Some(16),
+                    index_rva: 0x2200,
+                    callback_count: 1,
+                }))
+            );
             put64(&mut raw, 0x420, 0);
             put64(&mut raw, 0x428, 0);
             put64(&mut raw, 0x438, 0);
-            assert_eq!(header.static_tls(&raw), Ok(Some(StaticTls {
-                template: b"", zero_fill: 12, alignment: Some(16), index_rva: 0x2200,
-                callback_count: 0,
-            })));
+            assert_eq!(
+                header.static_tls(&raw),
+                Ok(Some(StaticTls {
+                    template: b"",
+                    zero_fill: 12,
+                    alignment: Some(16),
+                    index_rva: 0x2200,
+                    callback_count: 0,
+                }))
+            );
             put32(&mut raw, 0x150, 0);
             put32(&mut raw, 0x154, 0);
             assert_eq!(header.static_tls(&raw), Ok(None));
@@ -561,28 +632,51 @@ mod tests {
     fn static_tls_rejects_invalid_ranges_alignment_and_unterminated_callbacks() {
         let machine = 0x8664;
         for (offset, value) in [
-            (0x420, 0x3fffff), (0x428, 0x40205f), (0x428, 0x402201),
-            (0x430, 0x401000), (0x430, 0x402203), (0x438, 0x402081),
-            (0x480, 0x402060), (0x480, 0x401200), (0x480, u64::MAX),
+            (0x420, 0x3fffff),
+            (0x428, 0x40205f),
+            (0x428, 0x402201),
+            (0x430, 0x401000),
+            (0x430, 0x402203),
+            (0x438, 0x402081),
+            (0x480, 0x402060),
+            (0x480, 0x401200),
+            (0x480, u64::MAX),
         ] {
             let mut raw = tls_image(machine);
             put64(&mut raw, offset, value);
             let header = Header::parse(&raw, machine).unwrap();
-            assert_eq!(header.static_tls(&raw), Err("invalid native static TLS directory"));
+            assert_eq!(
+                header.static_tls(&raw),
+                Err("invalid native static TLS directory")
+            );
         }
-        for (offset, value) in [(0x150, 0x200), (0x150, 0x21f0), (0x154, 39), (0x444, 15 << 20)] {
+        for (offset, value) in [
+            (0x150, 0x200),
+            (0x150, 0x21f0),
+            (0x154, 39),
+            (0x444, 15 << 20),
+        ] {
             let mut raw = tls_image(machine);
             put32(&mut raw, offset, value);
             let header = Header::parse(&raw, machine).unwrap();
-            assert_eq!(header.static_tls(&raw), Err("invalid native static TLS directory"));
+            assert_eq!(
+                header.static_tls(&raw),
+                Err("invalid native static TLS directory")
+            );
         }
         let mut raw = tls_image(machine);
         put64(&mut raw, 0x438, 0x4021f8);
         put64(&mut raw, 0x5f8, 0x401000);
         let header = Header::parse(&raw, machine).unwrap();
-        assert_eq!(header.static_tls(&raw), Err("invalid native static TLS directory"));
+        assert_eq!(
+            header.static_tls(&raw),
+            Err("invalid native static TLS directory")
+        );
         put32(&mut raw, 0x440, MAX_STATIC_TLS_BYTES as u32);
-        assert_eq!(header.static_tls(&raw), Err("native static TLS template exceeds the per-module limit"));
+        assert_eq!(
+            header.static_tls(&raw),
+            Err("native static TLS template exceeds the per-module limit")
+        );
     }
 
     #[test]
@@ -599,7 +693,10 @@ mod tests {
                 put32(&mut raw, 0x190, virtual_size);
                 put32(&mut raw, 0x198, raw_size);
                 put32(&mut raw, 0x1ac, flags);
-                assert_eq!(Header::parse(&raw, machine), Err("entry point outside file-backed executable section"));
+                assert_eq!(
+                    Header::parse(&raw, machine),
+                    Err("entry point outside file-backed executable section")
+                );
             }
             let mut raw = image(machine);
             put32(&mut raw, 0xa8, 0);
@@ -684,7 +781,10 @@ mod tests {
     fn non_x86_boot_images_reject_amd64_pe() {
         let amd64_image = image(0x8664);
         for native_machine in [0xaa64, 0x5064, 0x6264, 0x0166] {
-            assert_eq!(Header::parse(&amd64_image, native_machine), Err("PE machine mismatch"));
+            assert_eq!(
+                Header::parse(&amd64_image, native_machine),
+                Err("PE machine mismatch")
+            );
         }
     }
     #[test]
@@ -771,8 +871,14 @@ mod tests {
         put16(&mut mapped, 0x96, 1);
         let before = mapped.clone();
         assert_eq!(header.relocate(&mut mapped, header.image_base), Ok(0));
-        assert_eq!(header.validate_relocations(&mut mapped, 0x100000), Err("image relocations are stripped"));
-        assert_eq!(header.relocate(&mut mapped, 0x100000), Err("image relocations are stripped"));
+        assert_eq!(
+            header.validate_relocations(&mut mapped, 0x100000),
+            Err("image relocations are stripped")
+        );
+        assert_eq!(
+            header.relocate(&mut mapped, 0x100000),
+            Err("image relocations are stripped")
+        );
         assert_eq!(mapped, before);
     }
 

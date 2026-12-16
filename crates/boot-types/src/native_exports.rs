@@ -18,9 +18,84 @@ pub struct NativeExport {
 
 pub const NTOS_EXPORTS: &[NativeExport] = &[
     NativeExport {
+        name: "KeAcquireInStackQueuedSpinLock",
+        ordinal: 689,
+        target: ExportTarget::Function("nt61_export_KeAcquireInStackQueuedSpinLock"),
+    },
+    NativeExport {
+        name: "KeAcquireInStackQueuedSpinLockAtDpcLevel",
+        ordinal: 690,
+        target: ExportTarget::Function("nt61_export_KeAcquireInStackQueuedSpinLockAtDpcLevel"),
+    },
+    NativeExport {
+        name: "KeAcquireSpinLockAtDpcLevel",
+        ordinal: 696,
+        target: ExportTarget::Function("nt61_export_KeAcquireSpinLockAtDpcLevel"),
+    },
+    NativeExport {
+        name: "KeAcquireSpinLockRaiseToDpc",
+        ordinal: 698,
+        target: ExportTarget::Function("nt61_export_KeAcquireSpinLockRaiseToDpc"),
+    },
+    NativeExport {
+        name: "KeBugCheck",
+        ordinal: 712,
+        target: ExportTarget::Function("nt61_export_KeBugCheck"),
+    },
+    NativeExport {
+        name: "KeBugCheckEx",
+        ordinal: 713,
+        target: ExportTarget::Function("nt61_export_KeBugCheckEx"),
+    },
+    NativeExport {
         name: "KeQueryTimeIncrement",
         ordinal: 817,
         target: ExportTarget::Function("nt61_export_KeQueryTimeIncrement"),
+    },
+    NativeExport {
+        name: "KeReleaseInStackQueuedSpinLock",
+        ordinal: 833,
+        target: ExportTarget::Function("nt61_export_KeReleaseInStackQueuedSpinLock"),
+    },
+    NativeExport {
+        name: "KeReleaseInStackQueuedSpinLockFromDpcLevel",
+        ordinal: 835,
+        target: ExportTarget::Function("nt61_export_KeReleaseInStackQueuedSpinLockFromDpcLevel"),
+    },
+    NativeExport {
+        name: "KeReleaseSpinLock",
+        ordinal: 841,
+        target: ExportTarget::Function("nt61_export_KeReleaseSpinLock"),
+    },
+    NativeExport {
+        name: "KeReleaseSpinLockFromDpcLevel",
+        ordinal: 843,
+        target: ExportTarget::Function("nt61_export_KeReleaseSpinLockFromDpcLevel"),
+    },
+    NativeExport {
+        name: "KeTryToAcquireSpinLockAtDpcLevel",
+        ordinal: 897,
+        target: ExportTarget::Function("nt61_export_KeTryToAcquireSpinLockAtDpcLevel"),
+    },
+    NativeExport {
+        name: "MmGetPhysicalAddress",
+        ordinal: 958,
+        target: ExportTarget::Function("nt61_export_MmGetPhysicalAddress"),
+    },
+    NativeExport {
+        name: "MmGetSystemRoutineAddress",
+        ordinal: 960,
+        target: ExportTarget::Function("nt61_export_MmGetSystemRoutineAddress"),
+    },
+    NativeExport {
+        name: "PsGetCurrentProcessId",
+        ordinal: 1222,
+        target: ExportTarget::Function("nt61_export_PsGetCurrentProcessId"),
+    },
+    NativeExport {
+        name: "PsGetCurrentThreadId",
+        ordinal: 1227,
+        target: ExportTarget::Function("nt61_export_PsGetCurrentThreadId"),
     },
     NativeExport {
         name: "PsGetVersion",
@@ -131,6 +206,11 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         name: "RtlEqualString",
         ordinal: 1402,
         target: ExportTarget::Function("nt61_export_RtlEqualString"),
+    },
+    NativeExport {
+        name: "RtlEqualUnicodeString",
+        ordinal: 1403,
+        target: ExportTarget::Function("nt61_export_RtlEqualUnicodeString"),
     },
     NativeExport {
         name: "RtlFillMemory",
@@ -353,9 +433,64 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         target: ExportTarget::Function("nt61_export_RtlZeroMemory"),
     },
     NativeExport {
+        name: "_strnicmp",
+        ordinal: 2008,
+        target: ExportTarget::Function("nt61_export__strnicmp"),
+    },
+    NativeExport {
+        name: "_wcsnicmp",
+        ordinal: 2028,
+        target: ExportTarget::Function("nt61_export__wcsnicmp"),
+    },
+    NativeExport {
+        name: "strcat",
+        ordinal: 2064,
+        target: ExportTarget::Function("nt61_export_strcat"),
+    },
+    NativeExport {
+        name: "strchr",
+        ordinal: 2066,
+        target: ExportTarget::Function("nt61_export_strchr"),
+    },
+    NativeExport {
+        name: "strcmp",
+        ordinal: 2067,
+        target: ExportTarget::Function("nt61_export_strcmp"),
+    },
+    NativeExport {
+        name: "strcpy",
+        ordinal: 2068,
+        target: ExportTarget::Function("nt61_export_strcpy"),
+    },
+    NativeExport {
+        name: "strlen",
+        ordinal: 2070,
+        target: ExportTarget::Function("nt61_export_strlen"),
+    },
+    NativeExport {
+        name: "strncat",
+        ordinal: 2071,
+        target: ExportTarget::Function("nt61_export_strncat"),
+    },
+    NativeExport {
         name: "strncmp",
         ordinal: 2073,
         target: ExportTarget::Function("nt61_export_strncmp"),
+    },
+    NativeExport {
+        name: "strncpy",
+        ordinal: 2074,
+        target: ExportTarget::Function("nt61_export_strncpy"),
+    },
+    NativeExport {
+        name: "strstr",
+        ordinal: 2079,
+        target: ExportTarget::Function("nt61_export_strstr"),
+    },
+    NativeExport {
+        name: "tolower",
+        ordinal: 2084,
+        target: ExportTarget::Function("nt61_export_tolower"),
     },
     NativeExport {
         name: "wcschr",
@@ -363,14 +498,46 @@ pub const NTOS_EXPORTS: &[NativeExport] = &[
         target: ExportTarget::Function("nt61_export_wcschr"),
     },
     NativeExport {
+        name: "wcsncpy",
+        ordinal: 2104,
+        target: ExportTarget::Function("nt61_export_wcsncpy"),
+    },
+    NativeExport {
         name: "wcsrchr",
         ordinal: 2107,
         target: ExportTarget::Function("nt61_export_wcsrchr"),
     },
+    NativeExport {
+        name: "wcsstr",
+        ordinal: 2109,
+        target: ExportTarget::Function("nt61_export_wcsstr"),
+    },
 ];
 
-pub const HAL_EXPORTS: &[NativeExport] = &[NativeExport {
-    name: "HalQueryRealTimeClock",
-    ordinal: 46,
-    target: ExportTarget::Function("nt61_export_HalQueryRealTimeClock"),
-}];
+pub const HAL_EXPORTS: &[NativeExport] = &[
+    NativeExport {
+        name: "HalGetBusDataByOffset",
+        ordinal: 23,
+        target: ExportTarget::Function("nt61_export_HalGetBusDataByOffset"),
+    },
+    NativeExport {
+        name: "HalQueryRealTimeClock",
+        ordinal: 46,
+        target: ExportTarget::Function("nt61_export_HalQueryRealTimeClock"),
+    },
+    NativeExport {
+        name: "HalSetBusDataByOffset",
+        ordinal: 59,
+        target: ExportTarget::Function("nt61_export_HalSetBusDataByOffset"),
+    },
+    NativeExport {
+        name: "KeQueryPerformanceCounter",
+        ordinal: 81,
+        target: ExportTarget::Function("nt61_export_KeQueryPerformanceCounter"),
+    },
+    NativeExport {
+        name: "KeStallExecutionProcessor",
+        ordinal: 82,
+        target: ExportTarget::Function("nt61_export_KeStallExecutionProcessor"),
+    },
+];

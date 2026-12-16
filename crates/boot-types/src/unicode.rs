@@ -13,7 +13,9 @@ pub fn uppercase_unit(unit: u16) -> u16 {
 }
 
 pub fn eq_ignore_case(left: &str, right: &str) -> bool {
-    left.encode_utf16().map(uppercase_unit).eq(right.encode_utf16().map(uppercase_unit))
+    left.encode_utf16()
+        .map(uppercase_unit)
+        .eq(right.encode_utf16().map(uppercase_unit))
 }
 
 const UPPERCASE_RANGES: &[(u16, u16, u16, i32)] = &[

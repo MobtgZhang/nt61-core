@@ -281,8 +281,8 @@ pub struct BootInfo {
     pub framebuffer_stride: u32,
     /// Framebuffer pixel format (0=BGRA, 1=RGBA, 2=BGR, 3=RGB)
     pub framebuffer_format: u32,
-    /// Reserved
-    pub _reserved_gfx: u32,
+    /// Elapsed animation time at loader handoff, or zero if the loader did not paint.
+    pub boot_animation_elapsed_ms: u32,
 
     // =====================================================================
     // Memory Diagnostic Information
@@ -412,7 +412,7 @@ impl BootInfo {
             framebuffer_height: 0,
             framebuffer_stride: 0,
             framebuffer_format: 0,
-            _reserved_gfx: 0,
+            boot_animation_elapsed_ms: 0,
             memtest_base: 0,
             memtest_size: 0,
             memtest_signature: 0,
@@ -479,7 +479,7 @@ impl BootInfo {
             framebuffer_height: 0,
             framebuffer_stride: 0,
             framebuffer_format: 0,
-            _reserved_gfx: 0,
+            boot_animation_elapsed_ms: 0,
             memtest_base: 0,
             memtest_size: 0,
             memtest_signature: 0,

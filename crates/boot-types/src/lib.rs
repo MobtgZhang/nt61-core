@@ -20,6 +20,12 @@ pub mod memory_diagnostic;
 pub mod ntfs;
 pub mod unicode;
 
+/// Config table entry for the boot manager's open GOP protocol.
+/// The interface is valid only while boot services are active.
+pub const BOOT_GOP_TABLE_GUID: [u8; 16] = [
+    0xe1, 0x23, 0x8e, 0x95, 0x44, 0x8e, 0x47, 0x3e, 0x92, 0xf7, 0x25, 0xa3, 0x95, 0x27, 0x22, 0x2d,
+];
+
 pub mod repair_media {
     pub const MARKER: &[u8] = b"NT61 Repair Media 1\n";
     pub const IMAGE_PATH: &str = "Windows/System32/Recovery/RepairDisc.iso";
