@@ -40,7 +40,9 @@ fn parse(
     parse_uuid(|index| binding_unit(memory, pointer, index, width))
 }
 
-fn parse_uuid(mut read: impl FnMut(usize) -> Result<u16, ApiError>) -> Result<Option<[u8; 16]>, ApiError> {
+fn parse_uuid(
+    mut read: impl FnMut(usize) -> Result<u16, ApiError>,
+) -> Result<Option<[u8; 16]>, ApiError> {
     let mut uuid = [0; 16];
     let mut digit = 0;
     for index in 0..=36 {
@@ -136,10 +138,16 @@ fn allocate_string(image: &mut GuestImage, text: &[u8]) -> Result<u64, ApiError>
 }
 
 fn publish_strings<const COUNT: usize>(
-    image: &mut GuestImage, slots: &[u64; COUNT], width: usize, texts: [&[u8]; COUNT],
+    image: &mut GuestImage,
+    slots: &[u64; COUNT],
+    width: usize,
+    texts: [&[u8]; COUNT],
 ) -> Result<u64, ApiError> {
     let count = slots.iter().filter(|slot| **slot != 0).count();
-    if slots.iter().any(|slot| *slot != 0 && !image.memory.probe_write(*slot, width)) {
+    if slots
+        .iter()
+        .any(|slot| *slot != 0 && !image.memory.probe_write(*slot, width))
+    {
         return Err(ApiError::MemoryFault);
     }
     if image.win32.rpc.strings.try_reserve(count).is_err() {
@@ -151,10 +159,17 @@ fn publish_strings<const COUNT: usize>(
             match allocate_string(image, text) {
                 Ok(pointer) => pointers[index] = pointer,
                 Err(error) => {
-                    for pointer in pointers[..index].iter().copied().filter(|pointer| *pointer != 0) {
+                    for pointer in pointers[..index]
+                        .iter()
+                        .copied()
+                        .filter(|pointer| *pointer != 0)
+                    {
                         free(image, pointer).map_err(|_| ApiError::MemoryFault)?;
                     }
-                    return match error { ApiError::Windows(status) => Ok(u64::from(status)), _ => Err(error) };
+                    return match error {
+                        ApiError::Windows(status) => Ok(u64::from(status)),
+                        _ => Err(error),
+                    };
                 }
             }
         }
@@ -164,7 +179,11 @@ fn publish_strings<const COUNT: usize>(
             continue;
         }
         if put(&mut image.memory, slot, pointer, width).is_err() {
-            for pending in pointers[index..].iter().copied().filter(|pending| *pending != 0) {
+            for pending in pointers[index..]
+                .iter()
+                .copied()
+                .filter(|pending| *pending != 0)
+            {
                 free(image, pending).map_err(|_| ApiError::MemoryFault)?;
             }
             return Err(ApiError::MemoryFault);
@@ -174,11 +193,18 @@ fn publish_strings<const COUNT: usize>(
     Ok(0)
 }
 
-fn binding_unit(memory: &mut dyn GuestMemory, pointer: u64, offset: usize, width: usize) -> Result<u16, ApiError> {
+fn binding_unit(
+    memory: &mut dyn GuestMemory,
+    pointer: u64,
+    offset: usize,
+    width: usize,
+) -> Result<u16, ApiError> {
     if pointer == 0 {
         return Ok(0);
     }
-    let address = pointer.checked_add((offset * width) as u64).ok_or(ApiError::MemoryFault)?;
+    let address = pointer
+        .checked_add((offset * width) as u64)
+        .ok_or(ApiError::MemoryFault)?;
     let mut bytes = [0; 2];
     if memory.read_virt(address, &mut bytes[..width]) != width {
         return Err(ApiError::MemoryFault);
@@ -186,7 +212,11 @@ fn binding_unit(memory: &mut dyn GuestMemory, pointer: u64, offset: usize, width
     Ok(u16::from_le_bytes(bytes))
 }
 
-fn validate_protocol(memory: &mut dyn GuestMemory, source: u64, wide: bool) -> Result<u64, ApiError> {
+fn validate_protocol(
+    memory: &mut dyn GuestMemory,
+    source: u64,
+    wide: bool,
+) -> Result<u64, ApiError> {
     if source == 0 {
         return Err(ApiError::MemoryFault);
     }
@@ -207,10 +237,14 @@ fn validate_protocol(memory: &mut dyn GuestMemory, source: u64, wide: bool) -> R
     let datagram = name.strip_prefix(b"ncadg_");
     let supported = (name == b"ncalrpc")
         || connection.is_some_and(|suffix| {
-            [b"ip_tcp".as_slice(), b"np", b"http"].iter().any(|candidate| suffix.eq_ignore_ascii_case(candidate))
+            [b"ip_tcp".as_slice(), b"np", b"http"]
+                .iter()
+                .any(|candidate| suffix.eq_ignore_ascii_case(candidate))
         })
         || datagram.is_some_and(|suffix| {
-            [b"ip_udp".as_slice(), b"cluster"].iter().any(|candidate| suffix.eq_ignore_ascii_case(candidate))
+            [b"ip_udp".as_slice(), b"cluster"]
+                .iter()
+                .any(|candidate| suffix.eq_ignore_ascii_case(candidate))
         });
     if supported && (!full || binding_unit(memory, source, length, width)? == 0) {
         Ok(0)
@@ -222,7 +256,8 @@ fn validate_protocol(memory: &mut dyn GuestMemory, source: u64, wide: bool) -> R
 }
 
 fn append(text: &mut Vec<u8>, unit: u16, width: usize) -> Result<(), ApiError> {
-    text.try_reserve(width).map_err(|_| ApiError::Windows(RPC_S_OUT_OF_MEMORY as u32))?;
+    text.try_reserve(width)
+        .map_err(|_| ApiError::Windows(RPC_S_OUT_OF_MEMORY as u32))?;
     text.extend_from_slice(&unit.to_le_bytes()[..width]);
     Ok(())
 }
@@ -249,7 +284,11 @@ fn append_binding_field(
     Err(ApiError::Windows(RPC_S_INVALID_ARG as u32))
 }
 
-fn compose_binding(memory: &mut dyn GuestMemory, args: &[u64], wide: bool) -> Result<Vec<u8>, ApiError> {
+fn compose_binding(
+    memory: &mut dyn GuestMemory,
+    args: &[u64],
+    wide: bool,
+) -> Result<Vec<u8>, ApiError> {
     let width = if wide { 2 } else { 1 };
     let mut text = Vec::new();
     if binding_unit(memory, args[0], 0, width)? != 0 {
@@ -258,7 +297,8 @@ fn compose_binding(memory: &mut dyn GuestMemory, args: &[u64], wide: bool) -> Re
         };
         if uuid != [0; 16] {
             let (formatted, len) = format(uuid, wide);
-            text.try_reserve(len).map_err(|_| ApiError::Windows(RPC_S_OUT_OF_MEMORY as u32))?;
+            text.try_reserve(len)
+                .map_err(|_| ApiError::Windows(RPC_S_OUT_OF_MEMORY as u32))?;
             text.extend_from_slice(&formatted[..len - width]);
             append(&mut text, u16::from(b'@'), width)?;
         }
@@ -298,7 +338,9 @@ fn unescape(text: &[u16], width: usize) -> Result<Vec<u8>, ApiError> {
     let mut units = text.iter().copied();
     while let Some(unit) = units.next() {
         let value = if unit == u16::from(b'\\') {
-            units.next().ok_or(ApiError::Windows(RPC_S_INVALID_STRING_BINDING as u32))?
+            units
+                .next()
+                .ok_or(ApiError::Windows(RPC_S_INVALID_STRING_BINDING as u32))?
         } else {
             unit
         };
@@ -308,7 +350,11 @@ fn unescape(text: &[u16], width: usize) -> Result<Vec<u8>, ApiError> {
     Ok(result)
 }
 
-fn parse_binding(memory: &mut dyn GuestMemory, source: u64, wide: bool) -> Result<[Vec<u8>; 5], ApiError> {
+fn parse_binding(
+    memory: &mut dyn GuestMemory,
+    source: u64,
+    wide: bool,
+) -> Result<[Vec<u8>; 5], ApiError> {
     let invalid_binding = || ApiError::Windows(RPC_S_INVALID_STRING_BINDING as u32);
     let width = if wide { 2 } else { 1 };
     if source == 0 && wide {
@@ -317,9 +363,14 @@ fn parse_binding(memory: &mut dyn GuestMemory, source: u64, wide: bool) -> Resul
     let mut text = Vec::new();
     for index in 0..=MAX_BINDING_FIELD_UNITS {
         let unit = binding_unit(memory, source, index, width)?;
-        if unit == 0 { break; }
-        if index == MAX_BINDING_FIELD_UNITS { return Err(invalid_binding()); }
-        text.try_reserve(1).map_err(|_| ApiError::Windows(RPC_S_OUT_OF_MEMORY as u32))?;
+        if unit == 0 {
+            break;
+        }
+        if index == MAX_BINDING_FIELD_UNITS {
+            return Err(invalid_binding());
+        }
+        text.try_reserve(1)
+            .map_err(|_| ApiError::Windows(RPC_S_OUT_OF_MEMORY as u32))?;
         text.push(unit);
     }
 
@@ -336,19 +387,28 @@ fn parse_binding(memory: &mut dyn GuestMemory, source: u64, wide: bool) -> Resul
     let (network, endpoint, options) = if let Some(open) = delimiter(address, b'[') {
         let tail = &address[open + 1..];
         let close = delimiter(tail, b']').ok_or_else(|| {
-            if delimiter(tail, b',').is_some() { invalid_binding() }
-            else { ApiError::Windows(RPC_S_INVALID_ENDPOINT_FORMAT as u32) }
+            if delimiter(tail, b',').is_some() {
+                invalid_binding()
+            } else {
+                ApiError::Windows(RPC_S_INVALID_ENDPOINT_FORMAT as u32)
+            }
         })?;
         let fields = &tail[..close];
         let comma = delimiter(fields, b',');
         let first = &fields[..comma.unwrap_or(fields.len())];
         let rest = comma.map_or(&[][..], |index| &fields[index + 1..]);
         let (endpoint, options) = match delimiter(first, b'=') {
-            Some(equal) if equal == b"endpoint".len()
-                && first[..equal].iter().zip(b"endpoint").all(|(&unit, expected)| {
-                    u8::try_from(unit).is_ok_and(|byte| byte.eq_ignore_ascii_case(expected))
-                }) =>
-                (&first[equal + 1..], rest),
+            Some(equal)
+                if equal == b"endpoint".len()
+                    && first[..equal]
+                        .iter()
+                        .zip(b"endpoint")
+                        .all(|(&unit, expected)| {
+                            u8::try_from(unit).is_ok_and(|byte| byte.eq_ignore_ascii_case(expected))
+                        }) =>
+            {
+                (&first[equal + 1..], rest)
+            }
             Some(_) => (&[][..], fields),
             None => (first, rest),
         };
@@ -362,11 +422,18 @@ fn parse_binding(memory: &mut dyn GuestMemory, source: u64, wide: bool) -> Resul
         append(&mut uuid_text, 0, width)?;
     } else {
         let (formatted, len) = format(uuid, wide);
-        uuid_text.try_reserve(len).map_err(|_| ApiError::Windows(RPC_S_OUT_OF_MEMORY as u32))?;
+        uuid_text
+            .try_reserve(len)
+            .map_err(|_| ApiError::Windows(RPC_S_OUT_OF_MEMORY as u32))?;
         uuid_text.extend_from_slice(&formatted[..len]);
     }
-    Ok([uuid_text, unescape(protocol, width)?, unescape(network, width)?,
-        unescape(endpoint, width)?, unescape(options, width)?])
+    Ok([
+        uuid_text,
+        unescape(protocol, width)?,
+        unescape(network, width)?,
+        unescape(endpoint, width)?,
+        unescape(options, width)?,
+    ])
 }
 
 pub(super) fn invoke(
@@ -385,7 +452,9 @@ pub(super) fn invoke(
             validate_protocol(&mut image.memory, args[0], name.ends_with('W'))
         }
         "UuidCreateNil" => write_uuid(&mut image.memory, args[0], &[0; 16]),
-        "UuidCompare" | "UuidEqual" | "UuidHash" | "UuidIsNil" => query_uuid(&mut image.memory, name, args),
+        "UuidCompare" | "UuidEqual" | "UuidHash" | "UuidIsNil" => {
+            query_uuid(&mut image.memory, name, args)
+        }
         "UuidCreate" => {
             if !image.memory.probe_write(args[0], 16) {
                 return Err(ApiError::MemoryFault);
@@ -410,7 +479,9 @@ pub(super) fn invoke(
                 return Err(ApiError::MemoryFault);
             }
             let (text, len) = format(uuid, name.ends_with('W'));
-            if args[1] == 0 { return Err(ApiError::MemoryFault); }
+            if args[1] == 0 {
+                return Err(ApiError::MemoryFault);
+            }
             publish_strings(image, &[args[1]], width, [&text[..len]])
         }
         "RpcStringBindingComposeA" | "RpcStringBindingComposeW" => {

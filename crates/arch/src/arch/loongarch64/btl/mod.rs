@@ -32,6 +32,6 @@ pub use crate::arch::common::btl::abi::{normalize_syscall_args, GuestAbi};
 pub use crate::arch::common::btl::exec::{execute_block, GuestState, SyscallHook};
 pub use crate::arch::common::btl::memory::{GuestAddressSpace, GuestMemory};
 
+pub use crate::arch::common::btl::pe::{GuestImage, ImageRunResult};
 /// Portable execution path; each scheduled guest owns this state.
 pub use crate::arch::common::btl::runtime::{GuestThread, RunResult, StopReason};
-pub use crate::arch::common::btl::pe::{GuestImage, ImageRunResult};

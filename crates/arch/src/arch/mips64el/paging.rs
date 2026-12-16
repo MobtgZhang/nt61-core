@@ -48,7 +48,8 @@ fn virtual_key(va: u64) -> Option<u64> {
 }
 
 pub fn init() {
-    let physical = direct_phys(core::ptr::addr_of!(BOOT_ROOT) as u64).expect("MIPS boot root in KSEG0");
+    let physical =
+        direct_phys(core::ptr::addr_of!(BOOT_ROOT) as u64).expect("MIPS boot root in KSEG0");
     let _ = ROOT_PFN[0].compare_exchange(0, physical >> 12, Ordering::Release, Ordering::Relaxed);
 }
 
@@ -115,7 +116,9 @@ fn clone_tables(source: u64, destination: u64, level: u8) -> bool {
         if level == 1 || (level == 4 && index >= 256) {
             table_slot(destination, index).store(entry, Ordering::Release);
         } else {
-            let Some(next) = allocate_table() else { return false };
+            let Some(next) = allocate_table() else {
+                return false;
+            };
             table_slot(destination, index).store(next | PRESENT, Ordering::Release);
             if !clone_tables(entry & ADDRESS_MASK, next, level - 1) {
                 return false;
@@ -153,7 +156,8 @@ fn leaf_slot(root_pfn: u64, va: u64, create: bool) -> Option<&'static AtomicU64>
             entry & ADDRESS_MASK
         } else if create {
             let physical = allocate_table()?;
-            match slot.compare_exchange(0, physical | PRESENT, Ordering::AcqRel, Ordering::Acquire) {
+            match slot.compare_exchange(0, physical | PRESENT, Ordering::AcqRel, Ordering::Acquire)
+            {
                 Ok(_) => physical,
                 Err(winner) => {
                     free_table(physical);
@@ -208,7 +212,10 @@ fn install(root_pfn: u64, va: u64, pa: u64, flags: u64, replace: bool) -> Option
     let entry = pa | PRESENT | (flags & (WRITE | USER | UNCACHED | NX));
     let previous = if replace {
         slot.swap(entry, Ordering::AcqRel)
-    } else if slot.compare_exchange(0, entry, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+    } else if slot
+        .compare_exchange(0, entry, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
         0
     } else {
         return Some(false);
@@ -232,27 +239,38 @@ pub fn reserve_image_zero(root_pfn: u64, va: u64) -> bool {
         return false;
     }
     let _guard = IrqGuard::new();
-    let Some(slot) = leaf_slot(root_pfn, va, true) else { return false };
-    slot.compare_exchange(0, IMAGE_ZERO, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    let Some(slot) = leaf_slot(root_pfn, va, true) else {
+        return false;
+    };
+    slot.compare_exchange(0, IMAGE_ZERO, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
 }
 
 pub fn commit_image_zero(va: u64) -> bool {
     let _guard = IrqGuard::new();
-    let Some(slot) = leaf_slot(read_page_root_pfn(), va, false) else { return false };
+    let Some(slot) = leaf_slot(read_page_root_pfn(), va, false) else {
+        return false;
+    };
     let entry = slot.load(Ordering::Acquire);
     if entry != IMAGE_ZERO {
         return entry & (PRESENT | USER) == PRESENT | USER;
     }
     let Some(pfn) = crate::mm::pfn::allocate_pfn() else {
-        super::serial::write_string_always("[MIPS64EL] no free physical pages for image demand-zero fault\r\n");
+        super::serial::write_string_always(
+            "[MIPS64EL] no free physical pages for image demand-zero fault\r\n",
+        );
         return false;
     };
     let physical = pfn << 12;
     unsafe {
         (ram_alias(physical) as *mut u8).write_bytes(0, 4096);
     }
-    match slot.compare_exchange(IMAGE_ZERO, physical | PRESENT | USER | WRITE | NX,
-                                Ordering::AcqRel, Ordering::Acquire) {
+    match slot.compare_exchange(
+        IMAGE_ZERO,
+        physical | PRESENT | USER | WRITE | NX,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
         Ok(_) => true,
         Err(winner) => {
             crate::mm::pfn::free_pfn(pfn);
@@ -264,9 +282,12 @@ pub fn commit_image_zero(va: u64) -> bool {
 pub fn unmap_page_in_root(root_pfn: u64, va: u64, user_only: bool) -> Option<u64> {
     let _guard = IrqGuard::new();
     let slot = leaf_slot(root_pfn, va, false)?;
-    let entry = slot.try_update(Ordering::AcqRel, Ordering::Acquire, |entry| {
-        (entry == IMAGE_ZERO || entry & PRESENT != 0 && (!user_only || entry & USER != 0)).then_some(0)
-    }).ok()?;
+    let entry = slot
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |entry| {
+            (entry == IMAGE_ZERO || entry & PRESENT != 0 && (!user_only || entry & USER != 0))
+                .then_some(0)
+        })
+        .ok()?;
     if entry == IMAGE_ZERO {
         return None;
     }
@@ -281,7 +302,10 @@ pub fn unmap_page(va: u64) -> Option<u64> {
 }
 
 pub fn identity_map_region(pa: u64, size: u64) -> bool {
-    let Some(end) = pa.checked_add(size).and_then(|end| end.checked_next_multiple_of(4096)) else {
+    let Some(end) = pa
+        .checked_add(size)
+        .and_then(|end| end.checked_next_multiple_of(4096))
+    else {
         return false;
     };
     (pa & !4095..end).step_by(4096).all(|page| {
@@ -360,7 +384,9 @@ fn entry_lo(entry: u64) -> u64 {
 
 pub fn refill(va: u64, user: bool, write: bool, execute: bool) -> bool {
     let allows = |entry: &u64| !user || entry & USER != 0;
-    let Some(entry) = leaf_entry(va).filter(allows) else { return false };
+    let Some(entry) = leaf_entry(va).filter(allows) else {
+        return false;
+    };
     if (write && entry & WRITE == 0) || (execute && entry & NX != 0) {
         return false;
     }

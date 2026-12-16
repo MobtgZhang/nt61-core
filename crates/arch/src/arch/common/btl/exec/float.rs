@@ -464,8 +464,18 @@ struct FloatFormat {
 
 impl FloatFormat {
     fn new(double: bool) -> Self {
-        let (fraction, bias, sign) = if double { (52, 1023, 1 << 63) } else { (23, 127, 1 << 31) };
-        Self { fraction, bias, sign, infinity: (2 * bias as u64 + 1) << fraction, quiet: 1 << (fraction - 1) }
+        let (fraction, bias, sign) = if double {
+            (52, 1023, 1 << 63)
+        } else {
+            (23, 127, 1 << 31)
+        };
+        Self {
+            fraction,
+            bias,
+            sign,
+            infinity: (2 * bias as u64 + 1) << fraction,
+            quiet: 1 << (fraction - 1),
+        }
     }
 
     fn magnitude(&self, value: u64) -> u64 {
@@ -508,11 +518,13 @@ impl FloatFormat {
 pub(super) fn compare(a: u64, b: u64, double: bool, signaling: bool, mxcsr: u32) -> (u64, u8) {
     let format = FloatFormat::new(double);
     if format.nan(a) || format.nan(b) {
-        let invalid = signaling || (format.nan(a) && a & format.quiet == 0)
+        let invalid = signaling
+            || (format.nan(a) && a & format.quiet == 0)
             || (format.nan(b) && b & format.quiet == 0);
         return (0x45, u8::from(invalid));
     }
-    let ((a, left_flags), (b, right_flags)) = (format.apply_daz(a, mxcsr), format.apply_daz(b, mxcsr));
+    let ((a, left_flags), (b, right_flags)) =
+        (format.apply_daz(a, mxcsr), format.apply_daz(b, mxcsr));
     let mag = |value| format.magnitude(value);
     let relation = if a == b || (mag(a) == 0 && mag(b) == 0) {
         0x40
@@ -551,7 +563,14 @@ pub(super) fn min_max(a: u64, b: u64, double: bool, maximum: bool, mxcsr: u32) -
     let (relation, flags) = compare(a, b, double, true, mxcsr);
     let a = format.apply_daz(a, mxcsr).0;
     let b = format.apply_daz(b, mxcsr).0;
-    (if relation == if maximum { 0 } else { 1 } { a } else { b }, flags)
+    (
+        if relation == if maximum { 0 } else { 1 } {
+            a
+        } else {
+            b
+        },
+        flags,
+    )
 }
 
 pub(super) fn sqrt(value: u64, double: bool, mxcsr: u32) -> (u64, u8) {
@@ -574,8 +593,15 @@ pub(super) fn sqrt(value: u64, double: bool, mxcsr: u32) -> (u64, u8) {
     let radicand = u128::from(significand) << (format.fraction + 6 + exponent.rem_euclid(2) as u32);
     let root = radicand.isqrt();
     let sticky = u128::from(root * root != radicand);
-    round_pack(root | sticky, exponent.div_euclid(2) + format.bias, false,
-        format.fraction, 2 * format.bias as u64 + 1, mxcsr, flags)
+    round_pack(
+        root | sticky,
+        exponent.div_euclid(2) + format.bias,
+        false,
+        format.fraction,
+        2 * format.bias as u64 + 1,
+        mxcsr,
+        flags,
+    )
 }
 
 pub(super) fn reciprocal(value: u64, square_root: bool) -> u64 {
@@ -595,7 +621,11 @@ pub(super) fn reciprocal(value: u64, square_root: bool) -> u64 {
     // RCP and RSQRT allow an approximation and ignore MXCSR rounding and
     // exception controls. Round to nearest and flush tiny outputs to zero.
     const NEAREST_FLUSH: u32 = 0x9f80;
-    let denominator = if square_root { sqrt(value, false, NEAREST_FLUSH).0 } else { value };
+    let denominator = if square_root {
+        sqrt(value, false, NEAREST_FLUSH).0
+    } else {
+        value
+    };
     divide(0x3f80_0000, denominator, false, NEAREST_FLUSH).0
 }
 
@@ -614,31 +644,59 @@ pub(super) fn convert_precision(value: u64, from_double: bool, mxcsr: u32) -> (u
     }
     if source.nan(value) {
         let payload = magnitude - source.infinity;
-        let payload = if from_double { payload >> 29 } else { payload << 29 };
-        return (sign | destination.infinity | destination.quiet | payload, u8::from(value & source.quiet == 0));
+        let payload = if from_double {
+            payload >> 29
+        } else {
+            payload << 29
+        };
+        return (
+            sign | destination.infinity | destination.quiet | payload,
+            u8::from(value & source.quiet == 0),
+        );
     }
     let (significand, exponent) = source.normalize(value);
-    let significand = if from_double { jam(u128::from(significand), 26) } else { u128::from(significand) << 32 };
+    let significand = if from_double {
+        jam(u128::from(significand), 26)
+    } else {
+        u128::from(significand) << 32
+    };
     let exponent = exponent + destination.bias;
     let (result, flags) = round_pack(
-        significand, exponent, negative, destination.fraction, 2 * destination.bias as u64 + 1,
-        mxcsr, flags,
+        significand,
+        exponent,
+        negative,
+        destination.fraction,
+        2 * destination.bias as u64 + 1,
+        mxcsr,
+        flags,
     );
     // A value can round up to the smallest normal when packed even though it
     // stays tiny when rounded at the normal precision with an unbounded exponent.
     let smallest_normal = 1u64 << destination.fraction;
-    if exponent == 0 && result & !destination.sign == smallest_normal
-        && round_significand(significand, negative, (mxcsr >> 13) & 3) < u128::from(smallest_normal) * 2
+    if exponent == 0
+        && result & !destination.sign == smallest_normal
+        && round_significand(significand, negative, (mxcsr >> 13) & 3)
+            < u128::from(smallest_normal) * 2
     {
         const MASK_UNDERFLOW_AND_FLUSH: u32 = (1 << 11) | (1 << 15);
-        let output = if mxcsr & MASK_UNDERFLOW_AND_FLUSH == MASK_UNDERFLOW_AND_FLUSH { sign } else { result };
+        let output = if mxcsr & MASK_UNDERFLOW_AND_FLUSH == MASK_UNDERFLOW_AND_FLUSH {
+            sign
+        } else {
+            result
+        };
         return (output, flags | 16 | 32);
     }
     (result, flags)
 }
 
 /// Float-to-integer conversions signal invalid and precision, with DAZ for inputs.
-pub(super) fn to_integer(value: u64, double: bool, wide: bool, truncate: bool, mxcsr: u32) -> (u64, u8) {
+pub(super) fn to_integer(
+    value: u64,
+    double: bool,
+    wide: bool,
+    truncate: bool,
+    mxcsr: u32,
+) -> (u64, u8) {
     let format = FloatFormat::new(double);
     let limit = 1u64 << if wide { 63 } else { 31 };
     if format.magnitude(value) >= format.infinity {
@@ -654,7 +712,11 @@ pub(super) fn to_integer(value: u64, double: bool, wide: bool, truncate: bool, m
     }
     let shift = exponent - format.fraction as i32 + 3;
     let significant = u128::from(significand);
-    let extended = if shift >= 0 { significant << shift } else { jam(significant, (-shift) as u32) };
+    let extended = if shift >= 0 {
+        significant << shift
+    } else {
+        jam(significant, (-shift) as u32)
+    };
     let negative = value & format.sign != 0;
     let rounding = if truncate { 3 } else { (mxcsr >> 13) & 3 };
     let tail = extended & 7;
@@ -670,8 +732,15 @@ pub(super) fn to_integer(value: u64, double: bool, wide: bool, truncate: bool, m
         return (limit, 1);
     }
     let integer = integer as u64;
-    let result = if negative { integer.wrapping_neg() } else { integer };
-    (if wide { result } else { result as u32 as u64 }, if tail != 0 { 32 } else { 0 })
+    let result = if negative {
+        integer.wrapping_neg()
+    } else {
+        integer
+    };
+    (
+        if wide { result } else { result as u32 as u64 },
+        if tail != 0 { 32 } else { 0 },
+    )
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]

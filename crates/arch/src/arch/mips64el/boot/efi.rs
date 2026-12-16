@@ -36,19 +36,34 @@ pub const ALLOCATE_MAX_ADDRESS: u32 = 1;
 pub const ALLOCATE_ADDRESS: u32 = 2;
 pub const NOT_READY: Status = ERROR | 6;
 pub const DEVICE_PATH: Guid = Guid(
-    0x09576e91, 0x6d3f, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+    0x09576e91,
+    0x6d3f,
+    0x11d2,
+    [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
 pub const LOADED_IMAGE: Guid = Guid(
-    0x5b1b31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+    0x5b1b31a1,
+    0x9562,
+    0x11d2,
+    [0x8e, 0x3f, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
 pub const SIMPLE_FILE_SYSTEM: Guid = Guid(
-    0x964e5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+    0x964e5b22,
+    0x6459,
+    0x11d2,
+    [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
 pub const BLOCK_IO: Guid = Guid(
-    0x964e5b21, 0x6459, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+    0x964e5b21,
+    0x6459,
+    0x11d2,
+    [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
 pub const FILE_INFO: Guid = Guid(
-    0x09576e92, 0x6d3f, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+    0x09576e92,
+    0x6d3f,
+    0x11d2,
+    [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
 
 #[repr(C)]
@@ -147,7 +162,8 @@ impl<'boot> PartitionIo<'boot> {
             || media.logical_partition == 0
             || media.block_size as usize != Self::SECTOR_SIZE
             || (media.io_align > 1
-                && (!media.io_align.is_power_of_two() || media.io_align as usize > Self::SECTOR_SIZE))
+                && (!media.io_align.is_power_of_two()
+                    || media.io_align as usize > Self::SECTOR_SIZE))
         {
             return Err(LOAD_ERROR);
         }
@@ -159,8 +175,13 @@ impl<'boot> PartitionIo<'boot> {
     }
 
     pub unsafe fn read_into(&self, lba: u64, bytes: usize, buffer: *mut u8) -> Result<(), Status> {
-        let status = ((*self.block_io).read_blocks)(self.block_io, self.media.id, lba, bytes, buffer);
-        if status & ERROR == 0 { Ok(()) } else { Err(status) }
+        let status =
+            ((*self.block_io).read_blocks)(self.block_io, self.media.id, lba, bytes, buffer);
+        if status & ERROR == 0 {
+            Ok(())
+        } else {
+            Err(status)
+        }
     }
 
     pub fn is_ntfs(&self) -> Result<bool, Status> {
@@ -182,7 +203,10 @@ impl nt61_bootfs::SectorReader for PartitionIo<'_> {
         buffer.try_reserve_exact(capacity).ok()?;
         buffer.resize(capacity, 0);
         let offset = buffer.as_ptr().align_offset(align);
-        unsafe { self.read_into(lba, bytes, buffer.as_mut_ptr().add(offset)).ok()? };
+        unsafe {
+            self.read_into(lba, bytes, buffer.as_mut_ptr().add(offset))
+                .ok()?
+        };
         buffer.copy_within(offset..offset + bytes, 0);
         buffer.truncate(bytes);
         Some(buffer)
@@ -246,8 +270,13 @@ pub struct BootServices {
     _get_next_monotonic_count: usize,
     pub stall: unsafe extern "C" fn(usize) -> Status,
     _before_locate_handle_buffer: [usize; 7],
-    pub locate_handle_buffer:
-        unsafe extern "C" fn(u32, *const Guid, *const c_void, *mut usize, *mut *mut Handle) -> Status,
+    pub locate_handle_buffer: unsafe extern "C" fn(
+        u32,
+        *const Guid,
+        *const c_void,
+        *mut usize,
+        *mut *mut Handle,
+    ) -> Status,
     pub locate_protocol:
         unsafe extern "C" fn(*const Guid, *const c_void, *mut *mut c_void) -> Status,
 }

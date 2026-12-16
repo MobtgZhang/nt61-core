@@ -8,11 +8,16 @@ pub(super) fn task_dialog(
     services: &mut dyn GuestServices,
 ) -> Result<u64, ApiError> {
     const INVALID: ApiError = ApiError::Hresult(0x80070057, "invalid task dialog configuration");
-    const UNSUPPORTED: ApiError = ApiError::Hresult(0x80004001, "unsupported task dialog configuration");
+    const UNSUPPORTED: ApiError =
+        ApiError::Hresult(0x80004001, "unsupported task dialog configuration");
     const FAILED: ApiError = ApiError::Hresult(0x80004005, "task dialog failed");
 
     // TASKDIALOGCONFIG and TASKDIALOG_BUTTON are packed on both Windows ABIs.
-    let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+    let width = if image.thread.context.mode == DecodeMode::X86 {
+        4
+    } else {
+        8
+    };
     let flags_offset = 4 + 2 * width;
     let config = args[0];
     if config == 0 || word(&mut image.memory, config, 4)? != (32 + 16 * width) as u64 {
@@ -20,7 +25,11 @@ pub(super) fn task_dialog(
     }
     let memory = &mut image.memory;
     let read = |m: &mut dyn GuestMemory, offset: usize, size: usize| {
-        Ok::<_, ApiError>(word(m, config.checked_add(offset as u64).ok_or(INVALID)?, size)?)
+        Ok::<_, ApiError>(word(
+            m,
+            config.checked_add(offset as u64).ok_or(INVALID)?,
+            size,
+        )?)
     };
     let flags = read(memory, flags_offset, 4)? as u32;
     let common = read(memory, flags_offset + 4, 4)? as u32;
@@ -29,14 +38,14 @@ pub(super) fn task_dialog(
         return Err(UNSUPPORTED);
     }
     for (offset, size) in [
-        (flags_offset + 8 + width, width), // main icon
-        (flags_offset + 16 + 5 * width, 4), // radio button count
-        (flags_offset + 24 + 6 * width, width), // verification checkbox
-        (flags_offset + 24 + 7 * width, width), // expanded information
+        (flags_offset + 8 + width, width),       // main icon
+        (flags_offset + 16 + 5 * width, 4),      // radio button count
+        (flags_offset + 24 + 6 * width, width),  // verification checkbox
+        (flags_offset + 24 + 7 * width, width),  // expanded information
         (flags_offset + 24 + 10 * width, width), // footer icon
         (flags_offset + 24 + 11 * width, width), // footer
         (flags_offset + 24 + 12 * width, width), // callback
-        (flags_offset + 24 + 14 * width, 4), // custom width
+        (flags_offset + 24 + 14 * width, 4),     // custom width
     ] {
         if read(memory, offset, size)? != 0 {
             return Err(UNSUPPORTED);

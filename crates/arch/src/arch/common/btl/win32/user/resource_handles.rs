@@ -52,18 +52,33 @@ fn load_image(
     }
     let dimension = |value| -> Result<u16, ApiError> {
         let value = u16::try_from(value).map_err(|_| 87u32)?;
-        Ok(if value == 0 && flags & LR_DEFAULTSIZE != 0 { 32 } else { value })
+        Ok(if value == 0 && flags & LR_DEFAULTSIZE != 0 {
+            32
+        } else {
+            value
+        })
     };
     let desired = (dimension(dimensions.0)?, dimension(dimensions.1)?);
     let cursor = kind == 2;
-    let stock_id = if module == 0 { Some(stock_image(item, cursor).ok_or(1814u32)?) } else { None };
+    let stock_id = if module == 0 {
+        Some(stock_image(item, cursor).ok_or(1814u32)?)
+    } else {
+        None
+    };
     let frame = if stock_id.is_none() {
         let text = if item > u16::MAX.into() {
             string(&mut image.memory, item, true)?
         } else {
             String::new()
         };
-        Some(resources::image_frame(image, services, module, (item, &text), cursor, desired)?)
+        Some(resources::image_frame(
+            image,
+            services,
+            module,
+            (item, &text),
+            cursor,
+            desired,
+        )?)
     } else {
         None
     };
@@ -71,11 +86,17 @@ fn load_image(
     let shared = stock_id.is_some() || flags & LR_SHARED != 0;
     if shared {
         if let Some(index) = images.iter().position(|loaded| {
-            loaded.shared && loaded.module == module && loaded.cursor == cursor && loaded.stock_id == stock_id
+            loaded.shared
+                && loaded.module == module
+                && loaded.cursor == cursor
+                && loaded.stock_id == stock_id
                 && match (&loaded.frame, &frame) {
                     (None, None) => true,
-                    (Some(left), Some(right)) => left.width == right.width
-                        && left.height == right.height && left.bytes == right.bytes,
+                    (Some(left), Some(right)) => {
+                        left.width == right.width
+                            && left.height == right.height
+                            && left.bytes == right.bytes
+                    }
                     _ => false,
                 }
         }) {
@@ -86,7 +107,13 @@ fn load_image(
         return Err(1816u32.into());
     }
     let handle = IMAGE_BASE + images.len() as u64;
-    images.push(Image { module, cursor, shared, stock_id, frame });
+    images.push(Image {
+        module,
+        cursor,
+        shared,
+        stock_id,
+        frame,
+    });
     Ok(handle)
 }
 
@@ -111,19 +138,39 @@ fn accelerators(bytes: &[u8]) -> Result<Vec<Accelerator>, ApiError> {
 }
 
 pub(super) fn invoke(
-    image: &mut GuestImage, name: &str, args: &[u64], services: &mut dyn GuestServices,
+    image: &mut GuestImage,
+    name: &str,
+    args: &[u64],
+    services: &mut dyn GuestServices,
 ) -> Result<u64, ApiError> {
     match name {
         "LoadBitmapW" => gui::load_bitmap(image, &[args[0], args[1], 0, 0, 0, 0], services),
         "LoadImageW" if args[2] as u32 == 0 => gui::load_bitmap(image, args, services),
-        "LoadImageW" => load_image(image, services, args[0], args[1], args[2] as u32,
-            (args[3] as u32 as u64, args[4] as u32 as u64), args[5] as u32),
-        "LoadIconW" | "LoadCursorW" => load_image(image, services, args[0], args[1],
-            if name == "LoadIconW" { 1 } else { 2 }, (0, 0), LR_DEFAULTSIZE | LR_SHARED),
+        "LoadImageW" => load_image(
+            image,
+            services,
+            args[0],
+            args[1],
+            args[2] as u32,
+            (args[3] as u32 as u64, args[4] as u32 as u64),
+            args[5] as u32,
+        ),
+        "LoadIconW" | "LoadCursorW" => load_image(
+            image,
+            services,
+            args[0],
+            args[1],
+            if name == "LoadIconW" { 1 } else { 2 },
+            (0, 0),
+            LR_DEFAULTSIZE | LR_SHARED,
+        ),
         "SetCursor" => {
             let state = &mut image.win32.user.resources;
-            if args[0] != 0 && !args[0].checked_sub(IMAGE_BASE)
-                .and_then(|handle| state.images.get(handle as usize)).is_some_and(|entry| entry.cursor)
+            if args[0] != 0
+                && !args[0]
+                    .checked_sub(IMAGE_BASE)
+                    .and_then(|handle| state.images.get(handle as usize))
+                    .is_some_and(|entry| entry.cursor)
             {
                 return Err(1402u32.into());
             }
@@ -142,10 +189,18 @@ pub(super) fn invoke(
         }
         "TranslateAcceleratorW" => {
             let message = message_read(image, args[2])?;
-            let procedure = image.win32.user.windows.iter().find(|window| {
-                u64::from(window.hwnd) == args[0] && window.thread_id == image.thread_id()
-            }).ok_or(1400u32)?.procedure;
-            let table = args[1].checked_sub(ACCELERATOR_BASE)
+            let procedure = image
+                .win32
+                .user
+                .windows
+                .iter()
+                .find(|window| {
+                    u64::from(window.hwnd) == args[0] && window.thread_id == image.thread_id()
+                })
+                .ok_or(1400u32)?
+                .procedure;
+            let table = args[1]
+                .checked_sub(ACCELERATOR_BASE)
                 .and_then(|handle| image.win32.user.resources.accelerators.get(handle as usize))
                 .ok_or(1403u32)?;
             let virtual_key = matches!(message.message, 0x0100 | 0x0104);
@@ -154,14 +209,17 @@ pub(super) fn invoke(
             }
             let alt = message.lp & (1 << 29) != 0;
             let entry = table.iter().find(|entry| {
-                (entry.flags & 1 != 0) == virtual_key && alt == (entry.flags & 0x10 != 0)
+                (entry.flags & 1 != 0) == virtual_key
+                    && alt == (entry.flags & 0x10 != 0)
                     && u32::from(entry.flags & 0x0c) == message.modifiers
                     && message.wp == u64::from(entry.key)
             });
             if let Some(entry) = entry {
                 image.win32.local.user.completion = Some(Completion::Fixed(1));
-                image.win32.local.user.callback = Some((procedure,
-                    [args[0], 0x0111, 0x1_0000 | u64::from(entry.command), 0]));
+                image.win32.local.user.callback = Some((
+                    procedure,
+                    [args[0], 0x0111, 0x1_0000 | u64::from(entry.command), 0],
+                ));
                 Ok(1)
             } else {
                 Ok(0)

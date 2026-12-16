@@ -5,8 +5,9 @@
 //! it can preserve the same semantics; unsupported instructions stop precisely.
 
 use super::ir::{
-    AluOp, BitAction, BranchCond, ByteOperand, DecodeMode, IROp, IrInst, LockedLogicSource, MemOperand, Segment, SimdOp, SimdShuffle, SimdSrc, SimdWidth,
-    MmxSrc, PackedIntegerOp, PackedShift, SimdConversion, X86Reg,
+    AluOp, BitAction, BranchCond, ByteOperand, DecodeMode, IROp, IrInst, LockedLogicSource,
+    MemOperand, MmxSrc, PackedIntegerOp, PackedShift, Segment, SimdConversion, SimdOp, SimdShuffle,
+    SimdSrc, SimdWidth, X86Reg,
 };
 use super::memory::GuestMemory;
 #[path = "exec/float.rs"]
@@ -415,7 +416,9 @@ pub fn execute_block(
         if i.guest_va != s.rip {
             return ExecOutcome::Retired { next_rip: s.rip };
         }
-        let entry_flags = s.repeat_compare.take()
+        let entry_flags = s
+            .repeat_compare
+            .take()
             .filter(|(instruction, _)| instruction == i)
             .map(|(_, flags)| flags);
         let before = *s;
@@ -425,10 +428,16 @@ pub fn execute_block(
             // SIMD exceptions publish sticky status even though the destination
             // and instruction pointer remain at the faulting instruction.
             if matches!(out, ExecOutcome::FloatingPointError { .. })
-                && matches!(i.op,
-                    IROp::SimdArith { .. } | IROp::SimdToInteger { .. } | IROp::IntegerToSimd { .. }
-                    | IROp::SimdConvert { .. } | IROp::MmxToPackedFloat { .. }
-                    | IROp::PackedFloatToMmx { .. }) {
+                && matches!(
+                    i.op,
+                    IROp::SimdArith { .. }
+                        | IROp::SimdToInteger { .. }
+                        | IROp::IntegerToSimd { .. }
+                        | IROp::SimdConvert { .. }
+                        | IROp::MmxToPackedFloat { .. }
+                        | IROp::PackedFloatToMmx { .. }
+                )
+            {
                 s.mxcsr = mxcsr;
             }
             if let (ExecOutcome::MemoryFault { .. }, Some(flags)) = (out, entry_flags) {
@@ -487,11 +496,20 @@ fn execute_one(
             s.mxcsr = value;
         }
         IROp::StoreMxcsr { destination } => {
-            if !mem_write(m, effective_address(s, &destination, i, true), u64::from(s.mxcsr), 4) {
+            if !mem_write(
+                m,
+                effective_address(s, &destination, i, true),
+                u64::from(s.mxcsr),
+                4,
+            ) {
                 return Err(fault);
             }
         }
-        IROp::FxState { memory, restore, wide_pointers } => {
+        IROp::FxState {
+            memory,
+            restore,
+            wide_pointers,
+        } => {
             let address = effective_address(s, &memory, i, true);
             if address & 15 != 0 {
                 return Err(fault);
@@ -522,7 +540,10 @@ fn execute_one(
         IROp::WaitX87 | IROp::LoadX87Control { .. } => {
             let exceptions = (s.x87_status & !s.x87_control & 0x3f) as u8;
             if exceptions != 0 {
-                return Err(ExecOutcome::FloatingPointError { guest_va: i.guest_va, exceptions });
+                return Err(ExecOutcome::FloatingPointError {
+                    guest_va: i.guest_va,
+                    exceptions,
+                });
             }
             if let IROp::LoadX87Control { source } = i.op {
                 let value = mem_read(m, effective_address(s, &source, i, true), 2).ok_or(fault)?;
@@ -532,39 +553,66 @@ fn execute_one(
         }
         IROp::StoreX87Control { destination } => {
             let address = effective_address(s, &destination, i, true);
-            if !mem_write(m, address, u64::from(s.x87_control), 2) { return Err(fault); }
+            if !mem_write(m, address, u64::from(s.x87_control), 2) {
+                return Err(fault);
+            }
         }
         IROp::LoadX87Float { source, double } => {
             x87::wait(s, i.guest_va)?;
-            let value = mem_read(m, effective_address(s, &source, i, true), if double {8} else {4}).ok_or(fault)?;
+            let value = mem_read(
+                m,
+                effective_address(s, &source, i, true),
+                if double { 8 } else { 4 },
+            )
+            .ok_or(fault)?;
             x87::load(s, value, double);
             s.x87_instruction_pointer = i.guest_va;
         }
-        IROp::StoreX87Integer { destination, width, pop } => {
-            if !matches!(width, 2 | 4 | 8) { return Err(unsupported); }
+        IROp::StoreX87Integer {
+            destination,
+            width,
+            pop,
+        } => {
+            if !matches!(width, 2 | 4 | 8) {
+                return Err(unsupported);
+            }
             x87::wait(s, i.guest_va)?;
             let address = effective_address(s, &destination, i, true);
             // The memory access must fault before changing status or popping.
-            if !m.probe_write(address, usize::from(width)) { return Err(fault); }
+            if !m.probe_write(address, usize::from(width)) {
+                return Err(fault);
+            }
             if let Some(value) = x87::store_integer(s, width, pop) {
-                if !mem_write(m, address, value, width) { return Err(fault); }
+                if !mem_write(m, address, value, width) {
+                    return Err(fault);
+                }
             }
             s.x87_instruction_pointer = i.guest_va;
         }
         IROp::LoadX87Integer { source, width } => {
-            if !matches!(width, 2 | 4 | 8) { return Err(unsupported); }
+            if !matches!(width, 2 | 4 | 8) {
+                return Err(unsupported);
+            }
             x87::wait(s, i.guest_va)?;
             let bits = mem_read(m, effective_address(s, &source, i, true), width).ok_or(fault)?;
             x87::load_integer(s, bits, width);
             s.x87_instruction_pointer = i.guest_va;
         }
-        IROp::StoreX87Float { destination, double, pop } => {
+        IROp::StoreX87Float {
+            destination,
+            double,
+            pop,
+        } => {
             x87::wait(s, i.guest_va)?;
-            let width = if double {8} else {4};
+            let width = if double { 8 } else { 4 };
             let address = effective_address(s, &destination, i, true);
-            if !m.probe_write(address, usize::from(width)) { return Err(fault); }
+            if !m.probe_write(address, usize::from(width)) {
+                return Err(fault);
+            }
             if let Some(value) = x87::store_float(s, double, pop) {
-                if !mem_write(m, address, value, width) { return Err(fault); }
+                if !mem_write(m, address, value, width) {
+                    return Err(fault);
+                }
             }
             s.x87_instruction_pointer = i.guest_va;
         }
@@ -578,14 +626,22 @@ fn execute_one(
                 let value = mem_read(m, address, w).ok_or(fault)?;
                 // Reading before writing preserves MOVS overlap ordering.
                 // Only a completed element advances either index or count.
-                if !mem_write(m, target, value, w) { return Err(fault); }
-                let step = if s.flag(FLAG_DF) { (w as u64).wrapping_neg() } else { w as u64 };
+                if !mem_write(m, target, value, w) {
+                    return Err(fault);
+                }
+                let step = if s.flag(FLAG_DF) {
+                    (w as u64).wrapping_neg()
+                } else {
+                    w as u64
+                };
                 s.write_reg(X86Reg::Rsi, source.wrapping_add(step), aw);
                 s.write_reg(X86Reg::Rdi, target.wrapping_add(step), aw);
                 if repeat {
                     let count = count.wrapping_sub(1) & mask(aw);
                     s.write_reg(X86Reg::Rcx, count, aw);
-                    if count != 0 { s.set_reg(X86Reg::Rip, i.guest_va); }
+                    if count != 0 {
+                        s.set_reg(X86Reg::Rip, i.guest_va);
+                    }
                 }
             }
         }
@@ -596,13 +652,21 @@ fn execute_one(
                 // STOS always addresses ES:(E)DI; FS/GS overrides do not
                 // redirect its destination. Long mode ignores ES base.
                 let ptr = s.reg(X86Reg::Rdi) & mask(aw);
-                if !mem_write(m, ptr, s.reg(X86Reg::Rax), w) { return Err(fault); }
-                let step = if s.flag(FLAG_DF) { (w as u64).wrapping_neg() } else { w as u64 };
+                if !mem_write(m, ptr, s.reg(X86Reg::Rax), w) {
+                    return Err(fault);
+                }
+                let step = if s.flag(FLAG_DF) {
+                    (w as u64).wrapping_neg()
+                } else {
+                    w as u64
+                };
                 s.write_reg(X86Reg::Rdi, ptr.wrapping_add(step), aw);
                 if repeat {
                     let count = count.wrapping_sub(1) & mask(aw);
                     s.write_reg(X86Reg::Rcx, count, aw);
-                    if count != 0 { s.set_reg(X86Reg::Rip, i.guest_va); }
+                    if count != 0 {
+                        s.set_reg(X86Reg::Rip, i.guest_va);
+                    }
                 }
             }
         }
@@ -641,21 +705,37 @@ fn execute_one(
         IROp::ByteMove { dst, .. } | IROp::ByteImmediate { dst, .. } => {
             let value = match i.op {
                 IROp::ByteImmediate { value, .. } => u64::from(value),
-                IROp::ByteMove { src: ByteOperand::Register { reg, high_byte }, .. } =>
-                    (s.reg(reg) >> if high_byte {8} else {0}) & 255,
-                IROp::ByteMove { src: ByteOperand::Memory(mem), .. } =>
-                    mem_read(m, effective_address(s, &mem, i, true), 1).ok_or(fault)?,
+                IROp::ByteMove {
+                    src: ByteOperand::Register { reg, high_byte },
+                    ..
+                } => (s.reg(reg) >> if high_byte { 8 } else { 0 }) & 255,
+                IROp::ByteMove {
+                    src: ByteOperand::Memory(mem),
+                    ..
+                } => mem_read(m, effective_address(s, &mem, i, true), 1).ok_or(fault)?,
                 _ => return Err(unsupported),
             };
             match dst {
-                ByteOperand::Register { reg, high_byte: true } => s.set_reg(reg, (s.reg(reg) & !0xff00) | (value << 8)),
-                ByteOperand::Register { reg, high_byte: false } => s.write_reg(reg, value, 1),
-                ByteOperand::Memory(mem) => if !mem_write(m, effective_address(s, &mem, i, true), value, 1) { return Err(fault); },
+                ByteOperand::Register {
+                    reg,
+                    high_byte: true,
+                } => s.set_reg(reg, (s.reg(reg) & !0xff00) | (value << 8)),
+                ByteOperand::Register {
+                    reg,
+                    high_byte: false,
+                } => s.write_reg(reg, value, 1),
+                ByteOperand::Memory(mem) => {
+                    if !mem_write(m, effective_address(s, &mem, i, true), value, 1) {
+                        return Err(fault);
+                    }
+                }
             }
         }
         IROp::ByteAlu { op, dst, .. } | IROp::ByteAluImmediate { op, dst, .. } => {
             let value = |m: &mut dyn GuestMemory, operand| match operand {
-                ByteOperand::Register { reg, high_byte } => Some((s.reg(reg) >> if high_byte {8} else {0}) & 255),
+                ByteOperand::Register { reg, high_byte } => {
+                    Some((s.reg(reg) >> if high_byte { 8 } else { 0 }) & 255)
+                }
                 ByteOperand::Memory(mem) => mem_read(m, effective_address(s, &mem, i, true), 1),
             };
             let left = value(m, dst).ok_or(fault)?;
@@ -667,35 +747,75 @@ fn execute_one(
             let result = alu(s, op, left, right, 1);
             if !matches!(op, AluOp::Cmp | AluOp::Test) {
                 match dst {
-                    ByteOperand::Register { reg, high_byte: true } => s.set_reg(reg, (s.reg(reg) & !0xff00) | (result << 8)),
-                    ByteOperand::Register { reg, high_byte: false } => s.write_reg(reg, result, 1),
-                    ByteOperand::Memory(mem) => if !mem_write(m, effective_address(s, &mem, i, true), result, 1) { return Err(fault); },
+                    ByteOperand::Register {
+                        reg,
+                        high_byte: true,
+                    } => s.set_reg(reg, (s.reg(reg) & !0xff00) | (result << 8)),
+                    ByteOperand::Register {
+                        reg,
+                        high_byte: false,
+                    } => s.write_reg(reg, result, 1),
+                    ByteOperand::Memory(mem) => {
+                        if !mem_write(m, effective_address(s, &mem, i, true), result, 1) {
+                            return Err(fault);
+                        }
+                    }
                 }
             }
         }
-        IROp::DoubleShift { dst, src, right, count } => {
-            let a = match dst { Ok(reg) => s.reg(reg), Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)? } & mask(w);
+        IROp::DoubleShift {
+            dst,
+            src,
+            right,
+            count,
+        } => {
+            let a = match dst {
+                Ok(reg) => s.reg(reg),
+                Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)?,
+            } & mask(w);
             let b = s.reg(src) & mask(w);
-            let count = count.unwrap_or(s.reg(X86Reg::Rcx) as u8) & if w == 8 {63} else {31};
+            let count = count.unwrap_or(s.reg(X86Reg::Rcx) as u8) & if w == 8 { 63 } else { 31 };
             let bits = w * 8;
-            if count > bits { return Err(unsupported); } // architecturally undefined 16-bit counts
-            let value = if count == 0 { a } else {
-                let result = if right { (((b as u128) << bits) | a as u128) >> count }
-                    else { ((((a as u128) << bits) | b as u128) << count) >> bits } as u64 & mask(w);
-                let carry = if right { (a >> (count - 1)) & 1 } else { (a >> (bits - count)) & 1 };
+            if count > bits {
+                return Err(unsupported);
+            } // architecturally undefined 16-bit counts
+            let value = if count == 0 {
+                a
+            } else {
+                let result = if right {
+                    (((b as u128) << bits) | a as u128) >> count
+                } else {
+                    ((((a as u128) << bits) | b as u128) << count) >> bits
+                } as u64
+                    & mask(w);
+                let carry = if right {
+                    (a >> (count - 1)) & 1
+                } else {
+                    (a >> (bits - count)) & 1
+                };
                 s.set_flag(FLAG_CF, carry != 0);
                 s.set_flag(FLAG_SF, result >> (bits - 1) != 0);
                 s.set_flag(FLAG_ZF, result == 0);
                 s.set_flag(FLAG_PF, (result as u8).count_ones() % 2 == 0);
                 if count == 1 {
-                    s.set_flag(FLAG_OF, if right { (a ^ result) >> (bits - 1) != 0 }
-                        else { (result >> (bits - 1)) ^ carry != 0 });
+                    s.set_flag(
+                        FLAG_OF,
+                        if right {
+                            (a ^ result) >> (bits - 1) != 0
+                        } else {
+                            (result >> (bits - 1)) ^ carry != 0
+                        },
+                    );
                 }
                 result
             };
             match dst {
                 Ok(reg) => s.write_reg(reg, value, w),
-                Err(mem) => if !mem_write(m, effective_address(s, &mem, i, true), value, w) { return Err(fault); },
+                Err(mem) => {
+                    if !mem_write(m, effective_address(s, &mem, i, true), value, w) {
+                        return Err(fault);
+                    }
+                }
             }
         }
         IROp::Shift { kind, dst, count } => {
@@ -734,16 +854,24 @@ fn execute_one(
             set(s, left, left_high, r);
             set(s, right, right_high, l);
         }
-        IROp::ExchangeMem { reg, mem, high_byte } => {
+        IROp::ExchangeMem {
+            reg,
+            mem,
+            high_byte,
+        } => {
             // Capture EA and register before updating either operand: the
             // register can itself be part of the memory address (or be SP).
             // GuestImage owns isolated memory and runs one guest instruction
             // at a time. This is not a cross-core atomic RMW implementation.
             let address = effective_address(s, &mem, i, true);
-            if !m.probe_write(address, w as usize) { return Err(fault); }
+            if !m.probe_write(address, w as usize) {
+                return Err(fault);
+            }
             let original = mem_read(m, address, w).ok_or(fault)?;
             let value = (s.reg(reg) >> if high_byte { 8 } else { 0 }) & mask(w);
-            if !mem_write(m, address, value, w) { return Err(fault); }
+            if !mem_write(m, address, value, w) {
+                return Err(fault);
+            }
             if high_byte {
                 s.set_reg(reg, (s.reg(reg) & !0xff00) | ((original & 255) << 8));
             } else {
@@ -825,7 +953,13 @@ fn execute_one(
                 s.set_reg(X86Reg::Rsp, sp.wrapping_add((sw * 8) as u64));
             }
         }
-        IROp::CompareExchange { dst, src, dst_high_byte, src_high_byte, locked } => {
+        IROp::CompareExchange {
+            dst,
+            src,
+            dst_high_byte,
+            src_high_byte,
+            locked,
+        } => {
             let accumulator = s.read_subregister(X86Reg::Rax, w, false);
             let replacement = s.read_subregister(src, w, src_high_byte);
             let old = match dst {
@@ -859,17 +993,24 @@ fn execute_one(
                 s.write_reg(X86Reg::Rax, old, w);
             }
         }
-        IROp::ExchangeAdd { dst, src, dst_high_byte, src_high_byte, locked } => {
+        IROp::ExchangeAdd {
+            dst,
+            src,
+            dst_high_byte,
+            src_high_byte,
+            locked,
+        } => {
             let addend = s.read_subregister(src, w, src_high_byte);
             let old = match dst {
                 Ok(reg) => s.read_subregister(reg, w, dst_high_byte),
                 Err(mem) => {
                     let address = effective_address(s, &mem, i, true);
                     if locked {
-                        m.locked_fetch_add(address, w, addend).map_err(|error| match error {
-                            super::memory::AtomicMemoryError::Unsupported => unsupported,
-                            super::memory::AtomicMemoryError::Fault => fault,
-                        })?
+                        m.locked_fetch_add(address, w, addend)
+                            .map_err(|error| match error {
+                                super::memory::AtomicMemoryError::Unsupported => unsupported,
+                                super::memory::AtomicMemoryError::Fault => fault,
+                            })?
                     } else {
                         let old = mem_read(m, address, w).ok_or(fault)?;
                         if !mem_write(m, address, old.wrapping_add(addend), w) {
@@ -887,25 +1028,47 @@ fn execute_one(
         }
         IROp::ByteSwap { dst } => {
             let value = s.reg(dst);
-            let swapped = if w == 8 { value.swap_bytes() } else { (value as u32).swap_bytes() as u64 };
+            let swapped = if w == 8 {
+                value.swap_bytes()
+            } else {
+                (value as u32).swap_bytes() as u64
+            };
             s.write_reg(dst, swapped, w);
         }
-        IROp::LockedAddImmediate { mem, immediate, subtract } => {
+        IROp::LockedAddImmediate {
+            mem,
+            immediate,
+            subtract,
+        } => {
             let operand = immediate as u64 & mask(w);
-            let addend = if subtract { operand.wrapping_neg() } else { operand };
-            let old = m.locked_fetch_add(effective_address(s, &mem, i, true), w, addend)
+            let addend = if subtract {
+                operand.wrapping_neg()
+            } else {
+                operand
+            };
+            let old = m
+                .locked_fetch_add(effective_address(s, &mem, i, true), w, addend)
                 .map_err(|error| match error {
                     super::memory::AtomicMemoryError::Unsupported => unsupported,
                     super::memory::AtomicMemoryError::Fault => fault,
                 })?;
-            alu(s, if subtract { AluOp::Sub } else { AluOp::Add }, old, operand, w);
+            alu(
+                s,
+                if subtract { AluOp::Sub } else { AluOp::Add },
+                old,
+                operand,
+                w,
+            );
         }
         IROp::LockedLogic { op, mem, src } => {
             let operand = match src {
-                LockedLogicSource::Register { reg, high_byte } => s.reg(reg) >> (u32::from(high_byte) * 8),
+                LockedLogicSource::Register { reg, high_byte } => {
+                    s.reg(reg) >> (u32::from(high_byte) * 8)
+                }
                 LockedLogicSource::Immediate(value) => value as u64,
             } & mask(w);
-            let old = m.locked_logic(effective_address(s, &mem, i, true), w, op, operand)
+            let old = m
+                .locked_logic(effective_address(s, &mem, i, true), w, op, operand)
                 .map_err(|error| match error {
                     super::memory::AtomicMemoryError::Unsupported => unsupported,
                     super::memory::AtomicMemoryError::Fault => fault,
@@ -914,15 +1077,27 @@ fn execute_one(
         }
         IROp::LockedIncDec { mem, decrement } => {
             let address = effective_address(s, &mem, i, true);
-            let old = m.locked_inc_dec(address, w, decrement).map_err(|error| match error {
-                super::memory::AtomicMemoryError::Unsupported => unsupported,
-                super::memory::AtomicMemoryError::Fault => fault,
-            })?;
+            let old = m
+                .locked_inc_dec(address, w, decrement)
+                .map_err(|error| match error {
+                    super::memory::AtomicMemoryError::Unsupported => unsupported,
+                    super::memory::AtomicMemoryError::Fault => fault,
+                })?;
             let carry = s.flag(FLAG_CF);
-            alu(s, if decrement {AluOp::Sub} else {AluOp::Add}, old, 1, w);
+            alu(
+                s,
+                if decrement { AluOp::Sub } else { AluOp::Add },
+                old,
+                1,
+                w,
+            );
             s.set_flag(FLAG_CF, carry);
         }
-        IROp::IncDec { dst, high_byte, decrement } => {
+        IROp::IncDec {
+            dst,
+            high_byte,
+            decrement,
+        } => {
             let old = match dst {
                 Ok(reg) => s.reg(reg) >> if high_byte { 8 } else { 0 },
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)?,
@@ -937,7 +1112,9 @@ fn execute_one(
                 w,
             );
             match dst {
-                Ok(reg) if high_byte => s.set_reg(reg, (s.reg(reg) & !0xff00) | ((value & 255) << 8)),
+                Ok(reg) if high_byte => {
+                    s.set_reg(reg, (s.reg(reg) & !0xff00) | ((value & 255) << 8))
+                }
                 Ok(reg) => s.write_reg(reg, value, w),
                 Err(mem) => {
                     if !mem_write(m, effective_address(s, &mem, i, true), value, w) {
@@ -956,7 +1133,11 @@ fn execute_one(
             let value = adc(s, s.reg(dst), imm as u64, w);
             s.write_reg(dst, value, w);
         }
-        IROp::TestImmediate { src, high_byte, immediate } => {
+        IROp::TestImmediate {
+            src,
+            high_byte,
+            immediate,
+        } => {
             let value = match src {
                 Ok(reg) => s.reg(reg) >> if high_byte { 8 } else { 0 },
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)?,
@@ -970,15 +1151,21 @@ fn execute_one(
             };
             let bit = 1u64 << (bit % (w * 8));
             let result = match action {
-                BitAction::Test => None, BitAction::Set => Some(value | bit),
-                BitAction::Reset => Some(value & !bit), BitAction::Complement => Some(value ^ bit),
+                BitAction::Test => None,
+                BitAction::Set => Some(value | bit),
+                BitAction::Reset => Some(value & !bit),
+                BitAction::Complement => Some(value ^ bit),
             };
             if let Some(result) = result {
                 match src {
                     Ok(reg) => s.write_reg(reg, result, w),
                     Err(mem) => {
                         let address = effective_address(s, &mem, i, true);
-                        if !m.probe_write(address, usize::from(w)) || !mem_write(m,address,result,w) {return Err(fault);}
+                        if !m.probe_write(address, usize::from(w))
+                            || !mem_write(m, address, result, w)
+                        {
+                            return Err(fault);
+                        }
                     }
                 }
             }
@@ -993,7 +1180,11 @@ fn execute_one(
             // On zero the destination and all other arithmetic flags are
             // architecturally undefined. Preserve them; do not invent TZCNT.
             if value != 0 {
-                let index = if reverse { 63 - value.leading_zeros() } else { value.trailing_zeros() };
+                let index = if reverse {
+                    63 - value.leading_zeros()
+                } else {
+                    value.trailing_zeros()
+                };
                 s.write_reg(dst, u64::from(index), w);
             }
         }
@@ -1004,10 +1195,14 @@ fn execute_one(
                 Ok(reg) => {
                     let old = s.reg(reg);
                     let result = match action {
-                        BitAction::Test => None, BitAction::Set => Some(old | bit),
-                        BitAction::Reset => Some(old & !bit), BitAction::Complement => Some(old ^ bit),
+                        BitAction::Test => None,
+                        BitAction::Set => Some(old | bit),
+                        BitAction::Reset => Some(old & !bit),
+                        BitAction::Complement => Some(old ^ bit),
                     };
-                    if let Some(result) = result { s.write_reg(reg, result, w); }
+                    if let Some(result) = result {
+                        s.write_reg(reg, result, w);
+                    }
                     old
                 }
                 Err(mem) => {
@@ -1021,31 +1216,48 @@ fn execute_one(
                     let address = segmented_address(s, offset, i.segment);
                     let old = mem_read(m, address, w).ok_or(fault)?;
                     let result = match action {
-                        BitAction::Test => None, BitAction::Set => Some(old | bit),
-                        BitAction::Reset => Some(old & !bit), BitAction::Complement => Some(old ^ bit),
+                        BitAction::Test => None,
+                        BitAction::Set => Some(old | bit),
+                        BitAction::Reset => Some(old & !bit),
+                        BitAction::Complement => Some(old ^ bit),
                     };
                     if let Some(result) = result {
-                        if !m.probe_write(address, usize::from(w)) || !mem_write(m,address,result,w) { return Err(fault); }
+                        if !m.probe_write(address, usize::from(w))
+                            || !mem_write(m, address, result, w)
+                        {
+                            return Err(fault);
+                        }
                     }
                     old
                 }
             };
             s.set_flag(FLAG_CF, old & bit != 0);
         }
-        IROp::FullMultiply { src, high_byte, signed } => {
+        IROp::FullMultiply {
+            src,
+            high_byte,
+            signed,
+        } => {
             // Both inputs must be sampled before AX/DX are overwritten.
             let right = match src {
-                Ok(reg) => (s.reg(reg) >> if high_byte {8} else {0}) & mask(w),
+                Ok(reg) => (s.reg(reg) >> if high_byte { 8 } else { 0 }) & mask(w),
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)?,
             };
             let left = s.reg(X86Reg::Rax) & mask(w);
             let bits = u32::from(w) * 8;
             let sign = |v: u64| ((v as i128) << (128 - bits)) >> (128 - bits);
-            let product = if signed { (sign(left) * sign(right)) as u128 }
-                else { (left as u128) * (right as u128) };
+            let product = if signed {
+                (sign(left) * sign(right)) as u128
+            } else {
+                (left as u128) * (right as u128)
+            };
             let low = product as u64 & mask(w);
             let high = (product >> bits) as u64 & mask(w);
-            let overflow = if signed { sign(low) != product as i128 } else { high != 0 };
+            let overflow = if signed {
+                sign(low) != product as i128
+            } else {
+                high != 0
+            };
             if w == 1 {
                 s.write_reg(X86Reg::Rax, low | (high << 8), 2);
             } else {
@@ -1055,27 +1267,41 @@ fn execute_one(
             s.set_flag(FLAG_CF, overflow);
             s.set_flag(FLAG_OF, overflow);
         }
-        IROp::Divide { src, high_byte, signed } => {
+        IROp::Divide {
+            src,
+            high_byte,
+            signed,
+        } => {
             let divisor = match src {
-                Ok(reg) => (s.reg(reg) >> if high_byte {8} else {0}) & mask(w),
+                Ok(reg) => (s.reg(reg) >> if high_byte { 8 } else { 0 }) & mask(w),
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)?,
             } as u128;
             let bits = u32::from(w) * 8;
-            let dividend = if w == 1 { (s.reg(X86Reg::Rax) & 0xffff) as u128 }
-                else { (((s.reg(X86Reg::Rdx) & mask(w)) as u128) << bits)
-                    | (s.reg(X86Reg::Rax) & mask(w)) as u128 };
-            let divide_error = ExecOutcome::DivideError { guest_va: i.guest_va };
+            let dividend = if w == 1 {
+                (s.reg(X86Reg::Rax) & 0xffff) as u128
+            } else {
+                (((s.reg(X86Reg::Rdx) & mask(w)) as u128) << bits)
+                    | (s.reg(X86Reg::Rax) & mask(w)) as u128
+            };
+            let divide_error = ExecOutcome::DivideError {
+                guest_va: i.guest_va,
+            };
             let (quotient, remainder) = if signed {
                 let dividend_shift = 128 - 2 * bits;
                 let divisor_shift = 128 - bits;
                 let signed_dividend = ((dividend << dividend_shift) as i128) >> dividend_shift;
                 let signed_divisor = ((divisor << divisor_shift) as i128) >> divisor_shift;
-                let quotient = signed_dividend.checked_div(signed_divisor).ok_or(divide_error)?;
+                let quotient = signed_dividend
+                    .checked_div(signed_divisor)
+                    .ok_or(divide_error)?;
                 let limit = 1i128 << (bits - 1);
                 if !(-limit..limit).contains(&quotient) {
                     return Err(divide_error);
                 }
-                (quotient as u64 & mask(w), (signed_dividend % signed_divisor) as u64 & mask(w))
+                (
+                    quotient as u64 & mask(w),
+                    (signed_dividend % signed_divisor) as u64 & mask(w),
+                )
             } else {
                 let quotient = dividend.checked_div(divisor).ok_or(divide_error)?;
                 if quotient > mask(w) as u128 {
@@ -1090,7 +1316,11 @@ fn execute_one(
                 s.write_reg(X86Reg::Rdx, remainder, w);
             }
         }
-        IROp::SignedMultiply { dst, src, immediate } => {
+        IROp::SignedMultiply {
+            dst,
+            src,
+            immediate,
+        } => {
             let right = match src {
                 Ok(reg) => s.reg(reg),
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)?,
@@ -1105,27 +1335,46 @@ fn execute_one(
             s.set_flag(FLAG_CF, overflow);
             s.set_flag(FLAG_OF, overflow);
         }
-        IROp::SetCondition { cond, dst, high_byte } => {
+        IROp::SetCondition {
+            cond,
+            dst,
+            high_byte,
+        } => {
             let value = eval_cond(s, cond) as u64;
             match dst {
                 Ok(reg) if high_byte => s.set_reg(reg, (s.reg(reg) & !0xff00) | (value << 8)),
                 Ok(reg) => s.write_reg(reg, value, 1),
                 Err(mem) => {
                     let address = effective_address(s, &mem, i, true);
-                    if !mem_write(m, address, value, 1) { return Err(fault); }
+                    if !mem_write(m, address, value, 1) {
+                        return Err(fault);
+                    }
                 }
             }
         }
         IROp::CpuId => {
             // Expose the guest's CMOV, FXSR, SSE, SSE2 and NX capabilities.
             let values = match s.reg(X86Reg::Rax) as u32 {
-                0 => [1, u32::from_le_bytes(*b"NT61"), u32::from_le_bytes(*b"able"), u32::from_le_bytes(*b"Port")],
-                1 => [0x600, 1 << 16, 0, (1 << 15) | (1 << 24) | (1 << 25) | (1 << 26)],
+                0 => [
+                    1,
+                    u32::from_le_bytes(*b"NT61"),
+                    u32::from_le_bytes(*b"able"),
+                    u32::from_le_bytes(*b"Port"),
+                ],
+                1 => [
+                    0x600,
+                    1 << 16,
+                    0,
+                    (1 << 15) | (1 << 24) | (1 << 25) | (1 << 26),
+                ],
                 0x8000_0000 => [0x8000_0001, 0, 0, 0],
                 0x8000_0001 => [0, 0, 0, 1 << 20],
                 _ => [0; 4],
             };
-            for (reg, value) in [X86Reg::Rax, X86Reg::Rbx, X86Reg::Rcx, X86Reg::Rdx].into_iter().zip(values) {
+            for (reg, value) in [X86Reg::Rax, X86Reg::Rbx, X86Reg::Rcx, X86Reg::Rdx]
+                .into_iter()
+                .zip(values)
+            {
                 s.write_reg(reg, value as u64, 4);
             }
         }
@@ -1136,28 +1385,52 @@ fn execute_one(
                 Ok(reg) => s.reg(reg),
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)?,
             };
-            let result = if eval_cond(s, cond) { value } else { s.reg(dst) };
+            let result = if eval_cond(s, cond) {
+                value
+            } else {
+                s.reg(dst)
+            };
             // A 32-bit CMOV also clears the upper half when not taken.
             s.write_reg(dst, result, w);
         }
         IROp::MovImm { dst, imm } => s.write_reg(dst, imm as u64, w),
         IROp::MovReg { dst, src } => s.write_reg(dst, s.reg(src), w),
-        IROp::ExtendMove { dst, src, source_width, signed, high_byte } => {
-            if !matches!(source_width, 1 | 2 | 4) || w < source_width { return Err(unsupported); }
+        IROp::ExtendMove {
+            dst,
+            src,
+            source_width,
+            signed,
+            high_byte,
+        } => {
+            if !matches!(source_width, 1 | 2 | 4) || w < source_width {
+                return Err(unsupported);
+            }
             let value = match src {
-                Ok(reg) => (s.reg(reg) >> if high_byte {8} else {0}) & mask(source_width),
-                Err(mem) => mem_read(m, effective_address(s, &mem, i, true), source_width).ok_or(fault)?,
+                Ok(reg) => (s.reg(reg) >> if high_byte { 8 } else { 0 }) & mask(source_width),
+                Err(mem) => {
+                    mem_read(m, effective_address(s, &mem, i, true), source_width).ok_or(fault)?
+                }
             };
             let value = if signed {
-                if source_width == 1 {value as u8 as i8 as i64 as u64}
-                else if source_width == 2 {value as u16 as i16 as i64 as u64}
-                else {value as u32 as i32 as i64 as u64}
-            } else {value};
+                if source_width == 1 {
+                    value as u8 as i8 as i64 as u64
+                } else if source_width == 2 {
+                    value as u16 as i16 as i64 as u64
+                } else {
+                    value as u32 as i32 as i64 as u64
+                }
+            } else {
+                value
+            };
             s.write_reg(dst, value, w);
         }
         IROp::SignExtendAccumulatorPair => {
             let sign_bit = 1u64 << (w * 8 - 1);
-            let high = if s.reg(X86Reg::Rax) & sign_bit == 0 { 0 } else { u64::MAX };
+            let high = if s.reg(X86Reg::Rax) & sign_bit == 0 {
+                0
+            } else {
+                u64::MAX
+            };
             s.write_reg(X86Reg::Rdx, high, w);
         }
         IROp::Load { dst, mem } => {
@@ -1217,17 +1490,29 @@ fn execute_one(
             let a = effective_address(s, &mem, i, false);
             s.write_reg(dst, a, w)
         }
-        IROp::UnaryNotNeg { dst, high_byte, negate } => {
+        IROp::UnaryNotNeg {
+            dst,
+            high_byte,
+            negate,
+        } => {
             let value = match dst {
                 Ok(reg) => s.reg(reg) >> if high_byte { 8 } else { 0 },
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), w).ok_or(fault)?,
             };
-            let result = if negate { alu(s, AluOp::Sub, 0, value, w) } else { !value & mask(w) };
+            let result = if negate {
+                alu(s, AluOp::Sub, 0, value, w)
+            } else {
+                !value & mask(w)
+            };
             match dst {
-                Ok(reg) if high_byte => s.set_reg(reg, (s.reg(reg) & !0xff00) | ((result & 255) << 8)),
+                Ok(reg) if high_byte => {
+                    s.set_reg(reg, (s.reg(reg) & !0xff00) | ((result & 255) << 8))
+                }
                 Ok(reg) => s.write_reg(reg, result, w),
                 Err(mem) => {
-                    if !mem_write(m, effective_address(s, &mem, i, true), result, w) { return Err(fault); }
+                    if !mem_write(m, effective_address(s, &mem, i, true), result, w) {
+                        return Err(fault);
+                    }
                 }
             }
         }
@@ -1246,11 +1531,21 @@ fn execute_one(
             s.write_reg(X86Reg::Rbp, value, sw);
         }
         IROp::AccumulatorMemory { address, store } => {
-            let segment = match i.segment { Segment::Flat => 0, Segment::Fs => s.fs_base, Segment::Gs => s.gs_base };
+            let segment = match i.segment {
+                Segment::Flat => 0,
+                Segment::Fs => s.fs_base,
+                Segment::Gs => s.gs_base,
+            };
             let linear = segment.wrapping_add(address);
-            let linear = if s.mode == DecodeMode::X86 { linear as u32 as u64 } else { linear };
+            let linear = if s.mode == DecodeMode::X86 {
+                linear as u32 as u64
+            } else {
+                linear
+            };
             if store {
-                if !mem_write(m, linear, s.reg(X86Reg::Rax), w) { return Err(fault); }
+                if !mem_write(m, linear, s.reg(X86Reg::Rax), w) {
+                    return Err(fault);
+                }
             } else {
                 let value = mem_read(m, linear, w).ok_or(fault)?;
                 s.write_reg(X86Reg::Rax, value, w);
@@ -1270,7 +1565,14 @@ fn execute_one(
             let writable = if sw == 2 { 0x4dd5 } else { 0x244dd5 };
             s.rflags = ((s.rflags & !writable) | (value & writable)) & !0x10000 | 2;
             let next_sp = sp.wrapping_add(sw as u64);
-            s.set_reg(X86Reg::Rsp, if s.mode == DecodeMode::X86 { next_sp as u32 as u64 } else { next_sp });
+            s.set_reg(
+                X86Reg::Rsp,
+                if s.mode == DecodeMode::X86 {
+                    next_sp as u32 as u64
+                } else {
+                    next_sp
+                },
+            );
         }
         IROp::Push { src } => {
             let v = s.reg(src);
@@ -1336,7 +1638,10 @@ fn execute_one(
             }
             h.syscall(s, m);
         }
-        IROp::SimdMaskedStore { source, mask: write_mask } => {
+        IROp::SimdMaskedStore {
+            source,
+            mask: write_mask,
+        } => {
             let offset = s.reg(X86Reg::Rdi) & mask(i.address_width);
             let address = segmented_address(s, offset, i.segment);
             let source = s.xmm[source as usize];
@@ -1346,7 +1651,8 @@ fn execute_one(
                 return Err(fault);
             }
             for (index, (byte, selector)) in source.into_iter().zip(write_mask).enumerate() {
-                if selector & 0x80 != 0 && !mem_write(m, address + index as u64, u64::from(byte), 1) {
+                if selector & 0x80 != 0 && !mem_write(m, address + index as u64, u64::from(byte), 1)
+                {
                     return Err(fault);
                 }
             }
@@ -1377,7 +1683,11 @@ fn execute_one(
                 }
             }
         }
-        IROp::MmxArithmetic { dst, src, operation } => {
+        IROp::MmxArithmetic {
+            dst,
+            src,
+            operation,
+        } => {
             let right = mmx_source(s, m, i, src).ok_or(fault)?;
             let mut left = mmx_read(s, dst).to_le_bytes();
             packed::arithmetic(operation, &mut left, &right.to_le_bytes());
@@ -1400,14 +1710,22 @@ fn execute_one(
                 enter_mmx(s);
             }
         }
-        IROp::PackedFloatToMmx { dst, src, double, truncate } => {
+        IROp::PackedFloatToMmx {
+            dst,
+            src,
+            double,
+            truncate,
+        } => {
             let size = if double { 8 } else { 4 };
             let input = simd_read_with_alignment(s, m, i, src, 2 * size, double).ok_or(fault)?;
-            let (low, low_status) = float::to_integer(
-                simd_lane(&input, 0, size), double, false, truncate, s.mxcsr,
-            );
+            let (low, low_status) =
+                float::to_integer(simd_lane(&input, 0, size), double, false, truncate, s.mxcsr);
             let (high, high_status) = float::to_integer(
-                simd_lane(&input, size, size), double, false, truncate, s.mxcsr,
+                simd_lane(&input, size, size),
+                double,
+                false,
+                truncate,
+                s.mxcsr,
             );
             simd_exceptions(s, i, low_status | high_status)?;
             mmx_write(s, dst, (high << 32) | u64::from(low as u32));
@@ -1417,26 +1735,50 @@ fn execute_one(
             s.x87_empty = 0xff;
         }
         IROp::SimdByteMask { dst, src } => {
-            let value = s.xmm[src as usize].iter().enumerate()
-                .fold(0u64, |mask, (lane, byte)| mask | (u64::from(byte >> 7) << lane));
+            let value = s.xmm[src as usize]
+                .iter()
+                .enumerate()
+                .fold(0u64, |mask, (lane, byte)| {
+                    mask | (u64::from(byte >> 7) << lane)
+                });
             s.write_reg(dst, value, 4);
         }
-        IROp::IntegerToSimd { dst, src, double, width } => {
-            if !matches!(width, 4 | 8) { return Err(unsupported); }
+        IROp::IntegerToSimd {
+            dst,
+            src,
+            double,
+            width,
+        } => {
+            if !matches!(width, 4 | 8) {
+                return Err(unsupported);
+            }
             let value = match src {
                 Ok(reg) => s.reg(reg),
                 Err(mem) => mem_read(m, effective_address(s, &mem, i, true), width).ok_or(fault)?,
             };
             let (result, exceptions) = float::from_integer(value, double, width == 8, s.mxcsr);
             simd_exceptions(s, i, exceptions)?;
-            let size = if double {8} else {4};
+            let size = if double { 8 } else { 4 };
             s.xmm[dst as usize][..size].copy_from_slice(&result.to_le_bytes()[..size]);
         }
-        IROp::SimdToInteger { dst, src, double, width, truncate } => {
-            let source = simd_read(s, m, i, src, if double {8} else {4}).ok_or(fault)?;
+        IROp::SimdToInteger {
+            dst,
+            src,
+            double,
+            width,
+            truncate,
+        } => {
+            let source = simd_read(s, m, i, src, if double { 8 } else { 4 }).ok_or(fault)?;
             let mut bytes = [0; 8];
-            bytes[..if double {8} else {4}].copy_from_slice(&source[..if double {8} else {4}]);
-            let (value, exceptions) = float::to_integer(u64::from_le_bytes(bytes), double, width == 8, truncate, s.mxcsr);
+            bytes[..if double { 8 } else { 4 }]
+                .copy_from_slice(&source[..if double { 8 } else { 4 }]);
+            let (value, exceptions) = float::to_integer(
+                u64::from_le_bytes(bytes),
+                double,
+                width == 8,
+                truncate,
+                s.mxcsr,
+            );
             simd_exceptions(s, i, exceptions)?;
             s.write_reg(dst, value, width);
         }
@@ -1458,7 +1800,10 @@ fn execute_one(
         }
         IROp::SimdConvert { dst, src, kind } => {
             let (input_lane, output_lane, lanes, scalar) = match kind {
-                SimdConversion::FloatPrecision { from_double, scalar } => {
+                SimdConversion::FloatPrecision {
+                    from_double,
+                    scalar,
+                } => {
                     let (input, output) = if from_double { (8, 4) } else { (4, 8) };
                     (input, output, if scalar { 1 } else { 2 }, scalar)
                 }
@@ -1474,15 +1819,19 @@ fn execute_one(
             for lane in 0..lanes {
                 let value = simd_lane(&source, lane * input_lane, input_lane);
                 let (bits, flags) = match kind {
-                    SimdConversion::FloatPrecision { from_double, .. } =>
-                        float::convert_precision(value, from_double, s.mxcsr),
-                    SimdConversion::DwordsToFloat { double } =>
-                        float::from_integer(value, double, false, s.mxcsr),
-                    SimdConversion::FloatToDwords { double, truncate } =>
-                        float::to_integer(value, double, false, truncate, s.mxcsr),
+                    SimdConversion::FloatPrecision { from_double, .. } => {
+                        float::convert_precision(value, from_double, s.mxcsr)
+                    }
+                    SimdConversion::DwordsToFloat { double } => {
+                        float::from_integer(value, double, false, s.mxcsr)
+                    }
+                    SimdConversion::FloatToDwords { double, truncate } => {
+                        float::to_integer(value, double, false, truncate, s.mxcsr)
+                    }
                 };
                 let start = lane * output_lane;
-                result[start..start + output_lane].copy_from_slice(&bits.to_le_bytes()[..output_lane]);
+                result[start..start + output_lane]
+                    .copy_from_slice(&bits.to_le_bytes()[..output_lane]);
                 exceptions |= flags;
             }
             simd_exceptions(s, i, exceptions)?;
@@ -1492,10 +1841,19 @@ fn execute_one(
             let register = &mut s.xmm[dst as usize];
             let value = u128::from_le_bytes(*register);
             let bits = u32::from(count) * 8;
-            let result = if left { value.checked_shl(bits) } else { value.checked_shr(bits) };
+            let result = if left {
+                value.checked_shl(bits)
+            } else {
+                value.checked_shr(bits)
+            };
             *register = result.unwrap_or(0).to_le_bytes();
         }
-        IROp::SimdShiftLanes { dst, count, lane, shift } => {
+        IROp::SimdShiftLanes {
+            dst,
+            count,
+            lane,
+            shift,
+        } => {
             let count = match count {
                 Ok(count) => u64::from(count),
                 Err(source) => {
@@ -1508,7 +1866,8 @@ fn execute_one(
         }
         IROp::SimdExtractWord { dst, src, index } => {
             let start = usize::from(index & 7) * 2;
-            let value = u16::from_le_bytes(s.xmm[src as usize][start..start + 2].try_into().unwrap());
+            let value =
+                u16::from_le_bytes(s.xmm[src as usize][start..start + 2].try_into().unwrap());
             s.write_reg(dst, u64::from(value), 4);
         }
         IROp::SimdInsertWord { dst, src, index } => {
@@ -1524,11 +1883,18 @@ fn execute_one(
             match dst {
                 Ok(reg) => s.write_reg(reg, value, width),
                 Err(mem) => {
-                    if !mem_write(m, effective_address(s, &mem, i, true), value, width) { return Err(fault); }
+                    if !mem_write(m, effective_address(s, &mem, i, true), value, width) {
+                        return Err(fault);
+                    }
                 }
             }
         }
-        IROp::SimdMov { dst, src, width, aligned } => {
+        IROp::SimdMov {
+            dst,
+            src,
+            width,
+            aligned,
+        } => {
             let size = simd_size(width);
             let value = simd_read_with_alignment(s, m, i, src, size, aligned).ok_or(fault)?;
             let result = &mut s.xmm[dst as usize];
@@ -1547,7 +1913,12 @@ fn execute_one(
                 }
             }
         }
-        IROp::SimdShuffle { dst, src, kind, control } => {
+        IROp::SimdShuffle {
+            dst,
+            src,
+            kind,
+            control,
+        } => {
             let source = simd_read_aligned(s, m, i, src, 16).ok_or(fault)?;
             let left = s.xmm[dst as usize];
             let (offset, lane_width, lanes, select_bits) = match kind {
@@ -1558,7 +1929,8 @@ fn execute_one(
             };
             let mut result = source;
             for lane in 0..lanes {
-                let selected = usize::from((control >> (lane * select_bits)) & ((1 << select_bits) - 1));
+                let selected =
+                    usize::from((control >> (lane * select_bits)) & ((1 << select_bits) - 1));
                 let input = offset + selected * lane_width;
                 let output = offset + lane * lane_width;
                 let from = if matches!(kind, SimdShuffle::PackedFloats { .. }) && lane < lanes / 2 {
@@ -1566,13 +1938,23 @@ fn execute_one(
                 } else {
                     &source
                 };
-                result[output..output + lane_width].copy_from_slice(&from[input..input + lane_width]);
+                result[output..output + lane_width]
+                    .copy_from_slice(&from[input..input + lane_width]);
             }
             s.xmm[dst as usize] = result;
         }
-        IROp::SimdStore { mem, src, width, aligned } => {
+        IROp::SimdStore {
+            mem,
+            src,
+            width,
+            aligned,
+        } => {
             let address = effective_address(s, &mem, i, true);
-            let offset = if width == SimdWidth::MergeHighQword { 8 } else { 0 };
+            let offset = if width == SimdWidth::MergeHighQword {
+                8
+            } else {
+                0
+            };
             let source = &s.xmm[src as usize][offset..offset + simd_size(width)];
             if (aligned && address & 15 != 0) || !m.write_virt(address, source) {
                 return Err(fault);
@@ -1591,8 +1973,8 @@ fn execute_one(
                 return Ok(());
             }
             if let SimdOp::Unpack { lane, high } = op {
-                let right = simd_read_aligned(s, m, i, src, if high { 16 } else { 8 })
-                    .ok_or(fault)?;
+                let right =
+                    simd_read_aligned(s, m, i, src, if high { 16 } else { 8 }).ok_or(fault)?;
                 let left = &mut s.xmm[dst as usize];
                 *left = packed::unpack(*left, right, lane, high);
                 return Ok(());
@@ -1611,11 +1993,20 @@ fn execute_one(
                 s.rflags = (s.rflags & !0x8d5) | flags;
                 return Ok(());
             }
-            if matches!(op, SimdOp::Add | SimdOp::Sub | SimdOp::Mul | SimdOp::Div
-                | SimdOp::Sqrt | SimdOp::Reciprocal { .. } | SimdOp::MinMax { .. } | SimdOp::CompareMask(_))
-            {
+            if matches!(
+                op,
+                SimdOp::Add
+                    | SimdOp::Sub
+                    | SimdOp::Mul
+                    | SimdOp::Div
+                    | SimdOp::Sqrt
+                    | SimdOp::Reciprocal { .. }
+                    | SimdOp::MinMax { .. }
+                    | SimdOp::CompareMask(_)
+            ) {
                 let size = simd_size(width);
-                let source = simd_read_with_alignment(s, m, i, src, size, size == 16).ok_or(fault)?;
+                let source =
+                    simd_read_with_alignment(s, m, i, src, size, size == 16).ok_or(fault)?;
                 let mut result = s.xmm[dst as usize];
                 let lane = match width {
                     SimdWidth::PackedF32 | SimdWidth::ScalarF32 => 4,
@@ -1631,12 +2022,15 @@ fn execute_one(
                         SimdOp::Mul => float::multiply(left, right, double, s.mxcsr),
                         SimdOp::Div => float::divide(left, right, double, s.mxcsr),
                         SimdOp::Sqrt => float::sqrt(right, double, s.mxcsr),
-                        SimdOp::Reciprocal { square_root } =>
-                            (float::reciprocal(right, square_root), 0),
-                        SimdOp::MinMax { maximum } =>
-                            float::min_max(left, right, double, maximum, s.mxcsr),
-                        SimdOp::CompareMask(predicate) =>
-                            float::compare_mask(left, right, double, predicate, s.mxcsr),
+                        SimdOp::Reciprocal { square_root } => {
+                            (float::reciprocal(right, square_root), 0)
+                        }
+                        SimdOp::MinMax { maximum } => {
+                            float::min_max(left, right, double, maximum, s.mxcsr)
+                        }
+                        SimdOp::CompareMask(predicate) => {
+                            float::compare_mask(left, right, double, predicate, s.mxcsr)
+                        }
                         _ => float::add_sub(left, right, double, op == SimdOp::Sub, s.mxcsr),
                     };
                     result[start..start + lane].copy_from_slice(&value.to_le_bytes()[..lane]);
@@ -1681,7 +2075,10 @@ fn push(s: &mut GuestState, m: &mut dyn GuestMemory, i: &IrInst, v: u64) -> Opti
 fn simd_size(w: SimdWidth) -> usize {
     match w {
         SimdWidth::ScalarF32 => 4,
-        SimdWidth::ScalarF64 | SimdWidth::LowQword | SimdWidth::MergeLowQword | SimdWidth::MergeHighQword => 8,
+        SimdWidth::ScalarF64
+        | SimdWidth::LowQword
+        | SimdWidth::MergeLowQword
+        | SimdWidth::MergeHighQword => 8,
         _ => 16,
     }
 }
@@ -1728,7 +2125,10 @@ fn simd_exceptions(s: &mut GuestState, i: &IrInst, mut exceptions: u8) -> Result
     s.mxcsr |= u32::from(exceptions);
     let unmasked = exceptions & !masks;
     if unmasked != 0 {
-        return Err(ExecOutcome::FloatingPointError { guest_va: i.guest_va, exceptions: unmasked });
+        return Err(ExecOutcome::FloatingPointError {
+            guest_va: i.guest_va,
+            exceptions: unmasked,
+        });
     }
     Ok(())
 }
@@ -1744,16 +2144,14 @@ fn enter_mmx(s: &mut GuestState) {
 
 fn mmx_write(s: &mut GuestState, register: u8, value: u64) {
     let register = usize::from(register & 7);
-    s.x87_registers[register] = Extended { significand: value, sign_exponent: 0xffff };
+    s.x87_registers[register] = Extended {
+        significand: value,
+        sign_exponent: 0xffff,
+    };
     enter_mmx(s);
 }
 
-fn mmx_source(
-    s: &GuestState,
-    m: &mut dyn GuestMemory,
-    i: &IrInst,
-    source: MmxSrc,
-) -> Option<u64> {
+fn mmx_source(s: &GuestState, m: &mut dyn GuestMemory, i: &IrInst, source: MmxSrc) -> Option<u64> {
     match source {
         MmxSrc::Register(register) => Some(mmx_read(s, register)),
         MmxSrc::Memory(memory) => mem_read(m, effective_address(s, &memory, i, true), 8),
@@ -1773,7 +2171,11 @@ fn read_u64(bytes: &[u8], offset: usize) -> u64 {
 }
 
 fn fxsave_size(mode: DecodeMode) -> usize {
-    if mode == DecodeMode::X64 { 0x1a0 } else { 0x120 }
+    if mode == DecodeMode::X64 {
+        0x1a0
+    } else {
+        0x120
+    }
 }
 
 pub(super) fn fxsave_image(s: &GuestState, wide_pointers: bool) -> [u8; 0x1a0] {
@@ -1782,7 +2184,8 @@ pub(super) fn fxsave_image(s: &GuestState, wide_pointers: bool) -> [u8; 0x1a0] {
     image[2..4].copy_from_slice(&s.x87_status.to_le_bytes());
     image[4] = !s.x87_empty;
     let pointer_end = if wide_pointers { 16 } else { 12 };
-    image[8..pointer_end].copy_from_slice(&s.x87_instruction_pointer.to_le_bytes()[..pointer_end - 8]);
+    image[8..pointer_end]
+        .copy_from_slice(&s.x87_instruction_pointer.to_le_bytes()[..pointer_end - 8]);
     image[24..28].copy_from_slice(&s.mxcsr.to_le_bytes());
     image[28..32].copy_from_slice(&MXCSR_MASK.to_le_bytes());
     let top = usize::from((s.x87_status >> 11) & 7);
@@ -1792,7 +2195,10 @@ pub(super) fn fxsave_image(s: &GuestState, wide_pointers: bool) -> [u8; 0x1a0] {
         image[offset..offset + 8].copy_from_slice(&value.significand.to_le_bytes());
         image[offset + 8..offset + 10].copy_from_slice(&value.sign_exponent.to_le_bytes());
     }
-    for (slot, register) in image[0xa0..fxsave_size(s.mode)].chunks_exact_mut(16).zip(s.xmm.iter()) {
+    for (slot, register) in image[0xa0..fxsave_size(s.mode)]
+        .chunks_exact_mut(16)
+        .zip(s.xmm.iter())
+    {
         slot.copy_from_slice(register);
     }
     image
@@ -1801,7 +2207,11 @@ pub(super) fn fxsave_image(s: &GuestState, wide_pointers: bool) -> [u8; 0x1a0] {
 pub(super) fn fxrstor_image(s: &mut GuestState, image: &[u8; 0x1a0], wide_pointers: bool) {
     s.x87_control = read_u16(image, 0) & 0x1f3f | 0x40;
     s.x87_status = read_u16(image, 2);
-    s.x87_instruction_pointer = if wide_pointers { read_u64(image, 8) } else { u64::from(read_u32(image, 8)) };
+    s.x87_instruction_pointer = if wide_pointers {
+        read_u64(image, 8)
+    } else {
+        u64::from(read_u32(image, 8))
+    };
     s.mxcsr = read_u32(image, 24);
     s.x87_empty = !image[4];
     let top = usize::from((s.x87_status >> 11) & 7);
@@ -1813,7 +2223,10 @@ pub(super) fn fxrstor_image(s: &mut GuestState, image: &[u8; 0x1a0], wide_pointe
             sign_exponent: read_u16(image, offset + 8),
         };
     }
-    for (slot, register) in image[0xa0..fxsave_size(s.mode)].chunks_exact(16).zip(s.xmm.iter_mut()) {
+    for (slot, register) in image[0xa0..fxsave_size(s.mode)]
+        .chunks_exact(16)
+        .zip(s.xmm.iter_mut())
+    {
         register.copy_from_slice(slot);
     }
 }
@@ -1871,7 +2284,10 @@ mod tests {
 
     #[test]
     fn movq_load_reads_eight_bytes_and_clears_upper_xmm_bits() {
-        let instructions = decode(&[0xf3, 0x44, 0x0f, 0x7e, 0x00, 0xf3, 0x45, 0x0f, 0x7e, 0xc8], 0x1000);
+        let instructions = decode(
+            &[0xf3, 0x44, 0x0f, 0x7e, 0x00, 0xf3, 0x45, 0x0f, 0x7e, 0xc8],
+            0x1000,
+        );
         let mut state = GuestState::new();
         state.rip = 0x1000;
         state.set_reg(X86Reg::Rax, 0x1ff8);
@@ -1892,7 +2308,10 @@ mod tests {
         state.set_reg(X86Reg::Rax, 0x1ff9);
         state.xmm[8] = [0xa5; 16];
         let outcome = execute_block(&instructions, &mut state, &mut memory, &mut NopHook);
-        assert!(matches!(outcome, ExecOutcome::MemoryFault { guest_va: 0x1000 }));
+        assert!(matches!(
+            outcome,
+            ExecOutcome::MemoryFault { guest_va: 0x1000 }
+        ));
         assert_eq!(state.xmm[8], [0xa5; 16]);
     }
 

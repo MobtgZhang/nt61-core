@@ -1,21 +1,21 @@
-#[path = "serial.rs"]
-pub mod serial;
-#[path = "syscall.rs"]
-pub mod syscall;
+#[path = "context.rs"]
+pub mod context;
 #[path = "paging.rs"]
 pub mod paging;
+#[path = "percpu.rs"]
+mod percpu;
+#[path = "platform.rs"]
+pub mod platform;
+#[path = "serial.rs"]
+pub mod serial;
+#[path = "smp.rs"]
+pub mod smp;
+#[path = "syscall.rs"]
+pub mod syscall;
 #[path = "timer.rs"]
 pub mod timer;
 #[path = "trap.rs"]
 pub mod trap;
-#[path = "context.rs"]
-pub mod context;
-#[path = "percpu.rs"]
-mod percpu;
-#[path = "smp.rs"]
-pub mod smp;
-#[path = "platform.rs"]
-pub mod platform;
 const _BOOT_LINKER_SCRIPT: &[u8] = include_bytes!("boot/kernel.ld");
 
 pub(crate) static QEMU_VIRT_BOOT: core::sync::atomic::AtomicBool =

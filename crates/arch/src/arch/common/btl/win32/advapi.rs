@@ -6,7 +6,10 @@
 use alloc::vec::Vec;
 
 use super::super::GuestImage;
-use super::{directory, heap_allocate, heap_free, process, put, status_error, word, write_string, ApiError, GuestAbi, GuestMemory, GuestServices, NOACCESS};
+use super::{
+    directory, heap_allocate, heap_free, process, put, status_error, word, write_string, ApiError,
+    GuestAbi, GuestMemory, GuestServices, NOACCESS,
+};
 
 #[path = "advapi/absolute.rs"]
 mod absolute;
@@ -19,7 +22,9 @@ pub(super) mod etw;
 #[path = "advapi/registry.rs"]
 mod registry;
 pub use registry::RegistryStore;
-pub(super) use registry::{cancel_thread_notifications, notify, poll_notifications, shared_class_id};
+pub(super) use registry::{
+    cancel_thread_notifications, notify, poll_notifications, shared_class_id,
+};
 #[path = "advapi/security.rs"]
 mod security;
 #[path = "advapi/service.rs"]
@@ -29,8 +34,15 @@ mod text;
 #[path = "advapi/token.rs"]
 pub(super) mod token;
 
-pub(super) fn capture_directory_security(image: &mut GuestImage, attributes: u64) -> Result<Option<Vec<u8>>, u32> {
-    let width = if image.thread.context.mode == super::DecodeMode::X86 { 4 } else { 8 };
+pub(super) fn capture_directory_security(
+    image: &mut GuestImage,
+    attributes: u64,
+) -> Result<Option<Vec<u8>>, u32> {
+    let width = if image.thread.context.mode == super::DecodeMode::X86 {
+        4
+    } else {
+        8
+    };
     let bytes = super::read(&mut image.memory, attributes, width * 3)?;
     if u32::from_le_bytes(bytes[..4].try_into().unwrap()) != (width * 3) as u32 {
         return Err(87);
@@ -39,8 +51,12 @@ pub(super) fn capture_directory_security(image: &mut GuestImage, attributes: u64
     pointer[..width].copy_from_slice(&bytes[width..2 * width]);
     let pointer = u64::from_le_bytes(pointer);
     // CreateDirectory has no returned handle to inherit.
-    if pointer == 0 { return Ok(None); }
-    Ok(Some(security::relative_sd(&security::descriptor(image, pointer)?)))
+    if pointer == 0 {
+        return Ok(None);
+    }
+    Ok(Some(security::relative_sd(&security::descriptor(
+        image, pointer,
+    )?)))
 }
 
 pub(super) fn get_user_name(
@@ -55,7 +71,11 @@ pub(super) fn get_user_name(
         return Err(NOACCESS.into());
     }
     let name = services.effective_account_name()?;
-    let required = if wide { name.encode_utf16().count() } else { name.len() } + 1;
+    let required = if wide {
+        name.encode_utf16().count()
+    } else {
+        name.len()
+    } + 1;
     if capacity < required {
         put(&mut image.memory, length, required as u64, 4)?;
         return Err(122u32.into());
@@ -94,15 +114,20 @@ pub(super) fn file_security(
         }
         let descriptor = security::descriptor(image, args[2])?;
         let bytes = security::relative_sd(&descriptor);
-        services.set_file_security(abi, &path, information, &bytes).map_err(status_error)?;
+        services
+            .set_file_security(abi, &path, information, &bytes)
+            .map_err(status_error)?;
     } else {
-        let bytes = services.query_file_security(abi, &path, information).map_err(status_error)?;
+        let bytes = services
+            .query_file_security(abi, &path, information)
+            .map_err(status_error)?;
         let capacity = args[3] as u32 as usize;
         if capacity < bytes.len() {
             put(&mut image.memory, args[4], bytes.len() as u64, 4)?;
             return Err(122u32.into());
         }
-        if !image.memory.probe_write(args[4], 4) || !image.memory.probe_write(args[2], bytes.len()) {
+        if !image.memory.probe_write(args[4], 4) || !image.memory.probe_write(args[2], bytes.len())
+        {
             return Err(NOACCESS.into());
         }
         if !image.memory.write_virt(args[2], &bytes) {
@@ -145,7 +170,8 @@ pub(super) fn query_file_security_info(
         return Err(NOACCESS);
     }
     let bytes = if named {
-        let path = process::process_string(&mut image.memory, args[0], true)?.ok_or(INVALID_PARAMETER)?;
+        let path =
+            process::process_string(&mut image.memory, args[0], true)?.ok_or(INVALID_PARAMETER)?;
         if path.is_empty() {
             return Err(123);
         }
@@ -156,7 +182,8 @@ pub(super) fn query_file_security_info(
         services.query_file_security(abi, &path, information)
     } else {
         services.query_file_handle_security(args[0], information)
-    }.map_err(status_error)?;
+    }
+    .map_err(status_error)?;
     if descriptor_output == 0 {
         return Ok(());
     }
@@ -223,7 +250,8 @@ pub(super) fn set_file_security_info(
         services.set_file_security(abi, &path, information, &bytes)
     } else {
         services.set_file_handle_security(args[0], information, &bytes)
-    }.map_err(status_error)
+    }
+    .map_err(status_error)
 }
 
 pub(super) struct State {
@@ -246,7 +274,6 @@ impl State {
             credential_buffers: alloc::vec::Vec::new(),
         }
     }
-
 }
 
 fn lsa_ntstatus_to_win_error(mut status: u32) -> u32 {
@@ -258,7 +285,9 @@ fn lsa_ntstatus_to_win_error(mut status: u32) -> u32 {
         status &= !0x1000_0000;
     }
     match status {
-        0x8007_0000..=0x8007_ffff | 0xc001_0000..=0xc001_ffff | 0xc007_0000..=0xc007_ffff => status & 0xffff,
+        0x8007_0000..=0x8007_ffff | 0xc001_0000..=0xc001_ffff | 0xc007_0000..=0xc007_ffff => {
+            status & 0xffff
+        }
         // STATUS_UNKNOWN_REVISION through STATUS_INVALID_SECURITY_DESCR
         // map in the same order to ERROR_UNKNOWN_REVISION through 1338.
         0xc000_0058..=0xc000_0079 => 1305 + (status - 0xc000_0058),
@@ -281,7 +310,10 @@ fn lsa_ntstatus_to_win_error(mut status: u32) -> u32 {
 }
 
 pub(super) fn invoke(
-    image: &mut GuestImage, name: &str, a: &[u64], services: &mut dyn GuestServices,
+    image: &mut GuestImage,
+    name: &str,
+    a: &[u64],
+    services: &mut dyn GuestServices,
 ) -> Option<Result<u64, u32>> {
     if name == "LsaNtStatusToWinError" {
         return Some(Ok(u64::from(lsa_ntstatus_to_win_error(a[0] as u32))));
@@ -335,7 +367,11 @@ pub(super) fn invoke(
         "GetAclInformation" | "SetAclInformation" => (1 << 2) | (1 << 3),
         "AddAce" => (1 << 1) | (1 << 2) | (1 << 4),
         "AddAccessAllowedAce" | "AddAccessDeniedAce" => (1 << 1) | (1 << 2),
-        "AddMandatoryAce" | "AddAccessAllowedAceEx" | "AddAccessDeniedAceEx" | "AddAccessAllowedObjectAce" | "AddAccessDeniedObjectAce" => (1 << 1) | (1 << 2) | (1 << 3),
+        "AddMandatoryAce"
+        | "AddAccessAllowedAceEx"
+        | "AddAccessDeniedAceEx"
+        | "AddAccessAllowedObjectAce"
+        | "AddAccessDeniedObjectAce" => (1 << 1) | (1 << 2) | (1 << 3),
         "AddAuditAccessObjectAce" => (1 << 1) | (1 << 2) | (1 << 3) | (1 << 7) | (1 << 8),
         "AddAuditAccessAce" => (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5),
         "AddAuditAccessAceEx" => (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 6),

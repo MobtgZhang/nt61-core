@@ -168,13 +168,11 @@ fn append_credential(
     bytes.resize(header + layout.size, 0);
     bytes[header + 4..header + 8].copy_from_slice(&GENERIC.to_le_bytes());
     let timestamp = header + layout.timestamp;
-    bytes[timestamp..timestamp + 8]
-        .copy_from_slice(&entry.last_written.to_le_bytes());
+    bytes[timestamp..timestamp + 8].copy_from_slice(&entry.last_written.to_le_bytes());
     let persist = header + layout.persist;
     bytes[persist..persist + 4].copy_from_slice(&SESSION.to_le_bytes());
     let blob_size = header + layout.blob_size;
-    bytes[blob_size..blob_size + 4]
-        .copy_from_slice(&(entry.blob.len() as u32).to_le_bytes());
+    bytes[blob_size..blob_size + 4].copy_from_slice(&(entry.blob.len() as u32).to_le_bytes());
     for (offset, string) in [
         (8, &entry.target),
         (layout.comment, &entry.comment),
@@ -247,7 +245,9 @@ fn enumerate(
     let prefix = if args[0] == 0 {
         &[][..]
     } else {
-        filter.strip_suffix(&[u16::from(b'*')]).ok_or(INVALID_PARAMETER)?
+        filter
+            .strip_suffix(&[u16::from(b'*')])
+            .ok_or(INVALID_PARAMETER)?
     };
     if prefix.contains(&u16::from(b'*')) {
         return Err(INVALID_PARAMETER);

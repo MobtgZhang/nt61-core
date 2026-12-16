@@ -61,7 +61,10 @@ pub unsafe fn sbi_call(
     asm!("ecall", inout("a0") error, inout("a1") value,
         in("a2") arg2, in("a3") arg3, in("a4") arg4, in("a5") arg5,
         in("a6") fid, in("a7") eid, options(nostack));
-    SbiRet { error: error as i64, value: value as i64 }
+    SbiRet {
+        error: error as i64,
+        value: value as i64,
+    }
 }
 
 // =====================================================================
@@ -246,7 +249,16 @@ pub unsafe fn ipi_send(hart_mask: u64) -> SbiRet {
 /// Send an IPI to a bitmap relative to an arbitrary hardware hart ID.
 /// Using a base avoids truncating sparse hart IDs above 63.
 pub unsafe fn ipi_send_range(hart_mask: u64, hart_mask_base: u64) -> SbiRet {
-    sbi_call(eid::IPI, 0 /* SEND_IPI */, hart_mask, hart_mask_base, 0, 0, 0, 0)
+    sbi_call(
+        eid::IPI,
+        0, /* SEND_IPI */
+        hart_mask,
+        hart_mask_base,
+        0,
+        0,
+        0,
+        0,
+    )
 }
 
 // =====================================================================

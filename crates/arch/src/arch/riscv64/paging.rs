@@ -816,7 +816,9 @@ fn map_root_tables_into_self(dst_pfn: u64) {
     let dst_pa = pfn_to_phys(dst_pfn);
     let flags = crate::mm::pte::PTE_P | crate::mm::pte::PTE_RW;
     let mut mapped = 0u64;
-    if page_is_mapped_in_root(dst_pfn, dst_pa) || map_page_in_root_quiet(dst_pfn, dst_pa, dst_pa, flags) {
+    if page_is_mapped_in_root(dst_pfn, dst_pa)
+        || map_page_in_root_quiet(dst_pfn, dst_pa, dst_pa, flags)
+    {
         mapped += 1;
     }
     let dst = dst_pa as *const u64;
@@ -827,7 +829,9 @@ fn map_root_tables_into_self(dst_pfn: u64) {
                 continue;
             }
             let l1_pa = pte_pa(e0);
-            if page_is_mapped_in_root(dst_pfn, l1_pa) || map_page_in_root_quiet(dst_pfn, l1_pa, l1_pa, flags) {
+            if page_is_mapped_in_root(dst_pfn, l1_pa)
+                || map_page_in_root_quiet(dst_pfn, l1_pa, l1_pa, flags)
+            {
                 mapped += 1;
             }
             let l1 = l1_pa as *const u64;
@@ -837,7 +841,9 @@ fn map_root_tables_into_self(dst_pfn: u64) {
                     continue;
                 }
                 let l2_pa = pte_pa(e1);
-                if page_is_mapped_in_root(dst_pfn, l2_pa) || map_page_in_root_quiet(dst_pfn, l2_pa, l2_pa, flags) {
+                if page_is_mapped_in_root(dst_pfn, l2_pa)
+                    || map_page_in_root_quiet(dst_pfn, l2_pa, l2_pa, flags)
+                {
                     mapped += 1;
                 }
             }
@@ -1222,8 +1228,7 @@ pub fn identity_map_region(pa: u64, size: u64) -> bool {
         let can_use_superpage = cur == aligned_2m && end.saturating_sub(cur) >= SUPERPAGE_SIZE;
         let l1_pte = unsafe { identity_l1_pte_for_at(root, cur) };
         if l1_pte.is_null() {
-            let used =
-                IDENTITY_PT_USED.load(Ordering::Relaxed);
+            let used = IDENTITY_PT_USED.load(Ordering::Relaxed);
             crate::hal::serial::write_string_always("[RVPGT] identity l1 fail cur=");
             crate::hal::serial::write_hex_u64_always(cur);
             crate::hal::serial::write_string_always(" root=");
@@ -1253,8 +1258,7 @@ pub fn identity_map_region(pa: u64, size: u64) -> bool {
 
         let pte = unsafe { identity_leaf_pte_for_at(root, cur) };
         if pte.is_null() {
-            let used =
-                IDENTITY_PT_USED.load(Ordering::Relaxed);
+            let used = IDENTITY_PT_USED.load(Ordering::Relaxed);
             crate::hal::serial::write_string_always("[RVPGT] identity leaf fail cur=");
             crate::hal::serial::write_hex_u64_always(cur);
             crate::hal::serial::write_string_always(" root=");
@@ -1279,7 +1283,12 @@ pub fn identity_map_region(pa: u64, size: u64) -> bool {
 pub fn init_bootstrap() {
     super::idt::install_vector();
     unsafe {
-        asm!("csrci sstatus, 2", "csrw satp, zero", "sfence.vma", options(nostack));
+        asm!(
+            "csrci sstatus, 2",
+            "csrw satp, zero",
+            "sfence.vma",
+            options(nostack)
+        );
     }
     init();
 }

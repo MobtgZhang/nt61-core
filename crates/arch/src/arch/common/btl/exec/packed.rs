@@ -12,7 +12,11 @@ fn signed(value: u64, lane: usize) -> i64 {
 }
 
 fn active_value(value: u64, lane: usize, is_signed: bool) -> i64 {
-    if is_signed { signed(value, lane) } else { value as i64 }
+    if is_signed {
+        signed(value, lane)
+    } else {
+        value as i64
+    }
 }
 
 fn clamp(value: i64, lane: usize, is_signed: bool) -> u64 {
@@ -50,14 +54,13 @@ pub(super) fn shift(mut value: [u8; 16], lane: usize, count: u64, shift: PackedS
     value
 }
 
-pub(super) fn arithmetic(
-    operation: PackedIntegerOp,
-    left: &mut [u8],
-    right: &[u8],
-) {
+pub(super) fn arithmetic(operation: PackedIntegerOp, left: &mut [u8], right: &[u8]) {
     use PackedIntegerOp::*;
     let lane = match operation {
-        Pack { lane, signed: is_signed } => {
+        Pack {
+            lane,
+            signed: is_signed,
+        } => {
             let mut result = [0; 16];
             let inputs = left.chunks_exact(lane).chain(right.chunks_exact(lane));
             for (dest, input) in result[..left.len()].chunks_exact_mut(lane / 2).zip(inputs) {
@@ -67,9 +70,20 @@ pub(super) fn arithmetic(
             left.copy_from_slice(&result[..left.len()]);
             return;
         }
-        Add(lane) | Subtract(lane) | Equal(lane) | Greater(lane) | Average(lane)
-        | SaturatingAdd { lane, .. } | SaturatingSubtract { lane, .. } => lane,
-        Min { signed } | Max { signed } => if signed { 2 } else { 1 },
+        Add(lane)
+        | Subtract(lane)
+        | Equal(lane)
+        | Greater(lane)
+        | Average(lane)
+        | SaturatingAdd { lane, .. }
+        | SaturatingSubtract { lane, .. } => lane,
+        Min { signed } | Max { signed } => {
+            if signed {
+                2
+            } else {
+                1
+            }
+        }
         MultiplyLowWords | MultiplyHighWords { .. } => 2,
         MultiplyAddWords => 4,
         MultiplyEvenDwords | SumAbsoluteDifferences => 8,
@@ -83,24 +97,37 @@ pub(super) fn arithmetic(
             Equal(_) => 0u64.wrapping_sub(u64::from(a == b)),
             Greater(_) => 0u64.wrapping_sub(u64::from(signed(a, lane) > signed(b, lane))),
             Average(_) => (a + b).div_ceil(2),
-            Min { signed } =>
-                active_value(a, lane, signed).min(active_value(b, lane, signed)) as u64,
-            Max { signed } =>
-                active_value(a, lane, signed).max(active_value(b, lane, signed)) as u64,
-            SaturatingAdd { signed, .. } =>
-                clamp(active_value(a, lane, signed) + active_value(b, lane, signed), lane, signed),
-            SaturatingSubtract { signed, .. } =>
-                clamp(active_value(a, lane, signed) - active_value(b, lane, signed), lane, signed),
+            Min { signed } => {
+                active_value(a, lane, signed).min(active_value(b, lane, signed)) as u64
+            }
+            Max { signed } => {
+                active_value(a, lane, signed).max(active_value(b, lane, signed)) as u64
+            }
+            SaturatingAdd { signed, .. } => clamp(
+                active_value(a, lane, signed) + active_value(b, lane, signed),
+                lane,
+                signed,
+            ),
+            SaturatingSubtract { signed, .. } => clamp(
+                active_value(a, lane, signed) - active_value(b, lane, signed),
+                lane,
+                signed,
+            ),
             MultiplyLowWords => a * b,
-            MultiplyHighWords { signed } =>
-                ((active_value(a, lane, signed) * active_value(b, lane, signed)) >> 16) as u64,
+            MultiplyHighWords { signed } => {
+                ((active_value(a, lane, signed) * active_value(b, lane, signed)) >> 16) as u64
+            }
             MultiplyEvenDwords => u64::from(a as u32) * u64::from(b as u32),
             MultiplyAddWords => {
                 let low = signed(a, 2) * signed(b, 2);
                 let high = signed(a >> 16, 2) * signed(b >> 16, 2);
                 (low + high) as u64
             }
-            SumAbsoluteDifferences => dest.iter().zip(source).map(|(a, b)| u64::from(a.abs_diff(*b))).sum(),
+            SumAbsoluteDifferences => dest
+                .iter()
+                .zip(source)
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum(),
             Pack { .. } => unreachable!(),
         };
         dest.copy_from_slice(&value.to_le_bytes()[..lane]);

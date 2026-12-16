@@ -55,19 +55,26 @@ fn execute(request: &mut Request) -> Result<Vec<u8>, u32> {
         nt61_abi::session_bridge::SERVICE_QUERY => super::session_service::service_query(path),
         nt61_abi::session_bridge::EVENT_LOG => super::session_service::event_log(path),
         nt61_abi::session_bridge::DISK_MANAGEMENT => super::session_service::disk_management(path),
-        nt61_abi::session_bridge::DISK_FRAGMENTATION => super::session_service::disk_fragmentation(path),
+        nt61_abi::session_bridge::DISK_FRAGMENTATION => {
+            super::session_service::disk_fragmentation(path)
+        }
         nt61_abi::session_bridge::LOCAL_SECURITY_POLICY if path.is_empty() => {
             super::session_service::local_security_policy()
         }
-        nt61_abi::session_bridge::REGISTRY_BROWSE => super::session_service::desktop_registry(path, None),
+        nt61_abi::session_bridge::REGISTRY_BROWSE => {
+            super::session_service::desktop_registry(path, None)
+        }
         nt61_abi::session_bridge::SYSTEM_RESTORE => super::session_service::restore_points(path),
         nt61_abi::session_bridge::UAC_SETTINGS => super::session_service::uac_settings(path),
-        nt61_abi::session_bridge::FIREWALL_SETTINGS => super::session_service::firewall_settings(path),
+        nt61_abi::session_bridge::FIREWALL_SETTINGS => {
+            super::session_service::firewall_settings(path)
+        }
         nt61_abi::session_bridge::FIREWALL_RULES => {
             let input = match path {
                 "list" => Vec::new(),
                 "add" | "remove"
-                    if request.capacity <= nt61_abi::session_bridge::FIREWALL_RULE_MAX_BYTES as u64 =>
+                    if request.capacity
+                        <= nt61_abi::session_bridge::FIREWALL_RULE_MAX_BYTES as u64 =>
                 {
                     copy_input(request.data, request.capacity as usize)?
                 }
@@ -99,9 +106,15 @@ fn execute(request: &mut Request) -> Result<Vec<u8>, u32> {
             }
             result
         }
-        nt61_abi::session_bridge::TFTP_CLIENT_FEATURE => super::session_service::tftp_client_feature(path),
+        nt61_abi::session_bridge::TFTP_CLIENT_FEATURE => {
+            super::session_service::tftp_client_feature(path)
+        }
         nt61_abi::session_bridge::OPTIONAL_WINDOWS_FEATURES if request.capacity <= 2 => {
-            let length = if path == "get" { 0 } else { request.capacity as usize };
+            let length = if path == "get" {
+                0
+            } else {
+                request.capacity as usize
+            };
             let input = copy_input(request.data, length)?;
             super::session_service::optional_windows_features(path, &input)
         }
@@ -109,7 +122,9 @@ fn execute(request: &mut Request) -> Result<Vec<u8>, u32> {
             let input = copy_input(request.data, request.capacity as usize)?;
             super::session_service::desktop_registry(path, Some(&input))
         }
-        nt61_abi::session_bridge::BOOT_MENU if path.is_empty() => super::session_service::boot_menu(),
+        nt61_abi::session_bridge::BOOT_MENU if path.is_empty() => {
+            super::session_service::boot_menu()
+        }
         nt61_abi::session_bridge::STARTUP_REGISTRY if path.is_empty() => {
             super::session_service::startup_registry()
         }
@@ -160,12 +175,12 @@ fn execute(request: &mut Request) -> Result<Vec<u8>, u32> {
             super::dialog_broker::command_discard(id)?;
             Ok(Vec::new())
         }
-        nt61_abi::session_bridge::ISCSI_DISCOVER => {
-            Ok(super::dialog_broker::iscsi_discover(path)?.to_le_bytes().to_vec())
-        }
-        nt61_abi::session_bridge::TELNET_START => {
-            Ok(super::dialog_broker::telnet_start(path)?.to_le_bytes().to_vec())
-        }
+        nt61_abi::session_bridge::ISCSI_DISCOVER => Ok(super::dialog_broker::iscsi_discover(path)?
+            .to_le_bytes()
+            .to_vec()),
+        nt61_abi::session_bridge::TELNET_START => Ok(super::dialog_broker::telnet_start(path)?
+            .to_le_bytes()
+            .to_vec()),
         nt61_abi::session_bridge::TELNET_IO => {
             let id = path.parse::<u64>().map_err(|_| STATUS_INVALID_PARAMETER)?;
             let buffer = copy_input(request.data, 2 + nt61_abi::session_bridge::TELNET_INPUT_MAX)?;

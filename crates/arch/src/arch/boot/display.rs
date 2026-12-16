@@ -1,22 +1,17 @@
 //! Boot-time display-mode selection, IRQ masking and boot animation.
 
 use crate::boot_types::BootMode;
+use crate::drivers::bootvid::{BOOT_ANIMATION_FADE_MS, BOOT_ANIMATION_FRAME_INTERVAL_MS};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static BOOT_ANIMATION_RUNNING: AtomicBool = AtomicBool::new(false);
 static BOOT_ANIMATION_TARGET_READY: AtomicBool = AtomicBool::new(false);
-static BOOT_ANIMATION_SEQUENCE_DONE: AtomicBool = AtomicBool::new(false);
 static BOOT_ANIMATION_FINISHED: AtomicBool = AtomicBool::new(false);
+static BOOT_ANIMATION_LOADER_ELAPSED_MS: AtomicU64 = AtomicU64::new(0);
 static BOOT_ANIMATION_STARTED_MS: AtomicU64 = AtomicU64::new(0);
 static BOOT_ANIMATION_LAST_FRAME_MS: AtomicU64 = AtomicU64::new(0);
-static BOOT_ANIMATION_ANIMATION_MS: AtomicU64 = AtomicU64::new(0);
+static BOOT_ANIMATION_FADE_STARTED_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 static BOOT_ANIMATION_PAINTING: AtomicBool = AtomicBool::new(false);
-
-const WIN7_ANIMATION_MS: u64 = 7_200;
-const WIN7_FRAME_INTERVAL_MS: u64 = 30;
-// Initialization may keep the boot CPU busy for seconds between polls.
-// Bound each advance so those gaps cannot skip the visible sequence.
-const WIN7_MAX_FRAME_STEP_MS: u64 = 100;
 
 /// Bring up the platform's text console (VGA mirror on x86_64,
 /// log-ring on the other architectures). Idempotent across
@@ -67,7 +62,7 @@ pub fn mask_all_irqs_for_polled_io() {
 
 /// Configure the boot-time display mode (logo, SOS, ...).
 ///
-/// `Desktop` / `Cmd`  -> Windows 7 logo + animation, no log output.
+/// `Desktop` / `Cmd`  -> NT 6.1 animation, no log output.
 /// `DebugCmd`         -> SOS mode (verbose log) + ntbtlog.
 /// `SafeMode`         -> SOS mode, distinct Safe Mode banner.
 pub fn configure_boot_display(mode: BootMode) {
@@ -81,7 +76,7 @@ pub fn configure_boot_display(mode: BootMode) {
     match mode {
         BootMode::Desktop | BootMode::Cmd => {
             set_boot_mode(BootDisplayMode::Normal);
-            crate::drivers::bootvid::paint_boot_screen(0);
+            crate::drivers::bootvid::set_gui_console_active(true);
         }
         BootMode::DebugCmd => {
             set_boot_mode(BootDisplayMode::Sos);
@@ -99,41 +94,43 @@ pub fn configure_boot_display(mode: BootMode) {
     }
 }
 
-/// Run the Windows 7 boot animation for Desktop / Cmd modes.
-///
-/// Animates the Windows 7 "Starting Windows" sequence from 0% to 100%
-/// over ~7.2 seconds, then releases the boot display.
+/// Start the normal boot animation for Desktop and CMD.
 pub fn run_boot_animation() {
+    start_boot_animation(0);
+}
+
+/// Resume the firmware sequence, or start it when the loader had no scanout.
+pub fn start_boot_animation(loader_elapsed_ms: u32) {
     if BOOT_ANIMATION_FINISHED.load(Ordering::Acquire) {
         crate::hal::serial::write_string_always("[ANIM] run skip finished\r\n");
         return;
     }
-    if BOOT_ANIMATION_RUNNING.swap(true, Ordering::AcqRel) {
-        crate::hal::serial::write_string_always("[ANIM] run skip already running\r\n");
+    if BOOT_ANIMATION_RUNNING.load(Ordering::Acquire)
+        || BOOT_ANIMATION_PAINTING.swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    if BOOT_ANIMATION_FINISHED.load(Ordering::Acquire)
+        || BOOT_ANIMATION_RUNNING.swap(true, Ordering::AcqRel)
+    {
+        BOOT_ANIMATION_PAINTING.store(false, Ordering::Release);
         return;
     }
     crate::hal::serial::write_string_always("[ANIM] run start\r\n");
 
-    BOOT_ANIMATION_TARGET_READY.store(false, Ordering::Release);
-    BOOT_ANIMATION_SEQUENCE_DONE.store(false, Ordering::Release);
-    BOOT_ANIMATION_FINISHED.store(false, Ordering::Release);
-    BOOT_ANIMATION_STARTED_MS.store(boot_now_ms(), Ordering::Release);
-    BOOT_ANIMATION_LAST_FRAME_MS.store(0, Ordering::Release);
-    BOOT_ANIMATION_ANIMATION_MS.store(0, Ordering::Release);
     crate::drivers::bootvid::set_gui_console_active(true);
-    crate::hal::serial::write_string_always("[ANIM] gui active\r\n");
-    crate::drivers::bootvid::vid_clear_black();
-    crate::hal::serial::write_string_always("[ANIM] clear done\r\n");
-    crate::drivers::bootvid::paint_boot_screen_time(0);
+    // Polls may arrive while the first frame is being prepared. Use the
+    // paint guard until the start timestamp and first frame are published.
+    let now_ms = boot_now_ms();
+    BOOT_ANIMATION_LOADER_ELAPSED_MS.store(u64::from(loader_elapsed_ms), Ordering::Relaxed);
+    crate::drivers::bootvid::paint_boot_screen_time(loader_elapsed_ms, 0);
+    BOOT_ANIMATION_STARTED_MS.store(now_ms, Ordering::Relaxed);
+    BOOT_ANIMATION_LAST_FRAME_MS.store(now_ms, Ordering::Relaxed);
+    if loader_elapsed_ms != 0 {
+        crate::hal::serial::write_string_always("[ANIM] kernel resumed loader frame\r\n");
+    }
     crate::hal::serial::write_string_always("[ANIM] first paint done\r\n");
-    BOOT_ANIMATION_LAST_FRAME_MS.store(
-        BOOT_ANIMATION_STARTED_MS.load(Ordering::Acquire),
-        Ordering::Release,
-    );
-
-    // The dedicated animation system thread advances the sequence while
-    // the boot thread keeps loading the desktop, so the first frame
-    // becomes visible as soon as the kernel owns the framebuffer.
+    BOOT_ANIMATION_PAINTING.store(false, Ordering::Release);
 }
 
 /// Whether the early boot animation still owns the boot display.
@@ -146,42 +143,29 @@ pub fn is_boot_animation_finished() -> bool {
     BOOT_ANIMATION_FINISHED.load(Ordering::Acquire)
 }
 
-/// Signal that the Ring-3 shell resources have been loaded. The
-/// animation thread finishes its current frame, clears the screen, and
-/// exits so the shell can take ownership of the framebuffer.
-pub fn mark_boot_animation_complete() {
-    BOOT_ANIMATION_TARGET_READY.store(true, Ordering::Release);
-}
-
 /// Safe/debug boots hand the display to the shell without starting a sequence.
 pub fn skip_boot_animation() {
     BOOT_ANIMATION_RUNNING.store(false, Ordering::Release);
-    BOOT_ANIMATION_SEQUENCE_DONE.store(true, Ordering::Release);
     BOOT_ANIMATION_FINISHED.store(true, Ordering::Release);
-    crate::ke::scheduler::set_early_ap_polling(false);
 }
 
-/// Block until the full Windows 7 sequence has played. CMD mode uses
-/// this because it has no desktop-ready handoff and must not enter the
-/// text console while the animation thread still owns the screen.
-pub fn wait_boot_animation_finished() {
-    while !BOOT_ANIMATION_SEQUENCE_DONE.load(Ordering::Acquire) {
-        poll_boot_animation();
-    }
-}
-
-/// Advance the boot animation from the clock-driven service poll.
-///
-/// The startup path is not always a scheduler thread, and the AP
-/// dispatch request can be missed under TCG. Driving the renderer from
-/// the timer poll keeps the sequence visible while SMSS loads the
-/// desktop shell without depending on IPI delivery.
-pub fn poll_boot_animation() {
-    let cpu = crate::ke::scheduler::get_current_cpu();
-    if cpu != 0 {
-        crate::drivers::bootvid::poll_animation_strip(cpu as u32);
+/// Release the scanout once the next owner is ready to paint.
+pub fn finish_boot_animation() {
+    if !is_boot_animation_running() {
         return;
     }
+    if !BOOT_ANIMATION_TARGET_READY.swap(true, Ordering::AcqRel) {
+        crate::hal::serial::write_string_always("[ANIM] display target ready\r\n");
+    }
+    while !is_boot_animation_finished() {
+        poll_boot_animation();
+        core::hint::spin_loop();
+    }
+}
+
+/// Present the frame for the current time from a boot phase, the display
+/// thread, or the handoff caller. The paint guard serializes all three.
+pub fn poll_boot_animation() {
     if !BOOT_ANIMATION_RUNNING.load(Ordering::Acquire)
         || BOOT_ANIMATION_PAINTING
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -191,22 +175,31 @@ pub fn poll_boot_animation() {
     }
 
     let now_ms = boot_now_ms();
-    let last_frame_ms = BOOT_ANIMATION_LAST_FRAME_MS.load(Ordering::Acquire);
-    let delta_ms = now_ms.saturating_sub(last_frame_ms);
-    if delta_ms >= WIN7_FRAME_INTERVAL_MS {
-        let animation_ms = BOOT_ANIMATION_ANIMATION_MS.load(Ordering::Acquire)
-            .saturating_add(delta_ms.min(WIN7_MAX_FRAME_STEP_MS))
-            .min(WIN7_ANIMATION_MS);
-        BOOT_ANIMATION_LAST_FRAME_MS.store(now_ms, Ordering::Release);
-        crate::drivers::bootvid::paint_boot_screen_time(animation_ms as u32);
-        BOOT_ANIMATION_ANIMATION_MS.store(animation_ms, Ordering::Release);
-        if animation_ms == WIN7_ANIMATION_MS {
-            // Publish completion only after the final image has been presented.
-            BOOT_ANIMATION_SEQUENCE_DONE.store(true, Ordering::Release);
-            BOOT_ANIMATION_FINISHED.store(true, Ordering::Release);
+    let last_frame_ms = BOOT_ANIMATION_LAST_FRAME_MS.load(Ordering::Relaxed);
+    if BOOT_ANIMATION_RUNNING.load(Ordering::Relaxed)
+        && now_ms.saturating_sub(last_frame_ms) >= BOOT_ANIMATION_FRAME_INTERVAL_MS
+    {
+        let started_ms = BOOT_ANIMATION_STARTED_MS.load(Ordering::Relaxed);
+        let elapsed_ms = now_ms
+            .saturating_sub(started_ms)
+            .saturating_add(BOOT_ANIMATION_LOADER_ELAPSED_MS.load(Ordering::Relaxed))
+            .min(u64::from(u32::MAX)) as u32;
+        let mut fade_started = BOOT_ANIMATION_FADE_STARTED_MS.load(Ordering::Relaxed);
+        if fade_started == u64::MAX
+            && BOOT_ANIMATION_TARGET_READY.load(Ordering::Acquire)
+        {
+            fade_started = now_ms;
+            BOOT_ANIMATION_FADE_STARTED_MS.store(now_ms, Ordering::Relaxed);
+        }
+        let fade_ms = now_ms
+            .saturating_sub(fade_started)
+            .min(u64::from(BOOT_ANIMATION_FADE_MS)) as u32;
+        BOOT_ANIMATION_LAST_FRAME_MS.store(now_ms, Ordering::Relaxed);
+        crate::drivers::bootvid::paint_boot_screen_time(elapsed_ms, fade_ms);
+        if fade_ms >= BOOT_ANIMATION_FADE_MS {
             BOOT_ANIMATION_RUNNING.store(false, Ordering::Release);
-            crate::ke::scheduler::set_early_ap_polling(false);
             crate::hal::serial::write_string_always("[ANIM] sequence complete\r\n");
+            BOOT_ANIMATION_FINISHED.store(true, Ordering::Release);
         }
     }
 

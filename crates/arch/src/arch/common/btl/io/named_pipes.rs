@@ -1,7 +1,7 @@
 //! Local BTL named-pipe instances. The guest handle belongs to its IoServices
 //! context, while the instance is shared by the server and client contexts.
 
-use super::{ACCESS_DENIED, INVALID_HANDLE, FILE_READ_DATA, FILE_WRITE_DATA};
+use super::{ACCESS_DENIED, FILE_READ_DATA, FILE_WRITE_DATA, INVALID_HANDLE};
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 
 #[cfg(not(test))]
@@ -70,10 +70,13 @@ pub(super) struct Endpoint {
 }
 
 pub fn name(path: &str) -> Option<&str> {
-    [r"\\.\pipe\", r"\??\pipe\", r"\Device\NamedPipe\"].into_iter().find_map(|prefix| {
-        path.get(..prefix.len()).filter(|head| head.eq_ignore_ascii_case(prefix))?;
-        path.get(prefix.len()..)
-    })
+    [r"\\.\pipe\", r"\??\pipe\", r"\Device\NamedPipe\"]
+        .into_iter()
+        .find_map(|prefix| {
+            path.get(..prefix.len())
+                .filter(|head| head.eq_ignore_ascii_case(prefix))?;
+            path.get(prefix.len()..)
+        })
 }
 
 fn normalized(name: &str) -> Result<String, u32> {
@@ -84,22 +87,34 @@ fn normalized(name: &str) -> Result<String, u32> {
 }
 
 impl Endpoint {
-    pub(super) fn create(id: u64, sid: Vec<u8>, name: &str, options: PipeOptions) -> Result<Self, u32> {
+    pub(super) fn create(
+        id: u64,
+        sid: Vec<u8>,
+        name: &str,
+        options: PipeOptions,
+    ) -> Result<Self, u32> {
         let name = normalized(name)?;
         let mut table = instances();
-        let mut matches = table.iter().filter(|instance| instance.server_open && instance.name == name);
+        let mut matches = table
+            .iter()
+            .filter(|instance| instance.server_open && instance.name == name);
         if let Some(existing) = matches.next() {
             if existing.owner_sid != sid || options.first_instance {
                 return Err(ACCESS_DENIED);
             }
-            if existing.max_instances != options.max_instances || existing.access != options.access {
+            if existing.max_instances != options.max_instances || existing.access != options.access
+            {
                 return Err(ACCESS_DENIED);
             }
-            if options.max_instances < 255 && matches.count() + 1 >= usize::from(options.max_instances) {
+            if options.max_instances < 255
+                && matches.count() + 1 >= usize::from(options.max_instances)
+            {
                 return Err(PIPE_BUSY);
             }
         }
-        if table.len() >= MAX_INSTANCES { return Err(NO_MEMORY); }
+        if table.len() >= MAX_INSTANCES {
+            return Err(NO_MEMORY);
+        }
         table.try_reserve(1).map_err(|_| NO_MEMORY)?;
         table.push(Instance {
             id,
@@ -110,7 +125,13 @@ impl Endpoint {
             server_open: true,
             client: Client::Available,
             generation: 0,
-            capacity: options.capacity.map(|size| if size == 0 { 4096 } else { size.min(MAX_BUFFER) }),
+            capacity: options.capacity.map(|size| {
+                if size == 0 {
+                    4096
+                } else {
+                    size.min(MAX_BUFFER)
+                }
+            }),
             queues: [VecDeque::new(), VecDeque::new()],
         });
         Ok(Self {
@@ -123,17 +144,39 @@ impl Endpoint {
         })
     }
 
-    pub(super) fn open(sid: &[u8], name: &str, access: u32, overlapped: bool, inheritable: bool) -> Result<Self, u32> {
+    pub(super) fn open(
+        sid: &[u8],
+        name: &str,
+        access: u32,
+        overlapped: bool,
+        inheritable: bool,
+    ) -> Result<Self, u32> {
         let name = normalized(name)?;
         let access = (access & 3)
-            | if access & 0x9000_0000 != 0 { FILE_READ_DATA } else { 0 }
-            | if access & 0x5000_0000 != 0 { FILE_WRITE_DATA } else { 0 };
+            | if access & 0x9000_0000 != 0 {
+                FILE_READ_DATA
+            } else {
+                0
+            }
+            | if access & 0x5000_0000 != 0 {
+                FILE_WRITE_DATA
+            } else {
+                0
+            };
         let mut table = instances();
-        let mut matches = table.iter_mut().filter(|instance| instance.server_open && instance.name == name).peekable();
+        let mut matches = table
+            .iter_mut()
+            .filter(|instance| instance.server_open && instance.name == name)
+            .peekable();
         let first = matches.peek().ok_or(NOT_FOUND)?;
-        let allowed = ((first.access & FILE_READ_DATA) << 1) | ((first.access & FILE_WRITE_DATA) >> 1);
-        if first.owner_sid != sid || access & !allowed != 0 { return Err(ACCESS_DENIED); }
-        let instance = matches.find(|instance| instance.client == Client::Available).ok_or(PIPE_BUSY)?;
+        let allowed =
+            ((first.access & FILE_READ_DATA) << 1) | ((first.access & FILE_WRITE_DATA) >> 1);
+        if first.owner_sid != sid || access & !allowed != 0 {
+            return Err(ACCESS_DENIED);
+        }
+        let instance = matches
+            .find(|instance| instance.client == Client::Available)
+            .ok_or(PIPE_BUSY)?;
         instance.client = Client::Open;
         Ok(Self {
             id: instance.id,
@@ -145,17 +188,28 @@ impl Endpoint {
         })
     }
 
-    fn with_instance<T>(&self, operation: impl FnOnce(&mut Instance) -> Result<T, u32>) -> Result<T, u32> {
+    fn with_instance<T>(
+        &self,
+        operation: impl FnOnce(&mut Instance) -> Result<T, u32>,
+    ) -> Result<T, u32> {
         let mut table = instances();
-        let instance = table.iter_mut().find(|instance| instance.id == self.id).ok_or(PIPE_DISCONNECTED)?;
-        if self.generation.is_some_and(|generation| generation != instance.generation) {
+        let instance = table
+            .iter_mut()
+            .find(|instance| instance.id == self.id)
+            .ok_or(PIPE_DISCONNECTED)?;
+        if self
+            .generation
+            .is_some_and(|generation| generation != instance.generation)
+        {
             return Err(PIPE_DISCONNECTED);
         }
         operation(instance)
     }
 
     pub(super) fn connect(&self, polling: bool) -> Result<(), u32> {
-        if self.generation.is_some() { return Err(INVALID_HANDLE); }
+        if self.generation.is_some() {
+            return Err(INVALID_HANDLE);
+        }
         self.with_instance(|instance| match instance.client {
             Client::Open if polling => Ok(()),
             Client::Open => Err(PIPE_CONNECTED),
@@ -166,9 +220,13 @@ impl Endpoint {
     }
 
     pub(super) fn disconnect(&self) -> Result<(), u32> {
-        if self.generation.is_some() { return Err(INVALID_HANDLE); }
+        if self.generation.is_some() {
+            return Err(INVALID_HANDLE);
+        }
         self.with_instance(|instance| {
-            if instance.client == Client::Available { return Err(PIPE_DISCONNECTED); }
+            if instance.client == Client::Available {
+                return Err(PIPE_DISCONNECTED);
+            }
             instance.generation = instance.generation.checked_add(1).ok_or(NO_MEMORY)?;
             instance.client = Client::Available;
             instance.queues.iter_mut().for_each(VecDeque::clear);
@@ -176,16 +234,36 @@ impl Endpoint {
         })
     }
 
-    pub(super) fn read(&self, max: usize, copy: impl FnOnce(&[u8]) -> Result<(), u32>) -> Result<usize, u32> {
-        if self.access & FILE_READ_DATA == 0 { return Err(ACCESS_DENIED); }
+    pub(super) fn read(
+        &self,
+        max: usize,
+        copy: impl FnOnce(&[u8]) -> Result<(), u32>,
+    ) -> Result<usize, u32> {
+        if self.access & FILE_READ_DATA == 0 {
+            return Err(ACCESS_DENIED);
+        }
         self.with_instance(|instance| {
             let server = self.generation.is_none();
-            if server && instance.client == Client::Available { return Err(PIPE_LISTENING); }
-            let peer_closed = if server { instance.client == Client::Closed } else { !instance.server_open };
+            if server && instance.client == Client::Available {
+                return Err(PIPE_LISTENING);
+            }
+            let peer_closed = if server {
+                instance.client == Client::Closed
+            } else {
+                !instance.server_open
+            };
             let queue = &mut instance.queues[usize::from(server)];
-            if max == 0 { return Ok(0); }
+            if max == 0 {
+                return Ok(0);
+            }
             if queue.is_empty() {
-                return Err(if peer_closed { PIPE_BROKEN } else if self.nonblocking { PIPE_EMPTY } else { 0x103 });
+                return Err(if peer_closed {
+                    PIPE_BROKEN
+                } else if self.nonblocking {
+                    PIPE_EMPTY
+                } else {
+                    0x103
+                });
             }
             let take = max.min(queue.len());
             copy(&queue.make_contiguous()[..take])?;
@@ -195,10 +273,14 @@ impl Endpoint {
     }
 
     pub(super) fn write(&self, bytes: &[u8]) -> Result<usize, u32> {
-        if self.access & FILE_WRITE_DATA == 0 { return Err(ACCESS_DENIED); }
+        if self.access & FILE_WRITE_DATA == 0 {
+            return Err(ACCESS_DENIED);
+        }
         self.with_instance(|instance| {
             let server = self.generation.is_none();
-            if server && instance.client == Client::Available { return Err(PIPE_LISTENING); }
+            if server && instance.client == Client::Available {
+                return Err(PIPE_LISTENING);
+            }
             if (server && instance.client == Client::Closed) || !instance.server_open {
                 return Err(PIPE_BROKEN);
             }
@@ -206,7 +288,9 @@ impl Endpoint {
             let queue = &mut instance.queues[index];
             let space = instance.capacity[index] - queue.len();
             let count = bytes.len().min(space);
-            if count == 0 && !bytes.is_empty() && !self.nonblocking { return Err(0x103); }
+            if count == 0 && !bytes.is_empty() && !self.nonblocking {
+                return Err(0x103);
+            }
             queue.try_reserve(count).map_err(|_| NO_MEMORY)?;
             queue.extend(&bytes[..count]);
             Ok(count)
@@ -217,10 +301,14 @@ impl Endpoint {
 impl Drop for Endpoint {
     fn drop(&mut self) {
         let mut table = instances();
-        let Some(index) = table.iter().position(|instance| instance.id == self.id) else { return; };
+        let Some(index) = table.iter().position(|instance| instance.id == self.id) else {
+            return;
+        };
         let instance = &mut table[index];
         if let Some(generation) = self.generation {
-            if generation != instance.generation { return; }
+            if generation != instance.generation {
+                return;
+            }
             instance.client = Client::Closed;
         } else {
             instance.server_open = false;

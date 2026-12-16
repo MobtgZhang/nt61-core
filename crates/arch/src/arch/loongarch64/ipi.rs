@@ -18,14 +18,21 @@ pub fn init_cpu() {
 }
 
 pub fn send(hardware_cpu: u32) {
-    assert!(hardware_cpu < (1 << 10), "IOCSR hardware CPU ID exceeds send field");
+    assert!(
+        hardware_cpu < (1 << 10),
+        "IOCSR hardware CPU ID exceeds send field"
+    );
     // Bit 31 requests blocking delivery, bits [25:16] select the hardware
     // core, and bits [4:0] select IPI action zero (mask 1 in STATUS).
-    unsafe { write_u32(SEND, (1 << 31) | (hardware_cpu << 16)); }
+    unsafe {
+        write_u32(SEND, (1 << 31) | (hardware_cpu << 16));
+    }
 }
 
 pub fn clear() {
-    unsafe { write_u32(CLEAR, SHOOTDOWN); }
+    unsafe {
+        write_u32(CLEAR, SHOOTDOWN);
+    }
 }
 
 pub fn pending() -> bool {

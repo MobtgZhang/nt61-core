@@ -157,11 +157,17 @@ pub extern "Rust" fn __smp_boot_secondary(root_pfn: u64) {
         write_mail(cpu, MAIL_GP, 0);
         write_mail(cpu, MAIL_ARGUMENT, cpu as u64);
         fence(Ordering::SeqCst);
-        write(cpu, MAIL_ENTRY, nt61_mips64el_secondary_start as *const () as usize as u32);
+        write(
+            cpu,
+            MAIL_ENTRY,
+            nt61_mips64el_secondary_start as *const () as usize as u32,
+        );
         let start = super::timer::get_system_time_ms();
         while __smp_cpu_count() <= cpu as u32 {
-            assert!(super::timer::get_system_time_ms().wrapping_sub(start) < 5000,
-                "MIPS64EL CPU {cpu} did not enter the kernel");
+            assert!(
+                super::timer::get_system_time_ms().wrapping_sub(start) < 5000,
+                "MIPS64EL CPU {cpu} did not enter the kernel"
+            );
             core::hint::spin_loop();
         }
     }
@@ -192,15 +198,22 @@ pub fn check_dispatch() {
     let expected = (1 << count) - 1;
     for cpu in 1..count {
         let thread = crate::ps::thread::ps_create_system_thread_affinity(
-            dispatch_worker as *const () as u64, u64::from(cpu), 1 << cpu,
+            dispatch_worker as *const () as u64,
+            u64::from(cpu),
+            1 << cpu,
         );
-        assert!(thread.success, "could not create SMP check worker for CPU {cpu}");
+        assert!(
+            thread.success,
+            "could not create SMP check worker for CPU {cpu}"
+        );
     }
     dispatch_count(0, expected);
     let start = super::timer::get_system_time_ms();
     while DISPATCH_DONE.load(Ordering::Acquire) != expected {
-        assert!(super::timer::get_system_time_ms().wrapping_sub(start) < 5000,
-            "MIPS64EL SMP check workers did not complete");
+        assert!(
+            super::timer::get_system_time_ms().wrapping_sub(start) < 5000,
+            "MIPS64EL SMP check workers did not complete"
+        );
         core::hint::spin_loop();
     }
     let updates = *DISPATCH_LOCK.lock();
@@ -208,11 +221,16 @@ pub fn check_dispatch() {
     let (completed, _) = crate::ke::tlb_shootdown::stats();
     SHOOTDOWN_IPI_CPUS.store(0, Ordering::Relaxed);
     crate::ke::tlb_shootdown::invalidate_va_all_cpus(0);
-    assert!(crate::ke::tlb_shootdown::stats().0 > completed, "MIPS64EL TLB shootdown was not acknowledged");
+    assert!(
+        crate::ke::tlb_shootdown::stats().0 > completed,
+        "MIPS64EL TLB shootdown was not acknowledged"
+    );
     let start = super::timer::get_system_time_ms();
     while SHOOTDOWN_IPI_CPUS.load(Ordering::Acquire) & (expected & !1) != expected & !1 {
-        assert!(super::timer::get_system_time_ms().wrapping_sub(start) < 5000,
-            "MIPS64EL TLB shootdown did not interrupt all secondary CPUs");
+        assert!(
+            super::timer::get_system_time_ms().wrapping_sub(start) < 5000,
+            "MIPS64EL TLB shootdown did not interrupt all secondary CPUs"
+        );
         core::hint::spin_loop();
     }
     crate::hal::serial::write_string_always(&alloc::format!(
@@ -231,8 +249,10 @@ fn dispatch_count(cpu: usize, expected: u32) {
     DISPATCH_STARTED.fetch_or(bit, Ordering::AcqRel);
     let start = super::timer::get_system_time_ms();
     while DISPATCH_STARTED.load(Ordering::Acquire) != expected {
-        assert!(super::timer::get_system_time_ms().wrapping_sub(start) < 5000,
-            "MIPS64EL SMP check workers did not reach the barrier");
+        assert!(
+            super::timer::get_system_time_ms().wrapping_sub(start) < 5000,
+            "MIPS64EL SMP check workers did not reach the barrier"
+        );
         core::hint::spin_loop();
     }
     for _ in 0..DISPATCH_ROUNDS {

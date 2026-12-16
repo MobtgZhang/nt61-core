@@ -28,12 +28,20 @@ pub(super) struct Bitmaps {
 
 impl Bitmaps {
     pub(super) fn new() -> Self {
-        Self { next_handle: BITMAP_HANDLE_BASE, objects: Vec::new() }
+        Self {
+            next_handle: BITMAP_HANDLE_BASE,
+            objects: Vec::new(),
+        }
     }
 
     fn insert(&mut self, bitmap: Bitmap) -> Result<u64, ApiError> {
-        let pixels: usize = self.objects.iter().map(|(_, object)| object.colors.len()).sum();
-        if self.objects.len() >= MAX_BITMAPS || pixels + bitmap.colors.len() > MAX_STORED_PIXELS
+        let pixels: usize = self
+            .objects
+            .iter()
+            .map(|(_, object)| object.colors.len())
+            .sum();
+        if self.objects.len() >= MAX_BITMAPS
+            || pixels + bitmap.colors.len() > MAX_STORED_PIXELS
             || self.next_handle >= BITMAP_HANDLE_BASE + 0x0100_0000
         {
             return Err(1816u32.into());
@@ -54,7 +62,10 @@ impl Bitmaps {
     }
 
     pub(super) fn get(&self, handle: u64) -> Option<&Bitmap> {
-        self.objects.iter().find(|(id, _)| *id == handle).map(|(_, bitmap)| bitmap)
+        self.objects
+            .iter()
+            .find(|(id, _)| *id == handle)
+            .map(|(_, bitmap)| bitmap)
     }
 }
 
@@ -63,9 +74,11 @@ pub(super) struct ImageEntry {
     colors_and_mask: Vec<u32>,
 }
 
-fn bitmap_bytes(image: &mut GuestImage, services: &mut dyn GuestServices, path: u64)
-    -> Result<Vec<u8>, ApiError>
-{
+fn bitmap_bytes(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    path: u64,
+) -> Result<Vec<u8>, ApiError> {
     let create = catalog::find("kernel32.dll", "CreateFileW").ok_or(ApiError::Unsupported)?;
     let fetch = catalog::find("kernel32.dll", "ReadFile").ok_or(ApiError::Unsupported)?;
     let close = catalog::find("kernel32.dll", "CloseHandle").ok_or(ApiError::Unsupported)?;
@@ -95,10 +108,14 @@ fn bitmap_bytes(image: &mut GuestImage, services: &mut dyn GuestServices, path: 
 
 fn decode_bitmap(bytes: &[u8], file: bool) -> Option<Bitmap> {
     let field = |offset: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+        Some(u32::from_le_bytes(
+            bytes.get(offset..offset + 4)?.try_into().ok()?,
+        ))
     };
     let dib = if file {
-        if bytes.get(..2)? != b"BM" { return None; }
+        if bytes.get(..2)? != b"BM" {
+            return None;
+        }
         14
     } else {
         0
@@ -112,8 +129,10 @@ fn decode_bitmap(bytes: &[u8], file: bool) -> Option<Bitmap> {
     let height = signed_height.unsigned_abs() as usize;
     let planes_and_depth = field(dib + 12)?;
     let depth = (planes_and_depth >> 16) as usize;
-    if planes_and_depth as u16 != 1 || !matches!(depth, 1 | 4 | 8 | 24)
-        || !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height)
+    if planes_and_depth as u16 != 1
+        || !matches!(depth, 1 | 4 | 8 | 24)
+        || !(1..=MAX_DIMENSION).contains(&width)
+        || !(1..=MAX_DIMENSION).contains(&height)
     {
         return None;
     }
@@ -123,13 +142,21 @@ fn decode_bitmap(bytes: &[u8], file: bool) -> Option<Bitmap> {
     }
     let palette_used = usize::try_from(field(dib + 32)?).ok()?;
     let indexed = depth <= 8;
-    let palette_size = if indexed && palette_used == 0 { 1 << depth } else { palette_used };
+    let palette_size = if indexed && palette_used == 0 {
+        1 << depth
+    } else {
+        palette_used
+    };
     if (indexed && palette_size > 1 << depth) || palette_size > MAX_STORED_PIXELS {
         return None;
     }
     let palette_end = dib + header + palette_size * 4;
     let palette = bytes.get(dib + header..palette_end)?;
-    let offset = if file { usize::try_from(field(10)?).ok()? } else { palette_end };
+    let offset = if file {
+        usize::try_from(field(10)?).ok()?
+    } else {
+        palette_end
+    };
     if offset < palette_end {
         return None;
     }
@@ -138,12 +165,17 @@ fn decode_bitmap(bytes: &[u8], file: bool) -> Option<Bitmap> {
     let mut colors = Vec::new();
     colors.try_reserve_exact(pixels).ok()?;
     for row in 0..height {
-        let source = if signed_height < 0 { row } else { height - row - 1 };
+        let source = if signed_height < 0 {
+            row
+        } else {
+            height - row - 1
+        };
         let row_data = &rows[source * stride..(source + 1) * stride];
         for column in 0..width {
             let color = if indexed {
                 let bit = column * depth;
-                let index = (usize::from(row_data[bit / 8]) >> (8 - depth - bit % 8)) & ((1 << depth) - 1);
+                let index =
+                    (usize::from(row_data[bit / 8]) >> (8 - depth - bit % 8)) & ((1 << depth) - 1);
                 palette.get(index * 4..index * 4 + 3)?
             } else {
                 &row_data[column * 3..column * 3 + 3]
@@ -151,11 +183,17 @@ fn decode_bitmap(bytes: &[u8], file: bool) -> Option<Bitmap> {
             colors.push(u32::from_le_bytes([color[2], color[1], color[0], 0]));
         }
     }
-    Some(Bitmap { width, height, colors })
+    Some(Bitmap {
+        width,
+        height,
+        colors,
+    })
 }
 
 pub(in super::super) fn load_bitmap(
-    image: &mut GuestImage, args: &[u64], services: &mut dyn GuestServices,
+    image: &mut GuestImage,
+    args: &[u64],
+    services: &mut dyn GuestServices,
 ) -> Result<u64, ApiError> {
     let flags = args[5] as u32;
     if flags & !(LR_LOADFROMFILE | LR_CREATEDIBSECTION) != 0 {
@@ -163,22 +201,37 @@ pub(in super::super) fn load_bitmap(
     }
     let from_file = flags & LR_LOADFROMFILE != 0;
     let bytes = if from_file {
-        if args[0] != 0 { return Err(87u32.into()); }
+        if args[0] != 0 {
+            return Err(87u32.into());
+        }
         bitmap_bytes(image, services, args[1])?
     } else {
         resources::template(image, services, args[0], 2, args[1], MAX_BUFFER)?
     };
     let bitmap = decode_bitmap(&bytes, from_file).ok_or(INVALID_BITMAP)?;
-    let width = if args[3] == 0 { bitmap.width } else { args[3] as u32 as usize };
-    let height = if args[4] == 0 { bitmap.height } else { args[4] as u32 as usize };
-    image.win32.gui.bitmaps.insert(resize_bitmap(bitmap, width, height)?)
+    let width = if args[3] == 0 {
+        bitmap.width
+    } else {
+        args[3] as u32 as usize
+    };
+    let height = if args[4] == 0 {
+        bitmap.height
+    } else {
+        args[4] as u32 as usize
+    };
+    image
+        .win32
+        .gui
+        .bitmaps
+        .insert(resize_bitmap(bitmap, width, height)?)
 }
 
 fn resize_bitmap(bitmap: Bitmap, width: usize, height: usize) -> Result<Bitmap, ApiError> {
     if (width, height) == (bitmap.width, bitmap.height) {
         return Ok(bitmap);
     }
-    if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height)
+    if !(1..=MAX_DIMENSION).contains(&width)
+        || !(1..=MAX_DIMENSION).contains(&height)
         || width * height > MAX_STORED_PIXELS
     {
         return Err(87u32.into());
@@ -191,27 +244,47 @@ fn resize_bitmap(bitmap: Bitmap, width: usize, height: usize) -> Result<Bitmap, 
             colors.push(bitmap.colors[source + column * bitmap.width / width]);
         }
     }
-    Ok(Bitmap { width, height, colors })
+    Ok(Bitmap {
+        width,
+        height,
+        colors,
+    })
 }
 
 pub(super) fn add_masked(state: &mut State, list: u64, bitmap: u64, key: u32) -> u64 {
-    let Some(bitmap) = state.bitmaps.objects.iter().find(|(handle, _)| *handle == bitmap)
+    let Some(bitmap) = state
+        .bitmaps
+        .objects
+        .iter()
+        .find(|(handle, _)| *handle == bitmap)
         .map(|(_, object)| object)
-    else { return ADD_FAILED; };
-    let stored: usize = state.image_lists.iter().flat_map(|list| &list.entries)
-        .map(|entry| entry.colors_and_mask.len()).sum();
-    let Some(list) = state.image_lists.iter_mut().find(|entry| entry.handle == list) else {
+    else {
+        return ADD_FAILED;
+    };
+    let stored: usize = state
+        .image_lists
+        .iter()
+        .flat_map(|list| &list.entries)
+        .map(|entry| entry.colors_and_mask.len())
+        .sum();
+    let Some(list) = state
+        .image_lists
+        .iter_mut()
+        .find(|entry| entry.handle == list)
+    else {
         return ADD_FAILED;
     };
     let width = list.width as usize;
     let height = list.height as usize;
-    if bitmap.height != height || !bitmap.width.is_multiple_of(width)
+    if bitmap.height != height
+        || !bitmap.width.is_multiple_of(width)
         || stored + bitmap.colors.len() > MAX_STORED_PIXELS
     {
         return ADD_FAILED;
     }
     let count = bitmap.width / width;
-    if list.count as usize + count > MAX_IMAGES as usize || list.entries.try_reserve(count).is_err() {
+    if list.count as usize + count > MAX_IMAGES as usize || list.entries.try_reserve(count).is_err()
+    {
         return ADD_FAILED;
     }
     let Ok(entries) = masked_entries(bitmap, width, list.count, list.masked, key) else {
@@ -223,10 +296,18 @@ pub(super) fn add_masked(state: &mut State, list: u64, bitmap: u64, key: u32) ->
     u64::from(first)
 }
 
-fn masked_entries(bitmap: &Bitmap, width: usize, first: u32, masked: bool, key: u32)
-    -> Result<Vec<ImageEntry>, alloc::collections::TryReserveError>
-{
-    let key = if key == CLR_DEFAULT { bitmap.colors[0] } else { key & 0x00ff_ffff };
+fn masked_entries(
+    bitmap: &Bitmap,
+    width: usize,
+    first: u32,
+    masked: bool,
+    key: u32,
+) -> Result<Vec<ImageEntry>, alloc::collections::TryReserveError> {
+    let key = if key == CLR_DEFAULT {
+        bitmap.colors[0]
+    } else {
+        key & 0x00ff_ffff
+    };
     let count = bitmap.width / width;
     let mut entries = Vec::new();
     entries.try_reserve_exact(count)?;
@@ -236,10 +317,17 @@ fn masked_entries(bitmap: &Bitmap, width: usize, first: u32, masked: bool, key: 
         let start = index * width;
         for row in bitmap.colors.chunks_exact(bitmap.width) {
             colors_and_mask.extend(row[start..start + width].iter().map(|&color| {
-                if masked && color == key { 0 } else { 0xff00_0000 | color }
+                if masked && color == key {
+                    0
+                } else {
+                    0xff00_0000 | color
+                }
             }));
         }
-        entries.push(ImageEntry { index: first + index as u32, colors_and_mask });
+        entries.push(ImageEntry {
+            index: first + index as u32,
+            colors_and_mask,
+        });
     }
     Ok(entries)
 }
@@ -301,9 +389,15 @@ mod tests {
         file[22..26].copy_from_slice(&2i32.to_le_bytes());
         file[26..30].copy_from_slice(&[1, 0, 24, 0]);
         file[54..].copy_from_slice(&[0xff, 0, 0, 0xa5, 0, 0, 0xff, 0xa5]);
-        assert_eq!(decode_bitmap(&file, true).unwrap().colors, [0x0000ff, 0xff0000]);
+        assert_eq!(
+            decode_bitmap(&file, true).unwrap().colors,
+            [0x0000ff, 0xff0000]
+        );
         file[22..26].copy_from_slice(&(-2i32).to_le_bytes());
-        assert_eq!(decode_bitmap(&file, true).unwrap().colors, [0xff0000, 0x0000ff]);
+        assert_eq!(
+            decode_bitmap(&file, true).unwrap().colors,
+            [0xff0000, 0x0000ff]
+        );
         assert!(decode_bitmap(&file[..61], true).is_none());
     }
 }

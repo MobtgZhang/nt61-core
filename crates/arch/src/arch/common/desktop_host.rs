@@ -105,7 +105,9 @@ fn clipped_rect(x: u32, y: u32, width: u32, height: u32) -> Option<(u32, u32, u3
 
 /// Fill a rectangle with an opaque 24-bit RGB color.
 pub fn fill_rect(x: u32, y: u32, width: u32, height: u32, rgb: u32) -> u64 {
-    if !super::session_service::desktop_io_allowed(){return 0xC0000022;}
+    if !super::session_service::desktop_io_allowed() {
+        return 0xC0000022;
+    }
     let Some((x, y, width, height)) = clipped_rect(x, y, width, height) else {
         return STATUS_SUCCESS;
     };
@@ -133,7 +135,9 @@ pub fn fill_rect(x: u32, y: u32, width: u32, height: u32, rgb: u32) -> u64 {
 ///
 /// `text` must point to `length` readable user bytes.
 pub unsafe fn draw_text(text: *const u8, length: usize, x: u32, y: u32, fg: u32, bg: u32) -> u64 {
-    if !super::session_service::desktop_io_allowed(){return 0xC0000022;}
+    if !super::session_service::desktop_io_allowed() {
+        return 0xC0000022;
+    }
     if text.is_null() || length == 0 || length > 255 {
         return STATUS_INVALID_PARAMETER;
     }
@@ -163,7 +167,9 @@ pub unsafe fn draw_rgba(
     height: u32,
     stride_bytes: usize,
 ) -> u64 {
-    if !super::session_service::desktop_io_allowed(){return 0xC0000022;}
+    if !super::session_service::desktop_io_allowed() {
+        return 0xC0000022;
+    }
     let Some(source_width) = (width as usize).checked_mul(4) else {
         return STATUS_INVALID_PARAMETER;
     };
@@ -176,7 +182,8 @@ pub unsafe fn draw_rgba(
         return STATUS_SUCCESS;
     };
     // The final row only needs the visible pixels, not the remaining stride.
-    let readable_end = (clip_height as usize - 1).checked_mul(stride_bytes)
+    let readable_end = (clip_height as usize - 1)
+        .checked_mul(stride_bytes)
         .and_then(|n| n.checked_add(clip_width as usize * 4))
         .and_then(|n| (pixels as usize).checked_add(n));
     if readable_end.is_none() {
@@ -185,6 +192,7 @@ pub unsafe fn draw_rgba(
     let framebuffer = framebuffer_impl::info();
     let direct = framebuffer.bpp == 32 && framebuffer.address != 0;
     // Bounded stack use, independent of display width. No allocation on cursor blits.
+    let mut handoff_pending = crate::arch::boot::is_boot_animation_running();
     let mut storage = [0u8; 1024];
     for row in 0..clip_height as usize {
         let mut column = 0usize;
@@ -194,23 +202,40 @@ pub unsafe fn draw_rgba(
             let source = (pixels as usize + row * stride_bytes + column * 4) as u64;
             if crate::ntoskrnl::mm::user_copy::copy_from_user(bytes, source).is_err() {
                 // Earlier chunks may already be visible.
-                framebuffer_impl::mark_damage(destination_x, destination_y, clip_width, clip_height);
+                framebuffer_impl::mark_damage(
+                    destination_x,
+                    destination_y,
+                    clip_width,
+                    clip_height,
+                );
                 return STATUS_INVALID_PARAMETER;
+            }
+            if handoff_pending {
+                // Finish before the first validated LogonUI pixels can
+                // compete with the animation for the framebuffer.
+                crate::arch::boot::finish_boot_animation();
+                handoff_pending = false;
             }
             for index in 0..count {
                 let offset = index * 4;
                 let alpha = bytes[offset + 3] as u32;
-                if alpha == 0 { continue; }
+                if alpha == 0 {
+                    continue;
+                }
                 let dx = destination_x + (column + index) as u32;
                 let dy = destination_y + row as u32;
-                let target = (framebuffer.address as usize + dy as usize * framebuffer.pitch as usize
+                let target = (framebuffer.address as usize
+                    + dy as usize * framebuffer.pitch as usize
                     + dx as usize * 4) as *mut u32;
                 let mut red = bytes[offset] as u32;
                 let mut green = bytes[offset + 1] as u32;
                 let mut blue = bytes[offset + 2] as u32;
                 if alpha != 255 {
-                    let background = if direct { Some(target.read_volatile()) }
-                        else { framebuffer_impl::get_pixel(dx, dy) };
+                    let background = if direct {
+                        Some(target.read_volatile())
+                    } else {
+                        framebuffer_impl::get_pixel(dx, dy)
+                    };
                     if let Some(bg) = background {
                         let inverse = 255 - alpha;
                         red = (red * alpha + ((bg >> 16) & 255) * inverse) / 255;
@@ -219,8 +244,11 @@ pub unsafe fn draw_rgba(
                     }
                 }
                 let color = (red << 16) | (green << 8) | blue;
-                if direct { target.write_volatile(color); }
-                else { framebuffer_impl::set_pixel(dx, dy, color); }
+                if direct {
+                    target.write_volatile(color);
+                } else {
+                    framebuffer_impl::set_pixel(dx, dy, color);
+                }
             }
             column += count;
         }
@@ -242,7 +270,9 @@ pub unsafe fn draw_rgba(
 ///
 /// `key` must point to one writable user byte.
 pub unsafe fn poll_key(key: *mut u8) -> u64 {
-    if !super::session_service::desktop_io_allowed(){return 0xC0000022;}
+    if !super::session_service::desktop_io_allowed() {
+        return 0xC0000022;
+    }
     if key.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
@@ -268,12 +298,15 @@ pub unsafe fn poll_key(key: *mut u8) -> u64 {
 ///
 /// `state` must point to writable user memory of at least 16 bytes.
 pub unsafe fn poll_mouse(state_pointer: *mut DesktopMouseState) -> u64 {
-    if !super::session_service::desktop_io_allowed(){return 0xC0000022;}
+    if !super::session_service::desktop_io_allowed() {
+        return 0xC0000022;
+    }
     if state_pointer.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
     crate::drivers::input::virtio_input::poll();
-    let Some((x, y, buttons, wheel)) = crate::drivers::input::virtio_input::pop_mouse_report() else {
+    let Some((x, y, buttons, wheel)) = crate::drivers::input::virtio_input::pop_mouse_report()
+    else {
         return 0;
     };
     let state = DesktopMouseState {
@@ -291,7 +324,6 @@ pub unsafe fn poll_mouse(state_pointer: *mut DesktopMouseState) -> u64 {
     }
 }
 
-
 // Scalar shell queries avoid exposing kernel layouts or passing unvalidated pointers.
 pub const SYS_DESKTOP_TIME: u32 = 0x0306;
 pub const SYS_DESKTOP_TICKS: u32 = 0x0307;
@@ -299,20 +331,26 @@ pub const SYS_DESKTOP_AUDIO: u32 = 0x0308;
 pub const SYS_DESKTOP_DEVICES: u32 = 0x0309;
 
 pub fn shell_time() -> u64 {
-    if crate::ntoskrnl::ke::time::get_wall_clock_base() == 0 { return 0; }
+    if crate::ntoskrnl::ke::time::get_wall_clock_base() == 0 {
+        return 0;
+    }
     crate::ntoskrnl::ke::time::get_system_time()
 }
 /// UI deadlines use the hardware clock, which advances even when timer IRQ
 /// delivery is delayed during a foreground syscall or early scheduler bring-up.
-pub fn shell_ticks() -> u64 { crate::hal::common::pit::get_system_time_ms() }
+pub fn shell_ticks() -> u64 {
+    crate::hal::common::pit::get_system_time_ms()
+}
 pub fn shell_devices() -> u64 {
     u64::from(crate::drivers::audio::playback::stats().backend != 0)
         | ((crate::drivers::net::nic_count() as u64) << 8)
 }
 pub fn shell_audio(volume: u64, muted: u64) -> u64 {
-    if volume > 100 || muted > 1 { return STATUS_INVALID_PARAMETER; }
-    match super::session_service::set_audio_output(volume as u8,muted!=0) {
-        Ok(())=>STATUS_SUCCESS,
-        Err(code)=>u64::from(code),
+    if volume > 100 || muted > 1 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    match super::session_service::set_audio_output(volume as u8, muted != 0) {
+        Ok(()) => STATUS_SUCCESS,
+        Err(code) => u64::from(code),
     }
 }

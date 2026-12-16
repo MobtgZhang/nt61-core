@@ -43,7 +43,9 @@ fn read_x86_32_stack_args(
 ) -> Option<[usize; 8]> {
     const WORD_SIZE: usize = core::mem::size_of::<u32>();
     let mut raw = [0u8; 8 * WORD_SIZE];
-    if count > raw.len() / WORD_SIZE { return None; }
+    if count > raw.len() / WORD_SIZE {
+        return None;
+    }
     let bytes = count * WORD_SIZE;
     let n = memory.read_virt(stack_base, &mut raw[..bytes]);
     if n < bytes {
@@ -71,7 +73,9 @@ fn read_x86_64_stack_args_into(
 
     const WORD_SIZE: usize = core::mem::size_of::<u64>();
     let mut raw = [0u8; 4 * WORD_SIZE];
-    if count > raw.len() / WORD_SIZE || count > out.len() { return false; }
+    if count > raw.len() / WORD_SIZE || count > out.len() {
+        return false;
+    }
     let bytes = count * WORD_SIZE;
     let n = memory.read_virt(stack_base, &mut raw[..bytes]);
     if n < bytes {
@@ -106,7 +110,9 @@ pub unsafe fn dispatch_nt_syscall(
     let arg_count = entry.arg_count as usize;
     // These legacy native handlers read trailing usize values directly. Do not
     // let them consume a 32-bit argument block as a native stack frame.
-    if abi != GuestAbi::X86_64 && arg_count > 8 { return BridgeOutcome::InvalidService; }
+    if abi != GuestAbi::X86_64 && arg_count > 8 {
+        return BridgeOutcome::InvalidService;
+    }
     let normalized = normalize_syscall_args(abi, guest_regs);
     let (register_args, register_count, stack_pointer) = match abi {
         GuestAbi::X86_64 => {

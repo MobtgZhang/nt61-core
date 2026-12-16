@@ -30,4 +30,6 @@ pub mod nt {
 /// Scalar native-number conversion is deliberately unavailable. Use
 /// `common::btl::nt61::dispatch` with a complete guest register context and
 /// typed services; matching a numeric host SSDT slot is not ABI conversion.
-pub fn translate_nt_syscall(_nr: u32) -> Option<u64> { None }
+pub fn translate_nt_syscall(_nr: u32) -> Option<u64> {
+    None
+}

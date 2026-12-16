@@ -36,12 +36,20 @@ static ENABLED_MASK: AtomicU32 = AtomicU32::new(0);
 /// scheduler quanta; guest instructions must not be handed directly to SRET.
 pub fn start_thread(guest_pc: u64, guest_sp: u64, mode: DecMode) -> super::GuestThread {
     use crate::arch::common::btl::ir::DecodeMode;
-    super::GuestThread::new(match mode { DecMode::Mode32 => DecodeMode::X86,
-        DecMode::Mode64 => DecodeMode::X64 }, guest_pc, guest_sp)
+    super::GuestThread::new(
+        match mode {
+            DecMode::Mode32 => DecodeMode::X86,
+            DecMode::Mode64 => DecodeMode::X64,
+        },
+        guest_pc,
+        guest_sp,
+    )
 }
 
 /// Native entry is unavailable; never hand an experimental code pointer to SRET.
-pub fn translate_and_dispatch(_guest_va: u64) -> u64 { 0 }
+pub fn translate_and_dispatch(_guest_va: u64) -> u64 {
+    0
+}
 
 /// Router for the BTL guest's `syscall` instruction. Mirrors
 /// [`crate::arch::riscv64::syscall::dispatch_syscall`] but is

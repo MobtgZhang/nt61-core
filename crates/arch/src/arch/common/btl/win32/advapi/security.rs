@@ -430,7 +430,11 @@ fn set_entries_in_acl(image: &mut GuestImage, a: &[u64]) -> Result<(), u32> {
     let sid_offset = trustee + if width == 4 { 16 } else { 24 };
     let entry_size = sid_offset + width;
     for index in 0..count {
-        let entry = read(&mut image.memory, addr(a[1], index * entry_size)?, entry_size)?;
+        let entry = read(
+            &mut image.memory,
+            addr(a[1], index * entry_size)?,
+            entry_size,
+        )?;
         let mode = u32le(&entry, 4);
         let flags = u32le(&entry, 8);
         if flags & !0x1f != 0 {
@@ -480,9 +484,9 @@ fn set_entries_in_acl(image: &mut GuestImage, a: &[u64]) -> Result<(), u32> {
         let position = if kind == 1 {
             0
         } else {
-            aces.iter().position(|old| {
-                matches!(old[0], 0 | 5 | 9 | 11) || old[1] & INHERITED_ACE != 0
-            }).unwrap_or(aces.len())
+            aces.iter()
+                .position(|old| matches!(old[0], 0 | 5 | 9 | 11) || old[1] & INHERITED_ACE != 0)
+                .unwrap_or(aces.len())
         };
         aces.insert(position, ace);
     }
@@ -544,7 +548,12 @@ fn add_aces(
 }
 
 #[derive(Clone, Copy)]
-enum ObjectAceKind { Allowed, Denied, Audit, Mandatory }
+enum ObjectAceKind {
+    Allowed,
+    Denied,
+    Audit,
+    Mandatory,
+}
 
 /// Append the SP1 object ACE, or its ordinary ACE fallback.
 /// Native references: scripts/fixtures/sp1-{object,denied-object,audit-object,mandatory}-ace.tsv.
@@ -554,13 +563,19 @@ fn add_object_ace(m: &mut dyn GuestMemory, a: &[u64], kind: ObjectAceKind) -> Re
     let mandatory = matches!(kind, ObjectAceKind::Mandatory);
     // SP1 checks SID validity and the complete authority before ACL revision.
     // It accepts any valid subauthority count and RID for authority 16.
-    if mandatory && s[2..8] != [0, 0, 0, 0, 0, 16] { return Err(PARAM); }
+    if mandatory && s[2..8] != [0, 0, 0, 0, 0, 16] {
+        return Err(PARAM);
+    }
     let mut h = read(m, a[0], 8)?;
     let object = a[4] != 0 || a[5] != 0;
     if h[0] > 4 || a[1] > 4 || (object && a[1] != 4) {
         return Err(1306); // ERROR_REVISION_MISMATCH, not UNKNOWN_REVISION.
     }
-    let valid_flags = if matches!(kind, ObjectAceKind::Audit) { 0xdf } else { 0x1f };
+    let valid_flags = if matches!(kind, ObjectAceKind::Audit) {
+        0xdf
+    } else {
+        0x1f
+    };
     if a[2] & !valid_flags != 0 || (mandatory && a[3] & !7 != 0) {
         return Err(if mandatory { PARAM } else { 1004 });
     }
@@ -589,15 +604,22 @@ fn add_object_ace(m: &mut dyn GuestMemory, a: &[u64], kind: ObjectAceKind) -> Re
                 0..=3 => 8,
                 4 => 12,
                 _ => {
-                    if h[0] < 4 || size < 12 { return Err(ACL); }
+                    if h[0] < 4 || size < 12 {
+                        return Err(ACL);
+                    }
                     let flags = u32le(&bytes, 8);
-                    12 + if flags & 1 != 0 { 16 } else { 0 }
-                        + if flags & 2 != 0 { 16 } else { 0 }
+                    12 + if flags & 1 != 0 { 16 } else { 0 } + if flags & 2 != 0 { 16 } else { 0 }
                 }
             };
-            let minimum = match ace[0] { 0..=3 => 16, 4 => 24, _ => sid_at + 12 };
-            if size % 4 != 0 || size < minimum || (ace[0] == 4 &&
-                (h[0] < 3 || u16le(&bytes, 8) != 1)) {
+            let minimum = match ace[0] {
+                0..=3 => 16,
+                4 => 24,
+                _ => sid_at + 12,
+            };
+            if size % 4 != 0
+                || size < minimum
+                || (ace[0] == 4 && (h[0] < 3 || u16le(&bytes, 8) != 1))
+            {
                 return Err(ACL);
             }
             let s = &bytes[sid_at..];
@@ -606,7 +628,9 @@ fn add_object_ace(m: &mut dyn GuestMemory, a: &[u64], kind: ObjectAceKind) -> Re
             }
             if ace[0] == 4 {
                 let next = sid_at + 8 + usize::from(s[1]) * 4;
-                if next + 12 > size { return Err(ACL); }
+                if next + 12 > size {
+                    return Err(ACL);
+                }
                 let s = &bytes[next..];
                 if s[0] != 1 || s[1] > 15 || 8 + usize::from(s[1]) * 4 > s.len() {
                     return Err(ACL);
@@ -625,8 +649,12 @@ fn add_object_ace(m: &mut dyn GuestMemory, a: &[u64], kind: ObjectAceKind) -> Re
     if matches!(kind, ObjectAceKind::Audit) {
         // SP1 KernelBase narrows the BOOLs to RTL BOOLEAN before the call:
         // 2 enables auditing while 256 does not (native fixtures, all ABIs).
-        if a[7] as u8 != 0 { flags |= 0x40; }
-        if a[8] as u8 != 0 { flags |= 0x80; }
+        if a[7] as u8 != 0 {
+            flags |= 0x40;
+        }
+        if a[8] as u8 != 0 {
+            flags |= 0x80;
+        }
     }
     let mut b = vec![if object { object_type } else { ordinary }, flags, 0, 0];
     b.extend_from_slice(&(a[3] as u32).to_le_bytes());
@@ -652,7 +680,9 @@ fn add_object_ace(m: &mut dyn GuestMemory, a: &[u64], kind: ObjectAceKind) -> Re
     h[4..6].copy_from_slice(&(count + 1).to_le_bytes());
     bytes[..8].copy_from_slice(&h);
     bytes[at..].copy_from_slice(&b);
-    if !m.probe_write(a[0], bytes.len()) { return Err(998); }
+    if !m.probe_write(a[0], bytes.len()) {
+        return Err(998);
+    }
     write(m, a[0], &bytes)?;
     Ok(1)
 }
@@ -729,9 +759,10 @@ pub(super) fn relative_sd(d: &Descriptor) -> Vec<u8> {
 fn sddl_flags(mut input: &str, patterns: &[(&str, u32)], error: u32) -> Result<u32, u32> {
     let mut flags = 0;
     while !input.is_empty() {
-        let (tail, bits) = patterns.iter().find_map(|&(prefix, bits)| {
-            input.strip_prefix(prefix).map(|tail| (tail, bits))
-        }).ok_or(error)?;
+        let (tail, bits) = patterns
+            .iter()
+            .find_map(|&(prefix, bits)| input.strip_prefix(prefix).map(|tail| (tail, bits)))
+            .ok_or(error)?;
         flags |= bits;
         input = tail;
     }
@@ -745,7 +776,10 @@ fn sddl_dacl(text: &str) -> Result<Vec<u8>, u32> {
     let mut acl = vec![2, 0, 0, 0, 0, 0, 0, 0];
     let mut count = 0u16;
     while !entries.is_empty() {
-        let (entry, tail) = entries.strip_prefix('(').and_then(|rest| rest.split_once(')')).ok_or(ACL)?;
+        let (entry, tail) = entries
+            .strip_prefix('(')
+            .and_then(|rest| rest.split_once(')'))
+            .ok_or(ACL)?;
         entries = tail;
         let mut fields = entry.split(';');
         let kind = match fields.next() {
@@ -753,29 +787,59 @@ fn sddl_dacl(text: &str) -> Result<Vec<u8>, u32> {
             Some("D") => 1,
             _ => return Err(ACL),
         };
-        let flags = sddl_flags(fields.next().ok_or(ACL)?,
-            &[("OI", 1), ("CI", 2), ("NP", 4), ("IO", 8), ("ID", 16)], ACL)? as u8;
+        let flags = sddl_flags(
+            fields.next().ok_or(ACL)?,
+            &[("OI", 1), ("CI", 2), ("NP", 4), ("IO", 8), ("ID", 16)],
+            ACL,
+        )? as u8;
         let rights = fields.next().ok_or(ACL)?;
-        let mask = if let Some(hex) = rights.strip_prefix("0x").or_else(|| rights.strip_prefix("0X")) {
+        let mask = if let Some(hex) = rights
+            .strip_prefix("0x")
+            .or_else(|| rights.strip_prefix("0X"))
+        {
             u32::from_str_radix(hex, 16).map_err(|_| ACL)?
         } else if !rights.is_empty() && rights.bytes().all(|byte| byte.is_ascii_digit()) {
             rights.parse().map_err(|_| ACL)?
         } else {
-            sddl_flags(rights, &[
-                ("GA", 0x1000_0000), ("GX", 0x2000_0000), ("GW", 0x4000_0000), ("GR", 0x8000_0000),
-                ("FA", 0x1f01ff), ("FR", 0x120089), ("FW", 0x120116), ("FX", 0x1200a0),
-                ("SD", 0x10000), ("RC", 0x20000), ("WD", 0x40000), ("WO", 0x80000),
-                ("CC", 1), ("DC", 2), ("LC", 4), ("SW", 8), ("RP", 16), ("WP", 32),
-                ("DT", 64), ("LO", 128), ("CR", 256),
-            ], ACL)?
+            sddl_flags(
+                rights,
+                &[
+                    ("GA", 0x1000_0000),
+                    ("GX", 0x2000_0000),
+                    ("GW", 0x4000_0000),
+                    ("GR", 0x8000_0000),
+                    ("FA", 0x1f01ff),
+                    ("FR", 0x120089),
+                    ("FW", 0x120116),
+                    ("FX", 0x1200a0),
+                    ("SD", 0x10000),
+                    ("RC", 0x20000),
+                    ("WD", 0x40000),
+                    ("WO", 0x80000),
+                    ("CC", 1),
+                    ("DC", 2),
+                    ("LC", 4),
+                    ("SW", 8),
+                    ("RP", 16),
+                    ("WP", 32),
+                    ("DT", 64),
+                    ("LO", 128),
+                    ("CR", 256),
+                ],
+                ACL,
+            )?
         };
         if fields.next() != Some("") || fields.next() != Some("") {
             return Err(ACL);
         }
         let sid = parse_sid(fields.next().ok_or(ACL)?)?;
-        if fields.next().is_some() { return Err(ACL); }
+        if fields.next().is_some() {
+            return Err(ACL);
+        }
         let size = (8 + sid.len()) as u16;
-        if acl.len() + usize::from(size) > usize::from(u16::MAX) { return Err(ACL); }
+        if acl.len() + usize::from(size) > usize::from(u16::MAX) {
+            return Err(ACL);
+        }
         acl.extend_from_slice(&[kind, flags]);
         acl.extend_from_slice(&size.to_le_bytes());
         acl.extend_from_slice(&mask.to_le_bytes());
@@ -786,7 +850,11 @@ fn sddl_dacl(text: &str) -> Result<Vec<u8>, u32> {
     acl[2..4].copy_from_slice(&size.to_le_bytes());
     acl[4..6].copy_from_slice(&count.to_le_bytes());
     Ok(relative_sd(&Descriptor {
-        control, rm: 0, pointers: [0; 4], blobs: [Vec::new(), Vec::new(), Vec::new(), acl], relative: true,
+        control,
+        rm: 0,
+        pointers: [0; 4],
+        blobs: [Vec::new(), Vec::new(), Vec::new(), acl],
+        relative: true,
     }))
 }
 
@@ -847,7 +915,11 @@ fn set_component(image: &mut GuestImage, a: &[u64], i: usize) -> Result<u64, u32
 
 pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u64, u32>> {
     if name == "SetEntriesInAclW" {
-        let status = if a.len() < 4 { PARAM } else { set_entries_in_acl(image, a).err().unwrap_or(0) };
+        let status = if a.len() < 4 {
+            PARAM
+        } else {
+            set_entries_in_acl(image, a).err().unwrap_or(0)
+        };
         return Some(Ok(u64::from(status)));
     }
     const NAMES: &[&str] = &[
@@ -1012,7 +1084,11 @@ pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u6
                     return Err(998);
                 }
                 write(&mut image.memory, a[0], &[0; 20][..width + 12])?;
-                write(&mut image.memory, a[0] + pointer_offset as u64, &a[1].to_le_bytes()[..width])?;
+                write(
+                    &mut image.memory,
+                    a[0] + pointer_offset as u64,
+                    &a[1].to_le_bytes()[..width],
+                )?;
                 Ok(0)
             }
             "MapGenericMask" => {
@@ -1219,17 +1295,22 @@ pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u6
                 Ok(1)
             }
             "ConvertStringSecurityDescriptorToSecurityDescriptorW" => {
-                if a[1] as u32 != 1 { return Err(1305); }
+                if a[1] as u32 != 1 {
+                    return Err(1305);
+                }
                 let input = string(&mut image.memory, a[0], true)?;
                 let bytes = sddl_dacl(&input)?;
                 if !image.memory.probe_write(a[2], width)
-                    || a[3] != 0 && !image.memory.probe_write(a[3], 4) {
+                    || a[3] != 0 && !image.memory.probe_write(a[3], 4)
+                {
                     return Err(998);
                 }
                 let buffer = heap_allocate(image, bytes.len() as u64)?;
                 let result = (|| {
                     write(&mut image.memory, buffer, &bytes)?;
-                    if a[3] != 0 { put(&mut image.memory, a[3], bytes.len() as u64, 4)?; }
+                    if a[3] != 0 {
+                        put(&mut image.memory, a[3], bytes.len() as u64, 4)?;
+                    }
                     put(&mut image.memory, a[2], buffer, width)
                 })();
                 if let Err(error) = result {
@@ -1310,11 +1391,18 @@ pub fn invoke(image: &mut GuestImage, name: &str, a: &[u64]) -> Option<Result<u6
                 let b = read(&mut image.memory, a[3], n)?;
                 add_aces(&mut image.memory, a[0], a[1], a[2], &b)
             }
-            "AddAccessAllowedObjectAce" => add_object_ace(&mut image.memory, a, ObjectAceKind::Allowed),
-            "AddAccessDeniedObjectAce" => add_object_ace(&mut image.memory, a, ObjectAceKind::Denied),
+            "AddAccessAllowedObjectAce" => {
+                add_object_ace(&mut image.memory, a, ObjectAceKind::Allowed)
+            }
+            "AddAccessDeniedObjectAce" => {
+                add_object_ace(&mut image.memory, a, ObjectAceKind::Denied)
+            }
             "AddAuditAccessObjectAce" => add_object_ace(&mut image.memory, a, ObjectAceKind::Audit),
-            "AddMandatoryAce" => add_object_ace(&mut image.memory,
-                &[a[0], a[1], a[2], a[3], 0, 0, a[4]], ObjectAceKind::Mandatory),
+            "AddMandatoryAce" => add_object_ace(
+                &mut image.memory,
+                &[a[0], a[1], a[2], a[3], 0, 0, a[4]],
+                ObjectAceKind::Mandatory,
+            ),
             "AddAccessAllowedAce"
             | "AddAccessAllowedAceEx"
             | "AddAccessDeniedAce"

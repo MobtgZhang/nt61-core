@@ -66,7 +66,12 @@ pub struct ProcessorTopology {
 }
 
 impl ProcessorTopology {
-    pub const fn empty() -> Self { Self { ids: [0; 64], count: 0 } }
+    pub const fn empty() -> Self {
+        Self {
+            ids: [0; 64],
+            count: 0,
+        }
+    }
     pub fn add(&mut self, id: u64) {
         if self.count < self.ids.len() && !self.ids[..self.count].contains(&id) {
             self.ids[self.count] = id;
@@ -92,15 +97,21 @@ impl ProcessorTopology {
 /// Parse only enabled GICC (ARM), RINTC (RISC-V), or core PIC
 /// (LoongArch) entries. Reject malformed/truncated records as a whole.
 pub fn processors_from_madt(bytes: &[u8], entry_kind: u8) -> Option<ProcessorTopology> {
-    if bytes.len() < 44 || &bytes[..4] != b"APIC" { return None; }
+    if bytes.len() < 44 || &bytes[..4] != b"APIC" {
+        return None;
+    }
     let length = u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize;
-    if length != bytes.len() || bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b)) != 0 { return None; }
+    if length != bytes.len() || bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b)) != 0 {
+        return None;
+    }
     let mut topology = ProcessorTopology::empty();
     let mut offset = 44;
     while offset < length {
         let kind = *bytes.get(offset)?;
         let size = *bytes.get(offset + 1)? as usize;
-        if size < 2 { return None; }
+        if size < 2 {
+            return None;
+        }
         let record = bytes.get(offset..offset.checked_add(size)?)?;
         if kind == entry_kind {
             let (id, flags) = match kind {
@@ -118,7 +129,9 @@ pub fn processors_from_madt(bytes: &[u8], entry_kind: u8) -> Option<ProcessorTop
                 ),
                 _ => return None,
             };
-            if flags & 1 != 0 { topology.add(id); }
+            if flags & 1 != 0 {
+                topology.add(id);
+            }
         }
         offset += size;
     }
@@ -127,13 +140,19 @@ pub fn processors_from_madt(bytes: &[u8], entry_kind: u8) -> Option<ProcessorTop
 
 #[cfg(not(target_arch = "x86_64"))]
 pub fn firmware_processors(kind: u8) -> ProcessorTopology {
-    let Some((header, _)) = crate::hal::common::acpi::enumerate_tables().into_iter()
-        .find(|(_, signature)| signature == b"APIC") else { return ProcessorTopology::empty(); };
+    let Some((header, _)) = crate::hal::common::acpi::enumerate_tables()
+        .into_iter()
+        .find(|(_, signature)| signature == b"APIC")
+    else {
+        return ProcessorTopology::empty();
+    };
     // enumerate_tables maps and checksum-validates the complete ACPI table.
     unsafe {
         let base = header.cast::<u8>();
         let length = core::ptr::read_unaligned(base.add(4).cast::<u32>()) as usize;
-        if !(44..=128 * 1024).contains(&length) { return ProcessorTopology::empty(); }
+        if !(44..=128 * 1024).contains(&length) {
+            return ProcessorTopology::empty();
+        }
         processors_from_madt(core::slice::from_raw_parts(base, length), kind)
             .unwrap_or(ProcessorTopology::empty())
     }

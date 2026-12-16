@@ -530,12 +530,7 @@ impl State {
         self.find(root, path, 64).ok_or(NOT_FOUND)
     }
 
-    pub fn desktop_snapshot(
-        &self,
-        root: u8,
-        path: &str,
-        write: &mut Vec<u8>,
-    ) -> Result<(), u32> {
+    pub fn desktop_snapshot(&self, root: u8, path: &str, write: &mut Vec<u8>) -> Result<(), u32> {
         self.check_access(root, QUERY | ENUM)?;
         let (path, view) = match root {
             2 => {
@@ -552,13 +547,23 @@ impl State {
             _ => (path.into(), 64),
         };
         let key = self.find(root, &path, view).ok_or(NOT_FOUND)?;
-        let location = Location { root, path, view, key, rights: QUERY | ENUM };
+        let location = Location {
+            root,
+            path,
+            view,
+            key,
+            rights: QUERY | ENUM,
+        };
         let children = self.children(&location);
         let values = &self.store.keys[key].values;
         write.extend_from_slice(&(children.len() as u32).to_le_bytes());
         write.extend_from_slice(&(values.len() as u32).to_le_bytes());
         for child in children {
-            let name = self.store.keys[child].path.rsplit('\\').next().unwrap_or("");
+            let name = self.store.keys[child]
+                .path
+                .rsplit('\\')
+                .next()
+                .unwrap_or("");
             desktop_field(write, name.as_bytes())?;
         }
         for value in values {
@@ -593,20 +598,35 @@ impl State {
         }
         match action {
             REGISTRY_CREATE_KEY if !name.is_empty() && !name.contains('\\') => {
-                let location = Location { root, path: path.into(), view: 64, key, rights: CREATE };
+                let location = Location {
+                    root,
+                    path: path.into(),
+                    view: 64,
+                    key,
+                    rights: CREATE,
+                };
                 self.ensure_path(&location, name, "")?;
                 Ok(())
             }
             REGISTRY_DELETE_KEY if !name.is_empty() && !name.contains('\\') && data.is_empty() => {
                 let target = joined(path, name)?;
                 let key = self.find(root, &target, 64).ok_or(NOT_FOUND)?;
-                self.remove_subkeys(&Location { root, path: target, view: 64, key, rights });
+                self.remove_subkeys(&Location {
+                    root,
+                    path: target,
+                    view: 64,
+                    key,
+                    rights,
+                });
                 self.remove(key);
                 Ok(())
             }
             REGISTRY_DELETE_VALUE if data.is_empty() => {
-                let index = self.store.keys[key].values.iter()
-                    .position(|value| equal(&value.name, name)).ok_or(NOT_FOUND)?;
+                let index = self.store.keys[key]
+                    .values
+                    .iter()
+                    .position(|value| equal(&value.name, name))
+                    .ok_or(NOT_FOUND)?;
                 self.delete_value(key, index)
             }
             REGISTRY_SET_VALUE | REGISTRY_CREATE_VALUE if data.len() >= 4 => {
@@ -620,7 +640,11 @@ impl State {
                     11 if raw.len() == 8 => {}
                     _ => return Err(INVALID),
                 }
-                if let Some(existing) = self.store.keys[key].values.iter().find(|value| equal(&value.name, name)) {
+                if let Some(existing) = self.store.keys[key]
+                    .values
+                    .iter()
+                    .find(|value| equal(&value.name, name))
+                {
                     if action == REGISTRY_CREATE_VALUE {
                         return Err(183); // ERROR_ALREADY_EXISTS
                     }
@@ -650,15 +674,22 @@ impl RegistryStore {
     }
 
     /// Enumerate string commands from the Run key in the specified registry view.
-    pub fn run_commands(&self, user: Option<&[u8]>, view: u8) -> impl Iterator<Item = (&str, String)> {
+    pub fn run_commands(
+        &self,
+        user: Option<&[u8]>,
+        view: u8,
+    ) -> impl Iterator<Item = (&str, String)> {
         const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         let root = if user.is_some() { 1 } else { 2 };
         let view = physical_view(root, RUN, view);
         self.keys
             .iter()
             .find(|key| {
-                key.live && key.root == root && key.owner.as_deref() == user
-                    && key.view == view && equal(&key.path, RUN)
+                key.live
+                    && key.root == root
+                    && key.owner.as_deref() == user
+                    && key.view == view
+                    && equal(&key.path, RUN)
             })
             .into_iter()
             .flat_map(|key| &key.values)
@@ -666,7 +697,9 @@ impl RegistryStore {
                 if !matches!(value.kind, 1 | 2) || value.data.len() % 2 != 0 {
                     return None;
                 }
-                let units: Vec<_> = value.data.chunks_exact(2)
+                let units: Vec<_> = value
+                    .data
+                    .chunks_exact(2)
                     .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
                     .take_while(|&unit| unit != 0)
                     .collect();
@@ -702,22 +735,25 @@ impl RegistryStore {
 
     pub fn machine_software_value(&self, path: &str, name: &str, kind: u32) -> Option<&[u8]> {
         let view = physical_view(2, path, 64);
-        let key = self.keys.iter().find(|key| {
-            key.live && key.root == 2 && key.view == view && equal(&key.path, path)
-        })?;
-        let value = key.values.iter().find(|value| value.kind == kind && equal(&value.name, name))?;
+        let key = self
+            .keys
+            .iter()
+            .find(|key| key.live && key.root == 2 && key.view == view && equal(&key.path, path))?;
+        let value = key
+            .values
+            .iter()
+            .find(|value| value.kind == kind && equal(&value.name, name))?;
         Some(&value.data)
     }
 
     /// Stage changes on a private copy. The caller publishes this store only after saving it.
-    pub fn stage_software_dwords(
-        &self,
-        path: &str,
-        values: &[(&str, u32)],
-    ) -> Result<Self, u32> {
-        self.stage_software_values(path, values.iter().map(|&(name, value)| {
-            (name, 4, value.to_le_bytes().to_vec())
-        }))
+    pub fn stage_software_dwords(&self, path: &str, values: &[(&str, u32)]) -> Result<Self, u32> {
+        self.stage_software_values(
+            path,
+            values
+                .iter()
+                .map(|&(name, value)| (name, 4, value.to_le_bytes().to_vec())),
+        )
     }
 
     pub fn stage_software_values<'a>(
@@ -733,8 +769,13 @@ impl RegistryStore {
             owner: None,
             machine_write: true,
         };
-        let root = Location { root: 2, path: String::new(), view: 64,
-            key: state.desktop_key(2, "")?, rights: CREATE | SET };
+        let root = Location {
+            root: 2,
+            path: String::new(),
+            view: 64,
+            key: state.desktop_key(2, "")?,
+            rights: CREATE | SET,
+        };
         let (key, _) = state.ensure_path(&root, path, "")?;
         for (name, kind, value) in values {
             state.set_value(key, name.into(), kind, value)?;

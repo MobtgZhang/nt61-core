@@ -64,13 +64,17 @@ pub unsafe fn append_unreported_ram(
     start: u64,
     length: u64,
 ) -> usize {
-    let Some(range) = memory_range(7, start, length / PAGE) else { return count };
+    let Some(range) = memory_range(7, start, length / PAGE) else {
+        return count;
+    };
     let entries = buffer.cast::<MemoryRange>();
-    if count >= capacity / RANGE_SIZE || (0..count).any(|index| {
-        let previous = entries.add(index).read_unaligned();
-        previous.base_address < range.base_address + range.length
-            && range.base_address < previous.base_address + previous.length
-    }) {
+    if count >= capacity / RANGE_SIZE
+        || (0..count).any(|index| {
+            let previous = entries.add(index).read_unaligned();
+            previous.base_address < range.base_address + range.length
+                && range.base_address < previous.base_address + previous.length
+        })
+    {
         return count;
     }
     entries.add(count).write_unaligned(range);

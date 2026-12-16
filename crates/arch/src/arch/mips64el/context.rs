@@ -56,6 +56,8 @@ pub unsafe fn seed_thread_stack(stack_top: u64, entry: u64, argument: u64) -> u6
     frame.write_bytes(0, 12);
     frame.write(entry);
     frame.add(1).write(argument);
-    frame.add(10).write(nt61_mips64el_thread_start as *const () as u64);
+    frame
+        .add(10)
+        .write(nt61_mips64el_thread_start as *const () as u64);
     saved_sp
 }

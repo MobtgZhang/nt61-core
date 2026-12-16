@@ -30,7 +30,9 @@ fn cpu_config(index: u32) -> u32 {
 
 pub fn read_count() -> u64 {
     let value: u64;
-    unsafe { asm!("rdtime.d {value}, $zero", value = out(reg) value, options(nostack)); }
+    unsafe {
+        asm!("rdtime.d {value}, $zero", value = out(reg) value, options(nostack));
+    }
     value
 }
 

@@ -21,8 +21,14 @@ fn bridge_abi(
     memory: &mut dyn GuestMemory,
 ) -> BridgeResult {
     let status = nt61::legacy_status(abi, syscall_num, args, memory);
-    if status & 0x8000_0000 != 0 { BridgeResult { result: 0, status } }
-    else { BridgeResult { result: status as u64, status: 0 } }
+    if status & 0x8000_0000 != 0 {
+        BridgeResult { result: 0, status }
+    } else {
+        BridgeResult {
+            result: status as u64,
+            status: 0,
+        }
+    }
 }
 
 /// Translate an x86_64 syscall into the NT 6.1 guest service path.
@@ -73,11 +79,20 @@ mod tests {
     use super::*;
     #[test]
     fn guest_indices_are_not_native_indices() {
-        assert_eq!(bridge_x86_64(0x3f3, &[0; 17]).status, nt61::STATUS_INVALID_SYSTEM_SERVICE);
+        assert_eq!(
+            bridge_x86_64(0x3f3, &[0; 17]).status,
+            nt61::STATUS_INVALID_SYSTEM_SERVICE
+        );
         assert_eq!(bridge_x86_64(0x43, &[]).result, 0x4000_0024);
         // x86 CreateFile must read its 11 DWORD arguments through GuestMemory.
         let mut memory = NullGuestMemory;
-        assert_eq!(bridge_x86_32_memory(0x42, &[0; 17], &mut memory).status, nt61::STATUS_ACCESS_VIOLATION);
-        assert_eq!(bridge_arm32(0x43, &[0; 17]).status, nt61::STATUS_INVALID_SYSTEM_SERVICE);
+        assert_eq!(
+            bridge_x86_32_memory(0x42, &[0; 17], &mut memory).status,
+            nt61::STATUS_ACCESS_VIOLATION
+        );
+        assert_eq!(
+            bridge_arm32(0x43, &[0; 17]).status,
+            nt61::STATUS_INVALID_SYSTEM_SERVICE
+        );
     }
 }

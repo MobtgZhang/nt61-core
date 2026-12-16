@@ -162,9 +162,12 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
                 .copied()
                 .ok_or(STATUS_INVALID_PARAMETER)?;
             crate::fs::system_volume::update_profile_hive(token, |previous| {
-                crate::registry::desktop_profile::update(previous, &wallpaper, style, tile)
-                    .ok_or(STATUS_INVALID_PARAMETER)
+                crate::registry::desktop_profile::apply_theme(
+                    previous, nt61_abi::session_bridge::VISUAL_STYLES[0], &wallpaper, style, tile,
+                    &crate::libs::win32k::system_colors::VISUAL_STYLE_COLORS[0],
+                ).ok_or(STATUS_INVALID_PARAMETER)
             })?;
+            crate::libs::win32k::system_colors::apply_visual_style(0);
             let mut config = crate::drivers::audio::system_sounds::configuration();
             config.scheme = scheme;
             let account =
@@ -198,7 +201,8 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
             crate::fs::system_volume::flush()?;
             Ok(Vec::new())
         }
-        "wallpaper-get" | "wallpaper-set" | "visual-style-get" | "visual-style-set" => {
+        "wallpaper-get" | "wallpaper-set" | "visual-style-get" | "visual-style-set"
+        | "desktop-icons-get" | "desktop-icons-set" | "colors-get" | "colors-set" => {
             if LOCKED.load(Ordering::Acquire) || SECURE.load(Ordering::Acquire) {
                 return Err(STATUS_ACCESS_DENIED);
             }
@@ -213,7 +217,41 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
                 return Err(STATUS_ACCESS_DENIED);
             }
             let token = identity.token.token();
-            use nt61_abi::session_bridge::VISUAL_STYLES;
+            use nt61_abi::session_bridge::{DESKTOP_ICONS_UNCONFIGURED, VISUAL_STYLES};
+            use crate::libs::win32k::system_colors;
+            if action == "colors-get" {
+                return Ok(system_colors::current_palette().into_iter().flat_map(u32::to_le_bytes).collect());
+            }
+            if action == "colors-set" {
+                let mut colors = nt61_abi::session_bridge::decode_system_colors(input)
+                    .ok_or(STATUS_INVALID_PARAMETER)?;
+                colors[25] = system_colors::get_sys_color(25);
+                crate::fs::system_volume::update_profile_hive(token, |previous| {
+                    crate::registry::desktop_profile::update_colors(previous, &colors)
+                        .ok_or(STATUS_INVALID_PARAMETER)
+                })?;
+                system_colors::apply_palette(&colors);
+                return Ok(Vec::new());
+            }
+            if action == "desktop-icons-get" {
+                let previous = crate::fs::system_volume::read_profile_hive(token)?;
+                let mask = match previous.as_deref() {
+                    Some(hive) => crate::registry::desktop_profile::read_icons(hive)
+                        .ok_or(STATUS_INVALID_PARAMETER)?,
+                    None => DESKTOP_ICONS_UNCONFIGURED,
+                };
+                return Ok(alloc::vec![mask]);
+            }
+            if action == "desktop-icons-set" {
+                let &[mask] = input else {
+                    return Err(STATUS_INVALID_PARAMETER);
+                };
+                crate::fs::system_volume::update_profile_hive(token, |previous| {
+                    crate::registry::desktop_profile::update_icons(previous, mask)
+                        .ok_or(STATUS_INVALID_PARAMETER)
+                })?;
+                return Ok(Vec::new());
+            }
             if action == "visual-style-get" {
                 let previous = crate::fs::system_volume::read_profile_hive(token)?;
                 let index = match previous.as_deref() {
@@ -225,6 +263,13 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
                         .unwrap_or(0),
                     None => 0,
                 };
+                let defaults = system_colors::VISUAL_STYLE_COLORS[index];
+                let colors = match previous.as_deref() {
+                    Some(hive) => crate::registry::desktop_profile::read_colors(hive, defaults)
+                        .ok_or(STATUS_INVALID_PARAMETER)?,
+                    None => defaults,
+                };
+                system_colors::apply_palette(&colors);
                 return Ok(alloc::vec![index as u8]);
             }
             if action == "visual-style-set" {
@@ -234,10 +279,13 @@ pub fn session(action: &str, input: &[u8]) -> Result<Vec<u8>, u32> {
                 let path = VISUAL_STYLES
                     .get(usize::from(index))
                     .ok_or(STATUS_INVALID_PARAMETER)?;
+                let wallpaper = if index == 0 { nt61_abi::session_bridge::DEFAULT_WALLPAPER } else { "" };
+                let colors = &system_colors::VISUAL_STYLE_COLORS[usize::from(index)];
                 crate::fs::system_volume::update_profile_hive(token, |previous| {
-                    crate::registry::desktop_profile::update_theme(previous, path)
+                    crate::registry::desktop_profile::apply_theme(previous, path, wallpaper, "10", "0", colors)
                         .ok_or(STATUS_INVALID_PARAMETER)
                 })?;
+                system_colors::apply_palette(colors);
                 return Ok(Vec::new());
             }
             const POSITIONS: &[(&str, &str)] =

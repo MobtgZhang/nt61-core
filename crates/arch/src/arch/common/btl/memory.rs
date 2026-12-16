@@ -20,9 +20,14 @@ pub trait GuestPaging {
     /// Copy one page chunk while its host mapping remains alive.
     /// `buf` points to a valid kernel buffer of `len` bytes.
     unsafe fn copy_page(&self, va: u64, buf: *mut u8, len: usize, from_guest: bool) -> bool {
-        let Some(host) = self.translate(va) else { return false; };
-        if from_guest { core::ptr::copy(host as *const u8, buf, len); }
-        else { core::ptr::copy(buf, host as *mut u8, len); }
+        let Some(host) = self.translate(va) else {
+            return false;
+        };
+        if from_guest {
+            core::ptr::copy(host as *const u8, buf, len);
+        } else {
+            core::ptr::copy(buf, host as *mut u8, len);
+        }
         true
     }
 }
@@ -30,28 +35,59 @@ pub trait GuestPaging {
 /// Guest memory access surface used by the BTL syscall bridge and
 /// interpreter. Object-safe so the shared layer can take `&mut dyn`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AtomicMemoryError { Unsupported, Fault }
+pub enum AtomicMemoryError {
+    Unsupported,
+    Fault,
+}
 
 pub trait GuestMemory {
     /// Atomically change one memory operand and return its old value. The
     /// implementation must exclude all observers, including shared mappings.
     /// Plain copy adapters cannot provide that guarantee and fail closed.
-    fn locked_inc_dec(&mut self, _va: u64, _width: u8, _decrement: bool)
-        -> Result<u64, AtomicMemoryError> { Err(AtomicMemoryError::Unsupported) }
+    fn locked_inc_dec(
+        &mut self,
+        _va: u64,
+        _width: u8,
+        _decrement: bool,
+    ) -> Result<u64, AtomicMemoryError> {
+        Err(AtomicMemoryError::Unsupported)
+    }
     /// Atomic fetch-add with the same exclusion contract as locked_inc_dec.
-    fn locked_fetch_add(&mut self, _va: u64, _width: u8, _addend: u64)
-        -> Result<u64, AtomicMemoryError> { Err(AtomicMemoryError::Unsupported) }
-    fn locked_logic(&mut self, _va: u64, _width: u8, _op: super::ir::AluOp, _bits: u64)
-        -> Result<u64, AtomicMemoryError> { Err(AtomicMemoryError::Unsupported) }
+    fn locked_fetch_add(
+        &mut self,
+        _va: u64,
+        _width: u8,
+        _addend: u64,
+    ) -> Result<u64, AtomicMemoryError> {
+        Err(AtomicMemoryError::Unsupported)
+    }
+    fn locked_logic(
+        &mut self,
+        _va: u64,
+        _width: u8,
+        _op: super::ir::AluOp,
+        _bits: u64,
+    ) -> Result<u64, AtomicMemoryError> {
+        Err(AtomicMemoryError::Unsupported)
+    }
     /// Atomic compare/exchange; even a failed comparison needs writable memory.
-    fn locked_compare_exchange(&mut self, _va: u64, _width: u8, _expected: u64, _replacement: u64)
-        -> Result<u64, AtomicMemoryError> { Err(AtomicMemoryError::Unsupported) }
+    fn locked_compare_exchange(
+        &mut self,
+        _va: u64,
+        _width: u8,
+        _expected: u64,
+        _replacement: u64,
+    ) -> Result<u64, AtomicMemoryError> {
+        Err(AtomicMemoryError::Unsupported)
+    }
     /// Copy bytes from guest VA into `buf`; returns bytes copied.
     fn read_virt(&mut self, va: u64, buf: &mut [u8]) -> usize;
     /// Copy bytes into guest VA; returns `true` when all copied.
     fn write_virt(&mut self, va: u64, data: &[u8]) -> bool;
     /// Validate writable output before a service performs host IO.
-    fn probe_write(&mut self, _va: u64, _len: usize) -> bool { false }
+    fn probe_write(&mut self, _va: u64, _len: usize) -> bool {
+        false
+    }
     /// Instruction fetch must enforce guest execute permissions. Data-only
     /// adapters fail closed until they explicitly implement executable memory.
     fn fetch_virt(&mut self, _va: u64, _buf: &mut [u8]) -> usize {
@@ -84,7 +120,11 @@ pub struct ArchLeafPaging;
 impl GuestPaging for ArchLeafPaging {
     fn validate(&self, va: u64, len: usize, write: bool) -> bool {
         // Never let a guest use a kernel alias, even if a bad PTE has U set.
-        if va < 0x10000 || va.checked_add(len as u64).is_none_or(|end| end > 0x0000_8000_0000_0000) {
+        if va < 0x10000
+            || va
+                .checked_add(len as u64)
+                .is_none_or(|end| end > 0x0000_8000_0000_0000)
+        {
             return false;
         }
         let Some(end) = va.checked_add(len as u64) else {
@@ -115,15 +155,25 @@ impl GuestPaging for ArchLeafPaging {
     unsafe fn copy_page(&self, va: u64, buf: *mut u8, len: usize, from_guest: bool) -> bool {
         #[cfg(not(test))]
         {
-            let Some(physical) = crate::arch::translate_virt(va) else { return false; };
-            let Ok(guard) = crate::mm::vm::direct_map_guard(physical & !0xFFF, 0x1000) else { return false; };
+            let Some(physical) = crate::arch::translate_virt(va) else {
+                return false;
+            };
+            let Ok(guard) = crate::mm::vm::direct_map_guard(physical & !0xFFF, 0x1000) else {
+                return false;
+            };
             let alias = (guard.va() + (physical & 0xFFF)) as *mut u8;
-            if from_guest { core::ptr::copy(alias, buf, len); }
-            else { core::ptr::copy(buf, alias, len); }
+            if from_guest {
+                core::ptr::copy(alias, buf, len);
+            } else {
+                core::ptr::copy(buf, alias, len);
+            }
             true
         }
         #[cfg(test)]
-        { let _ = (va, buf, len, from_guest); false }
+        {
+            let _ = (va, buf, len, from_guest);
+            false
+        }
     }
 }
 
@@ -147,7 +197,12 @@ impl<P: GuestPaging> GuestAddressSpace<P> {
             let bytes_in_page = (0x1000 - (guest_va & 0xFFF)) as usize;
             let chunk = (len - copied).min(bytes_in_page);
             unsafe {
-                if !self.paging.copy_page(guest_va, buf.add(copied), chunk, from_guest) { break; }
+                if !self
+                    .paging
+                    .copy_page(guest_va, buf.add(copied), chunk, from_guest)
+                {
+                    break;
+                }
             }
             copied += chunk;
             guest_va = guest_va.wrapping_add(chunk as u64);
@@ -175,17 +230,27 @@ pub struct CurrentProcessMemory;
 #[cfg(not(test))]
 impl GuestMemory for CurrentProcessMemory {
     fn read_virt(&mut self, va: u64, buf: &mut [u8]) -> usize {
-        if crate::mm::user_copy::copy_from_user(buf, va).is_ok() { buf.len() } else { 0 }
+        if crate::mm::user_copy::copy_from_user(buf, va).is_ok() {
+            buf.len()
+        } else {
+            0
+        }
     }
     fn write_virt(&mut self, va: u64, data: &[u8]) -> bool {
         crate::mm::user_copy::copy_to_user(va, data).is_ok()
     }
     fn fetch_virt(&mut self, va: u64, buf: &mut [u8]) -> usize {
-        if !crate::mm::user_copy::is_user_range(va, buf.len()) { return 0; }
-        let Some(end) = va.checked_add(buf.len() as u64) else { return 0; };
+        if !crate::mm::user_copy::is_user_range(va, buf.len()) {
+            return 0;
+        }
+        let Some(end) = va.checked_add(buf.len() as u64) else {
+            return 0;
+        };
         let mut page = va & !0xFFF;
         while page < end {
-            if !crate::arch::leaf_entry(page).is_some_and(crate::arch::page_user_executable) { return 0; }
+            if !crate::arch::leaf_entry(page).is_some_and(crate::arch::page_user_executable) {
+                return 0;
+            }
             page += 0x1000;
         }
         self.read_virt(va, buf)

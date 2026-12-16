@@ -413,10 +413,14 @@ pub unsafe extern "win64" fn dispatch_trap_frame(vector: u64, tf: *mut TrapFrame
                 read: frame.error_code & 0x12 == 0,
                 write: frame.error_code & 2 != 0,
                 execute: frame.error_code & 16 != 0,
-                user: true, reserved_bit: false,
+                user: true,
+                reserved_bit: false,
                 instruction_fetch: frame.error_code & 16 != 0,
             };
-            if matches!(access_fault::try_image_zero(cr2, access), Some(access_fault::FaultStatus::Handled)) {
+            if matches!(
+                access_fault::try_image_zero(cr2, access),
+                Some(access_fault::FaultStatus::Handled)
+            ) {
                 PF_IN_HANDLER.store(false, Ordering::Release);
                 return;
             }
@@ -582,7 +586,7 @@ pub unsafe extern "win64" fn dispatch_trap_frame(vector: u64, tf: *mut TrapFrame
                 // ke::timer::tick() was never wired into the clock
                 // ISR, so armed KTIMERs never fired.
                 crate::ke::timer::tick();
-                crate::ke::scheduler::tick_with_mode(tf_ref.cs&3!=0);
+                crate::ke::scheduler::tick_with_mode(tf_ref.cs & 3 != 0);
                 // ke_sched P0-5: the PSSS workers and the dispatcher
                 // wait list (wait-timeout expiry) also ran on no
                 // clock path at all — `psss_tick` had no callers,

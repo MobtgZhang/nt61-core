@@ -575,7 +575,28 @@ pub fn encode_block(ir: &[IrInst], guest_start: u64) -> alloc::vec::Vec<u8> {
                 // syscall (breakpoint trap in LA64)
                 em.push(0x002B_0000); // syscall encoding
             }
-            IROp::Scan { .. } | IROp::CompareString { .. } | IROp::Shift { .. } | IROp::Exchange { .. } | IROp::ExchangeMem { .. } | IROp::Loop { .. } | IROp::PushAll | IROp::PopAll | IROp::Leave | IROp::UnaryNotNeg { .. } | IROp::PushMem { .. } | IROp::IncDec { .. } | IROp::AdcReg { .. } | IROp::AdcImm { .. } | IROp::RetImm { .. } | IROp::PushImm { .. } | IROp::StoreImm { .. } | IROp::AluStore { .. } | IROp::AluStoreImm { .. } | IROp::JumpReg { .. } | IROp::JumpMem { .. } | IROp::Unsupported => {
+            IROp::Scan { .. }
+            | IROp::CompareString { .. }
+            | IROp::Shift { .. }
+            | IROp::Exchange { .. }
+            | IROp::ExchangeMem { .. }
+            | IROp::Loop { .. }
+            | IROp::PushAll
+            | IROp::PopAll
+            | IROp::Leave
+            | IROp::UnaryNotNeg { .. }
+            | IROp::PushMem { .. }
+            | IROp::IncDec { .. }
+            | IROp::AdcReg { .. }
+            | IROp::AdcImm { .. }
+            | IROp::RetImm { .. }
+            | IROp::PushImm { .. }
+            | IROp::StoreImm { .. }
+            | IROp::AluStore { .. }
+            | IROp::AluStoreImm { .. }
+            | IROp::JumpReg { .. }
+            | IROp::JumpMem { .. }
+            | IROp::Unsupported => {
                 // break 0
                 em.push(0x002A_0000);
             }
@@ -648,7 +669,9 @@ pub fn translate(
                             AluOp::Or => em.emit_or(rd, rd, LA_SCRATCH),
                             AluOp::Xor => em.emit_xor(rd, rd, LA_SCRATCH),
                             AluOp::Test => em.emit_and(LA_SCRATCH, rd, LA_SCRATCH),
-                            AluOp::Adc | AluOp::Sbb => return Err(super::TranslateError::Unsupported),
+                            AluOp::Adc | AluOp::Sbb => {
+                                return Err(super::TranslateError::Unsupported)
+                            }
                             _ => em.push(LA64_NOP),
                         }
                     }
@@ -697,7 +720,28 @@ pub fn translate(
         IROp::Call { .. } => em.emit_call(),
         IROp::Ret => em.emit_jirl(LA_ZERO, LA_RA, 0),
         IROp::Syscall => em.push(LA64_SYSCALL),
-        IROp::Scan { .. } | IROp::CompareString { .. } | IROp::Shift { .. } | IROp::Exchange { .. } | IROp::ExchangeMem { .. } | IROp::Loop { .. } | IROp::PushAll | IROp::PopAll | IROp::Leave | IROp::UnaryNotNeg { .. } | IROp::PushMem { .. } | IROp::IncDec { .. } | IROp::AdcReg { .. } | IROp::AdcImm { .. } | IROp::RetImm { .. } | IROp::PushImm { .. } | IROp::StoreImm { .. } | IROp::AluStore { .. } | IROp::AluStoreImm { .. } | IROp::JumpReg { .. } | IROp::JumpMem { .. } | IROp::Unsupported => em.push(LA64_BREAK),
+        IROp::Scan { .. }
+        | IROp::CompareString { .. }
+        | IROp::Shift { .. }
+        | IROp::Exchange { .. }
+        | IROp::ExchangeMem { .. }
+        | IROp::Loop { .. }
+        | IROp::PushAll
+        | IROp::PopAll
+        | IROp::Leave
+        | IROp::UnaryNotNeg { .. }
+        | IROp::PushMem { .. }
+        | IROp::IncDec { .. }
+        | IROp::AdcReg { .. }
+        | IROp::AdcImm { .. }
+        | IROp::RetImm { .. }
+        | IROp::PushImm { .. }
+        | IROp::StoreImm { .. }
+        | IROp::AluStore { .. }
+        | IROp::AluStoreImm { .. }
+        | IROp::JumpReg { .. }
+        | IROp::JumpMem { .. }
+        | IROp::Unsupported => em.push(LA64_BREAK),
         _ => return Err(super::TranslateError::Unsupported),
     }
     em.resolve();

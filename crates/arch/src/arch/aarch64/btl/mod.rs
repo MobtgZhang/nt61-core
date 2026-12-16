@@ -71,6 +71,6 @@ pub fn smoke_test() -> bool {
     code_cache::smoke_test() && translation_manager::smoke_test()
 }
 
+pub use crate::arch::common::btl::pe::{GuestImage, ImageRunResult};
 /// Portable execution path; each scheduled guest owns this state.
 pub use crate::arch::common::btl::runtime::{GuestThread, RunResult, StopReason};
-pub use crate::arch::common::btl::pe::{GuestImage, ImageRunResult};

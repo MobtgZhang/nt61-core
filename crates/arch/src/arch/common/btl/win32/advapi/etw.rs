@@ -30,7 +30,9 @@ fn reserve_handle(providers: &mut Vec<u64>) -> Result<u64, u32> {
     }
     providers.try_reserve(1).map_err(|_| 8u32)?;
     NEXT_HANDLE
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
         .map_err(|_| 8u32)
 }
 
@@ -63,7 +65,11 @@ fn register_classic(image: &mut GuestImage, args: &[u64], width: usize) -> Resul
     }
     read_guid(&mut image.memory, args[2])?;
     let stride = (2 * width) as u64;
-    let entry = |index| registrations.checked_add(u64::from(index) * stride).ok_or(NOACCESS);
+    let entry = |index| {
+        registrations
+            .checked_add(u64::from(index) * stride)
+            .ok_or(NOACCESS)
+    };
     for index in 0..count {
         let address = entry(index)?;
         let guid = word(&mut image.memory, address, width)?;
@@ -77,11 +83,17 @@ fn register_classic(image: &mut GuestImage, args: &[u64], width: usize) -> Resul
     let provider = reserve_handle(providers)?;
     let class_base = NEXT_CLASS
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-            next.checked_add(u64::from(count)).filter(|end| *end <= 1 << 32)
+            next.checked_add(u64::from(count))
+                .filter(|end| *end <= 1 << 32)
         })
         .map_err(|_| 8u32)?;
     for index in 0..count {
-        put(&mut image.memory, entry(index)? + width as u64, class_base + u64::from(index), width)?;
+        put(
+            &mut image.memory,
+            entry(index)? + width as u64,
+            class_base + u64::from(index),
+            width,
+        )?;
     }
     put(&mut image.memory, output, provider, 8)?;
     providers.push(provider);
@@ -92,10 +104,16 @@ pub(in super::super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64])
     let x86 = image.thread.context.mode == DecodeMode::X86;
     match name {
         "EventRegister" => {
-            return Some(u64::from(register(image, args[0], args[3]).err().unwrap_or(0)));
+            return Some(u64::from(
+                register(image, args[0], args[3]).err().unwrap_or(0),
+            ));
         }
         "RegisterTraceGuidsA" | "RegisterTraceGuidsW" => {
-            return Some(u64::from(register_classic(image, args, if x86 { 4 } else { 8 }).err().unwrap_or(0)));
+            return Some(u64::from(
+                register_classic(image, args, if x86 { 4 } else { 8 })
+                    .err()
+                    .unwrap_or(0),
+            ));
         }
         "GetTraceLoggerHandle" => {
             let mut buffer_size = [0; 4];
@@ -113,20 +131,29 @@ pub(in super::super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64])
         "EventUnregister" | "EventWrite" | "TraceEvent" | "UnregisterTraceGuids" => {}
         _ => return None,
     }
-    let handle = if x86 { args[0] | (args[1] << 32) } else { args[0] };
+    let handle = if x86 {
+        args[0] | (args[1] << 32)
+    } else {
+        args[0]
+    };
     if name == "TraceEvent" {
         let event = args[usize::from(x86) + 1];
         return Some(if handle == 0 || event == 0 { 87 } else { 6 });
     }
     if name == "UnregisterTraceGuids" {
         let providers = &mut image.win32.advapi.etw.classic_providers;
-        return Some(match providers.iter().position(|registered| *registered == handle) {
-            Some(index) => {
-                providers.swap_remove(index);
-                0
-            }
-            None => 87,
-        });
+        return Some(
+            match providers
+                .iter()
+                .position(|registered| *registered == handle)
+            {
+                Some(index) => {
+                    providers.swap_remove(index);
+                    0
+                }
+                None => 87,
+            },
+        );
     }
     // A failed registration leaves a zero handle that can be passed to either API.
     if handle == 0 {

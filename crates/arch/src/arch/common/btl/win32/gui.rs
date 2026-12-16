@@ -1,9 +1,9 @@
 //! Checked common-dialog ABI and process-private common control objects.
 //!
 //! Modal requests cross a copied, pointer-free transport after validation.
+use super::dialogs::modal;
 use super::{put, read, string, word, write_string, ApiError, DecodeMode, GuestImage, GuestMemory};
 use alloc::vec::Vec;
-use super::dialogs::modal;
 
 #[path = "gui/bitmap.rs"]
 mod bitmap;
@@ -228,11 +228,23 @@ pub(super) fn invoke(
             _ => {
                 let x86 = image.thread.context.mode == DecodeMode::X86;
                 let error = dialog_error(&mut image.memory, name, a[0], x86);
-                if error != CDERR_DIALOGFAILURE && !(error == PDERR_NODEFAULTPRN && services.printer_available()) { image.win32.gui.dialog_error = error; 0 }
-                else { match modal(image, name, a[0], services) {
-                    Ok(accepted) => {image.win32.gui.dialog_error = 0; u64::from(accepted)},
-                    Err(error) => {image.win32.gui.dialog_error = error; 0}
-                }}
+                if error != CDERR_DIALOGFAILURE
+                    && !(error == PDERR_NODEFAULTPRN && services.printer_available())
+                {
+                    image.win32.gui.dialog_error = error;
+                    0
+                } else {
+                    match modal(image, name, a[0], services) {
+                        Ok(accepted) => {
+                            image.win32.gui.dialog_error = 0;
+                            u64::from(accepted)
+                        }
+                        Err(error) => {
+                            image.win32.gui.dialog_error = error;
+                            0
+                        }
+                    }
+                }
             }
         });
     }
@@ -241,12 +253,20 @@ pub(super) fn invoke(
     }
     let state = &mut image.win32.gui;
     Ok(match name {
-        "InitCommonControls" => {image.win32.user.common_classes=0xffff;0}
+        "InitCommonControls" => {
+            image.win32.user.common_classes = 0xffff;
+            0
+        }
         "InitCommonControlsEx" => {
-            if word(&mut image.memory,a[0],4)?!=8{return Ok(0);}
-            let classes=word(&mut image.memory,a[0]+4,4)? as u32;
-            if classes&!0xffff!=0{return Ok(0);}
-            image.win32.user.common_classes|=classes;1
+            if word(&mut image.memory, a[0], 4)? != 8 {
+                return Ok(0);
+            }
+            let classes = word(&mut image.memory, a[0] + 4, 4)? as u32;
+            if classes & !0xffff != 0 {
+                return Ok(0);
+            }
+            image.win32.user.common_classes |= classes;
+            1
         }
         "InitMUILanguage" => {
             state.language = a[0] as u16;

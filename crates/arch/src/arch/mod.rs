@@ -68,7 +68,9 @@ pub fn install_exception_vectors() {
         // Firmware may leave EUEN.FPE clear. The boot renderer runs before
         // init_hardware(), so enable scalar FP before entering Rust paths
         // that use it. Exception entry already preserves the scalar state.
-        unsafe { loongarch64::fpu::enable(false, false); }
+        unsafe {
+            loongarch64::fpu::enable(false, false);
+        }
         loongarch64::init_page_walk();
         loongarch64::idt::init();
     }
@@ -420,7 +422,11 @@ pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
     loongarch64::paging::page_is_mapped_in_root(root_pfn, va)
 }
 
-#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64", target_arch = "mips64")))]
+#[cfg(not(any(
+    target_arch = "riscv64",
+    target_arch = "loongarch64",
+    target_arch = "mips64"
+)))]
 pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -530,15 +536,25 @@ pub fn page_user_accessible(entry: u64, require_write: bool) -> bool {
 
 /// Check user execute permissions in an architecture-specific leaf PTE.
 pub fn page_user_executable(entry: u64) -> bool {
-    if !page_user_accessible(entry, false) { return false; }
+    if !page_user_accessible(entry, false) {
+        return false;
+    }
     #[cfg(any(target_arch = "x86_64", target_arch = "mips64"))]
-    { entry & 1 != 0 && entry & (1 << 63) == 0 }
+    {
+        entry & 1 != 0 && entry & (1 << 63) == 0
+    }
     #[cfg(target_arch = "aarch64")]
-    { entry & 1 != 0 && entry & (1 << 54) == 0 }
+    {
+        entry & 1 != 0 && entry & (1 << 54) == 0
+    }
     #[cfg(target_arch = "riscv64")]
-    { entry & 1 != 0 && entry & (1 << 3) != 0 }
+    {
+        entry & 1 != 0 && entry & (1 << 3) != 0
+    }
     #[cfg(target_arch = "loongarch64")]
-    { entry & 1 != 0 && entry & (1 << 62) == 0 }
+    {
+        entry & 1 != 0 && entry & (1 << 62) == 0
+    }
 }
 
 /// Return the physical kernel page root when the PFN database must
@@ -547,7 +563,8 @@ pub fn kernel_page_root() -> Option<u64> {
     #[cfg(any(
         target_arch = "x86_64",
         target_arch = "riscv64",
-        target_arch = "loongarch64", target_arch = "mips64"
+        target_arch = "loongarch64",
+        target_arch = "mips64"
     ))]
     {
         Some(read_current_page_root())
@@ -901,7 +918,8 @@ pub fn switch_to_system_address_space() -> Option<u64> {
     #[cfg(not(any(
         target_arch = "x86_64",
         target_arch = "riscv64",
-        target_arch = "loongarch64", target_arch = "mips64"
+        target_arch = "loongarch64",
+        target_arch = "mips64"
     )))]
     None
 }
@@ -989,7 +1007,9 @@ pub fn bugcheck_screen(code: u32, message: &str) {
 /// Halt the CPU until the next interrupt arrives.
 pub fn halt() {
     #[cfg(target_arch = "mips64")]
-    unsafe { core::arch::asm!("wait", options(nostack)) };
+    unsafe {
+        core::arch::asm!("wait", options(nostack))
+    };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("hlt");
@@ -1024,7 +1044,9 @@ pub fn halt_loop() -> ! {
 /// Enable maskable interrupts on the current CPU.
 pub fn enable_interrupts() {
     #[cfg(target_arch = "mips64")]
-    unsafe { core::arch::asm!("ei", "ehb", options(nostack)) };
+    unsafe {
+        core::arch::asm!("ei", "ehb", options(nostack))
+    };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("sti");
@@ -1049,7 +1071,9 @@ pub fn enable_interrupts() {
 /// Disable maskable interrupts on the current CPU.
 pub fn disable_interrupts() {
     #[cfg(target_arch = "mips64")]
-    unsafe { core::arch::asm!("di", "ehb", options(nostack)) };
+    unsafe {
+        core::arch::asm!("di", "ehb", options(nostack))
+    };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("cli");
@@ -1123,26 +1147,34 @@ pub fn interrupts_ready() -> bool {
 #[cfg(any(target_os = "none", target_os = "uefi"))]
 pub fn interrupts_enabled() -> bool {
     #[cfg(target_arch = "x86_64")]
-    { hardware_interrupts_enabled() }
+    {
+        hardware_interrupts_enabled()
+    }
     #[cfg(target_arch = "aarch64")]
     {
         let mask: u64;
         // SAFETY: DAIF is readable at the kernel's EL1 privilege level.
-        unsafe { asm!("mrs {}, daif", out(reg) mask, options(nomem, nostack, preserves_flags)); }
+        unsafe {
+            asm!("mrs {}, daif", out(reg) mask, options(nomem, nostack, preserves_flags));
+        }
         mask & (1 << 7) == 0
     }
     #[cfg(target_arch = "riscv64")]
     {
         let status: u64;
         // SAFETY: the kernel runs in supervisor mode.
-        unsafe { asm!("csrr {}, sstatus", out(reg) status, options(nomem, nostack)); }
+        unsafe {
+            asm!("csrr {}, sstatus", out(reg) status, options(nomem, nostack));
+        }
         status & 2 != 0
     }
     #[cfg(target_arch = "loongarch64")]
     {
         let mode: u64;
         // SAFETY: the kernel runs at PLV0 and may read CRMD.
-        unsafe { asm!("csrrd {}, 0x0", out(reg) mode, options(nomem, nostack)); }
+        unsafe {
+            asm!("csrrd {}, 0x0", out(reg) mode, options(nomem, nostack));
+        }
         mode & 4 != 0
     }
     #[cfg(all(target_arch = "mips64", target_endian = "little"))]
@@ -1204,7 +1236,9 @@ pub fn enable_interrupts_once() -> bool {
 /// Wait for interrupt (enable + halt in one atomic step).
 pub fn wait_for_interrupt() {
     #[cfg(target_arch = "mips64")]
-    unsafe { core::arch::asm!("ei", "ehb", "wait", options(nostack)) };
+    unsafe {
+        core::arch::asm!("ei", "ehb", "wait", options(nostack))
+    };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("sti; hlt");
@@ -1253,7 +1287,9 @@ pub fn cpu_relax() {
 /// loads/stores after.
 pub fn memory_barrier() {
     #[cfg(target_arch = "mips64")]
-    unsafe { core::arch::asm!("sync", options(nostack)) };
+    unsafe {
+        core::arch::asm!("sync", options(nostack))
+    };
     #[cfg(target_arch = "x86_64")]
     unsafe {
         core::arch::asm!("mfence", options(nostack));
@@ -1482,7 +1518,9 @@ pub fn get_stack_pointer() -> u64 {
     #[cfg(target_arch = "mips64")]
     {
         let stack: u64;
-        unsafe { core::arch::asm!("move {stack}, $29", stack = out(reg) stack, options(nomem, nostack)) };
+        unsafe {
+            core::arch::asm!("move {stack}, $29", stack = out(reg) stack, options(nomem, nostack))
+        };
         return stack;
     }
     #[cfg(target_arch = "x86_64")]
@@ -1599,7 +1637,11 @@ pub unsafe fn swap_context_address_space(out_rsp: *mut u64, new_rsp: u64, root: 
     x86_64::context_switch::swap_context_address_space(out_rsp, new_rsp, root);
     #[cfg(target_arch = "aarch64")]
     aarch64::context_switch::swap_context_address_space(out_rsp, new_rsp, root);
-    #[cfg(any(target_arch = "riscv64", target_arch = "loongarch64", target_arch = "mips64"))]
+    #[cfg(any(
+        target_arch = "riscv64",
+        target_arch = "loongarch64",
+        target_arch = "mips64"
+    ))]
     {
         // These ports currently keep kernel stacks in shared mappings.
         if root != 0 {

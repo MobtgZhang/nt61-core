@@ -250,7 +250,12 @@ pub enum AluOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BitAction { Test, Set, Reset, Complement }
+pub enum BitAction {
+    Test,
+    Set,
+    Reset,
+    Complement,
+}
 
 /// Conditional branch predicate mapping x86 condition codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,34 +322,94 @@ pub enum IROp {
     Nop,
     ClearX87Exceptions,
     WaitX87,
-    LoadX87Control { source: MemOperand },
-    StoreX87Control { destination: MemOperand },
-    LoadX87Float { source: MemOperand, double: bool },
-    LoadX87Integer { source: MemOperand, width: u8 },
-    StoreX87Float { destination: MemOperand, double: bool, pop: bool },
-    StoreX87Integer { destination: MemOperand, width: u8, pop: bool },
-    LoadMxcsr { source: MemOperand },
-    StoreMxcsr { destination: MemOperand },
-    FxState { memory: MemOperand, restore: bool, wide_pointers: bool },
-    FlushCacheLine { memory: MemOperand },
-    SimdMaskedStore { source: X86Xmm, mask: X86Xmm },
-    MmxMove { mmx: u8, xmm: X86Xmm, to_mmx: bool },
-    MmxLoad { dst: u8, src: MmxSrc },
-    MmxStore { dst: MmxSrc, src: u8 },
-    MmxArithmetic { dst: u8, src: MmxSrc, operation: PackedIntegerOp },
-    MmxToPackedFloat { dst: X86Xmm, src: MmxSrc, double: bool },
-    PackedFloatToMmx { dst: u8, src: SimdSrc, double: bool, truncate: bool },
+    LoadX87Control {
+        source: MemOperand,
+    },
+    StoreX87Control {
+        destination: MemOperand,
+    },
+    LoadX87Float {
+        source: MemOperand,
+        double: bool,
+    },
+    LoadX87Integer {
+        source: MemOperand,
+        width: u8,
+    },
+    StoreX87Float {
+        destination: MemOperand,
+        double: bool,
+        pop: bool,
+    },
+    StoreX87Integer {
+        destination: MemOperand,
+        width: u8,
+        pop: bool,
+    },
+    LoadMxcsr {
+        source: MemOperand,
+    },
+    StoreMxcsr {
+        destination: MemOperand,
+    },
+    FxState {
+        memory: MemOperand,
+        restore: bool,
+        wide_pointers: bool,
+    },
+    FlushCacheLine {
+        memory: MemOperand,
+    },
+    SimdMaskedStore {
+        source: X86Xmm,
+        mask: X86Xmm,
+    },
+    MmxMove {
+        mmx: u8,
+        xmm: X86Xmm,
+        to_mmx: bool,
+    },
+    MmxLoad {
+        dst: u8,
+        src: MmxSrc,
+    },
+    MmxStore {
+        dst: MmxSrc,
+        src: u8,
+    },
+    MmxArithmetic {
+        dst: u8,
+        src: MmxSrc,
+        operation: PackedIntegerOp,
+    },
+    MmxToPackedFloat {
+        dst: X86Xmm,
+        src: MmxSrc,
+        double: bool,
+    },
+    PackedFloatToMmx {
+        dst: u8,
+        src: SimdSrc,
+        double: bool,
+        truncate: bool,
+    },
     ClearMmx,
     Scan {
         repeat: u8,
     },
-    CompareString { repeat: u8 },
+    CompareString {
+        repeat: u8,
+    },
     /// Store one accumulator element; REP restarts at this instruction until
     /// the address-sized count reaches zero, allowing bounded execution.
-    StoreString { repeat: bool },
+    StoreString {
+        repeat: bool,
+    },
     /// Copy one source-segment element to the flat ES destination; REP is
     /// resumed one element at a time, preserving completed work on a fault.
-    MoveString { repeat: bool },
+    MoveString {
+        repeat: bool,
+    },
     Shift {
         kind: u8,
         dst: Result<X86Reg, MemOperand>,
@@ -381,7 +446,10 @@ pub enum IROp {
         high_byte: bool,
         decrement: bool,
     },
-    LockedIncDec { mem: MemOperand, decrement: bool },
+    LockedIncDec {
+        mem: MemOperand,
+        decrement: bool,
+    },
     ExchangeAdd {
         dst: Result<X86Reg, MemOperand>,
         src: X86Reg,
@@ -396,37 +464,106 @@ pub enum IROp {
         src_high_byte: bool,
         locked: bool,
     },
-    ByteSwap { dst: X86Reg },
-    LockedAddImmediate { mem: MemOperand, immediate: i64, subtract: bool },
-    LockedLogic { op: AluOp, mem: MemOperand, src: LockedLogicSource },
+    ByteSwap {
+        dst: X86Reg,
+    },
+    LockedAddImmediate {
+        mem: MemOperand,
+        immediate: i64,
+        subtract: bool,
+    },
+    LockedLogic {
+        op: AluOp,
+        mem: MemOperand,
+        src: LockedLogicSource,
+    },
     PushFlags,
     PopFlags,
-    SetDirectionFlag { set: bool },
-    AccumulatorMemory { address: u64, store: bool },
-    ByteAlu { op: AluOp, dst: ByteOperand, src: ByteOperand },
-    ByteAluImmediate { op: AluOp, dst: ByteOperand, immediate: u8 },
-    ByteMove { dst: ByteOperand, src: ByteOperand },
-    ByteImmediate { dst: ByteOperand, value: u8 },
-    DoubleShift { dst: Result<X86Reg, MemOperand>, src: X86Reg, right: bool, count: Option<u8> },
-    SimdByteMask { dst: X86Reg, src: X86Xmm },
+    SetDirectionFlag {
+        set: bool,
+    },
+    AccumulatorMemory {
+        address: u64,
+        store: bool,
+    },
+    ByteAlu {
+        op: AluOp,
+        dst: ByteOperand,
+        src: ByteOperand,
+    },
+    ByteAluImmediate {
+        op: AluOp,
+        dst: ByteOperand,
+        immediate: u8,
+    },
+    ByteMove {
+        dst: ByteOperand,
+        src: ByteOperand,
+    },
+    ByteImmediate {
+        dst: ByteOperand,
+        value: u8,
+    },
+    DoubleShift {
+        dst: Result<X86Reg, MemOperand>,
+        src: X86Reg,
+        right: bool,
+        count: Option<u8>,
+    },
+    SimdByteMask {
+        dst: X86Reg,
+        src: X86Xmm,
+    },
     /// Store the flags predicate as a byte without modifying flags.
     SetCondition {
         cond: BranchCond,
         dst: Result<X86Reg, MemOperand>,
         high_byte: bool,
     },
-    ConditionalMove { cond: BranchCond, dst: X86Reg, src: Result<X86Reg, MemOperand> },
+    ConditionalMove {
+        cond: BranchCond,
+        dst: X86Reg,
+        src: Result<X86Reg, MemOperand>,
+    },
     /// Stable capabilities of the portable interpreter, independent of host CPU.
     CpuId,
-    Divide { src: Result<X86Reg, MemOperand>, high_byte: bool, signed: bool },
-    FullMultiply { src: Result<X86Reg, MemOperand>, high_byte: bool, signed: bool },
-    SignedMultiply { dst: X86Reg, src: Result<X86Reg, MemOperand>, immediate: Option<i64> },
+    Divide {
+        src: Result<X86Reg, MemOperand>,
+        high_byte: bool,
+        signed: bool,
+    },
+    FullMultiply {
+        src: Result<X86Reg, MemOperand>,
+        high_byte: bool,
+        signed: bool,
+    },
+    SignedMultiply {
+        dst: X86Reg,
+        src: Result<X86Reg, MemOperand>,
+        immediate: Option<i64>,
+    },
     /// Immediate bit operations select a bit modulo the operand width.
-    BitTestImmediate { src: Result<X86Reg, MemOperand>, bit: u8, action: BitAction },
+    BitTestImmediate {
+        src: Result<X86Reg, MemOperand>,
+        bit: u8,
+        action: BitAction,
+    },
     /// Legacy BSF/BSR; the virtual CPU does not advertise BMI1 or ABM.
-    BitScan { dst: X86Reg, src: Result<X86Reg, MemOperand>, reverse: bool },
-    BitRegister { dst: Result<X86Reg, MemOperand>, index: X86Reg, action: BitAction },
-    TestImmediate { src: Result<X86Reg, MemOperand>, high_byte: bool, immediate: i64 },
+    BitScan {
+        dst: X86Reg,
+        src: Result<X86Reg, MemOperand>,
+        reverse: bool,
+    },
+    BitRegister {
+        dst: Result<X86Reg, MemOperand>,
+        index: X86Reg,
+        action: BitAction,
+    },
+    TestImmediate {
+        src: Result<X86Reg, MemOperand>,
+        high_byte: bool,
+        immediate: i64,
+    },
     AdcReg {
         dst: X86Reg,
         src: X86Reg,
@@ -534,22 +671,66 @@ pub enum IROp {
         width: SimdWidth,
         aligned: bool,
     },
-    SimdMoveInteger { dst: X86Xmm, src: Result<X86Reg, MemOperand>, width: u8 },
-    SimdShuffle { dst: X86Xmm, src: SimdSrc, kind: SimdShuffle, control: u8 },
-    SimdShiftBytes { dst: X86Xmm, left: bool, count: u8 },
+    SimdMoveInteger {
+        dst: X86Xmm,
+        src: Result<X86Reg, MemOperand>,
+        width: u8,
+    },
+    SimdShuffle {
+        dst: X86Xmm,
+        src: SimdSrc,
+        kind: SimdShuffle,
+        control: u8,
+    },
+    SimdShiftBytes {
+        dst: X86Xmm,
+        left: bool,
+        count: u8,
+    },
     SimdShiftLanes {
         dst: X86Xmm,
         count: Result<u8, SimdSrc>,
         lane: usize,
         shift: PackedShift,
     },
-    SimdExtractWord { dst: X86Reg, src: X86Xmm, index: u8 },
-    SimdInsertWord { dst: X86Xmm, src: Result<X86Reg, MemOperand>, index: u8 },
-    SimdStoreInteger { dst: Result<X86Reg, MemOperand>, src: X86Xmm, width: u8 },
-    SimdToInteger { dst: X86Reg, src: SimdSrc, double: bool, width: u8, truncate: bool },
-    SimdConvert { dst: X86Xmm, src: SimdSrc, kind: SimdConversion },
-    SimdSignMask { dst: X86Reg, src: X86Xmm, lane: usize },
-    IntegerToSimd { dst: X86Xmm, src: Result<X86Reg, MemOperand>, double: bool, width: u8 },
+    SimdExtractWord {
+        dst: X86Reg,
+        src: X86Xmm,
+        index: u8,
+    },
+    SimdInsertWord {
+        dst: X86Xmm,
+        src: Result<X86Reg, MemOperand>,
+        index: u8,
+    },
+    SimdStoreInteger {
+        dst: Result<X86Reg, MemOperand>,
+        src: X86Xmm,
+        width: u8,
+    },
+    SimdToInteger {
+        dst: X86Reg,
+        src: SimdSrc,
+        double: bool,
+        width: u8,
+        truncate: bool,
+    },
+    SimdConvert {
+        dst: X86Xmm,
+        src: SimdSrc,
+        kind: SimdConversion,
+    },
+    SimdSignMask {
+        dst: X86Reg,
+        src: X86Xmm,
+        lane: usize,
+    },
+    IntegerToSimd {
+        dst: X86Xmm,
+        src: Result<X86Reg, MemOperand>,
+        double: bool,
+        width: u8,
+    },
     /// SIMD store: mem = src_xmm.
     SimdStore {
         mem: MemOperand,

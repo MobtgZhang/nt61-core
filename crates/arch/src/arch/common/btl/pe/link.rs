@@ -2,7 +2,10 @@
 //! A resolved address names readable code or data in a same-ISA guest DLL;
 //! instruction fetch independently enforces executable page permissions.
 
-use super::{reloc::Relocation, u16_at, u32_at, u64_at, GuestImage, LoadError, MappedImage, Region, MAX_PROCESS_MEMORY, READ};
+use super::{
+    reloc::Relocation, u16_at, u32_at, u64_at, GuestImage, LoadError, MappedImage, Region,
+    MAX_PROCESS_MEMORY, READ,
+};
 use crate::arch::common::btl::ir::DecodeMode;
 use alloc::{format, string::String, vec::Vec};
 use core::fmt;
@@ -19,7 +22,8 @@ pub trait ImportResolver {
     fn read_library(&mut self, name: &str, mode: DecodeMode) -> Result<Vec<u8>, u32>;
 
     fn resolve_library(&mut self, name: &str, mode: DecodeMode) -> Result<ResolvedLibrary, u32> {
-        self.read_library(name, mode).map(|bytes| ResolvedLibrary { bytes, path: None })
+        self.read_library(name, mode)
+            .map(|bytes| ResolvedLibrary { bytes, path: None })
     }
 }
 
@@ -119,7 +123,10 @@ impl fmt::Display for LinkError {
 
 enum LinkImage<'a> {
     New(MappedImage),
-    Existing { region: &'a Region, export_directory: (u32, u32) },
+    Existing {
+        region: &'a Region,
+        export_directory: (u32, u32),
+    },
 }
 
 impl LinkImage<'_> {
@@ -133,7 +140,9 @@ impl LinkImage<'_> {
     fn export_directory(&self) -> (u32, u32) {
         match self {
             Self::New(image) => image.directories[0],
-            Self::Existing { export_directory, .. } => *export_directory,
+            Self::Existing {
+                export_directory, ..
+            } => *export_directory,
         }
     }
 
@@ -176,7 +185,13 @@ enum LinkKind {
     LoadLibrary,
 }
 
-fn visit(index: usize, first: usize, modules: &[Module<'_>], marks: &mut [bool], order: &mut Vec<usize>) {
+fn visit(
+    index: usize,
+    first: usize,
+    modules: &[Module<'_>],
+    marks: &mut [bool],
+    order: &mut Vec<usize>,
+) {
     if marks[index] {
         return;
     }
@@ -223,7 +238,11 @@ pub(super) fn load(
     );
     order.pop();
     let mut modules: Vec<_> = linker.modules.into_iter().map(Some).collect();
-    let executable = modules[0].take().ok_or(LoadError::InvalidImage)?.image.into_new_image()?;
+    let executable = modules[0]
+        .take()
+        .ok_or(LoadError::InvalidImage)?
+        .image
+        .into_new_image()?;
     let mut libraries = Vec::new();
     let mut identities = Vec::new();
     let mut paths = Vec::new();
@@ -237,7 +256,10 @@ pub(super) fn load(
         libraries.push(image);
     }
     let mut image = GuestImage::from_mapped(executable, libraries)?;
-    image.win32.process_dependencies.extend(identities.iter().map(|(_, base)| *base));
+    image
+        .win32
+        .process_dependencies
+        .extend(identities.iter().map(|(_, base)| *base));
     image.win32.modules.extend(identities);
     image.win32.module_paths = paths;
     Ok(image)
@@ -270,7 +292,11 @@ pub(super) fn load_library(
         imports: 0,
         modules: Vec::new(),
         occupied: Vec::new(),
-        kind: if run_entry_points { LinkKind::LoadLibrary } else { LinkKind::MapOnly },
+        kind: if run_entry_points {
+            LinkKind::LoadLibrary
+        } else {
+            LinkKind::MapOnly
+        },
     };
     linker
         .modules
@@ -312,13 +338,17 @@ pub(super) fn load_library(
     let handle = linker.modules[library].image.region().base;
     let new_count = linker.modules.len() - existing;
     let mut order = Vec::new();
-    order.try_reserve_exact(new_count).map_err(|_| LoadError::OutOfMemory)?;
+    order
+        .try_reserve_exact(new_count)
+        .map_err(|_| LoadError::OutOfMemory)?;
     let mut marks = [false; MAX_MODULES];
     for index in existing..linker.modules.len() {
         visit(index, existing, &linker.modules, &mut marks, &mut order);
     }
     let mut images = Vec::new();
-    images.try_reserve_exact(new_count).map_err(|_| LoadError::OutOfMemory)?;
+    images
+        .try_reserve_exact(new_count)
+        .map_err(|_| LoadError::OutOfMemory)?;
     for &index in &order {
         images.push(linker.modules[index].image.new_image()?);
     }
@@ -326,7 +356,9 @@ pub(super) fn load_library(
     let pending_tls = guest.initialization.stage_dynamic(
         guest,
         images.into_iter(),
-        linker.modules[existing..].iter().map(|module| module.image.region()),
+        linker.modules[existing..]
+            .iter()
+            .map(|module| module.image.region()),
         &mut routines,
     )?;
     guest.initialization.reserve_dynamic(&pending_tls)?;
@@ -335,9 +367,17 @@ pub(super) fn load_library(
     } else {
         guest.initialization.reserve_routines(routines.len())?;
         let mut added = Vec::new();
-        added.try_reserve_exact(new_count).map_err(|_| LoadError::OutOfMemory)?;
-        added.extend(linker.modules[existing..].iter().map(|module| module.image.region().base));
-        Some(super::win32::library::Pending::attach(guest, routines, added, handle))
+        added
+            .try_reserve_exact(new_count)
+            .map_err(|_| LoadError::OutOfMemory)?;
+        added.extend(
+            linker.modules[existing..]
+                .iter()
+                .map(|module| module.image.region().base),
+        );
+        Some(super::win32::library::Pending::attach(
+            guest, routines, added, handle,
+        ))
     };
     guest
         .module_metadata
@@ -348,7 +388,11 @@ pub(super) fn load_library(
         .modules
         .try_reserve_exact(new_count)
         .map_err(|_| LoadError::OutOfMemory)?;
-    guest.win32.module_paths.try_reserve_exact(new_count).map_err(|_| LoadError::OutOfMemory)?;
+    guest
+        .win32
+        .module_paths
+        .try_reserve_exact(new_count)
+        .map_err(|_| LoadError::OutOfMemory)?;
     // Record imports and forward edges from both new DLLs and existing
     // facades used by those imports. Reserve before publishing any mappings.
     let mut dependencies = Vec::new();
@@ -357,19 +401,29 @@ pub(super) fn load_library(
         for &index in &module.dependencies {
             let edge = (owner, linker.modules[index].image.region().base);
             if !guest.win32.module_dependencies.contains(&edge) && !dependencies.contains(&edge) {
-                dependencies.try_reserve(1).map_err(|_| LoadError::OutOfMemory)?;
+                dependencies
+                    .try_reserve(1)
+                    .map_err(|_| LoadError::OutOfMemory)?;
                 dependencies.push(edge);
             }
         }
     }
     let mut staged = Vec::new();
-    staged.try_reserve_exact(new_count).map_err(|_| LoadError::OutOfMemory)?;
+    staged
+        .try_reserve_exact(new_count)
+        .map_err(|_| LoadError::OutOfMemory)?;
     for module in linker.modules.into_iter().skip(existing) {
         staged.push((module.name, module.path, module.image.into_new_image()?));
     }
-    guest.memory.regions.try_reserve_exact(new_count + pending_tls.mapping_count())
+    guest
+        .memory
+        .regions
+        .try_reserve_exact(new_count + pending_tls.mapping_count())
         .map_err(|_| LoadError::OutOfMemory)?;
-    guest.win32.module_dependencies.try_reserve_exact(dependencies.len())
+    guest
+        .win32
+        .module_dependencies
+        .try_reserve_exact(dependencies.len())
         .map_err(|_| LoadError::OutOfMemory)?;
     guest.win32.module_dependencies.extend(dependencies);
     for (name, path, image) in staged {
@@ -379,14 +433,17 @@ pub(super) fn load_library(
             guest.win32.module_paths.push((metadata.base, path));
         }
         guest.module_metadata.push(metadata);
-        guest
-            .win32
-            .modules
-            .push((name, image.region.base));
+        guest.win32.modules.push((name, image.region.base));
         guest.memory.regions.push(image.region);
     }
-    let width = if guest.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
-    guest.initialization.install_dynamic(&mut guest.memory, pending_tls, width);
+    let width = if guest.thread.context.mode == DecodeMode::X86 {
+        4
+    } else {
+        8
+    };
+    guest
+        .initialization
+        .install_dynamic(&mut guest.memory, pending_tls, width);
     guest.memory.regions.sort_by_key(|region| region.base);
     guest.thread.invalidate_code();
     guest.threads.invalidate_code();
@@ -419,8 +476,12 @@ fn canonical_module(name: &str) -> Result<String, LoadError> {
 impl MappedImage {
     fn rebase(&mut self, base: u64, limit: u64) -> Result<(), LoadError> {
         let bad = LoadError::InvalidImage;
-        if base < 0x10000 || base & 0xffff != 0
-            || base.checked_add(self.region.bytes.len() as u64).is_none_or(|end| end > limit) {
+        if base < 0x10000
+            || base & 0xffff != 0
+            || base
+                .checked_add(self.region.bytes.len() as u64)
+                .is_none_or(|end| end > limit)
+        {
             return Err(bad);
         }
         let (rva, size) = self.directories[5];
@@ -430,9 +491,7 @@ impl MappedImage {
             self.region.base = base;
             return Ok(());
         }
-        if rva == 0
-            || size < 8
-        {
+        if rva == 0 || size < 8 {
             return Err(bad);
         }
         // Validate the entire directory and targets before applying any fixup.
@@ -469,7 +528,10 @@ impl MappedImage {
             cursor += length;
         }
         fixups.sort_unstable_by_key(|(target, _)| *target);
-        if fixups.windows(2).any(|pair| pair[0].0 as usize + pair[0].1.width() > pair[1].0 as usize) {
+        if fixups
+            .windows(2)
+            .any(|pair| pair[0].0 as usize + pair[0].1.width() > pair[1].0 as usize)
+        {
             return Err(bad);
         }
         let delta = base.wrapping_sub(self.region.base);
@@ -535,11 +597,11 @@ impl MappedImage {
 
 impl Region {
     fn link_data(&self, rva: usize, len: usize) -> Result<&[u8], LoadError> {
-        let va = self.base
+        let va = self
+            .base
             .checked_add(rva as u64)
             .ok_or(LoadError::InvalidImage)?;
-        let range = self.range(va, len, READ)
-            .ok_or(LoadError::InvalidImage)?;
+        let range = self.range(va, len, READ).ok_or(LoadError::InvalidImage)?;
         Ok(&self.bytes[range])
     }
     fn link_string(&self, rva: usize, limit: usize) -> Result<&str, LoadError> {
@@ -584,10 +646,12 @@ impl Linker<'_> {
                 status,
             })?;
         let remaining = MAX_PROCESS_MEMORY.saturating_sub(self.mapped_bytes);
-        let mut image = MappedImage::parse_with_limit(&file.bytes, true, remaining)
-            .map_err(|error| LinkError::LibraryImage {
-                name: name.clone(),
-                error,
+        let mut image =
+            MappedImage::parse_with_limit(&file.bytes, true, remaining).map_err(|error| {
+                LinkError::LibraryImage {
+                    name: name.clone(),
+                    error,
+                }
             })?;
         if image.mode != self.mode {
             return Err(LinkError::WrongMachine { name });
@@ -608,10 +672,12 @@ impl Linker<'_> {
                 .iter()
                 .any(|&(base, limit)| start < limit && base < end)
         };
-        if image.region.base + image.region.bytes.len() as u64 > self.address_end || conflicts(
-            image.region.base,
-            image.region.base + image.region.bytes.len() as u64,
-        ) {
+        if image.region.base + image.region.bytes.len() as u64 > self.address_end
+            || conflicts(
+                image.region.base,
+                image.region.base + image.region.bytes.len() as u64,
+            )
+        {
             if image.characteristics & super::IMAGE_FILE_RELOCS_STRIPPED != 0
                 || (image.directories[5] == (0, 0) && !image.forwarders_only()?)
             {
@@ -625,11 +691,15 @@ impl Linker<'_> {
                 0x2_0000_0000
             };
             loop {
-                let end = base.checked_add(image.region.bytes.len() as u64)
+                let end = base
+                    .checked_add(image.region.bytes.len() as u64)
                     .filter(|end| *end <= self.address_end)
                     .ok_or_else(|| LinkError::AddressConflict { name: name.clone() })?;
-                if !conflicts(base, end) { break; }
-                base = base.checked_add((image.region.bytes.len() as u64 + 0xffff) & !0xffff)
+                if !conflicts(base, end) {
+                    break;
+                }
+                base = base
+                    .checked_add((image.region.bytes.len() as u64 + 0xffff) & !0xffff)
                     .ok_or_else(|| LinkError::AddressConflict { name: name.clone() })?;
             }
             image
@@ -737,9 +807,9 @@ impl Linker<'_> {
             } else {
                 let hint = usize::try_from(thunk).map_err(|_| LoadError::InvalidImage)?;
                 image.data(hint, 2)?;
-                ImportSymbol::Name(
-                    String::from(image.string(hint.checked_add(2).ok_or(LoadError::InvalidImage)?, 512)?),
-                )
+                ImportSymbol::Name(String::from(
+                    image.string(hint.checked_add(2).ok_or(LoadError::InvalidImage)?, 512)?,
+                ))
             };
             let address = self.export(library, &symbol, depth + 1)?;
             let target = iat.checked_add(offset).ok_or(LoadError::InvalidImage)?;
@@ -838,7 +908,8 @@ impl Linker<'_> {
             self.modules[index].dependencies.push(library);
             return self.export(library, &symbol, depth + 1);
         }
-        let address = region.base
+        let address = region
+            .base
             .checked_add(target as u64)
             .ok_or(LoadError::InvalidImage)?;
         // PE exports include data (for example MSVC's std::_Raise_handler).
@@ -891,10 +962,19 @@ mod tests {
 
         let directory = TARGET_PAGES * PAGE_SIZE;
         let directory_size = TARGET_PAGES * BLOCK_SIZE;
-        let mut region = Region::new(0x1000_0000, directory + directory_size, READ | super::super::WRITE).unwrap();
-        region.bytes[..directory].chunks_exact_mut(4)
+        let mut region = Region::new(
+            0x1000_0000,
+            directory + directory_size,
+            READ | super::super::WRITE,
+        )
+        .unwrap();
+        region.bytes[..directory]
+            .chunks_exact_mut(4)
             .for_each(|target| target.copy_from_slice(&0x1000_abcd_u32.to_le_bytes()));
-        for (page, block) in region.bytes[directory..].chunks_exact_mut(BLOCK_SIZE).enumerate() {
+        for (page, block) in region.bytes[directory..]
+            .chunks_exact_mut(BLOCK_SIZE)
+            .enumerate()
+        {
             block[..4].copy_from_slice(&((page * PAGE_SIZE) as u32).to_le_bytes());
             block[4..8].copy_from_slice(&(BLOCK_SIZE as u32).to_le_bytes());
             for (index, entry) in block[8..].chunks_exact_mut(2).enumerate() {
@@ -902,12 +982,17 @@ mod tests {
             }
         }
         let mut image = MappedImage {
-            region, mode: DecodeMode::X86, entry: 0, characteristics: 0, directories: [(0, 0); 16],
+            region,
+            mode: DecodeMode::X86,
+            entry: 0,
+            characteristics: 0,
+            directories: [(0, 0); 16],
         };
         image.directories[5] = (directory as u32, directory_size as u32);
         image.rebase(0x4000_0000, 0x8000_0000).unwrap();
         assert_eq!(image.region.base, 0x4000_0000);
-        assert!(image.region.bytes[..directory].chunks_exact(4)
+        assert!(image.region.bytes[..directory]
+            .chunks_exact(4)
             .all(|target| target == 0x4000_abcd_u32.to_le_bytes()));
     }
 
@@ -937,7 +1022,10 @@ mod tests {
                 directories: [(0, 0); 16],
             };
             image.directories[5] = (0x1000, length as u32);
-            assert_eq!(image.rebase(0x4100_0000, 0xffff_0000), Err(LoadError::ImageTooLarge));
+            assert_eq!(
+                image.rebase(0x4100_0000, 0xffff_0000),
+                Err(LoadError::ImageTooLarge)
+            );
             assert_eq!(image.region.base, 0x4000_0000);
             assert_eq!(&image.region.bytes[..8], &0x12345678u64.to_le_bytes());
         }

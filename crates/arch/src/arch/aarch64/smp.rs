@@ -70,7 +70,8 @@ static METHOD: AtomicU32 = AtomicU32::new(0);
 static SECONDARY_ROOT_PFN: AtomicU64 = AtomicU64::new(0);
 static PSCI_HVC: AtomicU32 = AtomicU32::new(0);
 static ONLINE: AtomicU32 = AtomicU32::new(1);
-static mut TOPOLOGY: crate::arch::common::smp::ProcessorTopology = crate::arch::common::smp::ProcessorTopology::empty();
+static mut TOPOLOGY: crate::arch::common::smp::ProcessorTopology =
+    crate::arch::common::smp::ProcessorTopology::empty();
 #[no_mangle]
 static mut AARCH64_AP_REGISTERS: [u64; 4] = [0; 4];
 
@@ -175,7 +176,10 @@ pub unsafe extern "Rust" fn __smp_boot_secondary(pml4_pfn: u64) {
     asm!("mrs {}, sctlr_el1", out(reg) sctlr, options(nostack));
     AARCH64_AP_REGISTERS = [pml4_pfn << 12, tcr, mair, sctlr];
     asm!("dsb sy", options(nostack));
-    crate::hal::serial::write_string_always(&alloc::format!("[SMP] enumerated={}\r\n", secondary_count));
+    crate::hal::serial::write_string_always(&alloc::format!(
+        "[SMP] enumerated={}\r\n",
+        secondary_count
+    ));
     crate::ke::scheduler::init_smp(secondary_count);
 
     // Give every AP its own per-CPU area and bootstrap stack before it
@@ -207,7 +211,11 @@ pub unsafe extern "Rust" fn __smp_boot_secondary(pml4_pfn: u64) {
                             .add(1),
                     )
                 };
-                crate::hal::serial::write_string_always(&alloc::format!("[SMP] CPU_ON cpu={} status={}\r\n", cpu, status));
+                crate::hal::serial::write_string_always(&alloc::format!(
+                    "[SMP] CPU_ON cpu={} status={}\r\n",
+                    cpu,
+                    status
+                ));
             }
             SmpMethod::SpinTable => unsafe {
                 spin_table_release(
@@ -223,7 +231,9 @@ pub unsafe extern "Rust" fn __smp_boot_secondary(pml4_pfn: u64) {
         }
     }
     for _ in 0..10_000_000 {
-        if ONLINE.load(Ordering::Acquire) == secondary_count { break; }
+        if ONLINE.load(Ordering::Acquire) == secondary_count {
+            break;
+        }
         core::hint::spin_loop();
     }
     cpuinfo::set_logical_cpu_count(ONLINE.load(Ordering::Acquire));
@@ -236,14 +246,18 @@ pub extern "Rust" fn __smp_get_current_cpu_id() -> u32 {
         asm!("mrs {}, MPIDR_EL1", out(reg) mpidr, options(nostack));
     }
     let id = mpidr & 0xff00_ffffff;
-    unsafe { TOPOLOGY.ids[..TOPOLOGY.count].iter().position(|&v| v == id).unwrap_or(0) as u32 }
+    unsafe {
+        TOPOLOGY.ids[..TOPOLOGY.count]
+            .iter()
+            .position(|&v| v == id)
+            .unwrap_or(0) as u32
+    }
 }
 
 /// Rust entry after the assembly trampoline has installed translation,
 /// floating-point access and this core's private stack.
 #[no_mangle]
 pub extern "C" fn secondary_entry(_arg: u64) -> ! {
-
     let cpu = __smp_get_current_cpu_id();
     let base = percpu_impl::per_cpu_base_for(cpu);
     if base == 0 {

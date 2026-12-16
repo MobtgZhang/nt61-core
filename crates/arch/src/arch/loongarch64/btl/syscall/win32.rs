@@ -7,4 +7,6 @@ pub const WIN32K_SERVICE_TABLE: usize = 1;
 
 /// Win32k guest/native service layouts require dedicated structure and handle
 /// thunks. Do not fabricate a usable service ID from an unchecked guest index.
-pub fn translate_win32(_idx: u32) -> Option<u32> { None }
+pub fn translate_win32(_idx: u32) -> Option<u32> {
+    None
+}

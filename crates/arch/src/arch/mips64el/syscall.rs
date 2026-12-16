@@ -1,7 +1,10 @@
 use crate::arch::common::user_syscall::padded_arguments;
 use crate::arch::common::{cmd_host as host, desktop_host as desktop};
 
-pub unsafe fn dispatch_desktop(number: u32, [first, second, third, fourth, fifth]: [u64; 5]) -> Option<u64> {
+pub unsafe fn dispatch_desktop(
+    number: u32,
+    [first, second, third, fourth, fifth]: [u64; 5],
+) -> Option<u64> {
     let high = |value: u64| (value >> 32) as u32;
     Some(match number {
         host::SYS_EXIT_PROCESS => host::exit_process(first as u32),
@@ -9,15 +12,31 @@ pub unsafe fn dispatch_desktop(number: u32, [first, second, third, fourth, fifth
         host::SYS_GET_KEY => host::get_key() as u64,
         desktop::SYS_DESKTOP_INFO => unsafe { desktop::info(first as *mut _) },
         desktop::SYS_DESKTOP_FILL_RECT => desktop::fill_rect(
-            first as u32, second as u32, third as u32, fourth as u32, fifth as u32,
+            first as u32,
+            second as u32,
+            third as u32,
+            fourth as u32,
+            fifth as u32,
         ),
         desktop::SYS_DESKTOP_DRAW_TEXT => unsafe {
-            desktop::draw_text(first as *const u8, second as usize, third as u32, fourth as u32,
-                high(fifth), fifth as u32)
+            desktop::draw_text(
+                first as *const u8,
+                second as usize,
+                third as u32,
+                fourth as u32,
+                high(fifth),
+                fifth as u32,
+            )
         },
         desktop::SYS_DESKTOP_DRAW_RGBA => unsafe {
-            desktop::draw_rgba(first as *const u8, high(second), second as u32,
-                high(third), third as u32, fourth as usize)
+            desktop::draw_rgba(
+                first as *const u8,
+                high(second),
+                second as u32,
+                high(third),
+                third as u32,
+                fourth as usize,
+            )
         },
         desktop::SYS_DESKTOP_POLL_KEY => unsafe { desktop::poll_key(first as *mut u8) },
         desktop::SYS_DESKTOP_POLL_MOUSE => unsafe { desktop::poll_mouse(first as *mut _) },

@@ -11,7 +11,11 @@ struct Counter {
 
 impl Counter {
     const fn new() -> Self {
-        Self { extended: AtomicU64::new(0), initial: AtomicU64::new(0), offset: AtomicU64::new(0) }
+        Self {
+            extended: AtomicU64::new(0),
+            initial: AtomicU64::new(0),
+            offset: AtomicU64::new(0),
+        }
     }
 }
 
@@ -32,7 +36,12 @@ pub fn read_counter() -> u64 {
         let sample = count();
         let elapsed = u64::from(sample.wrapping_sub(previous as u32));
         let extended = previous + elapsed;
-        match counter.extended.compare_exchange_weak(previous, extended, Ordering::Relaxed, Ordering::Relaxed) {
+        match counter.extended.compare_exchange_weak(
+            previous,
+            extended,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
             Ok(_) => {
                 let elapsed = extended.saturating_sub(counter.initial.load(Ordering::Relaxed));
                 let now = counter.offset.load(Ordering::Relaxed) + elapsed;
@@ -53,7 +62,9 @@ pub fn init() {
     let initial = u64::from(count());
     counter.extended.store(initial, Ordering::Relaxed);
     counter.initial.store(initial, Ordering::Relaxed);
-    counter.offset.store(NOW.load(Ordering::Relaxed), Ordering::Relaxed);
+    counter
+        .offset
+        .store(NOW.load(Ordering::Relaxed), Ordering::Relaxed);
     arm();
 }
 

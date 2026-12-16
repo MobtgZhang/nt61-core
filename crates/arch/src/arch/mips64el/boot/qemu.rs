@@ -21,8 +21,7 @@ pub unsafe fn cpu_count() -> Option<u16> {
 }
 
 unsafe fn is_loongson3_virt() -> bool {
-    read::<4>(FW_CFG_SIGNATURE) == *b"QEMU"
-        && u32::from_le_bytes(read(FW_CFG_MACHINE_VERSION)) == 1
+    read::<4>(FW_CFG_SIGNATURE) == *b"QEMU" && u32::from_le_bytes(read(FW_CFG_MACHINE_VERSION)) == 1
 }
 
 unsafe fn read<const LENGTH: usize>(key: u16) -> [u8; LENGTH] {

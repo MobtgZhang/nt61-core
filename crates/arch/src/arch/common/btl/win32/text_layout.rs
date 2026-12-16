@@ -158,7 +158,11 @@ pub(super) fn invoke(
     let [dc, text, count, rect, format] =
         *<&[u64; 5]>::try_from(args.get(..5).ok_or(INVALID_PARAMETER)?)
             .map_err(|_| INVALID_PARAMETER)?;
-    let params = if extended { *args.get(5).ok_or(INVALID_PARAMETER)? } else { 0 };
+    let params = if extended {
+        *args.get(5).ok_or(INVALID_PARAMETER)?
+    } else {
+        0
+    };
     let mut flags = format as u32;
     let mut legacy_tabs = 0;
     if !extended && flags & TABSTOP != 0 {
@@ -193,7 +197,11 @@ pub(super) fn invoke(
         return Err(NOACCESS.into());
     }
     let tab_chars = if flags & TABSTOP != 0 && tab_chars != 0 {
-        if extended { tab_chars.clamp(1, 32) } else { tab_chars }
+        if extended {
+            tab_chars.clamp(1, 32)
+        } else {
+            tab_chars
+        }
     } else {
         8
     } as usize;

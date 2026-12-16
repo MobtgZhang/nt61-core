@@ -255,8 +255,20 @@ pub fn ordinal(name: &str, x64: bool) -> Option<u16> {
         "ElfReportEventAndSourceW" => Some(1245),
         "ElfReportEventW" => Some(1246),
         "EnableTrace" => Some(1247),
-        "EnableTraceEx" => if x64 { Some(1248) } else { Some(1249) },
-        "EnableTraceEx2" => if x64 { Some(1249) } else { Some(1248) },
+        "EnableTraceEx" => {
+            if x64 {
+                Some(1248)
+            } else {
+                Some(1249)
+            }
+        }
+        "EnableTraceEx2" => {
+            if x64 {
+                Some(1249)
+            } else {
+                Some(1248)
+            }
+        }
         "EncryptFileA" => Some(1250),
         "EncryptFileW" => Some(1251),
         "EncryptedFileKeyInfo" => Some(1252),
@@ -445,8 +457,20 @@ pub fn ordinal(name: &str, x64: bool) -> Option<u16> {
         "LsaICLookupNamesWithCreds" => Some(1434),
         "LsaICLookupSids" => Some(1435),
         "LsaICLookupSidsWithCreds" => Some(1436),
-        "LsaLookupNames" => if x64 { Some(1437) } else { Some(1438) },
-        "LsaLookupNames2" => if x64 { Some(1438) } else { Some(1437) },
+        "LsaLookupNames" => {
+            if x64 {
+                Some(1437)
+            } else {
+                Some(1438)
+            }
+        }
+        "LsaLookupNames2" => {
+            if x64 {
+                Some(1438)
+            } else {
+                Some(1437)
+            }
+        }
         "LsaLookupPrivilegeDisplayName" => Some(1439),
         "LsaLookupPrivilegeName" => Some(1440),
         "LsaLookupPrivilegeValue" => Some(1441),
@@ -487,10 +511,34 @@ pub fn ordinal(name: &str, x64: bool) -> Option<u16> {
         "MD5Final" => Some(1476),
         "MD5Init" => Some(1477),
         "MD5Update" => Some(1478),
-        "MSChapSrvChangePassword" => if x64 { Some(1479) } else { Some(1480) },
-        "MSChapSrvChangePassword2" => if x64 { Some(1480) } else { Some(1479) },
-        "MakeAbsoluteSD" => if x64 { Some(1481) } else { Some(1482) },
-        "MakeAbsoluteSD2" => if x64 { Some(1482) } else { Some(1481) },
+        "MSChapSrvChangePassword" => {
+            if x64 {
+                Some(1479)
+            } else {
+                Some(1480)
+            }
+        }
+        "MSChapSrvChangePassword2" => {
+            if x64 {
+                Some(1480)
+            } else {
+                Some(1479)
+            }
+        }
+        "MakeAbsoluteSD" => {
+            if x64 {
+                Some(1481)
+            } else {
+                Some(1482)
+            }
+        }
+        "MakeAbsoluteSD2" => {
+            if x64 {
+                Some(1482)
+            } else {
+                Some(1481)
+            }
+        }
         "MakeSelfRelativeSD" => Some(1483),
         "MapGenericMask" => Some(1484),
         "NotifyBootConfigStatus" => Some(1485),

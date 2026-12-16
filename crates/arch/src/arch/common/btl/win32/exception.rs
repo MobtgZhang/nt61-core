@@ -313,7 +313,10 @@ fn enter(image: &mut GuestImage, frame: &mut Frame) -> Result<(), StopReason> {
     Ok(())
 }
 
-pub(in super::super) fn complete(image: &mut GuestImage, reason: StopReason) -> Result<bool, StopReason> {
+pub(in super::super) fn complete(
+    image: &mut GuestImage,
+    reason: StopReason,
+) -> Result<bool, StopReason> {
     let frames = &mut image.win32.local.exceptions;
     if reason != (StopReason::InstructionFault { pc: RETURN_GATE })
         || !frames

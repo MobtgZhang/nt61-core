@@ -132,7 +132,7 @@ fn to_ieee(value: Extended, double: bool, control: u16) -> (u64, u16, bool) {
     let exponent = value.sign_exponent & 0x7fff;
     let quiet = 1u64 << (fraction - 1);
     let infinity = max_exponent << fraction;
-    let indefinite = (1u64 << (fraction + if double {11} else {8})) | infinity | quiet;
+    let indefinite = (1u64 << (fraction + if double { 11 } else { 8 })) | infinity | quiet;
     if exponent != 0 && value.significand >> 63 == 0 {
         return (indefinite, 1, false);
     }
@@ -174,9 +174,11 @@ fn to_ieee(value: Extended, double: bool, control: u16) -> (u64, u16, bool) {
     if control & 16 == 0 && result & infinity == 0 {
         flags |= 16;
     }
-    if flags & !control & (8 | 16) != 0 { return (result, flags & !32, false); }
-    let increment =
-        (rounded.sign_exponent & 0x7fff, rounded.significand) > (exponent.max(1), value.significand);
+    if flags & !control & (8 | 16) != 0 {
+        return (result, flags & !32, false);
+    }
+    let increment = (rounded.sign_exponent & 0x7fff, rounded.significand)
+        > (exponent.max(1), value.significand);
     (result, flags, increment)
 }
 

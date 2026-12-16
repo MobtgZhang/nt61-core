@@ -15,7 +15,11 @@ fn string_to_fourcc(
     wide: bool,
 ) -> Result<u64, ApiError> {
     if input == 0 {
-        return if wide { Err(ApiError::MemoryFault) } else { Ok(0) };
+        return if wide {
+            Err(ApiError::MemoryFault)
+        } else {
+            Ok(0)
+        };
     }
     let upper = flags & MMIO_TOUPPER != 0;
     let mut bytes = [b' '; 4];
@@ -94,9 +98,12 @@ pub(super) fn invoke(
 ) -> Result<u64, ApiError> {
     match name {
         "mmsystemGetVersion" => Ok(0x030a),
-        "mmioStringToFOURCCA" | "mmioStringToFOURCCW" => {
-            string_to_fourcc(&mut image.memory, args[0], args[1] as u32, name.ends_with('W'))
-        }
+        "mmioStringToFOURCCA" | "mmioStringToFOURCCW" => string_to_fourcc(
+            &mut image.memory,
+            args[0],
+            args[1] as u32,
+            name.ends_with('W'),
+        ),
         "timeGetTime" => Ok(u64::from(milliseconds(services)?)),
         "timeGetSystemTime" => {
             if args[0] == 0 || (args[1] as u32) < 12 {

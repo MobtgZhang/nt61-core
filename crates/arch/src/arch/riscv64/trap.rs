@@ -358,7 +358,9 @@ pub extern "C" fn riscv64_trap_dispatch(frame: *mut TrapFrame) {
             1 => {
                 // SBI raises the writable supervisor SSIP bit; CLINT is
                 // machine-mode firmware state and must not be accessed here.
-                unsafe { core::arch::asm!("csrci sip, 2", options(nostack)); }
+                unsafe {
+                    core::arch::asm!("csrci sip, 2", options(nostack));
+                }
                 crate::ke::tlb_shootdown::handle_shootdown_interrupt();
             }
             5 => {

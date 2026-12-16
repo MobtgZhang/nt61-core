@@ -7,8 +7,9 @@
 //! handles by trapping back to the kernel.
 
 use super::ir::{
-    AluOp, BitAction, BranchCond, ByteOperand, DecodeMode, IROp, IrInst, LockedLogicSource, MemOperand, Segment, SimdOp, SimdShuffle, SimdSrc, SimdWidth,
-    MmxSrc, PackedIntegerOp, PackedShift, SimdConversion, X86Reg, X86Xmm,
+    AluOp, BitAction, BranchCond, ByteOperand, DecodeMode, IROp, IrInst, LockedLogicSource,
+    MemOperand, MmxSrc, PackedIntegerOp, PackedShift, Segment, SimdConversion, SimdOp, SimdShuffle,
+    SimdSrc, SimdWidth, X86Reg, X86Xmm,
 };
 
 /// Maximum bytes per guest basic block.
@@ -287,7 +288,10 @@ impl<'a> Decoder<'a> {
         self.has_lock = false;
         loop {
             match self.peek() {
-                Some(0xf0) => { self.has_lock = true; self.offset += 1; }
+                Some(0xf0) => {
+                    self.has_lock = true;
+                    self.offset += 1;
+                }
                 Some(PREFIX_OPSIZE) => {
                     self.op_size_64 = false;
                     self.has_66 = true;
@@ -367,7 +371,17 @@ impl<'a> Decoder<'a> {
                     (1, _) => i32::from(self.fetch()? as i8),
                     _ => 0,
                 };
-                Some((reg, Err(MemOperand { base, index, scale: 1, disp, width }), 1))
+                Some((
+                    reg,
+                    Err(MemOperand {
+                        base,
+                        index,
+                        scale: 1,
+                        disp,
+                        width,
+                    }),
+                    1,
+                ))
             }
             _ => {
                 let (base_reg, index_reg, scale, extra_disp) = if rm_field == 0x04 {
@@ -444,7 +458,12 @@ impl<'a> Decoder<'a> {
         if self.has_lock {
             return Some(match (op, dst) {
                 (AluOp::Or | AluOp::And | AluOp::Xor, Err(mem)) => IROp::LockedLogic {
-                    op, mem, src: LockedLogicSource::Register { reg: src, high_byte: false },
+                    op,
+                    mem,
+                    src: LockedLogicSource::Register {
+                        reg: src,
+                        high_byte: false,
+                    },
                 },
                 _ => IROp::Unsupported,
             });
@@ -469,11 +488,15 @@ impl<'a> Decoder<'a> {
         let register = |field, extension| {
             let high_byte = !self.has_rex && field >= 4;
             ByteOperand::Register {
-                reg: X86Reg::from_modrm(if high_byte {field - 4} else {field}, extension), high_byte,
+                reg: X86Reg::from_modrm(if high_byte { field - 4 } else { field }, extension),
+                high_byte,
             }
         };
         let reg = register((raw >> 3) & 7, self.rex_r);
-        let rm = match rm { Ok(_) => register(raw & 7, self.rex_b), Err(mem) => ByteOperand::Memory(mem) };
+        let rm = match rm {
+            Ok(_) => register(raw & 7, self.rex_b),
+            Err(mem) => ByteOperand::Memory(mem),
+        };
         Some((reg, rm))
     }
 
@@ -485,24 +508,48 @@ impl<'a> Decoder<'a> {
         }
         let op = self.fetch()?;
         // Only the implemented atomic RMW operations may consume LOCK.
-        if self.has_lock && !matches!(op, 0x08 | 0x20 | 0x30 | OPCODE_OR_RM_R | OPCODE_AND_RM_R
-            | OPCODE_XOR_RM_R | 0x0f | 0x80 | 0x81 | 0x83 | 0xfe | 0xff) {
+        if self.has_lock
+            && !matches!(
+                op,
+                0x08 | 0x20
+                    | 0x30
+                    | OPCODE_OR_RM_R
+                    | OPCODE_AND_RM_R
+                    | OPCODE_XOR_RM_R
+                    | 0x0f
+                    | 0x80
+                    | 0x81
+                    | 0x83
+                    | 0xfe
+                    | 0xff
+            )
+        {
             return Some(IROp::Unsupported);
         }
         // REP/REPNZ are not interchangeable with ordinary integer semantics.
         // With MPX absent, F2 on near control transfers is an ignored BND
         // prefix. REPNE on ordinary integer operations stays unsupported.
-        let bnd_control = self.has_f2 && !self.has_f3
+        let bnd_control = self.has_f2
+            && !self.has_f3
             && matches!(op, 0x70..=0x7f | 0xc2 | 0xc3 | 0xe8 | 0xe9 | 0xeb | 0xff);
-        if (self.has_f2 || self.has_f3) && !bnd_control && !matches!(op, 0x0f | 0x90 | 0xa4..=0xa7 | 0xaa | 0xab | 0xae | 0xaf | OPCODE_RET_NEAR) {
+        if (self.has_f2 || self.has_f3)
+            && !bnd_control
+            && !matches!(
+                op,
+                0x0f | 0x90 | 0xa4..=0xa7 | 0xaa | 0xab | 0xae | 0xaf | OPCODE_RET_NEAR
+            )
+        {
             return Some(IROp::Unsupported);
         }
         if op == OPCODE_SYSCALL_HI {
             let op2 = self.fetch()?;
-            if self.has_lock && !matches!(op2, 0xb0 | 0xb1 | 0xc0 | 0xc1) { return Some(IROp::Unsupported); }
+            if self.has_lock && !matches!(op2, 0xb0 | 0xb1 | 0xc0 | 0xc1) {
+                return Some(IROp::Unsupported);
+            }
             let xmm_integer = self.has_66 && !self.has_f2 && !self.has_f3;
             let no_simd_prefix = !self.has_66 && !self.has_f2 && !self.has_f3;
-            let simd_prefix = u8::from(self.has_66) + u8::from(self.has_f2) + u8::from(self.has_f3) <= 1;
+            let simd_prefix =
+                u8::from(self.has_66) + u8::from(self.has_f2) + u8::from(self.has_f3) <= 1;
             if xmm_integer {
                 if let Some(operation) = packed_integer_operation(op2) {
                     return self.decode_simd_arith(operation);
@@ -511,22 +558,39 @@ impl<'a> Decoder<'a> {
             return match op2 {
                 0xa4 | 0xa5 | 0xac | 0xad if !self.has_f2 && !self.has_f3 => {
                     let (src, dst, _) = self.decode_modrm()?;
-                    let count = if op2 & 1 == 0 { Some(self.fetch()?) } else { None };
-                    Some(IROp::DoubleShift { dst, src, right: op2 & 8 != 0, count })
+                    let count = if op2 & 1 == 0 {
+                        Some(self.fetch()?)
+                    } else {
+                        None
+                    };
+                    Some(IROp::DoubleShift {
+                        dst,
+                        src,
+                        right: op2 & 8 != 0,
+                        count,
+                    })
                 }
                 0xc4 if xmm_integer => {
                     let raw = self.peek()?;
                     let (_, mut src, _) = self.decode_modrm()?;
-                    if let Err(ref mut mem) = src { mem.width = 2; }
+                    if let Err(ref mut mem) = src {
+                        mem.width = 2;
+                    }
                     let dst = X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r);
                     let index = self.fetch()?;
                     Some(IROp::SimdInsertWord { dst, src, index })
                 }
                 0xc5 if self.has_66 && !self.has_f2 && !self.has_f3 => {
                     let raw = self.fetch()?;
-                    if raw >> 6 != 3 { return Some(IROp::Unsupported); }
+                    if raw >> 6 != 3 {
+                        return Some(IROp::Unsupported);
+                    }
                     let index = self.fetch()?;
-                    Some(IROp::SimdExtractWord { dst: X86Reg::from_modrm((raw >> 3) & 7, self.rex_r), src: X86Xmm::from_modrm(raw & 7, self.rex_b), index })
+                    Some(IROp::SimdExtractWord {
+                        dst: X86Reg::from_modrm((raw >> 3) & 7, self.rex_r),
+                        src: X86Xmm::from_modrm(raw & 7, self.rex_b),
+                        index,
+                    })
                 }
                 0x7e if self.has_f3 && !self.has_66 && !self.has_f2 => {
                     self.decode_simd_mov(SimdWidth::LowQword, false)
@@ -535,13 +599,24 @@ impl<'a> Decoder<'a> {
                     let raw = self.peek()?;
                     let (_, mut dst, _) = self.decode_modrm()?;
                     let width = if self.rex_w { 8 } else { 4 };
-                    if let Err(ref mut mem) = dst { mem.width = width; }
-                    Some(IROp::SimdStoreInteger { dst, src: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r), width })
+                    if let Err(ref mut mem) = dst {
+                        mem.width = width;
+                    }
+                    Some(IROp::SimdStoreInteger {
+                        dst,
+                        src: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r),
+                        width,
+                    })
                 }
                 0xd7 if self.has_66 && !self.has_f2 && !self.has_f3 => {
                     let raw = self.fetch()?;
-                    if raw >> 6 != 3 { return Some(IROp::Unsupported); }
-                    Some(IROp::SimdByteMask { dst: X86Reg::from_modrm((raw >> 3) & 7, self.rex_r), src: X86Xmm::from_modrm(raw & 7, self.rex_b) })
+                    if raw >> 6 != 3 {
+                        return Some(IROp::Unsupported);
+                    }
+                    Some(IROp::SimdByteMask {
+                        dst: X86Reg::from_modrm((raw >> 3) & 7, self.rex_r),
+                        src: X86Xmm::from_modrm(raw & 7, self.rex_b),
+                    })
                 }
                 0x70 => {
                     let kind = match (self.has_66, self.has_f2, self.has_f3) {
@@ -554,27 +629,42 @@ impl<'a> Decoder<'a> {
                     let (_, operand, _) = self.decode_modrm()?;
                     let src = match operand {
                         Ok(_) => SimdSrc::Xmm(X86Xmm::from_modrm(raw & 7, self.rex_b)),
-                        Err(mut mem) => { mem.width = 16; SimdSrc::Mem(mem) },
+                        Err(mut mem) => {
+                            mem.width = 16;
+                            SimdSrc::Mem(mem)
+                        }
                     };
                     let control = self.fetch()?;
                     Some(IROp::SimdShuffle {
-                        dst: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r), src, kind, control,
+                        dst: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r),
+                        src,
+                        kind,
+                        control,
                     })
                 }
                 0x71..=0x73 if xmm_integer => self.decode_packed_shift_immediate(op2),
-                0xd1..=0xd3 | 0xe1..=0xe2 | 0xf1..=0xf3 if xmm_integer =>
-                    self.decode_packed_shift_variable(op2),
+                0xd1..=0xd3 | 0xe1..=0xe2 | 0xf1..=0xf3 if xmm_integer => {
+                    self.decode_packed_shift_variable(op2)
+                }
                 0x6e if self.has_66 && !self.has_f2 && !self.has_f3 => {
                     let raw = self.peek()?;
                     let (_, mut src, _) = self.decode_modrm()?;
                     let width = if self.rex_w { 8 } else { 4 };
-                    if let Err(ref mut mem) = src { mem.width = width; }
-                    Some(IROp::SimdMoveInteger { dst: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r), src, width })
+                    if let Err(ref mut mem) = src {
+                        mem.width = width;
+                    }
+                    Some(IROp::SimdMoveInteger {
+                        dst: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r),
+                        src,
+                        width,
+                    })
                 }
                 0xd6 if xmm_integer => self.decode_simd_store(SimdWidth::LowQword, false),
                 0xd6 if simd_prefix && (self.has_f2 || self.has_f3) => {
                     let raw = self.fetch()?;
-                    if raw >> 6 != 3 { return Some(IROp::Unsupported); }
+                    if raw >> 6 != 3 {
+                        return Some(IROp::Unsupported);
+                    }
                     let reg = (raw >> 3) & 7;
                     let rm = raw & 7;
                     let (mmx, xmm) = if self.has_f2 {
@@ -582,7 +672,11 @@ impl<'a> Decoder<'a> {
                     } else {
                         (rm, X86Xmm::from_modrm(reg, self.rex_r))
                     };
-                    Some(IROp::MmxMove { mmx, xmm, to_mmx: self.has_f2 })
+                    Some(IROp::MmxMove {
+                        mmx,
+                        xmm,
+                        to_mmx: self.has_f2,
+                    })
                 }
                 0x6f | 0x7f | 0xd4 | 0xf4 | 0xfb if no_simd_prefix => {
                     let (reg, rm) = self.decode_mmx_operands()?;
@@ -595,7 +689,11 @@ impl<'a> Decoder<'a> {
                                 0xf4 => PackedIntegerOp::MultiplyEvenDwords,
                                 _ => PackedIntegerOp::Subtract(8),
                             };
-                            IROp::MmxArithmetic { dst: reg, src: rm, operation }
+                            IROp::MmxArithmetic {
+                                dst: reg,
+                                src: rm,
+                                operation,
+                            }
                         }
                     })
                 }
@@ -604,30 +702,48 @@ impl<'a> Decoder<'a> {
                     let raw = self.peek()?;
                     let (_, src) = self.decode_mmx_operands()?;
                     let dst = X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r);
-                    Some(IROp::MmxToPackedFloat { dst, src, double: xmm_integer })
+                    Some(IROp::MmxToPackedFloat {
+                        dst,
+                        src,
+                        double: xmm_integer,
+                    })
                 }
                 0x2c | 0x2d if xmm_integer || no_simd_prefix => {
                     let raw = self.peek()?;
                     let (_, src) = self.decode_simd_operands()?;
                     Some(IROp::PackedFloatToMmx {
-                        dst: (raw >> 3) & 7, src, double: xmm_integer, truncate: op2 == 0x2c,
+                        dst: (raw >> 3) & 7,
+                        src,
+                        double: xmm_integer,
+                        truncate: op2 == 0x2c,
                     })
                 }
                 0xf7 if xmm_integer => {
                     let raw = self.fetch()?;
-                    if raw >> 6 != 3 { return Some(IROp::Unsupported); }
+                    if raw >> 6 != 3 {
+                        return Some(IROp::Unsupported);
+                    }
                     Some(IROp::SimdMaskedStore {
                         source: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r),
                         mask: X86Xmm::from_modrm(raw & 7, self.rex_b),
                     })
                 }
-                0x14 | 0x15 if !self.has_f2 && !self.has_f3 => self.decode_simd_arith(
-                    SimdOp::Unpack { lane: if self.has_66 { 8 } else { 4 }, high: op2 == 0x15 },
-                ),
+                0x14 | 0x15 if !self.has_f2 && !self.has_f3 => {
+                    self.decode_simd_arith(SimdOp::Unpack {
+                        lane: if self.has_66 { 8 } else { 4 },
+                        high: op2 == 0x15,
+                    })
+                }
                 0x2e | 0x2f if !self.has_f2 && !self.has_f3 => {
-                    let mut operation = self.decode_simd_arith(SimdOp::Compare { signaling: op2 == 0x2f })?;
+                    let mut operation = self.decode_simd_arith(SimdOp::Compare {
+                        signaling: op2 == 0x2f,
+                    })?;
                     if let IROp::SimdArith { ref mut width, .. } = operation {
-                        *width = if self.has_66 {SimdWidth::ScalarF64} else {SimdWidth::ScalarF32};
+                        *width = if self.has_66 {
+                            SimdWidth::ScalarF64
+                        } else {
+                            SimdWidth::ScalarF32
+                        };
                     }
                     Some(operation)
                 }
@@ -648,13 +764,27 @@ impl<'a> Decoder<'a> {
                     Some(if locked && dst.is_ok() {
                         IROp::Unsupported
                     } else if op2 < 0xc0 {
-                        IROp::CompareExchange { dst, src, dst_high_byte, src_high_byte, locked }
+                        IROp::CompareExchange {
+                            dst,
+                            src,
+                            dst_high_byte,
+                            src_high_byte,
+                            locked,
+                        }
                     } else {
-                        IROp::ExchangeAdd { dst, src, dst_high_byte, src_high_byte, locked }
+                        IROp::ExchangeAdd {
+                            dst,
+                            src,
+                            dst_high_byte,
+                            src_high_byte,
+                            locked,
+                        }
                     })
                 }
                 0x1f if !self.has_f2 && !self.has_f3 => {
-                    if (self.peek()? >> 3) & 7 != 0 { return Some(IROp::Unsupported); }
+                    if (self.peek()? >> 3) & 7 != 0 {
+                        return Some(IROp::Unsupported);
+                    }
                     // Multi-byte NOP consumes a ModRM/SIB/displacement but
                     // never evaluates the effective address or accesses it.
                     let _ = self.decode_modrm()?;
@@ -665,27 +795,42 @@ impl<'a> Decoder<'a> {
                     // F3 is a backwards-compatible hint on the virtual CPU:
                     // CPUID exposes neither BMI1 (TZCNT) nor ABM (LZCNT).
                     let (dst, src, _) = self.decode_modrm()?;
-                    Some(IROp::BitScan { dst, src, reverse: op2 == 0xbd })
+                    Some(IROp::BitScan {
+                        dst,
+                        src,
+                        reverse: op2 == 0xbd,
+                    })
                 }
                 0xa3 | 0xab | 0xb3 | 0xbb if !self.has_f2 && !self.has_f3 => {
                     let (index, dst, _) = self.decode_modrm()?;
                     let action = match op2 {
-                        0xa3 => BitAction::Test, 0xab => BitAction::Set,
-                        0xb3 => BitAction::Reset, _ => BitAction::Complement,
+                        0xa3 => BitAction::Test,
+                        0xab => BitAction::Set,
+                        0xb3 => BitAction::Reset,
+                        _ => BitAction::Complement,
                     };
                     Some(IROp::BitRegister { dst, index, action })
                 }
                 0x40..=0x4f if !self.has_f2 && !self.has_f3 => {
                     let (dst, src, _) = self.decode_modrm()?;
-                    Some(IROp::ConditionalMove { cond: BranchCond::from_x86_cc(op2), dst, src })
+                    Some(IROp::ConditionalMove {
+                        cond: BranchCond::from_x86_cc(op2),
+                        dst,
+                        src,
+                    })
                 }
-                0xc8..=0xcf if (!self.has_66 || self.rex_w) && !self.has_f2 && !self.has_f3 =>
-                    Some(IROp::ByteSwap { dst: X86Reg::from_modrm(op2 & 7, self.rex_b) }),
+                0xc8..=0xcf if (!self.has_66 || self.rex_w) && !self.has_f2 && !self.has_f3 => {
+                    Some(IROp::ByteSwap {
+                        dst: X86Reg::from_modrm(op2 & 7, self.rex_b),
+                    })
+                }
                 0xba if !self.has_f2 && !self.has_f3 => {
                     let raw = self.peek()?;
                     let action = match (raw >> 3) & 7 {
-                        4 => BitAction::Test, 5 => BitAction::Set,
-                        6 => BitAction::Reset, 7 => BitAction::Complement,
+                        4 => BitAction::Test,
+                        5 => BitAction::Set,
+                        6 => BitAction::Reset,
+                        7 => BitAction::Complement,
                         _ => return Some(IROp::Unsupported),
                     };
                     let (_, src, _) = self.decode_modrm()?;
@@ -693,26 +838,45 @@ impl<'a> Decoder<'a> {
                     Some(IROp::BitTestImmediate { src, bit, action })
                 }
                 0xb6 | 0xb7 | 0xbe | 0xbf => {
-                    let source_width = if op2 & 1 == 0 {1} else {2};
+                    let source_width = if op2 & 1 == 0 { 1 } else { 2 };
                     let raw = self.peek()?;
                     let (dst, mut src, _) = self.decode_modrm()?;
-                    let high_byte = source_width == 1 && !self.has_rex && raw >> 6 == 3 && raw & 7 >= 4;
-                    if high_byte { src = Ok(X86Reg::from_modrm((raw & 7) - 4, false)); }
-                    if let Err(ref mut mem) = src { mem.width = source_width; }
-                    Some(IROp::ExtendMove {dst,src,source_width,signed: op2 >= 0xbe,high_byte})
+                    let high_byte =
+                        source_width == 1 && !self.has_rex && raw >> 6 == 3 && raw & 7 >= 4;
+                    if high_byte {
+                        src = Ok(X86Reg::from_modrm((raw & 7) - 4, false));
+                    }
+                    if let Err(ref mut mem) = src {
+                        mem.width = source_width;
+                    }
+                    Some(IROp::ExtendMove {
+                        dst,
+                        src,
+                        source_width,
+                        signed: op2 >= 0xbe,
+                        high_byte,
+                    })
                 }
                 0xaf => {
                     let (dst, src, _) = self.decode_modrm()?;
-                    Some(IROp::SignedMultiply { dst, src, immediate: None })
+                    Some(IROp::SignedMultiply {
+                        dst,
+                        src,
+                        immediate: None,
+                    })
                 }
                 0x90..=0x9f => {
                     self.byte_operand = true;
                     let raw = self.peek()?;
                     let (_, mut dst, _) = self.decode_modrm()?;
                     let high_byte = !self.has_rex && raw >> 6 == 3 && raw & 7 >= 4;
-                    if high_byte { dst = Ok(X86Reg::from_modrm((raw & 7) - 4, false)); }
+                    if high_byte {
+                        dst = Ok(X86Reg::from_modrm((raw & 7) - 4, false));
+                    }
                     Some(IROp::SetCondition {
-                        cond: BranchCond::from_x86_cc(op2), dst, high_byte,
+                        cond: BranchCond::from_x86_cc(op2),
+                        dst,
+                        high_byte,
                     })
                 }
                 OPCODE_SYSCALL_LO if self.mode == DecodeMode::X64 => Some(IROp::Syscall),
@@ -721,7 +885,12 @@ impl<'a> Decoder<'a> {
                 0x2a if self.has_f2 != self.has_f3 && !self.has_66 => {
                     let raw = self.peek()?;
                     let (_, src, _) = self.decode_modrm()?;
-                    Some(IROp::IntegerToSimd { dst: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r), src, double: self.has_f2, width: if self.rex_w {8} else {4} })
+                    Some(IROp::IntegerToSimd {
+                        dst: X86Xmm::from_modrm((raw >> 3) & 7, self.rex_r),
+                        src,
+                        double: self.has_f2,
+                        width: if self.rex_w { 8 } else { 4 },
+                    })
                 }
                 0x2c | 0x2d if self.has_f2 != self.has_f3 && !self.has_66 => {
                     let raw = self.peek()?;
@@ -730,18 +899,32 @@ impl<'a> Decoder<'a> {
                         Ok(_) => SimdSrc::Xmm(X86Xmm::from_modrm(raw & 7, self.rex_b)),
                         Err(mem) => SimdSrc::Mem(mem),
                     };
-                    Some(IROp::SimdToInteger { dst, src, double: self.has_f2, width: if self.rex_w {8} else {4}, truncate: op2 == 0x2c })
+                    Some(IROp::SimdToInteger {
+                        dst,
+                        src,
+                        double: self.has_f2,
+                        width: if self.rex_w { 8 } else { 4 },
+                        truncate: op2 == 0x2c,
+                    })
                 }
                 0x12 | 0x16 if !self.has_f2 && !self.has_f3 => {
                     let register = self.peek()? >> 6 == 3;
                     if self.has_66 && register {
                         return Some(IROp::Unsupported);
                     }
-                    let width = if op2 == 0x12 { SimdWidth::MergeLowQword } else { SimdWidth::MergeHighQword };
+                    let width = if op2 == 0x12 {
+                        SimdWidth::MergeLowQword
+                    } else {
+                        SimdWidth::MergeHighQword
+                    };
                     self.decode_simd_mov(width, false)
                 }
                 0x13 | 0x17 if !self.has_f2 && !self.has_f3 && self.peek()? >> 6 != 3 => {
-                    let width = if op2 == 0x13 { SimdWidth::MergeLowQword } else { SimdWidth::MergeHighQword };
+                    let width = if op2 == 0x13 {
+                        SimdWidth::MergeLowQword
+                    } else {
+                        SimdWidth::MergeHighQword
+                    };
                     self.decode_simd_store(width, false)
                 }
                 0x2b if !self.has_f2 && !self.has_f3 && self.peek()? >> 6 != 3 => {
@@ -774,7 +957,9 @@ impl<'a> Decoder<'a> {
                 }
                 0x50 if !self.has_f2 && !self.has_f3 => {
                     let raw = self.fetch()?;
-                    if raw >> 6 != 3 { return Some(IROp::Unsupported); }
+                    if raw >> 6 != 3 {
+                        return Some(IROp::Unsupported);
+                    }
                     Some(IROp::SimdSignMask {
                         dst: X86Reg::from_modrm((raw >> 3) & 7, self.rex_r),
                         src: X86Xmm::from_modrm(raw & 7, self.rex_b),
@@ -785,16 +970,26 @@ impl<'a> Decoder<'a> {
                     let (dst, src) = self.decode_simd_operands()?;
                     let control = self.fetch()?;
                     Some(IROp::SimdShuffle {
-                        dst, src, kind: SimdShuffle::PackedFloats { double: self.has_66 }, control,
+                        dst,
+                        src,
+                        kind: SimdShuffle::PackedFloats {
+                            double: self.has_66,
+                        },
+                        control,
                     })
                 }
-                0x5a if simd_prefix => self.decode_simd_conversion(SimdConversion::FloatPrecision {
-                    from_double: self.has_66 || self.has_f2,
-                    scalar: self.has_f2 || self.has_f3,
-                }),
+                0x5a if simd_prefix => {
+                    self.decode_simd_conversion(SimdConversion::FloatPrecision {
+                        from_double: self.has_66 || self.has_f2,
+                        scalar: self.has_f2 || self.has_f3,
+                    })
+                }
                 0x5b if simd_prefix && !self.has_f2 => {
                     let kind = if self.has_66 || self.has_f3 {
-                        SimdConversion::FloatToDwords { double: false, truncate: self.has_f3 }
+                        SimdConversion::FloatToDwords {
+                            double: false,
+                            truncate: self.has_f3,
+                        }
                     } else {
                         SimdConversion::DwordsToFloat { double: false }
                     };
@@ -804,7 +999,10 @@ impl<'a> Decoder<'a> {
                     let kind = if self.has_f3 {
                         SimdConversion::DwordsToFloat { double: true }
                     } else {
-                        SimdConversion::FloatToDwords { double: true, truncate: self.has_66 }
+                        SimdConversion::FloatToDwords {
+                            double: true,
+                            truncate: self.has_66,
+                        }
                     };
                     self.decode_simd_conversion(kind)
                 }
@@ -818,7 +1016,9 @@ impl<'a> Decoder<'a> {
                     let (_, operand, _) = self.decode_modrm()?;
                     match (group, operand) {
                         (0 | 1, Err(memory)) => Some(IROp::FxState {
-                            memory, restore: group == 1, wide_pointers: self.rex_w,
+                            memory,
+                            restore: group == 1,
+                            wide_pointers: self.rex_w,
                         }),
                         (2, Err(source)) => Some(IROp::LoadMxcsr { source }),
                         (3, Err(destination)) => Some(IROp::StoreMxcsr { destination }),
@@ -826,8 +1026,12 @@ impl<'a> Decoder<'a> {
                         _ => Some(IROp::Unsupported),
                     }
                 }
-                SSE_MOVAPS if !self.has_f2 && !self.has_f3 => self.decode_simd_mov(self.simd_width(), true),
-                SSE_MOVAPS_STORE if !self.has_f2 && !self.has_f3 => self.decode_simd_store(self.simd_width(), true),
+                SSE_MOVAPS if !self.has_f2 && !self.has_f3 => {
+                    self.decode_simd_mov(self.simd_width(), true)
+                }
+                SSE_MOVAPS_STORE if !self.has_f2 && !self.has_f3 => {
+                    self.decode_simd_store(self.simd_width(), true)
+                }
                 SSE_MOVUPS if simd_prefix => self.decode_simd_mov(self.simd_width(), false),
                 SSE_MOVUPS_STORE if simd_prefix => self.decode_simd_store(self.simd_width(), false),
                 SSE_MOVDQA if simd_prefix && (self.has_66 || self.has_f3) => {
@@ -843,13 +1047,22 @@ impl<'a> Decoder<'a> {
                 SSE_DIV if simd_prefix => self.decode_simd_arith(SimdOp::Div),
                 0x51 if simd_prefix => self.decode_simd_arith(SimdOp::Sqrt),
                 0x52 | 0x53 if !self.has_66 && !self.has_f2 => {
-                    self.decode_simd_arith(SimdOp::Reciprocal { square_root: op2 == 0x52 })
+                    self.decode_simd_arith(SimdOp::Reciprocal {
+                        square_root: op2 == 0x52,
+                    })
                 }
-                0x5d | 0x5f if simd_prefix => self.decode_simd_arith(SimdOp::MinMax { maximum: op2 == 0x5f }),
+                0x5d | 0x5f if simd_prefix => self.decode_simd_arith(SimdOp::MinMax {
+                    maximum: op2 == 0x5f,
+                }),
                 0xc2 if simd_prefix => {
                     let (dst, src) = self.decode_simd_operands()?;
                     let control = self.fetch()?;
-                    Some(IROp::SimdArith { op: SimdOp::CompareMask(control & 7), dst, src, width: self.simd_width() })
+                    Some(IROp::SimdArith {
+                        op: SimdOp::CompareMask(control & 7),
+                        dst,
+                        src,
+                        width: self.simd_width(),
+                    })
                 }
                 SSE_ANDPS if !self.has_f2 && !self.has_f3 => self.decode_simd_arith(SimdOp::And),
                 0x55 if !self.has_f2 && !self.has_f3 => self.decode_simd_arith(SimdOp::AndNot),
@@ -883,8 +1096,15 @@ impl<'a> Decoder<'a> {
                 let group = (self.peek()? >> 3) & 7;
                 let (_, operand, _) = self.decode_modrm()?;
                 match (group, operand) {
-                    (0, Err(source)) => Some(IROp::LoadX87Float { source, double: false }),
-                    (2 | 3, Err(destination)) => Some(IROp::StoreX87Float { destination, double: false, pop: group == 3 }),
+                    (0, Err(source)) => Some(IROp::LoadX87Float {
+                        source,
+                        double: false,
+                    }),
+                    (2 | 3, Err(destination)) => Some(IROp::StoreX87Float {
+                        destination,
+                        double: false,
+                        pop: group == 3,
+                    }),
                     (5, Err(source)) => Some(IROp::LoadX87Control { source }),
                     (7, Err(destination)) => Some(IROp::StoreX87Control { destination }),
                     _ => Some(IROp::Unsupported),
@@ -894,8 +1114,15 @@ impl<'a> Decoder<'a> {
                 let group = (self.peek()? >> 3) & 7;
                 let (_, operand, _) = self.decode_modrm()?;
                 match (group, operand) {
-                    (0, Err(source)) => Some(IROp::LoadX87Float { source, double: true }),
-                    (2 | 3, Err(destination)) => Some(IROp::StoreX87Float { destination, double: true, pop: group == 3 }),
+                    (0, Err(source)) => Some(IROp::LoadX87Float {
+                        source,
+                        double: true,
+                    }),
+                    (2 | 3, Err(destination)) => Some(IROp::StoreX87Float {
+                        destination,
+                        double: true,
+                        pop: group == 3,
+                    }),
                     _ => Some(IROp::Unsupported),
                 }
             }
@@ -903,10 +1130,23 @@ impl<'a> Decoder<'a> {
                 let group = (self.peek()? >> 3) & 7;
                 let (_, operand, _) = self.decode_modrm()?;
                 match (group, operand) {
-                    (0, Err(source)) => Some(IROp::LoadX87Integer { source, width: if op == 0xdb {4} else {2} }),
-                    (5, Err(source)) if op == 0xdf => Some(IROp::LoadX87Integer { source, width: 8 }),
-                    (2 | 3, Err(destination)) => Some(IROp::StoreX87Integer { destination, width: if op == 0xdb {4} else {2}, pop: group == 3 }),
-                    (7, Err(destination)) if op == 0xdf => Some(IROp::StoreX87Integer { destination, width: 8, pop: true }),
+                    (0, Err(source)) => Some(IROp::LoadX87Integer {
+                        source,
+                        width: if op == 0xdb { 4 } else { 2 },
+                    }),
+                    (5, Err(source)) if op == 0xdf => {
+                        Some(IROp::LoadX87Integer { source, width: 8 })
+                    }
+                    (2 | 3, Err(destination)) => Some(IROp::StoreX87Integer {
+                        destination,
+                        width: if op == 0xdb { 4 } else { 2 },
+                        pop: group == 3,
+                    }),
+                    (7, Err(destination)) if op == 0xdf => Some(IROp::StoreX87Integer {
+                        destination,
+                        width: 8,
+                        pop: true,
+                    }),
                     _ => Some(IROp::Unsupported),
                 }
             }
@@ -916,13 +1156,29 @@ impl<'a> Decoder<'a> {
             }
             0xa8 | 0xa9 => {
                 self.byte_operand = op == 0xa8;
-                let immediate = if self.byte_operand { i64::from(self.fetch()?) } else { self.fetch_imm()? };
-                Some(IROp::TestImmediate { src: Ok(X86Reg::Rax), high_byte: false, immediate })
+                let immediate = if self.byte_operand {
+                    i64::from(self.fetch()?)
+                } else {
+                    self.fetch_imm()?
+                };
+                Some(IROp::TestImmediate {
+                    src: Ok(X86Reg::Rax),
+                    high_byte: false,
+                    immediate,
+                })
             }
             0x69 | 0x6b => {
                 let (dst, src, _) = self.decode_modrm()?;
-                let imm = if op == 0x6b { self.fetch()? as i8 as i64 } else { self.fetch_imm()? };
-                Some(IROp::SignedMultiply { dst, src, immediate: Some(imm) })
+                let imm = if op == 0x6b {
+                    self.fetch()? as i8 as i64
+                } else {
+                    self.fetch_imm()?
+                };
+                Some(IROp::SignedMultiply {
+                    dst,
+                    src,
+                    immediate: Some(imm),
+                })
             }
             OPCODE_NOP => Some(IROp::Nop),
             0x9c => Some(IROp::PushFlags),
@@ -934,27 +1190,40 @@ impl<'a> Decoder<'a> {
                 for byte in 0..self.address_width() {
                     address |= u64::from(self.fetch()?) << (byte * 8);
                 }
-                Some(IROp::AccumulatorMemory { address, store: op & 2 != 0 })
+                Some(IROp::AccumulatorMemory {
+                    address,
+                    store: op & 2 != 0,
+                })
             }
             0xa4 | 0xa5 => {
                 self.byte_operand = op == 0xa4;
-                Some(IROp::MoveString { repeat: self.has_f2 || self.has_f3 })
+                Some(IROp::MoveString {
+                    repeat: self.has_f2 || self.has_f3,
+                })
             }
             0xaa | 0xab => {
                 self.byte_operand = op == 0xaa;
-                Some(IROp::StoreString { repeat: self.has_f2 || self.has_f3 })
+                Some(IROp::StoreString {
+                    repeat: self.has_f2 || self.has_f3,
+                })
             }
             0xa6 | 0xa7 | 0xae | 0xaf => {
                 self.byte_operand = op & 1 == 0;
-                let repeat = if self.has_f2 { 2 } else if self.has_f3 { 1 } else { 0 };
+                let repeat = if self.has_f2 {
+                    2
+                } else if self.has_f3 {
+                    1
+                } else {
+                    0
+                };
                 Some(if matches!(op, 0xa6 | 0xa7) {
                     IROp::CompareString { repeat }
                 } else {
                     IROp::Scan { repeat }
                 })
             }
-            0x00 | 0x02 | 0x08 | 0x0a | 0x18 | 0x1a | 0x20 | 0x22 | 0x28 | 0x2a | 0x30 | 0x32 | 0x38 | 0x3a
-            | 0x84 => {
+            0x00 | 0x02 | 0x08 | 0x0a | 0x18 | 0x1a | 0x20 | 0x22 | 0x28 | 0x2a | 0x30 | 0x32
+            | 0x38 | 0x3a | 0x84 => {
                 self.byte_operand = true;
                 let kind = match op {
                     0x00 | 0x02 => AluOp::Add,
@@ -969,15 +1238,29 @@ impl<'a> Decoder<'a> {
                 let (reg, rm) = self.decode_byte_operands()?;
                 if self.has_lock {
                     return Some(match (reg, rm) {
-                        (ByteOperand::Register { reg, high_byte }, ByteOperand::Memory(mem)) =>
+                        (ByteOperand::Register { reg, high_byte }, ByteOperand::Memory(mem)) => {
                             IROp::LockedLogic {
-                                op: kind, mem, src: LockedLogicSource::Register { reg, high_byte },
-                            },
+                                op: kind,
+                                mem,
+                                src: LockedLogicSource::Register { reg, high_byte },
+                            }
+                        }
                         _ => IROp::Unsupported,
                     });
                 }
-                Some(if op == 0x84 || op & 2 != 0 { IROp::ByteAlu { op: kind, dst: reg, src: rm } }
-                    else { IROp::ByteAlu { op: kind, dst: rm, src: reg } })
+                Some(if op == 0x84 || op & 2 != 0 {
+                    IROp::ByteAlu {
+                        op: kind,
+                        dst: reg,
+                        src: rm,
+                    }
+                } else {
+                    IROp::ByteAlu {
+                        op: kind,
+                        dst: rm,
+                        src: reg,
+                    }
+                })
             }
             0x91..=0x97 => Some(IROp::Exchange {
                 left: X86Reg::Rax,
@@ -1011,7 +1294,11 @@ impl<'a> Decoder<'a> {
                     Err(mem) => {
                         let high_byte = self.byte_operand && !self.has_rex && ((raw >> 3) & 7) >= 4;
                         Some(IROp::ExchangeMem {
-                            reg: if high_byte { X86Reg::from_modrm((raw >> 3) & 3, false) } else { left },
+                            reg: if high_byte {
+                                X86Reg::from_modrm((raw >> 3) & 3, false)
+                            } else {
+                                left
+                            },
                             mem,
                             high_byte,
                         })
@@ -1055,17 +1342,41 @@ impl<'a> Decoder<'a> {
                 let group = (raw >> 3) & 7;
                 let (_, mut dst, _) = self.decode_modrm()?;
                 let high_byte = self.byte_operand && !self.has_rex && raw >> 6 == 3 && raw & 7 >= 4;
-                if high_byte { dst = Ok(X86Reg::from_modrm((raw & 7) - 4, false)); }
+                if high_byte {
+                    dst = Ok(X86Reg::from_modrm((raw & 7) - 4, false));
+                }
                 Some(if group == 0 {
-                    let immediate = if self.byte_operand { i64::from(self.fetch()?) } else { self.fetch_imm()? };
-                    IROp::TestImmediate { src: dst, high_byte, immediate }
+                    let immediate = if self.byte_operand {
+                        i64::from(self.fetch()?)
+                    } else {
+                        self.fetch_imm()?
+                    };
+                    IROp::TestImmediate {
+                        src: dst,
+                        high_byte,
+                        immediate,
+                    }
                 } else if group == 2 || group == 3 {
-                    IROp::UnaryNotNeg { dst, high_byte, negate: group == 3 }
+                    IROp::UnaryNotNeg {
+                        dst,
+                        high_byte,
+                        negate: group == 3,
+                    }
                 } else if group == 4 || group == 5 {
-                    IROp::FullMultiply { src: dst, high_byte, signed: group == 5 }
+                    IROp::FullMultiply {
+                        src: dst,
+                        high_byte,
+                        signed: group == 5,
+                    }
                 } else if group == 6 || group == 7 {
-                    IROp::Divide { src: dst, high_byte, signed: group == 7 }
-                } else { IROp::Unsupported })
+                    IROp::Divide {
+                        src: dst,
+                        high_byte,
+                        signed: group == 7,
+                    }
+                } else {
+                    IROp::Unsupported
+                })
             }
             0x40..=0x4f if self.mode == DecodeMode::X86 => Some(IROp::IncDec {
                 dst: Ok(X86Reg::from_modrm(op & 7, false)),
@@ -1092,25 +1403,44 @@ impl<'a> Decoder<'a> {
                 self.byte_operand = op == 0xfe;
                 let raw = self.peek()?;
                 let group = (raw >> 3) & 7;
-                if self.has_f2 && !matches!(group, 2 | 4) { return Some(IROp::Unsupported); }
+                if self.has_f2 && !matches!(group, 2 | 4) {
+                    return Some(IROp::Unsupported);
+                }
                 let (_, mut target, _) = self.decode_modrm()?;
                 if self.has_lock {
                     return Some(match (group, target) {
-                        (0 | 1, Err(mem)) => IROp::LockedIncDec { mem, decrement: group == 1 },
+                        (0 | 1, Err(mem)) => IROp::LockedIncDec {
+                            mem,
+                            decrement: group == 1,
+                        },
                         _ => IROp::Unsupported,
                     });
                 }
                 if group <= 1 {
-                    let high_byte = self.byte_operand && !self.has_rex && raw >> 6 == 3 && raw & 7 >= 4;
-                    if high_byte { target = Ok(X86Reg::from_modrm((raw & 7) - 4, false)); }
-                    return Some(IROp::IncDec { dst: target, high_byte, decrement: group == 1 });
+                    let high_byte =
+                        self.byte_operand && !self.has_rex && raw >> 6 == 3 && raw & 7 >= 4;
+                    if high_byte {
+                        target = Ok(X86Reg::from_modrm((raw & 7) - 4, false));
+                    }
+                    return Some(IROp::IncDec {
+                        dst: target,
+                        high_byte,
+                        decrement: group == 1,
+                    });
                 }
-                if op == 0xfe { return Some(IROp::Unsupported); }
+                if op == 0xfe {
+                    return Some(IROp::Unsupported);
+                }
                 match (group, target) {
                     (6, Ok(src)) => Some(IROp::Push { src }),
                     (6, Err(mut mem)) => {
-                        mem.width = if self.operand_width() == 2 { 2 }
-                            else if self.mode == DecodeMode::X64 { 8 } else { 4 };
+                        mem.width = if self.operand_width() == 2 {
+                            2
+                        } else if self.mode == DecodeMode::X64 {
+                            8
+                        } else {
+                            4
+                        };
                         Some(IROp::PushMem { mem })
                     }
                     (2 | 4, Ok(target)) => Some(IROp::JumpReg {
@@ -1146,15 +1476,21 @@ impl<'a> Decoder<'a> {
             OPCODE_MOV_R8_IMM8..=0xB7 => {
                 self.byte_operand = true;
                 let high_byte = !self.has_rex && (op & 7) >= 4;
-                let reg = X86Reg::from_modrm(if high_byte {op & 3} else {op & 7}, self.rex_b);
-                Some(IROp::ByteImmediate { dst: ByteOperand::Register { reg, high_byte }, value: self.fetch()? })
+                let reg = X86Reg::from_modrm(if high_byte { op & 3 } else { op & 7 }, self.rex_b);
+                Some(IROp::ByteImmediate {
+                    dst: ByteOperand::Register { reg, high_byte },
+                    value: self.fetch()?,
+                })
             }
 
             0x88 | 0x8a => {
                 self.byte_operand = true;
                 let (reg, rm) = self.decode_byte_operands()?;
-                Some(if op == 0x88 { IROp::ByteMove { dst: rm, src: reg } }
-                     else { IROp::ByteMove { dst: reg, src: rm } })
+                Some(if op == 0x88 {
+                    IROp::ByteMove { dst: rm, src: reg }
+                } else {
+                    IROp::ByteMove { dst: reg, src: rm }
+                })
             }
 
             OPCODE_MOV_RM_R => {
@@ -1180,7 +1516,10 @@ impl<'a> Decoder<'a> {
                 }
                 if self.byte_operand {
                     let (_, dst) = self.decode_byte_operands()?;
-                    return Some(IROp::ByteImmediate { dst, value: self.fetch()? });
+                    return Some(IROp::ByteImmediate {
+                        dst,
+                        value: self.fetch()?,
+                    });
                 }
                 let (_, dst, _) = self.decode_modrm()?;
                 let value = if self.byte_operand {
@@ -1240,15 +1579,30 @@ impl<'a> Decoder<'a> {
             }
 
             0x98 => Some(IROp::ExtendMove {
-                dst: X86Reg::Rax, src: Ok(X86Reg::Rax),
-                source_width: self.operand_width() / 2, signed: true, high_byte: false,
+                dst: X86Reg::Rax,
+                src: Ok(X86Reg::Rax),
+                source_width: self.operand_width() / 2,
+                signed: true,
+                high_byte: false,
             }),
             0x99 => Some(IROp::SignExtendAccumulatorPair),
             0x63 if self.mode == DecodeMode::X64 => {
                 let (dst, mut src, _) = self.decode_modrm()?;
-                let source_width = if self.operand_width() == 8 { 4 } else { self.operand_width() };
-                if let Err(ref mut mem) = src { mem.width = source_width; }
-                Some(IROp::ExtendMove { dst, src, source_width, signed: true, high_byte: false })
+                let source_width = if self.operand_width() == 8 {
+                    4
+                } else {
+                    self.operand_width()
+                };
+                if let Err(ref mut mem) = src {
+                    mem.width = source_width;
+                }
+                Some(IROp::ExtendMove {
+                    dst,
+                    src,
+                    source_width,
+                    signed: true,
+                    high_byte: false,
+                })
             }
             OPCODE_JCC_REL8_BASE..=0x7F => {
                 let cc = op - OPCODE_JCC_REL8_BASE;
@@ -1304,21 +1658,42 @@ impl<'a> Decoder<'a> {
                 if self.byte_operand && !self.has_lock {
                     let (_, dst) = self.decode_byte_operands()?;
                     let operation = match (modrm_byte >> 3) & 7 {
-                        0 => AluOp::Add, 1 => AluOp::Or, 2 => AluOp::Adc, 3 => AluOp::Sbb,
-                        4 => AluOp::And, 5 => AluOp::Sub, 6 => AluOp::Xor, _ => AluOp::Cmp,
+                        0 => AluOp::Add,
+                        1 => AluOp::Or,
+                        2 => AluOp::Adc,
+                        3 => AluOp::Sbb,
+                        4 => AluOp::And,
+                        5 => AluOp::Sub,
+                        6 => AluOp::Xor,
+                        _ => AluOp::Cmp,
                     };
-                    return Some(IROp::ByteAluImmediate { op: operation, dst, immediate: self.fetch()? });
+                    return Some(IROp::ByteAluImmediate {
+                        op: operation,
+                        dst,
+                        immediate: self.fetch()?,
+                    });
                 }
                 let (_, dst, _) = self.decode_modrm()?;
                 // The ALU sub-operation is encoded in the ModR/M reg field.
                 let alu_idx = (modrm_byte >> 3) & 0x07;
                 if self.has_lock {
-                    let immediate = if op == OPCODE_ALU_IMM32 { self.fetch_imm()? }
-                        else { self.fetch()? as i8 as i64 };
+                    let immediate = if op == OPCODE_ALU_IMM32 {
+                        self.fetch_imm()?
+                    } else {
+                        self.fetch()? as i8 as i64
+                    };
                     return Some(match (alu_idx, dst) {
-                        (0 | 5, Err(mem)) => IROp::LockedAddImmediate { mem, immediate, subtract: alu_idx == 5 },
+                        (0 | 5, Err(mem)) => IROp::LockedAddImmediate {
+                            mem,
+                            immediate,
+                            subtract: alu_idx == 5,
+                        },
                         (1 | 4 | 6, Err(mem)) => IROp::LockedLogic {
-                            op: match alu_idx { 1 => AluOp::Or, 4 => AluOp::And, _ => AluOp::Xor },
+                            op: match alu_idx {
+                                1 => AluOp::Or,
+                                4 => AluOp::And,
+                                _ => AluOp::Xor,
+                            },
                             mem,
                             src: LockedLogicSource::Immediate(immediate),
                         },
@@ -1333,7 +1708,11 @@ impl<'a> Decoder<'a> {
                     };
                     return Some(match dst {
                         Ok(dst) => IROp::AdcImm { dst, imm },
-                        Err(mem) => IROp::AluStoreImm { op: AluOp::Adc, mem, imm },
+                        Err(mem) => IROp::AluStoreImm {
+                            op: AluOp::Adc,
+                            mem,
+                            imm,
+                        },
                     });
                 }
                 let alu_op = match alu_idx {
@@ -1368,9 +1747,17 @@ impl<'a> Decoder<'a> {
 
             0x1c => {
                 self.byte_operand = true;
-                Some(IROp::AluImm { op: AluOp::Sbb, dst: X86Reg::Rax, imm: self.fetch()? as i8 as i64 })
+                Some(IROp::AluImm {
+                    op: AluOp::Sbb,
+                    dst: X86Reg::Rax,
+                    imm: self.fetch()? as i8 as i64,
+                })
             }
-            0x1d => Some(IROp::AluImm { op: AluOp::Sbb, dst: X86Reg::Rax, imm: self.fetch_imm()? }),
+            0x1d => Some(IROp::AluImm {
+                op: AluOp::Sbb,
+                dst: X86Reg::Rax,
+                imm: self.fetch_imm()?,
+            }),
             OPCODE_ADD_AL_IMM8 => {
                 self.byte_operand = true;
                 Some(IROp::AluImm {
@@ -1471,12 +1858,21 @@ impl<'a> Decoder<'a> {
             4 if opcode != 0x73 => PackedShift::ArithmeticRight,
             6 => PackedShift::Left,
             3 | 7 if opcode == 0x73 => {
-                return Some(IROp::SimdShiftBytes { dst, left: group == 7, count });
+                return Some(IROp::SimdShiftBytes {
+                    dst,
+                    left: group == 7,
+                    count,
+                });
             }
             _ => return Some(IROp::Unsupported),
         };
         let lane = 1 << (opcode & 15);
-        Some(IROp::SimdShiftLanes { dst, count: Ok(count), lane, shift })
+        Some(IROp::SimdShiftLanes {
+            dst,
+            count: Ok(count),
+            lane,
+            shift,
+        })
     }
 
     fn decode_packed_shift_variable(&mut self, opcode: u8) -> Option<IROp> {
@@ -1496,7 +1892,12 @@ impl<'a> Decoder<'a> {
             _ => PackedShift::Left,
         };
         let lane = 1 << (opcode & 15);
-        Some(IROp::SimdShiftLanes { dst, count: Err(source), lane, shift })
+        Some(IROp::SimdShiftLanes {
+            dst,
+            count: Err(source),
+            lane,
+            shift,
+        })
     }
 
     /// Determine SIMD width from the current prefix state.
@@ -1555,7 +1956,12 @@ impl<'a> Decoder<'a> {
             })
         } else {
             let mem = self.decode_simd_mem_operand(rm_field, mode)?;
-            Some(IROp::SimdStore { mem, src, width, aligned })
+            Some(IROp::SimdStore {
+                mem,
+                src,
+                width,
+                aligned,
+            })
         }
     }
 
@@ -1573,7 +1979,12 @@ impl<'a> Decoder<'a> {
     fn decode_simd_arith(&mut self, op: SimdOp) -> Option<IROp> {
         let width = self.simd_width();
         let (dst, src) = self.decode_simd_operands()?;
-        Some(IROp::SimdArith { op, dst, src, width })
+        Some(IROp::SimdArith {
+            op,
+            dst,
+            src,
+            width,
+        })
     }
 
     fn decode_simd_conversion(&mut self, kind: SimdConversion) -> Option<IROp> {
@@ -1608,33 +2019,63 @@ impl<'a> Decoder<'a> {
             _ => None,
         }
     }
-
 }
 
 fn packed_integer_operation(opcode: u8) -> Option<SimdOp> {
     use PackedIntegerOp::*;
     let operation = match opcode {
         0x60..=0x62 | 0x68..=0x6a => {
-            return Some(SimdOp::Unpack { lane: 1 << (opcode & 3), high: opcode & 8 != 0 });
+            return Some(SimdOp::Unpack {
+                lane: 1 << (opcode & 3),
+                high: opcode & 8 != 0,
+            });
         }
-        0x6c | 0x6d => return Some(SimdOp::Unpack { lane: 8, high: opcode == 0x6d }),
-        0x63 => Pack { lane: 2, signed: true },
+        0x6c | 0x6d => {
+            return Some(SimdOp::Unpack {
+                lane: 8,
+                high: opcode == 0x6d,
+            })
+        }
+        0x63 => Pack {
+            lane: 2,
+            signed: true,
+        },
         0x64..=0x66 => Greater(1 << (opcode - 0x64)),
-        0x67 => Pack { lane: 2, signed: false },
-        0x6b => Pack { lane: 4, signed: true },
+        0x67 => Pack {
+            lane: 2,
+            signed: false,
+        },
+        0x6b => Pack {
+            lane: 4,
+            signed: true,
+        },
         0x74..=0x76 => Equal(1 << (opcode - 0x74)),
         0xd4 => Add(8),
         0xd5 => MultiplyLowWords,
-        0xd8..=0xd9 => SaturatingSubtract { lane: 1 << (opcode & 1), signed: false },
+        0xd8..=0xd9 => SaturatingSubtract {
+            lane: 1 << (opcode & 1),
+            signed: false,
+        },
         0xda => Min { signed: false },
-        0xdc..=0xdd => SaturatingAdd { lane: 1 << (opcode & 1), signed: false },
+        0xdc..=0xdd => SaturatingAdd {
+            lane: 1 << (opcode & 1),
+            signed: false,
+        },
         0xde => Max { signed: false },
         0xe0 => Average(1),
         0xe3 => Average(2),
-        0xe4..=0xe5 => MultiplyHighWords { signed: opcode == 0xe5 },
-        0xe8..=0xe9 => SaturatingSubtract { lane: 1 << (opcode & 1), signed: true },
+        0xe4..=0xe5 => MultiplyHighWords {
+            signed: opcode == 0xe5,
+        },
+        0xe8..=0xe9 => SaturatingSubtract {
+            lane: 1 << (opcode & 1),
+            signed: true,
+        },
         0xea => Min { signed: true },
-        0xec..=0xed => SaturatingAdd { lane: 1 << (opcode & 1), signed: true },
+        0xec..=0xed => SaturatingAdd {
+            lane: 1 << (opcode & 1),
+            signed: true,
+        },
         0xee => Max { signed: true },
         0xf4 => MultiplyEvenDwords,
         0xf5 => MultiplyAddWords,

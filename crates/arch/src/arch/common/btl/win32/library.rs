@@ -1,6 +1,10 @@
 //! Lifetime of dynamically mapped guest DLLs.
 use super::{error, ApiError, GuestImage};
-use crate::arch::common::btl::{ir::X86Reg, pe::tls::{Routine, Startup}, runtime::StopReason};
+use crate::arch::common::btl::{
+    ir::X86Reg,
+    pe::tls::{Routine, Startup},
+    runtime::StopReason,
+};
 use alloc::vec::Vec;
 
 enum Completion {
@@ -16,21 +20,33 @@ pub(in super::super) struct Pending {
 }
 
 impl Pending {
-    pub(in super::super) fn attach(image: &GuestImage, routines: Vec<Routine>, modules: Vec<u64>, base: u64) -> Self {
+    pub(in super::super) fn attach(
+        image: &GuestImage,
+        routines: Vec<Routine>,
+        modules: Vec<u64>,
+        base: u64,
+    ) -> Self {
         Self {
             startup: Startup::dynamic(routines, 1, &image.thread),
             modules,
-            completion: Completion::Attach { base, edge_count: image.win32.module_dependencies.len() },
+            completion: Completion::Attach {
+                base,
+                edge_count: image.win32.module_dependencies.len(),
+            },
         }
     }
 }
 
 pub(in super::super) fn start_next(image: &mut GuestImage) -> Result<Option<u32>, StopReason> {
-    let Some(pending) = image.pending_library.as_mut() else { return Ok(None); };
+    let Some(pending) = image.pending_library.as_mut() else {
+        return Ok(None);
+    };
     if pending.startup.active() {
         return Ok(None);
     }
-    pending.startup.begin(&mut image.thread, &mut image.memory)?;
+    pending
+        .startup
+        .begin(&mut image.thread, &mut image.memory)?;
     if pending.startup.active() {
         return Ok(None);
     }
@@ -58,11 +74,16 @@ pub(in super::super) fn start_next(image: &mut GuestImage) -> Result<Option<u32>
     Ok(None)
 }
 
-pub(in super::super) fn complete(image: &mut GuestImage, reason: StopReason) -> Result<bool, StopReason> {
+pub(in super::super) fn complete(
+    image: &mut GuestImage,
+    reason: StopReason,
+) -> Result<bool, StopReason> {
     let pending = image.pending_library.as_mut().unwrap();
     match pending.startup.complete(&mut image.thread, reason) {
         Err(StopReason::InitializationFailed { .. }) => {
-            let Completion::Attach { edge_count, .. } = pending.completion else { unreachable!() };
+            let Completion::Attach { edge_count, .. } = pending.completion else {
+                unreachable!()
+            };
             pending.startup.rollback(&mut image.thread);
             pending.completion = Completion::Rejected { edge_count };
             Ok(true)
@@ -71,7 +92,11 @@ pub(in super::super) fn complete(image: &mut GuestImage, reason: StopReason) -> 
     }
 }
 
-pub(super) fn free(image: &mut GuestImage, base: u64, exit_code: Option<u32>) -> Result<u64, ApiError> {
+pub(super) fn free(
+    image: &mut GuestImage,
+    base: u64,
+    exit_code: Option<u32>,
+) -> Result<u64, ApiError> {
     if image.pending_library.is_some() {
         return Err(120u32.into());
     }
@@ -83,7 +108,12 @@ pub(super) fn free(image: &mut GuestImage, base: u64, exit_code: Option<u32>) ->
     if image.win32.pinned_modules.contains(&base) {
         return Ok(1);
     }
-    let Some(reference) = image.win32.library_loads.iter().position(|m| m.0 == base && m.1 != 0) else {
+    let Some(reference) = image
+        .win32
+        .library_loads
+        .iter()
+        .position(|m| m.0 == base && m.1 != 0)
+    else {
         if exit_code.is_some() && base == image.image_base {
             return Ok(1);
         }
@@ -99,8 +129,14 @@ pub(super) fn free(image: &mut GuestImage, base: u64, exit_code: Option<u32>) ->
         live[index] = module.base == image.image_base
             || image.win32.process_dependencies.contains(&module.base)
             || image.win32.pinned_modules.contains(&module.base)
-            || image.win32.library_loads.iter().enumerate().any(|(i, &(address, refs))|
-                address == module.base && refs > u32::from(i == reference));
+            || image
+                .win32
+                .library_loads
+                .iter()
+                .enumerate()
+                .any(|(i, &(address, refs))| {
+                    address == module.base && refs > u32::from(i == reference)
+                });
     }
     // Reachability, rather than recursive decrements, handles shared imports
     // and orphan cycles. Only explicit references, process imports and pins
@@ -108,15 +144,28 @@ pub(super) fn free(image: &mut GuestImage, base: u64, exit_code: Option<u32>) ->
     loop {
         let mut changed = false;
         for index in 0..count {
-            if !live[index] { continue; }
+            if !live[index] {
+                continue;
+            }
             for &(owner, dependency) in &image.win32.module_dependencies {
-                if owner != image.module_metadata[index].base { continue; }
-                if let Some(target) = image.module_metadata.iter().position(|m| m.base == dependency) {
-                    if !live[target] { live[target] = true; changed = true; }
+                if owner != image.module_metadata[index].base {
+                    continue;
+                }
+                if let Some(target) = image
+                    .module_metadata
+                    .iter()
+                    .position(|m| m.base == dependency)
+                {
+                    if !live[target] {
+                        live[target] = true;
+                        changed = true;
+                    }
                 }
             }
         }
-        if !changed { break; }
+        if !changed {
+            break;
+        }
     }
     let mut removed = Vec::new();
     removed.try_reserve_exact(count).map_err(|_| 8u32)?;
@@ -128,7 +177,10 @@ pub(super) fn free(image: &mut GuestImage, base: u64, exit_code: Option<u32>) ->
     if image.active_notification_in(&removed) {
         return Err(120u32.into());
     }
-    let routines = image.initialization.unload_routines(&removed).map_err(|_| 8u32)?;
+    let routines = image
+        .initialization
+        .unload_routines(&removed)
+        .map_err(|_| 8u32)?;
     image.win32.library_loads[reference].1 -= 1;
     if routines.is_empty() {
         unmap(image, &removed);
@@ -148,22 +200,55 @@ fn unmap(image: &mut GuestImage, removed: &[u64]) {
         image.win32.library_loads.retain(|m| m.1 != 0);
         return;
     }
-    let width = if image.thread.context.mode == super::DecodeMode::X86 { 4 } else { 8 };
-    image.initialization.remove_modules(&mut image.memory, removed,
-        image.threads.tls_threads(image.teb).map(|(_, vector)| vector), width);
+    let width = if image.thread.context.mode == super::DecodeMode::X86 {
+        4
+    } else {
+        8
+    };
+    image.initialization.remove_modules(
+        &mut image.memory,
+        removed,
+        image
+            .threads
+            .tls_threads(image.teb)
+            .map(|(_, vector)| vector),
+        width,
+    );
     image.discard_module_notifications(removed);
-    image.win32.library_loads.retain(|m| m.1 != 0 && !removed.contains(&m.0));
-    image.win32.pinned_modules.retain(|base| !removed.contains(base));
+    image
+        .win32
+        .library_loads
+        .retain(|m| m.1 != 0 && !removed.contains(&m.0));
+    image
+        .win32
+        .pinned_modules
+        .retain(|base| !removed.contains(base));
     image.win32.modules.retain(|m| !removed.contains(&m.1));
-    image.win32.module_paths.retain(|(base, _)| !removed.contains(base));
+    image
+        .win32
+        .module_paths
+        .retain(|(base, _)| !removed.contains(base));
     image.module_metadata.retain(|m| !removed.contains(&m.base));
-    image.win32.resources.retain(|resource| !removed.contains(&resource.owner));
-    image.win32.module_dependencies.retain(|&(owner, target)|
-        !removed.contains(&owner) && !removed.contains(&target));
-    image.memory.regions.retain(|region| !removed.contains(&region.base)
-        && !image.resource_satellites.iter().any(|(owner, _, satellite)|
-            removed.contains(owner) && satellite.base == region.base));
-    image.resource_satellites.retain(|(owner, _, _)| !removed.contains(owner));
+    image
+        .win32
+        .resources
+        .retain(|resource| !removed.contains(&resource.owner));
+    image
+        .win32
+        .module_dependencies
+        .retain(|&(owner, target)| !removed.contains(&owner) && !removed.contains(&target));
+    image.memory.regions.retain(|region| {
+        !removed.contains(&region.base)
+            && !image
+                .resource_satellites
+                .iter()
+                .any(|(owner, _, satellite)| {
+                    removed.contains(owner) && satellite.base == region.base
+                })
+    });
+    image
+        .resource_satellites
+        .retain(|(owner, _, _)| !removed.contains(owner));
     image.thread.invalidate_code();
     image.threads.invalidate_code();
 }

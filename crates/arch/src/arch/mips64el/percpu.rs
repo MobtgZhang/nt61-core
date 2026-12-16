@@ -7,11 +7,18 @@ use crate::{
 
 #[export_name = "nt61_mips64el_percpu"]
 static mut AREAS: [PerCpuArea; super::smp::MAX_CPUS] = [
-    PerCpuArea::new(0), PerCpuArea::new(1), PerCpuArea::new(2), PerCpuArea::new(3),
+    PerCpuArea::new(0),
+    PerCpuArea::new(1),
+    PerCpuArea::new(2),
+    PerCpuArea::new(3),
 ];
 
 fn current() -> *mut PerCpuArea {
-    unsafe { addr_of_mut!(AREAS).cast::<PerCpuArea>().add(super::smp::current_cpu()) }
+    unsafe {
+        addr_of_mut!(AREAS)
+            .cast::<PerCpuArea>()
+            .add(super::smp::current_cpu())
+    }
 }
 
 #[no_mangle]

@@ -5,7 +5,11 @@ use alloc::vec::Vec;
 mod integer;
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> Result<u64, ApiError> {
-    let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+    let width = if image.thread.context.mode == DecodeMode::X86 {
+        4
+    } else {
+        8
+    };
     let memory = &mut image.memory;
     let fault = |_| ApiError::MemoryFault;
     let radix = args[1] as u32;
@@ -18,7 +22,10 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> Result
                     return None;
                 }
                 let mut byte = [0];
-                if args[0].checked_add(offset).is_some_and(|address| memory.read_virt(address, &mut byte) == 1) {
+                if args[0]
+                    .checked_add(offset)
+                    .is_some_and(|address| memory.read_virt(address, &mut byte) == 1)
+                {
                     Some(byte[0])
                 } else {
                     stopped = Some(ApiError::MemoryFault);
@@ -40,12 +47,15 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> Result
         "RtlUnicodeStringToInteger" => {
             let descriptor = read(memory, args[0], 2 * width).map_err(fault)?;
             let length = usize::from(u16::from_le_bytes([descriptor[0], descriptor[1]]));
-            let result = if length == 0 || length & 1 != 0 || !matches!(radix, 0 | 2 | 8 | 10 | 16) {
+            let result = if length == 0 || length & 1 != 0 || !matches!(radix, 0 | 2 | 8 | 10 | 16)
+            {
                 Err(integer::INVALID_PARAMETER)
             } else {
                 let buffer = word(memory, args[0] + width as u64, width).map_err(fault)?;
                 let bytes = read(memory, buffer, length).map_err(fault)?;
-                let units = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+                let units = bytes
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
                 integer::parse(units.skip_while(|&unit| unit <= 0x20), radix)
             };
             put(memory, args[2], u64::from(result.unwrap_or_default()), 4).map_err(fault)?;

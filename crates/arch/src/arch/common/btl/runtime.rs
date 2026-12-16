@@ -13,8 +13,13 @@ const CACHE_SLOTS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopReason {
-    DivideError { pc: u64 },
-    FloatingPointError { pc: u64, exceptions: u8 },
+    DivideError {
+        pc: u64,
+    },
+    FloatingPointError {
+        pc: u64,
+        exceptions: u8,
+    },
     QuantumExpired,
     /// RIP points after the instruction. The caller must service EAX using
     /// the guest ABI before resuming; execution never calls a host code pointer.
@@ -35,8 +40,12 @@ pub enum StopReason {
         module_base: u64,
     },
     /// A checked runtime gateway was called for an API without an implementation.
-    UnsupportedApi { id: u32 },
-    MappedWritebackFailed { error: u32 },
+    UnsupportedApi {
+        id: u32,
+    },
+    MappedWritebackFailed {
+        error: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,11 +139,21 @@ impl GuestThread {
         self.run_inner(memory, quantum, None)
     }
 
-    pub fn run_with_jit(&mut self, memory: &mut dyn GuestMemory, quantum: u64, jit: &mut jit::Jit<'_>) -> RunResult {
+    pub fn run_with_jit(
+        &mut self,
+        memory: &mut dyn GuestMemory,
+        quantum: u64,
+        jit: &mut jit::Jit<'_>,
+    ) -> RunResult {
         self.run_inner(memory, quantum, Some(jit))
     }
 
-    fn run_inner(&mut self, memory: &mut dyn GuestMemory, quantum: u64, mut jit: Option<&mut jit::Jit<'_>>) -> RunResult {
+    fn run_inner(
+        &mut self,
+        memory: &mut dyn GuestMemory,
+        quantum: u64,
+        mut jit: Option<&mut jit::Jit<'_>>,
+    ) -> RunResult {
         struct Trap;
         impl SyscallHook for Trap {
             fn syscall(&mut self, _: &mut GuestState, _: &mut dyn GuestMemory) {}
@@ -149,7 +168,9 @@ impl GuestThread {
                 Err(reason) => break reason,
             };
             if !self.context.has_pending_comparison()
-                && jit.as_deref_mut().is_some_and(|jit| jit.try_execute(instruction, &mut self.context))
+                && jit
+                    .as_deref_mut()
+                    .is_some_and(|jit| jit.try_execute(instruction, &mut self.context))
             {
                 retired += 1;
                 self.retired = self.retired.saturating_add(1);
@@ -164,8 +185,14 @@ impl GuestThread {
                 ExecOutcome::DivideError { guest_va } => {
                     break StopReason::DivideError { pc: guest_va }
                 }
-                ExecOutcome::FloatingPointError { guest_va, exceptions } => {
-                    break StopReason::FloatingPointError { pc: guest_va, exceptions }
+                ExecOutcome::FloatingPointError {
+                    guest_va,
+                    exceptions,
+                } => {
+                    break StopReason::FloatingPointError {
+                        pc: guest_va,
+                        exceptions,
+                    }
                 }
                 ExecOutcome::MemoryFault { guest_va } => {
                     break StopReason::DataFault { pc: guest_va }

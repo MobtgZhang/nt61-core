@@ -1,4 +1,6 @@
-use super::{heap_allocate, heap_free, put, ApiError, GuestImage, GuestMemory, INVALID_PARAMETER, NOACCESS};
+use super::{
+    heap_allocate, heap_free, put, ApiError, GuestImage, GuestMemory, INVALID_PARAMETER, NOACCESS,
+};
 use alloc::vec::Vec;
 
 const ALLOCATE_BUFFER: u32 = 0x0100;
@@ -16,7 +18,11 @@ fn system_message(id: u32, language: u32) -> Result<Vec<u16>, ApiError> {
     if !matches!(language, 0 | 0x0409) {
         return Err(RESOURCE_LANG_NOT_FOUND.into());
     }
-    let code = if id & 0xffff_0000 == 0x8007_0000 { id & 0xffff } else { id };
+    let code = if id & 0xffff_0000 == 0x8007_0000 {
+        id & 0xffff
+    } else {
+        id
+    };
     let message = match code {
         1 => "Incorrect function.",
         2 => "The system cannot find the file specified.",
@@ -92,9 +98,7 @@ pub(super) fn wide(
         FROM_SYSTEM => FROM_SYSTEM | IGNORE_INSERTS | ARGUMENT_ARRAY | WIDTH_MASK,
         _ => return Err(ApiError::Unsupported),
     };
-    if flags & !(allowed | ALLOCATE_BUFFER) != 0
-        || !matches!(width, 0 | WIDTH_MASK)
-    {
+    if flags & !(allowed | ALLOCATE_BUFFER) != 0 || !matches!(width, 0 | WIDTH_MASK) {
         return Err(ApiError::Unsupported);
     }
     if (mode == FROM_STRING && source == 0) || output == 0 {
@@ -111,7 +115,11 @@ pub(super) fn wide(
     } else {
         wide_string(&mut image.memory, source)?
     };
-    let limit = if allocate_buffer { MAX_UNITS } else { (capacity - 1).min(MAX_UNITS) };
+    let limit = if allocate_buffer {
+        MAX_UNITS
+    } else {
+        (capacity - 1).min(MAX_UNITS)
+    };
     let mut result = Vec::<u16>::new();
     let mut cursor = 0;
     while let Some(&unit) = template.get(cursor) {

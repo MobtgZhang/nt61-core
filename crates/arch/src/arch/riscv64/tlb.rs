@@ -137,7 +137,9 @@ pub fn flush_global() {
 pub fn flush_remote(cpu_mask: u64) {
     let current = crate::arch::riscv64::smp::__smp_get_current_cpu_id();
     for cpu in 0..crate::arch::riscv64::smp::cpu_count().min(64) {
-        if cpu == current || cpu_mask & (1u64 << cpu) == 0 { continue; }
+        if cpu == current || cpu_mask & (1u64 << cpu) == 0 {
+            continue;
+        }
         let hart = crate::arch::riscv64::smp::hardware_cpu_id(cpu)
             .expect("online CPU has no firmware hart ID");
         // The kernel runs in S-mode. OpenSBI owns CLINT MSIP under PMP;

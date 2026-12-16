@@ -19,16 +19,24 @@ pub fn publish_code_stores() {
         let extended = (features >> 20) & 15 != 0; // FEAT_CCIDX
         for level in 0..((clidr >> 24) & 7) {
             let kind = (clidr >> (level * 3)) & 7;
-            if !(2..=4).contains(&kind) { continue; }
+            if !(2..=4).contains(&kind) {
+                continue;
+            }
             let selector = level << 1;
             let geometry: u64;
             asm!("msr csselr_el1, {0}", "isb", "mrs {1}, ccsidr_el1",
                 in(reg) selector, out(reg) geometry, options(nostack));
             let line_shift = (geometry & 7) + 4;
-            let last_way = if extended { (geometry >> 3) & 0x1fffff }
-                else { (geometry >> 3) & 0x3ff };
-            let last_set = if extended { (geometry >> 32) & 0xffffff }
-                else { (geometry >> 13) & 0x7fff };
+            let last_way = if extended {
+                (geometry >> 3) & 0x1fffff
+            } else {
+                (geometry >> 3) & 0x3ff
+            };
+            let last_set = if extended {
+                (geometry >> 32) & 0xffffff
+            } else {
+                (geometry >> 13) & 0x7fff
+            };
             let way_shift = (last_way as u32).leading_zeros();
             for set in (0..=last_set).rev() {
                 for way in (0..=last_way).rev() {
@@ -50,15 +58,23 @@ pub fn publish_code_stores() {
 /// Invoked only after every CPU acknowledged the preceding store-clean phase.
 pub fn synchronize_code_fetch() {
     #[cfg(target_arch = "x86_64")]
-    { let _ = core::arch::x86_64::__cpuid(0); }
+    {
+        let _ = core::arch::x86_64::__cpuid(0);
+    }
     #[cfg(target_arch = "aarch64")]
     // SAFETY: EL1 local instruction-cache maintenance; no memory operand.
-    unsafe { core::arch::asm!("ic iallu", "dsb sy", "isb", options(nostack)); }
+    unsafe {
+        core::arch::asm!("ic iallu", "dsb sy", "isb", options(nostack));
+    }
     #[cfg(target_arch = "riscv64")]
     // SAFETY: supervisor instruction synchronization; no memory operand.
-    unsafe { core::arch::asm!("fence rw, rw", "fence.i", options(nostack)); }
+    unsafe {
+        core::arch::asm!("fence rw, rw", "fence.i", options(nostack));
+    }
     #[cfg(target_arch = "loongarch64")]
     // SAFETY: LoongArch hardware maintains I/D coherency. IBAR removes the
     // local instruction hazard after DBAR publishes previous data writes.
-    unsafe { core::arch::asm!("dbar 0", "ibar 0", options(nostack)); }
+    unsafe {
+        core::arch::asm!("dbar 0", "ibar 0", options(nostack));
+    }
 }

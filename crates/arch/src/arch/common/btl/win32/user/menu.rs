@@ -153,21 +153,31 @@ pub(super) struct Menus {
 }
 
 impl Menus {
-    pub(super) fn popup_packet(&self, handle: u64, packet: &mut super::w::Packet) -> Result<(), ApiError> {
+    pub(super) fn popup_packet(
+        &self,
+        handle: u64,
+        packet: &mut super::w::Packet,
+    ) -> Result<(), ApiError> {
         use super::w;
         let (tree, menu) = self.locate(handle).ok_or(1401u32)?;
         let items = &self.trees[tree].menus[menu];
-        if items.len() > w::POPUP_MAX_ITEMS { return Err(120u32.into()); }
+        if items.len() > w::POPUP_MAX_ITEMS {
+            return Err(120u32.into());
+        }
         packet.values[9] = items.len() as u32;
         for (index, item) in items.iter().enumerate() {
-            if item.child.is_some() || item.kind & !SEPARATOR != 0
-                || item.label.len() >= w::POPUP_ITEM_STRIDE || item.label.contains('\0') {
+            if item.child.is_some()
+                || item.kind & !SEPARATOR != 0
+                || item.label.len() >= w::POPUP_ITEM_STRIDE
+                || item.label.contains('\0')
+            {
                 return Err(120u32.into());
             }
             packet.values[22 + index * 2] = item.id;
             packet.values[23 + index * 2] = item.kind | item.state;
             let offset = index % 4 * w::POPUP_ITEM_STRIDE;
-            packet.text[index / 4][offset..offset + item.label.len()].copy_from_slice(item.label.as_bytes());
+            packet.text[index / 4][offset..offset + item.label.len()]
+                .copy_from_slice(item.label.as_bytes());
         }
         Ok(())
     }
@@ -181,7 +191,13 @@ impl Menus {
         self.insert(0, alloc::vec![Vec::new()])
     }
 
-    pub(super) fn append(&mut self, handle: u64, flags: u32, id: u32, label: String) -> Result<(), ApiError> {
+    pub(super) fn append(
+        &mut self,
+        handle: u64,
+        flags: u32,
+        id: u32,
+        label: String,
+    ) -> Result<(), ApiError> {
         let (tree, menu) = self.locate(handle).ok_or(1401u32)?;
         if flags & !(DISABLED | CHECKED | SEPARATOR | 0x60) != 0 {
             return Err(120u32.into());
@@ -189,7 +205,12 @@ impl Menus {
         if label.encode_utf16().count() > 1024 {
             return Err(87u32.into());
         }
-        let process_items = self.trees.iter().flat_map(|tree| &tree.menus).map(Vec::len).sum::<usize>();
+        let process_items = self
+            .trees
+            .iter()
+            .flat_map(|tree| &tree.menus)
+            .map(Vec::len)
+            .sum::<usize>();
         let entries = &mut self.trees[tree].menus[menu];
         if entries.len() >= ITEM_LIMIT || process_items >= PROCESS_MENU_LIMIT {
             return Err(8u32.into());
@@ -205,7 +226,9 @@ impl Menus {
     }
 
     pub(super) fn destroy(&mut self, handle: u64) -> Result<(), ApiError> {
-        let (tree, _) = self.locate(handle).filter(|&(tree, menu)| menu == 0 && self.trees[tree].owner == 0)
+        let (tree, _) = self
+            .locate(handle)
+            .filter(|&(tree, menu)| menu == 0 && self.trees[tree].owner == 0)
             .ok_or(1401u32)?;
         self.trees.remove(tree);
         Ok(())
@@ -303,9 +326,17 @@ impl Menus {
     }
 }
 
-fn locate_item(menus: &[Vec<Item>], menu: usize, item: u32, flags: u32) -> Result<(usize, usize), ApiError> {
+fn locate_item(
+    menus: &[Vec<Item>],
+    menu: usize,
+    item: u32,
+    flags: u32,
+) -> Result<(usize, usize), ApiError> {
     if flags & BY_POSITION != 0 {
-        return menus[menu].get(item as usize).map(|_| (menu, item as usize)).ok_or(1456u32.into());
+        return menus[menu]
+            .get(item as usize)
+            .map(|_| (menu, item as usize))
+            .ok_or(1456u32.into());
     }
     find_command(menus, menu, item).ok_or(1456u32.into())
 }
@@ -338,7 +369,10 @@ mod tests {
         let root = menus.load(1, &bytes).ok().expect("valid standard menu");
         let child = menus.submenu(root, 0);
         assert_ne!(child, 0);
-        assert_eq!(menus.update("CheckMenuItem", root, 42, CHECKED).ok(), Some(0));
+        assert_eq!(
+            menus.update("CheckMenuItem", root, 42, CHECKED).ok(),
+            Some(0)
+        );
         assert_eq!(
             menus.update("GetMenuState", child, 0, BY_POSITION).ok(),
             Some(u64::from(CHECKED))

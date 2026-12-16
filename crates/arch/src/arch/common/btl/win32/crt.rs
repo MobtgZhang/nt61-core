@@ -243,7 +243,10 @@ impl PrintArguments {
             self.index += 1;
             return Ok(value);
         }
-        let end = self.stack.checked_add(self.width as u64).ok_or(ApiError::MemoryFault)?;
+        let end = self
+            .stack
+            .checked_add(self.width as u64)
+            .ok_or(ApiError::MemoryFault)?;
         if self.width == 4 && end > 0x1_0000_0000 {
             return Err(ApiError::MemoryFault);
         }
@@ -256,8 +259,14 @@ impl PrintArguments {
 pub(super) fn wsprintf(image: &mut GuestImage, args: &[u64], wide: bool) -> Result<u64, ApiError> {
     let context = &image.thread.context;
     let x86 = context.mode == DecodeMode::X86;
-    let stack = if x86 { context.reg(X86Reg::Rdx) as u32 as u64 + 8 }
-        else { context.reg(X86Reg::Rsp).checked_add(0x28).ok_or(ApiError::MemoryFault)? };
+    let stack = if x86 {
+        context.reg(X86Reg::Rdx) as u32 as u64 + 8
+    } else {
+        context
+            .reg(X86Reg::Rsp)
+            .checked_add(0x28)
+            .ok_or(ApiError::MemoryFault)?
+    };
     let mut arguments = PrintArguments {
         registers: [context.reg(X86Reg::R8), context.reg(X86Reg::R9)],
         register_count: if x86 { 0 } else { 2 },
@@ -287,7 +296,9 @@ fn render_wsprintf(
     let mut pattern = Vec::new();
     for index in 0..MAX_BUFFER / if wide { 2 } else { 1 } {
         let character = unit(memory, format, index, wide)?;
-        if character == 0 { break; }
+        if character == 0 {
+            break;
+        }
         pattern.push(character);
     }
     if destination == 0 || pattern.len() == MAX_BUFFER / if wide { 2 } else { 1 } {
@@ -296,7 +307,9 @@ fn render_wsprintf(
     let mut pattern = pattern.into_iter().peekable();
     let mut output = Vec::new();
     while let Some(character) = pattern.next() {
-        if output.len() == LIMIT { break; }
+        if output.len() == LIMIT {
+            break;
+        }
         if character != u16::from(b'%') {
             output.push(character);
             continue;
@@ -305,9 +318,14 @@ fn render_wsprintf(
         let alternate = pattern.next_if_eq(&u16::from(b'#')).is_some();
         let zero = pattern.next_if_eq(&u16::from(b'0')).is_some();
         let field_width = print_field_size(&mut pattern);
-        let precision = pattern.next_if_eq(&u16::from(b'.')).map(|_| print_field_size(&mut pattern));
+        let precision = pattern
+            .next_if_eq(&u16::from(b'.'))
+            .map(|_| print_field_size(&mut pattern));
         let modifier = pattern.next_if(|unit| matches!(*unit, 104 | 108 | 119));
-        let spec = pattern.next().and_then(|unit| u8::try_from(unit).ok()).ok_or(ApiError::Unsupported)?;
+        let spec = pattern
+            .next()
+            .and_then(|unit| u8::try_from(unit).ok())
+            .ok_or(ApiError::Unsupported)?;
         if spec == b'%' {
             output.push(character);
             continue;
@@ -336,7 +354,9 @@ fn render_wsprintf(
                 } else {
                     for index in 0..precision.unwrap_or(LIMIT).min(LIMIT - output.len()) {
                         let character = unit(memory, value, index, source_wide)?;
-                        if character == 0 { break; }
+                        if character == 0 {
+                            break;
+                        }
                         digits.push(convert(character));
                     }
                 }
@@ -347,17 +367,32 @@ fn render_wsprintf(
                 numeric = true;
                 let number_text = match spec {
                     b'd' | b'i' => {
-                        let signed = if modifier == Some(u16::from(b'h')) { number as i16 as i32 }
-                            else { number as i32 };
-                        if signed < 0 { prefix = "-"; }
+                        let signed = if modifier == Some(u16::from(b'h')) {
+                            number as i16 as i32
+                        } else {
+                            number as i32
+                        };
+                        if signed < 0 {
+                            prefix = "-";
+                        }
                         format!("{}", signed.unsigned_abs())
                     }
                     b'u' if modifier == Some(u16::from(b'h')) => format!("{}", number as u16),
                     b'u' => format!("{number}"),
                     b'x' | b'X' => {
-                        let number = if modifier == Some(u16::from(b'h')) { u32::from(number as u16) } else { number };
-                        if alternate && number != 0 { prefix = if spec == b'x' { "0x" } else { "0X" }; }
-                        if spec == b'x' { format!("{number:x}") } else { format!("{number:X}") }
+                        let number = if modifier == Some(u16::from(b'h')) {
+                            u32::from(number as u16)
+                        } else {
+                            number
+                        };
+                        if alternate && number != 0 {
+                            prefix = if spec == b'x' { "0x" } else { "0X" };
+                        }
+                        if spec == b'x' {
+                            format!("{number:x}")
+                        } else {
+                            format!("{number:X}")
+                        }
                     }
                     _ => format!("{value:0digits$X}", digits = arguments.width * 2),
                 };
@@ -365,21 +400,37 @@ fn render_wsprintf(
             }
             _ => return Err(ApiError::Unsupported),
         }
-        let zeroes = if numeric { precision.unwrap_or(0).saturating_sub(digits.len()) } else { 0 };
+        let zeroes = if numeric {
+            precision.unwrap_or(0).saturating_sub(digits.len())
+        } else {
+            0
+        };
         let padding = field_width.saturating_sub(prefix.len() + digits.len() + zeroes);
         let zero_pad = numeric && zero && !left && precision.is_none();
-        let field = core::iter::repeat_n(u16::from(b' '), if !left && !zero_pad { padding } else { 0 })
-            .chain(prefix.encode_utf16())
-            .chain(core::iter::repeat_n(u16::from(b'0'), zeroes + if zero_pad { padding } else { 0 }))
-            .chain(digits)
-            .chain(core::iter::repeat_n(u16::from(b' '), if left { padding } else { 0 }));
+        let field = core::iter::repeat_n(
+            u16::from(b' '),
+            if !left && !zero_pad { padding } else { 0 },
+        )
+        .chain(prefix.encode_utf16())
+        .chain(core::iter::repeat_n(
+            u16::from(b'0'),
+            zeroes + if zero_pad { padding } else { 0 },
+        ))
+        .chain(digits)
+        .chain(core::iter::repeat_n(
+            u16::from(b' '),
+            if left { padding } else { 0 },
+        ));
         output.extend(field.take(LIMIT - output.len()));
     }
     let result = output.len().min(LIMIT - 1);
     output.truncate(result);
     output.push(0);
-    let bytes: Vec<_> = if wide { output.into_iter().flat_map(u16::to_le_bytes).collect() }
-        else { output.into_iter().map(|unit| unit as u8).collect() };
+    let bytes: Vec<_> = if wide {
+        output.into_iter().flat_map(u16::to_le_bytes).collect()
+    } else {
+        output.into_iter().map(|unit| unit as u8).collect()
+    };
     if !memory.probe_write(destination, bytes.len()) || !memory.write_virt(destination, &bytes) {
         return Err(ApiError::MemoryFault);
     }
@@ -392,11 +443,17 @@ pub(super) fn vsnwprintf(image: &mut GuestImage, args: &[u64]) -> Result<u64, Ap
     if count > MAX_UNITS || args[0] == 0 {
         return Err(ApiError::Unsupported);
     }
-    let width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+    let width = if image.thread.context.mode == DecodeMode::X86 {
+        4
+    } else {
+        8
+    };
     let mut next_arg = args[3];
     let mut read_arg = |memory: &mut dyn GuestMemory| -> Result<u64, ApiError> {
         let value = word(memory, next_arg, width).map_err(|_| ApiError::MemoryFault)?;
-        next_arg = next_arg.checked_add(width as u64).ok_or(ApiError::MemoryFault)?;
+        next_arg = next_arg
+            .checked_add(width as u64)
+            .ok_or(ApiError::MemoryFault)?;
         Ok(value)
     };
     let mut offset = 0;
@@ -421,7 +478,8 @@ pub(super) fn vsnwprintf(image: &mut GuestImage, args: &[u64]) -> Result<u64, Ap
             output.push(value);
             continue;
         }
-        let mut spec = u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
+        let mut spec =
+            u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
         let zero = spec == b'0';
         let mut padding = 0usize;
         while spec.is_ascii_digit() {
@@ -429,11 +487,13 @@ pub(super) fn vsnwprintf(image: &mut GuestImage, args: &[u64]) -> Result<u64, Ap
             if padding > 64 {
                 return Err(ApiError::Unsupported);
             }
-            spec = u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
+            spec =
+                u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
         }
         let long = spec == b'l';
         if long {
-            spec = u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
+            spec =
+                u8::try_from(next_format(&mut image.memory)?).map_err(|_| ApiError::Unsupported)?;
         }
         match spec {
             b'%' if !zero && padding == 0 && !long => {
@@ -482,13 +542,19 @@ pub(super) fn vsnwprintf(image: &mut GuestImage, args: &[u64]) -> Result<u64, Ap
             _ => return Err(ApiError::Unsupported),
         }
     };
-    let result = if truncated { u32::MAX } else { output.len() as u32 };
+    let result = if truncated {
+        u32::MAX
+    } else {
+        output.len() as u32
+    };
     if output.len() < count {
         output.push(0);
     }
     if !output.is_empty() {
         let bytes: Vec<_> = output.into_iter().flat_map(u16::to_le_bytes).collect();
-        if !image.memory.probe_write(args[0], bytes.len()) || !image.memory.write_virt(args[0], &bytes) {
+        if !image.memory.probe_write(args[0], bytes.len())
+            || !image.memory.write_virt(args[0], &bytes)
+        {
             return Err(ApiError::MemoryFault);
         }
     }

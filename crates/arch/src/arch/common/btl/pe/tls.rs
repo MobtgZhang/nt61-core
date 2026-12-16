@@ -112,9 +112,13 @@ impl Plan {
     }
 
     fn append_callbacks(&self, routines: &mut Vec<Routine>) -> Result<(), LoadError> {
-        routines.try_reserve(self.callbacks.len()).map_err(|_| LoadError::OutOfMemory)?;
+        routines
+            .try_reserve(self.callbacks.len())
+            .map_err(|_| LoadError::OutOfMemory)?;
         routines.extend(self.callbacks.iter().map(|&address| Routine {
-            address, base: self.base, dll_entry: false,
+            address,
+            base: self.base,
+            dll_entry: false,
         }));
         Ok(())
     }
@@ -129,7 +133,11 @@ pub(super) struct Routine {
 
 impl Routine {
     pub(super) fn dll(base: u64, entry: usize) -> Self {
-        Self { address: base + entry as u64, base, dll_entry: true }
+        Self {
+            address: base + entry as u64,
+            base,
+            dll_entry: true,
+        }
     }
 }
 
@@ -153,30 +161,50 @@ pub(super) struct DynamicTls {
 }
 
 impl DynamicTls {
-    pub(super) fn mapping_count(&self) -> usize { self.mappings.len() }
+    pub(super) fn mapping_count(&self) -> usize {
+        self.mappings.len()
+    }
 }
 
 fn teb_vector(teb: u64, width: usize) -> u64 {
     teb + if width == 4 { 0x2c } else { 0x58 }
 }
 
-fn write_pointer(memory: &mut ImageMemory, region_base: u64, address: u64, value: u64, width: usize) {
-    let region = memory.regions.iter_mut().find(|region| region.base == region_base)
+fn write_pointer(
+    memory: &mut ImageMemory,
+    region_base: u64,
+    address: u64,
+    value: u64,
+    width: usize,
+) {
+    let region = memory
+        .regions
+        .iter_mut()
+        .find(|region| region.base == region_base)
         .expect("loader-owned TLS mapping");
     let offset = (address - region_base) as usize;
     region.bytes[offset..offset + width].copy_from_slice(&value.to_le_bytes()[..width]);
 }
 
 fn storage_base<'a>(
-    regions: impl Iterator<Item = &'a Region> + Clone, mut address: u64, size: usize, limit: u64,
+    regions: impl Iterator<Item = &'a Region> + Clone,
+    mut address: u64,
+    size: usize,
+    limit: u64,
 ) -> Result<u64, LoadError> {
     loop {
         let end = address + size as u64;
-        if end > limit { return Err(LoadError::OutOfMemory); }
-        let conflict = regions.clone().find(|region|
-            address < region.base + region.bytes.len() as u64 && region.base < end);
-        let Some(region) = conflict else { return Ok(address); };
-        address = (region.base + region.bytes.len() as u64).div_ceil(DATA_OFFSET as u64) * DATA_OFFSET as u64;
+        if end > limit {
+            return Err(LoadError::OutOfMemory);
+        }
+        let conflict = regions
+            .clone()
+            .find(|region| address < region.base + region.bytes.len() as u64 && region.base < end);
+        let Some(region) = conflict else {
+            return Ok(address);
+        };
+        address = (region.base + region.bytes.len() as u64).div_ceil(DATA_OFFSET as u64)
+            * DATA_OFFSET as u64;
     }
 }
 impl InitialThread {
@@ -202,7 +230,9 @@ impl InitialThread {
                 result.plans.push(plan);
             }
             if library.entry != 0 {
-                result.routines.push(Routine::dll(library.region.base, library.entry));
+                result
+                    .routines
+                    .push(Routine::dll(library.region.base, library.entry));
             }
         }
         if let Some(plan) = result
@@ -224,7 +254,9 @@ impl InitialThread {
     }
 
     pub(super) fn reserve_routines(&mut self, count: usize) -> Result<(), LoadError> {
-        self.routines.try_reserve(count).map_err(|_| LoadError::OutOfMemory)
+        self.routines
+            .try_reserve(count)
+            .map_err(|_| LoadError::OutOfMemory)
     }
 
     pub(super) fn register_routines(&mut self, startup: Startup) {
@@ -232,7 +264,8 @@ impl InitialThread {
     }
 
     pub(super) fn remove_routines(&mut self, modules: &[u64]) {
-        self.routines.retain(|routine| !modules.contains(&routine.base));
+        self.routines
+            .retain(|routine| !modules.contains(&routine.base));
     }
 
     pub(super) fn stage_dynamic<'a>(
@@ -243,46 +276,86 @@ impl InitialThread {
         routines: &mut Vec<Routine>,
     ) -> Result<DynamicTls, LoadError> {
         let mut pending = DynamicTls {
-            plans: Vec::new(), mappings: Vec::new(), blocks: Vec::new(), threads: Vec::new(),
+            plans: Vec::new(),
+            mappings: Vec::new(),
+            blocks: Vec::new(),
+            threads: Vec::new(),
         };
         let mut used = [false; MAX_SLOTS];
-        for plan in &self.plans { used[plan.slot] = true; }
+        for plan in &self.plans {
+            used[plan.slot] = true;
+        }
         for library in libraries {
             if let Some(mut plan) = Plan::parse(library)? {
-                plan.slot = used.iter().position(|occupied| !occupied).ok_or(LoadError::ImageTooLarge)?;
+                plan.slot = used
+                    .iter()
+                    .position(|occupied| !occupied)
+                    .ok_or(LoadError::ImageTooLarge)?;
                 used[plan.slot] = true;
                 plan.append_callbacks(routines)?;
-                pending.plans.try_reserve(1).map_err(|_| LoadError::OutOfMemory)?;
+                pending
+                    .plans
+                    .try_reserve(1)
+                    .map_err(|_| LoadError::OutOfMemory)?;
                 pending.plans.push(plan);
             }
             if library.entry != 0 {
-                routines.try_reserve(1).map_err(|_| LoadError::OutOfMemory)?;
+                routines
+                    .try_reserve(1)
+                    .map_err(|_| LoadError::OutOfMemory)?;
                 routines.push(Routine::dll(library.region.base, library.entry));
             }
         }
-        if pending.plans.is_empty() { return Ok(pending); }
-        if self.data_size() + pending.plans.iter().map(|plan| plan.data.len().div_ceil(DATA_OFFSET) * DATA_OFFSET).sum::<usize>() > MAX_TOTAL_DATA {
+        if pending.plans.is_empty() {
+            return Ok(pending);
+        }
+        if self.data_size()
+            + pending
+                .plans
+                .iter()
+                .map(|plan| plan.data.len().div_ceil(DATA_OFFSET) * DATA_OFFSET)
+                .sum::<usize>()
+            > MAX_TOTAL_DATA
+        {
             return Err(LoadError::ImageTooLarge);
         }
         let threads = guest.threads.tls_threads(guest.teb);
-        pending.threads.try_reserve(threads.clone().count()).map_err(|_| LoadError::OutOfMemory)?;
+        pending
+            .threads
+            .try_reserve(threads.clone().count())
+            .map_err(|_| LoadError::OutOfMemory)?;
         pending.threads.extend(threads);
         let block_count = pending.threads.len() * pending.plans.len();
-        pending.blocks.try_reserve_exact(block_count).map_err(|_| LoadError::OutOfMemory)?;
-        pending.mappings.try_reserve_exact(block_count).map_err(|_| LoadError::OutOfMemory)?;
+        pending
+            .blocks
+            .try_reserve_exact(block_count)
+            .map_err(|_| LoadError::OutOfMemory)?;
+        pending
+            .mappings
+            .try_reserve_exact(block_count)
+            .map_err(|_| LoadError::OutOfMemory)?;
         let existing = guest.memory.regions.iter().chain(new_images);
-        let mut total = existing.clone().map(|region| region.bytes.len()).sum::<usize>();
+        let mut total = existing
+            .clone()
+            .map(|region| region.bytes.len())
+            .sum::<usize>();
         let mut address = TLS_ALLOCATION_START;
         for plan in &pending.plans {
             let size = plan.data.len().div_ceil(PAGE) * PAGE;
             total = total.saturating_add(size * pending.threads.len());
-            if total > MAX_PROCESS_MEMORY { return Err(LoadError::ImageTooLarge); }
+            if total > MAX_PROCESS_MEMORY {
+                return Err(LoadError::ImageTooLarge);
+            }
             for &(teb, _) in &pending.threads {
                 address = storage_base(existing.clone(), address, size, guest.user_address_end)?;
                 let mut region = Region::new(address, size, READ | WRITE)?;
                 region.bytes[..plan.data.len()].copy_from_slice(&plan.data);
                 pending.mappings.push(region);
-                pending.blocks.push(DynamicBlock { module: plan.base, teb, address });
+                pending.blocks.push(DynamicBlock {
+                    module: plan.base,
+                    teb,
+                    address,
+                });
                 address += size.div_ceil(DATA_OFFSET) as u64 * DATA_OFFSET as u64;
             }
         }
@@ -290,15 +363,34 @@ impl InitialThread {
     }
 
     pub(super) fn reserve_dynamic(&mut self, pending: &DynamicTls) -> Result<(), LoadError> {
-        self.plans.try_reserve_exact(pending.plans.len()).map_err(|_| LoadError::OutOfMemory)?;
-        self.blocks.try_reserve_exact(pending.blocks.len()).map_err(|_| LoadError::OutOfMemory)
+        self.plans
+            .try_reserve_exact(pending.plans.len())
+            .map_err(|_| LoadError::OutOfMemory)?;
+        self.blocks
+            .try_reserve_exact(pending.blocks.len())
+            .map_err(|_| LoadError::OutOfMemory)
     }
 
-    pub(super) fn install_dynamic(&mut self, memory: &mut ImageMemory, pending: DynamicTls, width: usize) {
-        for (plan, blocks) in pending.plans.iter().zip(pending.blocks.chunks(pending.threads.len().max(1))) {
+    pub(super) fn install_dynamic(
+        &mut self,
+        memory: &mut ImageMemory,
+        pending: DynamicTls,
+        width: usize,
+    ) {
+        for (plan, blocks) in pending
+            .plans
+            .iter()
+            .zip(pending.blocks.chunks(pending.threads.len().max(1)))
+        {
             write_pointer(memory, plan.base, plan.index, plan.slot as u64, 4);
             for (&(teb, vector), block) in pending.threads.iter().zip(blocks) {
-                write_pointer(memory, vector, vector + (plan.slot * width) as u64, block.address, width);
+                write_pointer(
+                    memory,
+                    vector,
+                    vector + (plan.slot * width) as u64,
+                    block.address,
+                    width,
+                );
                 write_pointer(memory, teb, teb_vector(teb, width), vector, width);
             }
         }
@@ -309,25 +401,40 @@ impl InitialThread {
 
     pub(super) fn remove_thread(&mut self, memory: &mut ImageMemory, teb: u64) {
         self.blocks.retain(|block| {
-            if block.teb != teb { return true; }
+            if block.teb != teb {
+                return true;
+            }
             memory.regions.retain(|region| region.base != block.address);
             false
         });
     }
 
     pub(super) fn remove_modules(
-        &mut self, memory: &mut ImageMemory, modules: &[u64], vectors: impl Iterator<Item = u64> + Clone,
+        &mut self,
+        memory: &mut ImageMemory,
+        modules: &[u64],
+        vectors: impl Iterator<Item = u64> + Clone,
         width: usize,
     ) {
         self.plans.retain(|plan| {
-            if !modules.contains(&plan.base) { return true; }
+            if !modules.contains(&plan.base) {
+                return true;
+            }
             for vector in vectors.clone() {
-                write_pointer(memory, vector, vector + (plan.slot * width) as u64, 0, width);
+                write_pointer(
+                    memory,
+                    vector,
+                    vector + (plan.slot * width) as u64,
+                    0,
+                    width,
+                );
             }
             false
         });
         self.blocks.retain(|block| {
-            if !modules.contains(&block.module) { return true; }
+            if !modules.contains(&block.module) {
+                return true;
+            }
             memory.regions.retain(|region| region.base != block.address);
             false
         });
@@ -335,30 +442,64 @@ impl InitialThread {
 
     pub(super) fn unload_routines(&self, modules: &[u64]) -> Result<Vec<Routine>, LoadError> {
         let mut routines = Vec::new();
-        let selected = self.routines.iter().rev().filter(|routine| modules.contains(&routine.base));
-        routines.try_reserve_exact(selected.clone().count()).map_err(|_| LoadError::OutOfMemory)?;
+        let selected = self
+            .routines
+            .iter()
+            .rev()
+            .filter(|routine| modules.contains(&routine.base));
+        routines
+            .try_reserve_exact(selected.clone().count())
+            .map_err(|_| LoadError::OutOfMemory)?;
         routines.extend(selected.cloned());
         Ok(routines)
     }
 
     pub(super) fn shutdown_routines(&self, executable: u64) -> Result<Vec<Routine>, LoadError> {
         let mut routines = Vec::new();
-        routines.try_reserve_exact(self.routines.len()).map_err(|_| LoadError::OutOfMemory)?;
-        let groups = self.routines.chunk_by(|left, right| left.base == right.base);
+        routines
+            .try_reserve_exact(self.routines.len())
+            .map_err(|_| LoadError::OutOfMemory)?;
+        let groups = self
+            .routines
+            .chunk_by(|left, right| left.base == right.base);
         for group in groups.rev().filter(|group| group[0].base != executable) {
             routines.extend_from_slice(group);
         }
-        routines.extend(self.routines.iter().filter(|routine| routine.base == executable).cloned());
+        routines.extend(
+            self.routines
+                .iter()
+                .filter(|routine| routine.base == executable)
+                .cloned(),
+        );
         Ok(routines)
     }
 
-    pub(super) fn notifications(&self, disabled: &[u64], detach: bool, thread: &GuestThread) -> Option<Startup> {
-        let mut routines: Vec<_> = self.routines.iter()
-            .filter(|routine| !disabled.contains(&routine.base)).cloned().collect();
-        if detach { routines.reverse(); }
-        if routines.is_empty() { return None; }
-        Some(Startup { routines, next: 0, saved: thread.context, return_sp: None,
-            reason: if detach { 3 } else { 2 }, static_load: false })
+    pub(super) fn notifications(
+        &self,
+        disabled: &[u64],
+        detach: bool,
+        thread: &GuestThread,
+    ) -> Option<Startup> {
+        let mut routines: Vec<_> = self
+            .routines
+            .iter()
+            .filter(|routine| !disabled.contains(&routine.base))
+            .cloned()
+            .collect();
+        if detach {
+            routines.reverse();
+        }
+        if routines.is_empty() {
+            return None;
+        }
+        Some(Startup {
+            routines,
+            next: 0,
+            saved: thread.context,
+            return_sp: None,
+            reason: if detach { 3 } else { 2 },
+            static_load: false,
+        })
     }
 
     pub(super) fn install(
@@ -369,16 +510,23 @@ impl InitialThread {
         limit: u64,
     ) -> Result<(Option<Startup>, u64), LoadError> {
         let size = self.data_size();
-        if size > MAX_TOTAL_DATA { return Err(LoadError::ImageTooLarge); }
-        let base = storage_base(memory.regions.iter(), TLS_BASE, size, limit)
-            .or_else(|_| storage_base(memory.regions.iter(), TLS_ALLOCATION_START, size, TLS_BASE))?;
+        if size > MAX_TOTAL_DATA {
+            return Err(LoadError::ImageTooLarge);
+        }
+        let base = storage_base(memory.regions.iter(), TLS_BASE, size, limit).or_else(|_| {
+            storage_base(memory.regions.iter(), TLS_ALLOCATION_START, size, TLS_BASE)
+        })?;
         let startup = self.install_at(memory, thread, teb, base, 1)?;
         Ok((startup, base))
     }
 
     pub(super) fn install_at(
-        &self, memory: &mut ImageMemory, thread: &GuestThread, teb: u64,
-        tls_base: u64, reason: u32,
+        &self,
+        memory: &mut ImageMemory,
+        thread: &GuestThread,
+        teb: u64,
+        tls_base: u64,
+        reason: u32,
     ) -> Result<Option<Startup>, LoadError> {
         let bad = LoadError::InvalidImage;
         let x86 = thread.context.mode == DecodeMode::X86;
@@ -401,16 +549,22 @@ impl InitialThread {
             }
         }
         let length = cursor.div_ceil(PAGE) * PAGE;
-        let needs_return_gate = !memory.regions.iter().any(|region| region.base == RETURN_GATE);
+        let needs_return_gate = !memory
+            .regions
+            .iter()
+            .any(|region| region.base == RETURN_GATE);
         let additional = length + if needs_return_gate { PAGE } else { 0 };
         if memory.mapped_bytes().saturating_add(additional) > MAX_PROCESS_MEMORY {
             return Err(LoadError::ImageTooLarge);
         }
-        for (base, size) in [
-            (tls_base, length),
-            (RETURN_GATE, PAGE),
-        ] {
-            if base == RETURN_GATE && reason != 1 && memory.regions.iter().any(|r| r.base == base && r.bytes.len() == PAGE) {
+        for (base, size) in [(tls_base, length), (RETURN_GATE, PAGE)] {
+            if base == RETURN_GATE
+                && reason != 1
+                && memory
+                    .regions
+                    .iter()
+                    .any(|r| r.base == base && r.bytes.len() == PAGE)
+            {
                 continue;
             }
             if size != 0
@@ -435,10 +589,7 @@ impl InitialThread {
                     write_pointer(memory, plan.base, plan.index, plan.slot as u64, 4);
                 }
             }
-            if !memory.write_virt(
-                teb_vector(teb, width),
-                &tls_base.to_le_bytes()[..width],
-            ) {
+            if !memory.write_virt(teb_vector(teb, width), &tls_base.to_le_bytes()[..width]) {
                 return Err(bad);
             }
         }
@@ -470,11 +621,21 @@ pub(super) struct Startup {
 }
 impl Startup {
     pub(super) fn dynamic(routines: Vec<Routine>, reason: u32, thread: &GuestThread) -> Self {
-        Self { routines, next: 0, saved: thread.context, return_sp: None, reason, static_load: false }
+        Self {
+            routines,
+            next: 0,
+            saved: thread.context,
+            return_sp: None,
+            reason,
+            static_load: false,
+        }
     }
 
     pub(super) fn shutdown(routines: Vec<Routine>, thread: &GuestThread) -> Self {
-        Self { static_load: true, ..Self::dynamic(routines, 0, thread) }
+        Self {
+            static_load: true,
+            ..Self::dynamic(routines, 0, thread)
+        }
     }
 
     pub(super) fn rollback(&mut self, thread: &mut GuestThread) {
@@ -513,7 +674,10 @@ impl Startup {
         }
         let routine = &self.routines[self.next];
         let x86 = self.saved.mode == DecodeMode::X86;
-        let sp = self.saved.reg(X86Reg::Rsp).checked_sub(0x100)
+        let sp = self
+            .saved
+            .reg(X86Reg::Rsp)
+            .checked_sub(0x100)
             .ok_or(StopReason::DataFault { pc: self.saved.rip })?;
         let sp = if x86 { sp } else { (sp & !15) | 8 };
         let width = if x86 { 4 } else { 8 };

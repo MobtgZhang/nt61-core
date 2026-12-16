@@ -9420,7 +9420,7 @@ pub fn support(dll: &str, name: &str) -> RuntimeSupport {
             "CharNextW" => (L, "Advance one UTF-16 code unit or stay on the terminator"),
             "CharNextA" => (L, "Advance one CP1252 byte or stay on the terminator"),
             "CharPrevW" => (L, "Move back one UTF-16 code unit without passing the start pointer"),
-            "GetSysColor" => (H, "Captured SP1 Basic default COLORREFs only; invalid indices return zero; guest theme changes and per-user color overrides are not connected"),
+            "GetSysColor" => (H, "Live win32k COLORREFs for the session visual style; invalid indices return zero; custom per-user overrides are not connected"),
             "GetSystemMetrics" => (H, "Captured SP1 Basic 96 DPI metrics for the current single display and 40-pixel bottom taskbar; max-track limits retain session mode-change state; other DPI/themes and configurable work areas are not connected"),
             "GetDlgItemTextW" | "GetDlgCtrlID" | "SendDlgItemMessageW" => (H,"Direct child control lookup, text and synchronous guest messages"),
             "SetActiveWindow" | "GetActiveWindow" => (H,"Calling guest thread's top-level windows and foreground client desktop selection"),

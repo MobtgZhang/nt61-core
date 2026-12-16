@@ -32,7 +32,10 @@ impl<'image> Kernel<'image> {
         let count = usize::from(read16(coff, 2)?);
         let opt_size = usize::from(read16(coff, 16)?);
         let kind = if dll { 0x2003 } else { 3 };
-        if read16(coff, 0)? != 0x0166 || !(1..=64).contains(&count) || read16(coff, 18)? & 0x2003 != kind {
+        if read16(coff, 0)? != 0x0166
+            || !(1..=64).contains(&count)
+            || read16(coff, 18)? & 0x2003 != kind
+        {
             return None;
         }
         let opt = coff.get(20..20 + opt_size)?;
@@ -89,7 +92,8 @@ impl<'image> Kernel<'image> {
             if end > size {
                 return None;
             }
-            entry_valid |= section.executable && entry_rva >= section.rva
+            entry_valid |= section.executable
+                && entry_rva >= section.rva
                 && entry_rva - section.rva + 4 <= section.contents.len();
             exports_valid |= exports.as_ref().is_some_and(|range| {
                 read32(header, 36).is_some_and(|flags| flags & 0xe000_0000 == 0x4000_0000)
@@ -108,18 +112,26 @@ impl<'image> Kernel<'image> {
     }
 
     pub fn sections(&self) -> impl Iterator<Item = Section<'image>> + '_ {
-        self.headers.chunks_exact(SECTION_SIZE)
+        self.headers
+            .chunks_exact(SECTION_SIZE)
             .filter_map(|header| section(self.image, header, self.header_data.len()))
     }
 }
 
-fn section<'image>(image: &'image [u8], header: &[u8], header_size: usize) -> Option<Section<'image>> {
+fn section<'image>(
+    image: &'image [u8],
+    header: &[u8],
+    header_size: usize,
+) -> Option<Section<'image>> {
     let memory_size = read32(header, 8)? as usize;
     let rva = read32(header, 12)? as usize;
     let raw_size = read32(header, 16)? as usize;
     let raw = read32(header, 20)? as usize;
-    if memory_size == 0 || raw_size > memory_size
-        || [rva, memory_size, raw, raw_size].iter().any(|value| value % PAGE as usize != 0)
+    if memory_size == 0
+        || raw_size > memory_size
+        || [rva, memory_size, raw, raw_size]
+            .iter()
+            .any(|value| value % PAGE as usize != 0)
         || (raw_size != 0 && raw < header_size)
     {
         return None;
@@ -133,13 +145,19 @@ fn section<'image>(image: &'image [u8], header: &[u8], header_size: usize) -> Op
 }
 
 fn read16(bytes: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn read32(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn read64(bytes: &[u8], offset: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(bytes.get(offset..offset + 8)?.try_into().ok()?))
+    Some(u64::from_le_bytes(
+        bytes.get(offset..offset + 8)?.try_into().ok()?,
+    ))
 }

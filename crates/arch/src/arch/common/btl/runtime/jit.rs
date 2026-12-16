@@ -1,7 +1,10 @@
 //! Checked native lowering for register-only guest instructions.
 
 use super::{DecodeMode, GuestState, IROp, IrInst, X86Reg};
-use crate::arch::common::btl::{exec::set_alu_flags, ir::{AluOp, ByteOperand}};
+use crate::arch::common::btl::{
+    exec::set_alu_flags,
+    ir::{AluOp, ByteOperand},
+};
 use alloc::{boxed::Box, vec::Vec};
 
 #[cfg(target_arch = "x86_64")]
@@ -42,7 +45,11 @@ pub struct Jit<'a> {
 
 impl<'a> Jit<'a> {
     pub fn new(publisher: &'a mut dyn Publisher) -> Self {
-        Self { publisher, cache: Vec::new(), retired: 0 }
+        Self {
+            publisher,
+            cache: Vec::new(),
+            retired: 0,
+        }
     }
 
     pub fn retired(&self) -> u64 {
@@ -57,40 +64,101 @@ impl<'a> Jit<'a> {
         if !matches!(width, 1 | 2 | 4) && !(width == 8 && state.mode == DecodeMode::X64) {
             return false;
         }
-        let (destination, source, immediate, complement, source_shift, destination_shift, alu) = match instruction.op {
-            IROp::MovImm { dst, imm } if width != 1 => (dst, None, imm as u64, false, 0, 0, None),
-            IROp::MovReg { dst, src } if width != 1 => (dst, Some(src), 0, false, 0, 0, None),
-            IROp::ByteImmediate { dst: ByteOperand::Register { reg, high_byte }, value }
-                if width == 1 => (reg, None, u64::from(value), false, 0, u32::from(high_byte) * 8, None),
-            IROp::ByteMove {
-                dst: ByteOperand::Register { reg: dst, high_byte: dst_high },
-                src: ByteOperand::Register { reg: src, high_byte: src_high },
-            } if width == 1 => (dst, Some(src), 0, false, u32::from(src_high) * 8, u32::from(dst_high) * 8, None),
-            IROp::UnaryNotNeg { dst: Ok(dst), high_byte, negate: false }
-                if !high_byte || width == 1 => {
+        let (destination, source, immediate, complement, source_shift, destination_shift, alu) =
+            match instruction.op {
+                IROp::MovImm { dst, imm } if width != 1 => {
+                    (dst, None, imm as u64, false, 0, 0, None)
+                }
+                IROp::MovReg { dst, src } if width != 1 => (dst, Some(src), 0, false, 0, 0, None),
+                IROp::ByteImmediate {
+                    dst: ByteOperand::Register { reg, high_byte },
+                    value,
+                } if width == 1 => (
+                    reg,
+                    None,
+                    u64::from(value),
+                    false,
+                    0,
+                    u32::from(high_byte) * 8,
+                    None,
+                ),
+                IROp::ByteMove {
+                    dst:
+                        ByteOperand::Register {
+                            reg: dst,
+                            high_byte: dst_high,
+                        },
+                    src:
+                        ByteOperand::Register {
+                            reg: src,
+                            high_byte: src_high,
+                        },
+                } if width == 1 => (
+                    dst,
+                    Some(src),
+                    0,
+                    false,
+                    u32::from(src_high) * 8,
+                    u32::from(dst_high) * 8,
+                    None,
+                ),
+                IROp::UnaryNotNeg {
+                    dst: Ok(dst),
+                    high_byte,
+                    negate: false,
+                } if !high_byte || width == 1 => {
                     let shift = u32::from(high_byte) * 8;
                     (dst, Some(dst), 0, true, shift, shift, None)
                 }
-            IROp::AluReg { op, dst, src } if width != 1 && !matches!(op, AluOp::Adc | AluOp::Sbb) =>
-                (dst, Some(src), 0, false, 0, 0, Some(op)),
-            IROp::AluImm { op, dst, imm } if width != 1 && !matches!(op, AluOp::Adc | AluOp::Sbb) =>
-                (dst, None, imm as u64, false, 0, 0, Some(op)),
-            IROp::ByteAlu {
-                op,
-                dst: ByteOperand::Register { reg: dst, high_byte: dst_high },
-                src: ByteOperand::Register { reg: src, high_byte: src_high },
-            } if width == 1 && !matches!(op, AluOp::Adc | AluOp::Sbb) => {
-                let operand = (state.reg(src) >> (u32::from(src_high) * 8)) & 0xff;
-                (dst, None, operand, false, 0, u32::from(dst_high) * 8, Some(op))
-            }
-            IROp::ByteAluImmediate {
-                op,
-                dst: ByteOperand::Register { reg, high_byte },
-                immediate,
-            } if width == 1 && !matches!(op, AluOp::Adc | AluOp::Sbb) =>
-                (reg, None, u64::from(immediate), false, 0, u32::from(high_byte) * 8, Some(op)),
-            _ => return false,
-        };
+                IROp::AluReg { op, dst, src }
+                    if width != 1 && !matches!(op, AluOp::Adc | AluOp::Sbb) =>
+                {
+                    (dst, Some(src), 0, false, 0, 0, Some(op))
+                }
+                IROp::AluImm { op, dst, imm }
+                    if width != 1 && !matches!(op, AluOp::Adc | AluOp::Sbb) =>
+                {
+                    (dst, None, imm as u64, false, 0, 0, Some(op))
+                }
+                IROp::ByteAlu {
+                    op,
+                    dst:
+                        ByteOperand::Register {
+                            reg: dst,
+                            high_byte: dst_high,
+                        },
+                    src:
+                        ByteOperand::Register {
+                            reg: src,
+                            high_byte: src_high,
+                        },
+                } if width == 1 && !matches!(op, AluOp::Adc | AluOp::Sbb) => {
+                    let operand = (state.reg(src) >> (u32::from(src_high) * 8)) & 0xff;
+                    (
+                        dst,
+                        None,
+                        operand,
+                        false,
+                        0,
+                        u32::from(dst_high) * 8,
+                        Some(op),
+                    )
+                }
+                IROp::ByteAluImmediate {
+                    op,
+                    dst: ByteOperand::Register { reg, high_byte },
+                    immediate,
+                } if width == 1 && !matches!(op, AluOp::Adc | AluOp::Sbb) => (
+                    reg,
+                    None,
+                    u64::from(immediate),
+                    false,
+                    0,
+                    u32::from(high_byte) * 8,
+                    Some(op),
+                ),
+                _ => return false,
+            };
         if destination == X86Reg::Rip || source == Some(X86Reg::Rip) {
             return false;
         }
@@ -99,7 +167,13 @@ impl<'a> Jit<'a> {
             Some(AluOp::Test) => Some(AluOp::And),
             other => other,
         };
-        let operation = RegisterOp { destination, source, width: width.max(4), complement, alu: native_alu };
+        let operation = RegisterOp {
+            destination,
+            source,
+            width: width.max(4),
+            complement,
+            alu: native_alu,
+        };
         let entry = if let Some((_, code)) = self.cache.iter().find(|(key, _)| *key == operation) {
             code.entry()
         } else {
@@ -107,13 +181,21 @@ impl<'a> Jit<'a> {
                 return false;
             }
             let bytes = encode(operation);
-            if bytes.is_empty() { return false; }
-            let Some(code) = self.publisher.publish(&bytes) else { return false; };
+            if bytes.is_empty() {
+                return false;
+            }
+            let Some(code) = self.publisher.publish(&bytes) else {
+                return false;
+            };
             let entry = code.entry();
             self.cache.push((operation, code));
             entry
         };
-        let value = if width <= 4 { u64::from(immediate as u32) } else { immediate };
+        let value = if width <= 4 {
+            u64::from(immediate as u32)
+        } else {
+            immediate
+        };
         let previous = state.reg(destination);
         let operand = source.map_or(value, |register| state.reg(register));
         let left = previous >> destination_shift;
@@ -136,11 +218,19 @@ impl<'a> Jit<'a> {
         } else if width < 4 {
             let mask = if width == 1 { 0xff } else { 0xffff };
             let field = (state.reg(destination) >> source_shift) & mask;
-            state.set_reg(destination, (previous & !(mask << destination_shift)) | (field << destination_shift));
+            state.set_reg(
+                destination,
+                (previous & !(mask << destination_shift)) | (field << destination_shift),
+            );
         } else if width == 4 && complement {
             state.set_reg(destination, u64::from(state.reg(destination) as u32));
         }
-        state.set_reg(X86Reg::Rip, instruction.guest_va.wrapping_add(u64::from(instruction.guest_len)));
+        state.set_reg(
+            X86Reg::Rip,
+            instruction
+                .guest_va
+                .wrapping_add(u64::from(instruction.guest_len)),
+        );
         self.retired = self.retired.saturating_add(1);
         true
     }
@@ -162,13 +252,26 @@ fn encode(operation: RegisterOp) -> Vec<u8> {
             AluOp::Xor => 0x31,
             _ => return Vec::new(),
         };
-        bytes.extend_from_slice(&[0x48, opcode, 0xf0, 0x48, 0x89, 0x47, operation.destination as u8 * 8, 0xc3]);
+        bytes.extend_from_slice(&[
+            0x48,
+            opcode,
+            0xf0,
+            0x48,
+            0x89,
+            0x47,
+            operation.destination as u8 * 8,
+            0xc3,
+        ]);
         return bytes;
     }
     let source = if let Some(source) = operation.source {
-        if operation.width == 8 { bytes.push(0x48); }
+        if operation.width == 8 {
+            bytes.push(0x48);
+        }
         bytes.extend_from_slice(&[0x8b, 0x47, source as u8 * 8]);
-        if operation.complement { bytes.extend_from_slice(&[0x48, 0xf7, 0xd0]); }
+        if operation.complement {
+            bytes.extend_from_slice(&[0x48, 0xf7, 0xd0]);
+        }
         0x47
     } else {
         0x77
@@ -181,11 +284,17 @@ fn encode(operation: RegisterOp) -> Vec<u8> {
 fn encode(operation: RegisterOp) -> Vec<u8> {
     let mut words = Vec::<u32>::with_capacity(4);
     if let Some(source) = operation.source {
-        let base = if operation.width == 8 { 0xf940_0000 } else { 0xb940_0000 };
+        let base = if operation.width == 8 {
+            0xf940_0000
+        } else {
+            0xb940_0000
+        };
         let offset = u32::from(source as u8) * (8 / u32::from(operation.width));
         words.push(base | (offset << 10) | 1);
     }
-    if operation.complement { words.push(0xaa21_03e1); }
+    if operation.complement {
+        words.push(0xaa21_03e1);
+    }
     if let Some(op) = operation.alu {
         let opcode = match op {
             AluOp::Add => 0x8b01_0041,
@@ -208,9 +317,13 @@ fn encode(operation: RegisterOp) -> Vec<u8> {
     let mut words = Vec::<u32>::with_capacity(4);
     if let Some(source) = operation.source {
         let function = if operation.width == 8 { 3 } else { 6 };
-        words.push((u32::from(source as u8) * 8 << 20) | (10 << 15) | (function << 12) | (11 << 7) | 3);
+        words.push(
+            (u32::from(source as u8) * 8 << 20) | (10 << 15) | (function << 12) | (11 << 7) | 3,
+        );
     }
-    if operation.complement { words.push(0xfff5_c593); }
+    if operation.complement {
+        words.push(0xfff5_c593);
+    }
     if let Some(op) = operation.alu {
         let function = match op {
             AluOp::Add => 0,
@@ -220,11 +333,19 @@ fn encode(operation: RegisterOp) -> Vec<u8> {
             AluOp::Xor => 4 << 12,
             _ => return Vec::new(),
         };
-        words.push((u32::from(operation.destination as u8) * 8 << 20) | (10 << 15) | (3 << 12) | (12 << 7) | 3);
+        words.push(
+            (u32::from(operation.destination as u8) * 8 << 20)
+                | (10 << 15)
+                | (3 << 12)
+                | (12 << 7)
+                | 3,
+        );
         words.push(function | (11 << 20) | (12 << 15) | (11 << 7) | 0x33);
     }
     let offset = u32::from(operation.destination as u8) * 8;
-    words.push(((offset >> 5) << 25) | (11 << 20) | (10 << 15) | (3 << 12) | ((offset & 31) << 7) | 0x23);
+    words.push(
+        ((offset >> 5) << 25) | (11 << 20) | (10 << 15) | (3 << 12) | ((offset & 31) << 7) | 0x23,
+    );
     words.push(0x0000_8067);
     words.into_iter().flat_map(u32::to_le_bytes).collect()
 }
@@ -233,10 +354,16 @@ fn encode(operation: RegisterOp) -> Vec<u8> {
 fn encode(operation: RegisterOp) -> Vec<u8> {
     let mut words = Vec::<u32>::with_capacity(4);
     if let Some(source) = operation.source {
-        let base = if operation.width == 8 { 0x28c0_0000 } else { 0x2a80_0000 };
+        let base = if operation.width == 8 {
+            0x28c0_0000
+        } else {
+            0x2a80_0000
+        };
         words.push(base | (u32::from(source as u8) * 8 << 10) | (4 << 5) | 5);
     }
-    if operation.complement { words.push(0x0014_00a5); }
+    if operation.complement {
+        words.push(0x0014_00a5);
+    }
     if let Some(op) = operation.alu {
         let opcode = match op {
             AluOp::Add => 0x0010_8000,
@@ -287,7 +414,13 @@ fn encode(operation: RegisterOp) -> Vec<u8> {
     words.into_iter().flat_map(u32::to_le_bytes).collect()
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64", target_arch = "loongarch64", all(target_arch = "mips64", target_endian = "little"))))]
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "riscv64",
+    target_arch = "loongarch64",
+    all(target_arch = "mips64", target_endian = "little")
+)))]
 fn encode(_: RegisterOp) -> Vec<u8> {
     Vec::new()
 }

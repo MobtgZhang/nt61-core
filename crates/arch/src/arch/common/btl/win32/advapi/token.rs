@@ -1,5 +1,9 @@
 use super::super::{error, put, status_error, string, word, GuestImage};
-use crate::arch::common::btl::{ir::DecodeMode, memory::GuestMemory, nt61::{GuestServices, LogonToken}};
+use crate::arch::common::btl::{
+    ir::DecodeMode,
+    memory::GuestMemory,
+    nt61::{GuestServices, LogonToken},
+};
 use alloc::vec::Vec;
 
 const HANDLE_BASE: u64 = 0x7200_0000;
@@ -56,7 +60,11 @@ impl TokenHandle {
     }
 
     fn change_notify(&self, process: Option<u32>) -> Option<u32> {
-        if self.uses_process_privileges() { process } else { self.change_notify }
+        if self.uses_process_privileges() {
+            process
+        } else {
+            self.change_notify
+        }
     }
 }
 
@@ -78,7 +86,10 @@ impl Default for State {
 
 impl State {
     fn handle_index(&self, handle: u64, required: u32) -> Result<usize, u32> {
-        let index = self.handles.iter().position(|entry| entry.value == handle)
+        let index = self
+            .handles
+            .iter()
+            .position(|entry| entry.value == handle)
             .ok_or(INVALID_HANDLE)?;
         if self.handles[index].access & required != required {
             return Err(ACCESS_DENIED);
@@ -114,7 +125,8 @@ fn open(image: &mut GuestImage, process: u64, access: u32, output: u64) -> Resul
         return Err(INVALID_HANDLE);
     }
     let generic_read_access = TOKEN_QUERY | READ_CONTROL;
-    let allowed = generic_read_access | TOKEN_ADJUST_PRIVILEGES | TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE;
+    let allowed =
+        generic_read_access | TOKEN_ADJUST_PRIVILEGES | TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE;
     let requested = if access & GENERIC_READ != 0 {
         (access & !GENERIC_READ) | generic_read_access
     } else {
@@ -123,12 +135,20 @@ fn open(image: &mut GuestImage, process: u64, access: u32, output: u64) -> Resul
     if requested & !(allowed | MAXIMUM_ALLOWED) != 0 {
         return Err(ACCESS_DENIED);
     }
-    let granted = if requested & MAXIMUM_ALLOWED != 0 { allowed } else { requested };
+    let granted = if requested & MAXIMUM_ALLOWED != 0 {
+        allowed
+    } else {
+        requested
+    };
     issue_handle(image, output, granted, None, None, None)
 }
 
 fn open_thread(image: &mut GuestImage, thread: u64, output: u64) -> Result<u64, u32> {
-    let width = if image.thread.context.mode == DecodeMode::X64 { 8 } else { 4 };
+    let width = if image.thread.context.mode == DecodeMode::X64 {
+        8
+    } else {
+        4
+    };
     if output == 0 || !image.memory.probe_write(output, width) {
         return Err(NOACCESS);
     }
@@ -146,7 +166,11 @@ fn issue_handle(
     logon: Option<LogonToken>,
     change_notify: Option<u32>,
 ) -> Result<u64, u32> {
-    let width = if image.thread.context.mode == DecodeMode::X64 { 8 } else { 4 };
+    let width = if image.thread.context.mode == DecodeMode::X64 {
+        8
+    } else {
+        4
+    };
     if output == 0 || !image.memory.probe_write(output, width) {
         return Err(NOACCESS);
     }
@@ -155,9 +179,18 @@ fn issue_handle(
     if state.handles.len() >= MAX_HANDLES || handle >= HANDLE_END {
         return Err(NOT_ENOUGH_MEMORY);
     }
-    state.handles.try_reserve(1).map_err(|_| NOT_ENOUGH_MEMORY)?;
+    state
+        .handles
+        .try_reserve(1)
+        .map_err(|_| NOT_ENOUGH_MEMORY)?;
     put(&mut image.memory, output, handle, width)?;
-    state.handles.push(TokenHandle { value: handle, access, impersonation_level, logon, change_notify });
+    state.handles.push(TokenHandle {
+        value: handle,
+        access,
+        impersonation_level,
+        logon,
+        change_notify,
+    });
     state.issued += 1;
     Ok(1)
 }
@@ -169,12 +202,22 @@ fn duplicate(image: &mut GuestImage, source: u64, level: u32, output: u64) -> Re
     let state = &image.win32.tokens;
     let index = state.handle_index(source, TOKEN_DUPLICATE)?;
     let token = &state.handles[index];
-    if token.impersonation_level.is_some_and(|maximum| level > maximum) {
+    if token
+        .impersonation_level
+        .is_some_and(|maximum| level > maximum)
+    {
         return Err(BAD_IMPERSONATION_LEVEL);
     }
     let change_notify = token.change_notify(state.change_notify);
     let logon = token.logon.clone();
-    issue_handle(image, output, TOKEN_QUERY | TOKEN_IMPERSONATE, Some(level), logon, change_notify)
+    issue_handle(
+        image,
+        output,
+        TOKEN_QUERY | TOKEN_IMPERSONATE,
+        Some(level),
+        logon,
+        change_notify,
+    )
 }
 
 const MAX_PASSWORD_UNITS: usize = 256;
@@ -196,7 +239,10 @@ impl Password {
             }
             let character = if (0xd800..=0xdbff).contains(&unit) {
                 let low = units.next().transpose()?.ok_or(INVALID_PARAMETER)?;
-                core::char::decode_utf16([unit, low]).next().unwrap().map_err(|_| 1113u32)?
+                core::char::decode_utf16([unit, low])
+                    .next()
+                    .unwrap()
+                    .map_err(|_| 1113u32)?
             } else {
                 char::from_u32(u32::from(unit)).ok_or(1113u32)?
             };
@@ -218,9 +264,17 @@ impl Drop for Password {
     }
 }
 
-fn logon(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64]) -> Result<u64, u32> {
+fn logon(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    args: &[u64],
+) -> Result<u64, u32> {
     let output = args[5];
-    let width = if image.thread.context.mode == DecodeMode::X64 { 8 } else { 4 };
+    let width = if image.thread.context.mode == DecodeMode::X64 {
+        8
+    } else {
+        4
+    };
     if args[0] == 0 || args[2] == 0 {
         return Err(INVALID_PARAMETER);
     }
@@ -231,7 +285,12 @@ fn logon(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64])
     if provider > LOGON32_PROVIDER_WINNT50 {
         return Err(INVALID_PARAMETER);
     }
-    if args[3] as u32 != LOGON32_LOGON_INTERACTIVE || !matches!(provider, LOGON32_PROVIDER_DEFAULT | LOGON32_PROVIDER_WINNT50) {
+    if args[3] as u32 != LOGON32_LOGON_INTERACTIVE
+        || !matches!(
+            provider,
+            LOGON32_PROVIDER_DEFAULT | LOGON32_PROVIDER_WINNT50
+        )
+    {
         return Err(NOT_SUPPORTED);
     }
     let name = string(&mut image.memory, args[0], true)?;
@@ -241,15 +300,33 @@ fn logon(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64])
     if name.is_empty() || name.contains(['\\', '@']) {
         return Err(INVALID_PARAMETER);
     }
-    let mut password = Password { bytes: [0; MAX_PASSWORD_UNITS * 3], len: 0 };
+    let mut password = Password {
+        bytes: [0; MAX_PASSWORD_UNITS * 3],
+        len: 0,
+    };
     password.read(&mut image.memory, args[2])?;
     let identity = services.logon_local_user(&name, &password.bytes[..password.len])?;
-    let access = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE | TOKEN_QUERY
-        | TOKEN_ADJUST_PRIVILEGES | READ_CONTROL;
-    issue_handle(image, output, access, None, Some(identity), Some(ENABLED_BY_DEFAULT | ENABLED))
+    let access = TOKEN_ASSIGN_PRIMARY
+        | TOKEN_DUPLICATE
+        | TOKEN_IMPERSONATE
+        | TOKEN_QUERY
+        | TOKEN_ADJUST_PRIVILEGES
+        | READ_CONTROL;
+    issue_handle(
+        image,
+        output,
+        access,
+        None,
+        Some(identity),
+        Some(ENABLED_BY_DEFAULT | ENABLED),
+    )
 }
 
-fn lookup_account_name(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64]) -> Result<u64, u32> {
+fn lookup_account_name(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    args: &[u64],
+) -> Result<u64, u32> {
     let &[system, name, sid, sid_length, domain, domain_length, use_type, ..] = args else {
         return Err(INVALID_PARAMETER);
     };
@@ -259,7 +336,11 @@ fn lookup_account_name(image: &mut GuestImage, services: &mut dyn GuestServices,
     }
     let sid_capacity = word(memory, sid_length, 4)? as usize;
     let domain_capacity = word(memory, domain_length, 4)? as usize;
-    let system = if system == 0 { alloc::string::String::new() } else { string(memory, system, true)? };
+    let system = if system == 0 {
+        alloc::string::String::new()
+    } else {
+        string(memory, system, true)?
+    };
     let name = string(memory, name, true)?;
     let account = services.lookup_account_name(&system, &name)?;
     let domain_units = account.domain.encode_utf16().count();
@@ -271,7 +352,9 @@ fn lookup_account_name(image: &mut GuestImage, services: &mut dyn GuestServices,
         put(memory, domain_length, (domain_units + 1) as u64, 4)?;
         return Err(INSUFFICIENT_BUFFER);
     }
-    if sid == 0 || domain == 0 || !memory.probe_write(sid, account.bytes.len())
+    if sid == 0
+        || domain == 0
+        || !memory.probe_write(sid, account.bytes.len())
         || !memory.probe_write(domain, (domain_units + 1) * 2)
         || !memory.probe_write(use_type, 4)
     {
@@ -287,14 +370,26 @@ fn lookup_account_name(image: &mut GuestImage, services: &mut dyn GuestServices,
     Ok(1)
 }
 
-fn query(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64]) -> Result<u64, u32> {
+fn query(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    args: &[u64],
+) -> Result<u64, u32> {
     let class = args[1] as u32;
     let state = &image.win32.tokens;
     let index = state.handle_index(args[0], TOKEN_QUERY)?;
     let token = &state.handles[index];
     let impersonation = token.impersonation_level;
-    let width = if image.thread.context.mode == DecodeMode::X64 { 8 } else { 4 };
-    let sid_offset = if class == TOKEN_USER { width * 2 } else { width };
+    let width = if image.thread.context.mode == DecodeMode::X64 {
+        8
+    } else {
+        4
+    };
+    let sid_offset = if class == TOKEN_USER {
+        width * 2
+    } else {
+        width
+    };
     let mut bytes = [0; 16 + 8 + 15 * 4];
     let size = match class {
         TOKEN_USER | TOKEN_OWNER => {
@@ -303,9 +398,12 @@ fn query(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64])
             let (sid, attributes) = match &token.logon {
                 Some(identity) => identity.token_user(),
                 None => services.process_token_user(),
-            }.map_err(status_error)?;
+            }
+            .map_err(status_error)?;
             let size = sid_offset + sid.len();
-            if size > bytes.len() { return Err(INVALID_PARAMETER); }
+            if size > bytes.len() {
+                return Err(INVALID_PARAMETER);
+            }
             if class == TOKEN_USER {
                 bytes[width..width + 4].copy_from_slice(&attributes.to_le_bytes());
             }
@@ -344,7 +442,9 @@ fn query(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64])
     }
     if matches!(class, TOKEN_USER | TOKEN_OWNER) {
         let sid = output.checked_add(sid_offset as u64).ok_or(NOACCESS)?;
-        if width == 4 && sid > u64::from(u32::MAX) { return Err(NOACCESS); }
+        if width == 4 && sid > u64::from(u32::MAX) {
+            return Err(NOACCESS);
+        }
         bytes[..width].copy_from_slice(&sid.to_le_bytes()[..width]);
     }
     if !image.memory.write_virt(output, &bytes[..size]) {
@@ -385,8 +485,12 @@ fn adjust(image: &mut GuestImage, args: &[u64]) -> Result<u64, u32> {
         if count > 4096 {
             return Err(INVALID_PARAMETER);
         }
-        let first = new_state.checked_add(PRIVILEGE_HEADER_SIZE as u64).ok_or(NOACCESS)?;
-        first.checked_add(count * PRIVILEGE_ENTRY_SIZE as u64).ok_or(NOACCESS)?;
+        let first = new_state
+            .checked_add(PRIVILEGE_HEADER_SIZE as u64)
+            .ok_or(NOACCESS)?;
+        first
+            .checked_add(count * PRIVILEGE_ENTRY_SIZE as u64)
+            .ok_or(NOACCESS)?;
         let mut bytes = [0; PRIVILEGE_ENTRY_SIZE];
         for index in 0..count {
             let entry = first + index * PRIVILEGE_ENTRY_SIZE as u64;
@@ -430,7 +534,11 @@ fn adjust(image: &mut GuestImage, args: &[u64]) -> Result<u64, u32> {
     Ok(1)
 }
 
-fn check_membership(image: &mut GuestImage, services: &mut dyn GuestServices, args: &[u64]) -> Result<u64, u32> {
+fn check_membership(
+    image: &mut GuestImage,
+    services: &mut dyn GuestServices,
+    args: &[u64],
+) -> Result<u64, u32> {
     let handle = args[0];
     let output = args[2];
     if output == 0 || !image.memory.probe_write(output, 4) {
@@ -446,13 +554,20 @@ fn check_membership(image: &mut GuestImage, services: &mut dyn GuestServices, ar
         }
         token.logon.as_ref().ok_or(NOT_SUPPORTED)?.enabled_sid(&sid)
     } else {
-        services.effective_token_membership(&sid).map_err(status_error)?
+        services
+            .effective_token_membership(&sid)
+            .map_err(status_error)?
     };
     put(&mut image.memory, output, u64::from(member), 4)?;
     Ok(1)
 }
 
-pub(in super::super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64], services: &mut dyn GuestServices) -> Option<Result<u64, u32>> {
+pub(in super::super) fn invoke(
+    image: &mut GuestImage,
+    name: &str,
+    args: &[u64],
+    services: &mut dyn GuestServices,
+) -> Option<Result<u64, u32>> {
     Some(match name {
         "LogonUserW" => logon(image, services, args),
         "LookupAccountNameW" => lookup_account_name(image, services, args),

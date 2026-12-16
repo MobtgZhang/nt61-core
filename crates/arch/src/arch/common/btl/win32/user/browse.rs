@@ -158,7 +158,14 @@ impl Folder {
             return Err(8u32.into());
         }
         if path.is_some() {
-            tree_message(services, self.tree, w::FOLDER_TREE_SET_EXPANDABLE, 1, handle, "")?;
+            tree_message(
+                services,
+                self.tree,
+                w::FOLDER_TREE_SET_EXPANDABLE,
+                1,
+                handle,
+                "",
+            )?;
         }
         let index = self.nodes.len();
         self.nodes.push(Node {
@@ -176,7 +183,9 @@ impl Folder {
             return Ok(true);
         }
         let parent = node.handle;
-        let Some(path) = node.path.clone() else { return Ok(true); };
+        let Some(path) = node.path.clone() else {
+            return Ok(true);
+        };
         let Ok(entries) = services.directory_entries(self.abi, &path) else {
             tree_message(services, self.tree, 0x1102, 1, parent, "")?;
             return Ok(false);
@@ -210,7 +219,10 @@ impl Folder {
 
     fn select(&mut self, services: &mut dyn GuestServices, index: usize) -> Result<(), ApiError> {
         let node = &self.nodes[index];
-        let filesystem = node.path.as_ref().is_some_and(|path| services.directory_entries(self.abi, path).is_ok());
+        let filesystem = node
+            .path
+            .as_ref()
+            .is_some_and(|path| services.directory_entries(self.abi, path).is_ok());
         let selectable = filesystem || (index == 0 && self.desktop_selectable);
         if self.selected != index || self.selectable != selectable {
             self.selected = index;
@@ -247,7 +259,9 @@ impl Folder {
             return text(services, self.status, "Unable to create a folder here.");
         }
         let parent = self.nodes[selected].handle;
-        let Some(base) = self.nodes[selected].path.clone() else { return Ok(()); };
+        let Some(base) = self.nodes[selected].path.clone() else {
+            return Ok(());
+        };
         for suffix in 1..=100 {
             let name = if suffix == 1 {
                 String::from("New folder")
@@ -270,7 +284,11 @@ impl Folder {
         text(services, self.status, "Unable to create a folder here.")
     }
 
-    fn populate(&mut self, services: &mut dyn GuestServices, profile: Option<&str>) -> Result<(), ApiError> {
+    fn populate(
+        &mut self,
+        services: &mut dyn GuestServices,
+        profile: Option<&str>,
+    ) -> Result<(), ApiError> {
         let parent = if self.namespace {
             let desktop = self.insert(services, 0, "Desktop", None, w::DESKTOP_ICON)?;
             let desktop = self.nodes[desktop].handle;
@@ -278,14 +296,20 @@ impl Folder {
             let libraries = self.nodes[libraries].handle;
             if let Some(profile) = profile {
                 for name in ["Documents", "Music", "Pictures", "Videos"] {
-                    if let Some(path) = child_path(profile, name).filter(|path| {
-                        services.directory_entries(self.abi, path).is_ok()
-                    }) {
+                    if let Some(path) = child_path(profile, name)
+                        .filter(|path| services.directory_entries(self.abi, path).is_ok())
+                    {
                         self.insert(services, libraries, name, Some(path), w::FOLDER_ICON)?;
                     }
                 }
                 let name = profile.rsplit('\\').next().ok_or(INVALID_PARAMETER)?;
-                self.insert(services, desktop, name, Some(profile.into()), w::PROFILE_ICON)?;
+                self.insert(
+                    services,
+                    desktop,
+                    name,
+                    Some(profile.into()),
+                    w::PROFILE_ICON,
+                )?;
             }
             let computer = self.insert(services, desktop, "Computer", None, w::COMPUTER_ICON)?;
             self.nodes[computer].handle
@@ -294,14 +318,31 @@ impl Folder {
         };
         let drive = self.root == "C:\\";
         let root = self.root.clone();
-        let label = if drive { "Local Disk (C:)" } else { root.rsplit('\\').next().ok_or(INVALID_PARAMETER)? };
-        self.root_index = self.insert(services, parent, label, Some(root.clone()), if drive { w::DRIVE_ICON } else { w::FOLDER_ICON })?;
+        let label = if drive {
+            "Local Disk (C:)"
+        } else {
+            root.rsplit('\\').next().ok_or(INVALID_PARAMETER)?
+        };
+        self.root_index = self.insert(
+            services,
+            parent,
+            label,
+            Some(root.clone()),
+            if drive { w::DRIVE_ICON } else { w::FOLDER_ICON },
+        )?;
         if self.namespace {
             tree_message(services, self.tree, 0x1102, 2, self.nodes[0].handle, "")?;
             tree_message(services, self.tree, 0x1102, 2, parent, "")?;
         }
         self.load(services, self.root_index)?;
-        tree_message(services, self.tree, 0x1102, 2, self.nodes[self.root_index].handle, "")?;
+        tree_message(
+            services,
+            self.tree,
+            0x1102,
+            2,
+            self.nodes[self.root_index].handle,
+            "",
+        )?;
         self.select(services, if self.namespace { 0 } else { self.root_index })
     }
 
@@ -320,7 +361,11 @@ impl Folder {
         if navigate(self, services, value)? {
             return Ok(true);
         }
-        text(services, self.status, "Enter the full path to an accessible folder.")?;
+        text(
+            services,
+            self.status,
+            "Enter the full path to an accessible folder.",
+        )?;
         Ok(false)
     }
 }
@@ -491,8 +536,22 @@ fn open(
         let buttons_y = height - 71;
         let tree_top = if modern { 55 } else { 44 };
         let tree_bottom = buttons_y - if edit_box { 47 } else { 15 };
-        control(image, services, hwnd, 0, &title, [16, 10, inner_width - 32, 23])?;
-        folder.status = control(image, services, hwnd, 0, "", [16, tree_top - 22, inner_width - 32, 20])?;
+        control(
+            image,
+            services,
+            hwnd,
+            0,
+            &title,
+            [16, 10, inner_width - 32, 23],
+        )?;
+        folder.status = control(
+            image,
+            services,
+            hwnd,
+            0,
+            "",
+            [16, tree_top - 22, inner_width - 32, 20],
+        )?;
         folder.tree = dialog::create_window(
             image,
             services,
@@ -507,8 +566,22 @@ fn open(
             0,
         )?;
         if edit_box {
-            control(image, services, hwnd, w::FOLDER_PICKER_PATH_LABEL, "Folder:", [16, buttons_y - 31, 53, 23])?;
-            folder.edit = control(image, services, hwnd, PATH_EDIT, "", [69, buttons_y - 35, inner_width - 85, 24])?;
+            control(
+                image,
+                services,
+                hwnd,
+                w::FOLDER_PICKER_PATH_LABEL,
+                "Folder:",
+                [16, buttons_y - 31, 53, 23],
+            )?;
+            folder.edit = control(
+                image,
+                services,
+                hwnd,
+                PATH_EDIT,
+                "",
+                [69, buttons_y - 35, inner_width - 85, 24],
+            )?;
         }
         if modern && flags & NO_NEW_FOLDER == 0 {
             folder.make_folder = control(
@@ -520,8 +593,22 @@ fn open(
                 [16, buttons_y, 129, 24],
             )?;
         }
-        folder.ok = control(image, services, hwnd, w::FOLDER_PICKER_OK, "OK", [inner_width - 186, buttons_y, 81, 24])?;
-        control(image, services, hwnd, w::FOLDER_PICKER_CANCEL, "Cancel", [inner_width - 97, buttons_y, 81, 24])?;
+        folder.ok = control(
+            image,
+            services,
+            hwnd,
+            w::FOLDER_PICKER_OK,
+            "OK",
+            [inner_width - 186, buttons_y, 81, 24],
+        )?;
+        control(
+            image,
+            services,
+            hwnd,
+            w::FOLDER_PICKER_CANCEL,
+            "Cancel",
+            [inner_width - 97, buttons_y, 81, 24],
+        )?;
         folder.populate(services, profile.as_deref())?;
         folder.changed = !namespace;
         if owner != 0 {
@@ -608,7 +695,8 @@ fn navigate(
         let Some(child) = folder.nodes.iter().position(|node| {
             node.parent == parent
                 && node
-                    .path.as_deref()
+                    .path
+                    .as_deref()
                     .and_then(|path| path.rsplit('\\').next())
                     .is_some_and(|name| name.to_lowercase() == component)
         }) else {
@@ -692,7 +780,11 @@ fn handle_message(
             enable(services, folder.ok, folder.enabled && folder.selectable)?;
         }
         w::FOLDER_PATH_CHANGED if message.lp == u64::from(folder.edit) => {
-            enable(services, folder.ok, folder.enabled && (message.wp != 0 || folder.selectable))?;
+            enable(
+                services,
+                folder.ok,
+                folder.enabled && (message.wp != 0 || folder.selectable),
+            )?;
         }
         w::FOLDER_TREE_SELECTED | w::FOLDER_TREE_EXPANDED | w::FOLDER_TREE_ACTIVATED
             if message.lp == u64::from(folder.tree) =>
@@ -757,9 +849,18 @@ fn finish(
         return Ok(Outcome::Return(0));
     }
     let (name, bytes) = if let Some(path) = folder.nodes[folder.selected].path.as_deref() {
-        services.directory_entries(folder.abi, path).map_err(status_error)?;
-        let name = if path.ends_with('\\') { path } else { path.rsplit('\\').next().ok_or(INVALID_PARAMETER)? };
-        (name, shell::path_pidl(&path.encode_utf16().collect::<Vec<_>>()))
+        services
+            .directory_entries(folder.abi, path)
+            .map_err(status_error)?;
+        let name = if path.ends_with('\\') {
+            path
+        } else {
+            path.rsplit('\\').next().ok_or(INVALID_PARAMETER)?
+        };
+        (
+            name,
+            shell::path_pidl(&path.encode_utf16().collect::<Vec<_>>()),
+        )
     } else if folder.selected == 0 && folder.desktop_selectable {
         ("Desktop", vec![0, 0])
     } else {

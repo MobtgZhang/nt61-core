@@ -1706,9 +1706,7 @@ pub(super) fn invoke(
                 ];
             }
             let color = if (1..=31).contains(&a[2]) {
-                let mut request = packet(w::SYSTEM_COLOR, 0);
-                request.values[6] = a[2] as u32 - 1;
-                let color = scalar(send(services, &request)?.as_ref()) as u32;
+                let color = crate::libs::win32k::system_colors::get_sys_color(a[2] as i32 - 1);
                 ((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff)
             } else {
                 let Some(color) = services.brush_rgb(a[2]) else {
@@ -1979,13 +1977,9 @@ pub(super) fn invoke(
             };
             Ok(u64::from(result))
         }
-        "GetSystemMetrics" | "GetSysColor" => {
-            let action = if name == "GetSysColor" {
-                w::SYSTEM_COLOR
-            } else {
-                w::SYSTEM_METRICS
-            };
-            let mut request = packet(action, 0);
+        "GetSysColor" => Ok(u64::from(crate::libs::win32k::system_colors::get_sys_color(a[0] as i32))),
+        "GetSystemMetrics" => {
+            let mut request = packet(w::SYSTEM_METRICS, 0);
             request.values[6] = a[0] as u32;
             let reply = send(services, &request)?;
             Ok(reply.values[20] as u64)

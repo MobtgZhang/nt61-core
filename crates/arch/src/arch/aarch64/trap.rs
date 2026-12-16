@@ -354,7 +354,8 @@ fn handle_user_page_fault(tf: &mut TrapFrame, is_instruction: bool) {
             reserved_bit: false,
             instruction_fetch: is_instruction,
         };
-        if crate::mm::access_fault::handle(far, access) == crate::mm::access_fault::FaultStatus::Handled
+        if crate::mm::access_fault::handle(far, access)
+            == crate::mm::access_fault::FaultStatus::Handled
         {
             return;
         }

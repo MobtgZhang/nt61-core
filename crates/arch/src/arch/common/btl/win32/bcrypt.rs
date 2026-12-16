@@ -100,7 +100,13 @@ pub(super) struct State {
 }
 
 impl State {
-    fn insert(&mut self, memory: &mut dyn GuestMemory, output: u64, width: usize, value: Handle) -> Result<(), u32> {
+    fn insert(
+        &mut self,
+        memory: &mut dyn GuestMemory,
+        output: u64,
+        width: usize,
+        value: Handle,
+    ) -> Result<(), u32> {
         if self.handles.len() == MAX_HANDLES || self.next >= END_HANDLES {
             return Err(NO_MEMORY);
         }
@@ -113,47 +119,69 @@ impl State {
     }
 
     fn algorithm(&self, id: u64) -> Result<Algorithm, u32> {
-        self.handles.iter().find_map(|(key, handle)| match handle {
-            Handle::Provider(algorithm) if *key == id => Some(*algorithm),
-            _ => None,
-        }).ok_or(INVALID_HANDLE)
+        self.handles
+            .iter()
+            .find_map(|(key, handle)| match handle {
+                Handle::Provider(algorithm) if *key == id => Some(*algorithm),
+                _ => None,
+            })
+            .ok_or(INVALID_HANDLE)
     }
 
     fn hash(&mut self, id: u64) -> Result<&mut Option<Digest>, u32> {
-        self.handles.iter_mut().find_map(|(key, handle)| match handle {
-            Handle::Hash(digest) if *key == id => Some(digest),
-            _ => None,
-        }).ok_or(INVALID_HANDLE)
+        self.handles
+            .iter_mut()
+            .find_map(|(key, handle)| match handle {
+                Handle::Hash(digest) if *key == id => Some(digest),
+                _ => None,
+            })
+            .ok_or(INVALID_HANDLE)
     }
 
     fn close(&mut self, id: u64, is_provider: bool) -> Result<(), u32> {
-        let index = self.handles.iter().position(|(key, handle)| {
-            *key == id && matches!(handle, Handle::Provider(_)) == is_provider
-        }).ok_or(INVALID_HANDLE)?;
+        let index = self
+            .handles
+            .iter()
+            .position(|(key, handle)| {
+                *key == id && matches!(handle, Handle::Provider(_)) == is_provider
+            })
+            .ok_or(INVALID_HANDLE)?;
         self.handles.swap_remove(index);
         Ok(())
     }
 }
 
 pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> u32 {
-    let pointer_width = if image.thread.context.mode == DecodeMode::X86 { 4 } else { 8 };
+    let pointer_width = if image.thread.context.mode == DecodeMode::X86 {
+        4
+    } else {
+        8
+    };
     let memory = &mut image.memory;
     let state = &mut image.win32.bcrypt;
     let result = (|| {
         match name {
             "BCryptOpenAlgorithmProvider" => {
-                if args[3] as u32 != 0 { return Err(NOT_SUPPORTED); }
+                if args[3] as u32 != 0 {
+                    return Err(NOT_SUPPORTED);
+                }
                 if args[2] != 0 {
                     let provider = string(memory, args[2], true).map_err(|_| ACCESS_VIOLATION)?;
-                    if provider != "Microsoft Primitive Provider" { return Err(NOT_FOUND); }
+                    if provider != "Microsoft Primitive Provider" {
+                        return Err(NOT_FOUND);
+                    }
                 }
-                if args[0] == 0 || args[1] == 0 { return Err(INVALID_PARAMETER); }
+                if args[0] == 0 || args[1] == 0 {
+                    return Err(INVALID_PARAMETER);
+                }
                 let name = string(memory, args[1], true).map_err(|_| ACCESS_VIOLATION)?;
                 let algorithm = Algorithm::parse(&name).ok_or(NOT_FOUND)?;
                 state.insert(memory, args[0], pointer_width, Handle::Provider(algorithm))
             }
             "BCryptCloseAlgorithmProvider" => {
-                if args[1] as u32 != 0 { return Err(INVALID_PARAMETER); }
+                if args[1] as u32 != 0 {
+                    return Err(INVALID_PARAMETER);
+                }
                 state.close(args[0], true)
             }
             "BCryptCreateHash" => {
@@ -161,15 +189,28 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> u32 {
                 // Win7 can allocate the hash object internally when both
                 // object arguments are zero. HMAC and caller storage need
                 // separate handling and must not quietly select plain hashing.
-                if args[2..7].iter().any(|&argument| argument != 0) { return Err(NOT_SUPPORTED); }
-                if args[1] == 0 { return Err(INVALID_PARAMETER); }
-                state.insert(memory, args[1], pointer_width, Handle::Hash(Some(Digest::new(algorithm))))
+                if args[2..7].iter().any(|&argument| argument != 0) {
+                    return Err(NOT_SUPPORTED);
+                }
+                if args[1] == 0 {
+                    return Err(INVALID_PARAMETER);
+                }
+                state.insert(
+                    memory,
+                    args[1],
+                    pointer_width,
+                    Handle::Hash(Some(Digest::new(algorithm))),
+                )
             }
             "BCryptHashData" => {
-                if args[3] as u32 != 0 { return Err(INVALID_PARAMETER); }
+                if args[3] as u32 != 0 {
+                    return Err(INVALID_PARAMETER);
+                }
                 let digest = state.hash(args[0])?.as_mut().ok_or(INVALID_PARAMETER)?;
                 let length = args[2] as u32 as usize;
-                if length > super::MAX_BUFFER { return Err(INVALID_PARAMETER); }
+                if length > super::MAX_BUFFER {
+                    return Err(INVALID_PARAMETER);
+                }
                 if length != 0 {
                     let data = read(memory, args[1], length).map_err(|_| ACCESS_VIOLATION)?;
                     digest.update(&data);
@@ -177,14 +218,20 @@ pub(super) fn invoke(image: &mut GuestImage, name: &str, args: &[u64]) -> u32 {
                 Ok(())
             }
             "BCryptFinishHash" => {
-                if args[3] as u32 != 0 { return Err(INVALID_PARAMETER); }
+                if args[3] as u32 != 0 {
+                    return Err(INVALID_PARAMETER);
+                }
                 let hash = state.hash(args[0])?;
                 let digest = hash.as_ref().ok_or(INVALID_PARAMETER)?;
                 let size = digest.size();
-                if args[2] as u32 as usize != size { return Err(INVALID_PARAMETER); }
+                if args[2] as u32 as usize != size {
+                    return Err(INVALID_PARAMETER);
+                }
                 let mut output = [0; 64];
                 digest.finish(&mut output[..size]);
-                if !memory.probe_write(args[1], size) || !memory.write_virt(args[1], &output[..size]) {
+                if !memory.probe_write(args[1], size)
+                    || !memory.write_virt(args[1], &output[..size])
+                {
                     return Err(ACCESS_VIOLATION);
                 }
                 *hash = None;

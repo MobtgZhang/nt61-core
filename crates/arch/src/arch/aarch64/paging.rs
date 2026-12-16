@@ -150,20 +150,21 @@ fn map_kernel_image_into_root(root_pfn: u64) {
     crate::hal::serial::write_hex_u64_always(image_size);
     crate::hal::serial::write_string_always("\r\n");
     let start = image_base & PAGE_MASK;
-    let end = (image_base.checked_add(image_size).unwrap_or(start))
-        .next_multiple_of(PAGE_SIZE);
+    let end = (image_base.checked_add(image_size).unwrap_or(start)).next_multiple_of(PAGE_SIZE);
     let mut page = start;
     while page < end {
         let Some(physical) = translate_virt(page) else {
             page = page.saturating_add(PAGE_SIZE);
             continue;
         };
-        if !unsafe { map_page_in_root_raw(
-            root_pfn,
-            page,
-            physical,
-            super::paging_enhanced::flags::KERNEL_CODE,
-        ) } {
+        if !unsafe {
+            map_page_in_root_raw(
+                root_pfn,
+                page,
+                physical,
+                super::paging_enhanced::flags::KERNEL_CODE,
+            )
+        } {
             crate::hal::serial::write_string_always("[TTBR] kernel image map failed at 0x");
             crate::hal::serial::write_hex_u64_always(page);
             crate::hal::serial::write_string_always("\r\n");
@@ -616,13 +617,17 @@ pub fn translate_virt(va: u64) -> Option<u64> {
 /// Report whether a page is mapped in an arbitrary AArch64 translation root.
 pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
     let l0_phys = pfn_to_phys(root_pfn);
-    let Some(l0) = table_pointer(l0_phys, true) else { return false };
+    let Some(l0) = table_pointer(l0_phys, true) else {
+        return false;
+    };
     unsafe {
         let l0e = core::ptr::read_volatile(l0.add(((va >> 39) & 0x1FF) as usize));
         if (l0e & 0x3) != 0x3 {
             return false;
         }
-        let Some(l1) = table_pointer(l0e & 0x0000_FFFF_FFFF_F000, true) else { return false };
+        let Some(l1) = table_pointer(l0e & 0x0000_FFFF_FFFF_F000, true) else {
+            return false;
+        };
         let l1e = core::ptr::read_volatile(l1.add(((va >> 30) & 0x1FF) as usize));
         if (l1e & 0x3) == 0x1 {
             return true;
@@ -630,7 +635,9 @@ pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
         if (l1e & 0x3) != 0x3 {
             return false;
         }
-        let Some(l2) = table_pointer(l1e & 0x0000_FFFF_FFFF_F000, true) else { return false };
+        let Some(l2) = table_pointer(l1e & 0x0000_FFFF_FFFF_F000, true) else {
+            return false;
+        };
         let l2e = core::ptr::read_volatile(l2.add(((va >> 21) & 0x1FF) as usize));
         if (l2e & 0x3) == 0x1 {
             return true;
@@ -638,7 +645,9 @@ pub fn page_is_mapped_in_root(root_pfn: u64, va: u64) -> bool {
         if (l2e & 0x3) != 0x3 {
             return false;
         }
-        let Some(l3) = table_pointer(l2e & 0x0000_FFFF_FFFF_F000, true) else { return false };
+        let Some(l3) = table_pointer(l2e & 0x0000_FFFF_FFFF_F000, true) else {
+            return false;
+        };
         let l3e = core::ptr::read_volatile(l3.add(((va >> 12) & 0x1FF) as usize));
         is_valid_page(l3e)
     }
@@ -715,8 +724,8 @@ pub unsafe fn load_page_root(pml4_pfn: u64) {
 pub fn init() {
     const WALK_DISABLED: u64 = 1 << 23;
     const T1_CONFIG: u64 = (0x3f << 16) | WALK_DISABLED | (0xff << 24);
-    const T1_48_BIT_4_KIB: u64 = (16 << 16) | (0b01 << 24) | (0b01 << 26)
-        | (0b11 << 28) | (0b10 << 30);
+    const T1_48_BIT_4_KIB: u64 =
+        (16 << 16) | (0b01 << 24) | (0b01 << 26) | (0b11 << 28) | (0b10 << 30);
     let mut tcr: u64;
     current_l0_phys();
     unsafe {
@@ -982,6 +991,8 @@ pub fn fault_install_page(va: u64, pa: u64, flags: u64) -> Option<bool> {
 /// Native root currently serving lower-half user addresses.
 pub fn fault_root() -> u64 {
     let ttbr0: u64;
-    unsafe { asm!("mrs {}, TTBR0_EL1", out(reg) ttbr0, options(nostack, nomem)); }
+    unsafe {
+        asm!("mrs {}, TTBR0_EL1", out(reg) ttbr0, options(nostack, nomem));
+    }
     ttbr0 & 0x0000_FFFF_FFFF_F000
 }

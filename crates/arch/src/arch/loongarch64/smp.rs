@@ -17,7 +17,8 @@ use crate::arch::loongarch64::paging;
 use crate::arch::loongarch64::soc;
 
 static ONLINE: AtomicU32 = AtomicU32::new(1);
-static mut TOPOLOGY: crate::arch::common::smp::ProcessorTopology = crate::arch::common::smp::ProcessorTopology::empty();
+static mut TOPOLOGY: crate::arch::common::smp::ProcessorTopology =
+    crate::arch::common::smp::ProcessorTopology::empty();
 static SECONDARY_ROOT_PFN: AtomicU64 = AtomicU64::new(0);
 
 const MAX_AP_STACKS: usize = 256;
@@ -136,13 +137,17 @@ pub unsafe extern "Rust" fn __smp_boot_secondary(_pml4_pfn: u64) {
         }
     }
 
-    extern "C" { fn __smp_secondary_entry(); }
+    extern "C" {
+        fn __smp_secondary_entry();
+    }
     let entry = __smp_secondary_entry as *const () as u64;
     for cpu in 1..count {
         unsafe { mail_send(topology.ids[cpu as usize] as u32, entry) };
     }
     for _ in 0..10_000_000 {
-        if ONLINE.load(Ordering::Acquire) == count { break; }
+        if ONLINE.load(Ordering::Acquire) == count {
+            break;
+        }
         core::hint::spin_loop();
     }
 }
@@ -155,7 +160,12 @@ pub extern "Rust" fn __smp_get_current_cpu_id() -> u32 {
         // csrrd reads the cpuid CSR (0x20) into a general-purpose register.
         core::arch::asm!("csrrd {0}, 0x20", out(reg) cpuid, options(nostack));
     }
-    unsafe { TOPOLOGY.ids[..TOPOLOGY.count].iter().position(|&id| id == cpuid as u64).unwrap_or(0) as u32 }
+    unsafe {
+        TOPOLOGY.ids[..TOPOLOGY.count]
+            .iter()
+            .position(|&id| id == cpuid as u64)
+            .unwrap_or(0) as u32
+    }
 }
 
 /// # Safety

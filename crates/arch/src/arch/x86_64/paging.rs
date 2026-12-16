@@ -425,7 +425,10 @@ pub(crate) fn leaf_mapping(va: u64) -> Option<(u64, u64)> {
     }
     if pdpte & 0x80 != 0 {
         let offset_mask = (1 << 30) - 1;
-        return Some((pdpte & (pml4e | !ACCESS), (pdpte & ADDRESS & !offset_mask) | (va & offset_mask)));
+        return Some((
+            pdpte & (pml4e | !ACCESS),
+            (pdpte & ADDRESS & !offset_mask) | (va & offset_mask),
+        ));
     }
 
     let pde =
@@ -435,12 +438,20 @@ pub(crate) fn leaf_mapping(va: u64) -> Option<(u64, u64)> {
     }
     if pde & 0x80 != 0 {
         let offset_mask = (1 << 21) - 1;
-        return Some((pde & ((pml4e & pdpte) | !ACCESS), (pde & ADDRESS & !offset_mask) | (va & offset_mask)));
+        return Some((
+            pde & ((pml4e & pdpte) | !ACCESS),
+            (pde & ADDRESS & !offset_mask) | (va & offset_mask),
+        ));
     }
 
     unsafe { read_table_entry(pde & 0x000F_FFFF_FFFF_F000, ((va >> 12) & 0x1FF) as usize) }
         .filter(|entry| (entry & 1) != 0)
-        .map(|entry| (entry & ((pml4e & pdpte & pde) | !ACCESS), (entry & ADDRESS) | (va & 0xfff)))
+        .map(|entry| {
+            (
+                entry & ((pml4e & pdpte & pde) | !ACCESS),
+                (entry & ADDRESS) | (va & 0xfff),
+            )
+        })
 }
 
 /// # Safety
