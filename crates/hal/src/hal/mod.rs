@@ -211,7 +211,11 @@ pub fn hal_initialize_processor(cpu_id: u32, alloc_ist: bool) -> i32 {
     #[cfg(target_arch = "mips64")]
     {
         let _ = alloc_ist;
-        return if cpu_id == 0 { 0 } else { 0xc000_00bbu32 as i32 };
+        return if cpu_id == 0 {
+            0
+        } else {
+            0xc000_00bbu32 as i32
+        };
     }
     #[cfg(target_arch = "x86_64")]
     {

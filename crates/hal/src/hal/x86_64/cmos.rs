@@ -192,7 +192,10 @@ fn read_stable_clock(mut read: impl FnMut(u8) -> u8) -> Option<TimeFields> {
     read_stable_clock_with_century(&mut read, None)
 }
 
-fn read_stable_clock_with_century(mut read: impl FnMut(u8) -> u8, century_register: Option<u8>) -> Option<TimeFields> {
+fn read_stable_clock_with_century(
+    mut read: impl FnMut(u8) -> u8,
+    century_register: Option<u8>,
+) -> Option<TimeFields> {
     let mut previous = None;
     for _ in 0..8 {
         let mut ready = false;
@@ -268,8 +271,14 @@ fn decode_clock_with_century(sample: [u8; 7], century: Option<u8>) -> Option<Tim
     // FADT supplies a CMOS index, never a hard-coded board-specific register.
     // Only absent century metadata uses the NT/PC 1980 pivot fallback.
     let year = if let Some(century) = century {
-        u16::from(decode(century)?).checked_mul(100)?.checked_add(year)?
-    } else if year < 80 { 2000 + year } else { 1900 + year };
+        u16::from(decode(century)?)
+            .checked_mul(100)?
+            .checked_add(year)?
+    } else if year < 80 {
+        2000 + year
+    } else {
+        1900 + year
+    };
     let mut time = TimeFields::new(
         year,
         decode(month)?,
@@ -385,7 +394,9 @@ pub fn hal_set_real_time_clock(time: &TimeFields) -> bool {
     write_register_raw(reg::DAY, day);
     write_register_raw(reg::MONTH, month);
     write_register_raw(reg::YEAR, year2);
-    if let Some(register) = century_register { write_register_raw(register, century); }
+    if let Some(register) = century_register {
+        write_register_raw(register, century);
+    }
 
     // Resume updates with the caller's previous SET state.
     write_register_raw(reg::STATUS_B, prev_status_b);
@@ -533,21 +544,44 @@ mod protocol_tests {
 
     #[test]
     fn firmware_century_is_decoded_in_the_selected_mode_and_stabilized() {
-        assert_eq!(decode_clock_with_century([2,0,0,0,1,1,0x80],Some(0x20)).unwrap().year,2080);
-        assert_eq!(decode_clock_with_century([6,0,0,0,1,1,0],Some(21)).unwrap().year,2100);
-        assert!(decode_clock_with_century([2,0,0,0,1,1,0],Some(0x2a)).is_none());
-        assert!(decode_clock_with_century([6,0,0,0,1,1,0],Some(100)).is_none());
-        assert!(decode_clock_with_century([2,0,0,0,0x29,2,0],Some(0x21)).is_none());
+        assert_eq!(
+            decode_clock_with_century([2, 0, 0, 0, 1, 1, 0x80], Some(0x20))
+                .unwrap()
+                .year,
+            2080
+        );
+        assert_eq!(
+            decode_clock_with_century([6, 0, 0, 0, 1, 1, 0], Some(21))
+                .unwrap()
+                .year,
+            2100
+        );
+        assert!(decode_clock_with_century([2, 0, 0, 0, 1, 1, 0], Some(0x2a)).is_none());
+        assert!(decode_clock_with_century([6, 0, 0, 0, 1, 1, 0], Some(100)).is_none());
+        assert!(decode_clock_with_century([2, 0, 0, 0, 0x29, 2, 0], Some(0x21)).is_none());
         let mut centuries = 0;
-        let time = read_stable_clock_with_century(|r| match r {
-            reg::STATUS_A => 0, reg::STATUS_B => 6, reg::STATUS_D => 0x80,
-            reg::SECONDS | reg::MINUTES | reg::HOURS | reg::YEAR => 0,
-            reg::DAY | reg::MONTH => 1,
-            0x32 => { centuries += 1; if centuries == 1 {20} else {21} },
-            _ => unreachable!(),
-        },Some(0x32)).unwrap();
-        assert_eq!(time.year,2100);
-        assert_eq!(centuries,3);
+        let time = read_stable_clock_with_century(
+            |r| match r {
+                reg::STATUS_A => 0,
+                reg::STATUS_B => 6,
+                reg::STATUS_D => 0x80,
+                reg::SECONDS | reg::MINUTES | reg::HOURS | reg::YEAR => 0,
+                reg::DAY | reg::MONTH => 1,
+                0x32 => {
+                    centuries += 1;
+                    if centuries == 1 {
+                        20
+                    } else {
+                        21
+                    }
+                }
+                _ => unreachable!(),
+            },
+            Some(0x32),
+        )
+        .unwrap();
+        assert_eq!(time.year, 2100);
+        assert_eq!(centuries, 3);
     }
 
     #[test]

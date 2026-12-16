@@ -132,9 +132,7 @@ pub fn calibrate_tsc_from_pit(sample_counts: u16) -> bool {
         core::hint::spin_loop();
     };
 
-    let frequency = elapsed_tsc
-        .saturating_mul(PIT_FREQUENCY)
-        / u64::from(elapsed_counts);
+    let frequency = elapsed_tsc.saturating_mul(PIT_FREQUENCY) / u64::from(elapsed_counts);
     if (100_000_000..=10_000_000_000).contains(&frequency) {
         TSC_HZ.store(frequency, Ordering::Release);
         true
@@ -144,7 +142,11 @@ pub fn calibrate_tsc_from_pit(sample_counts: u16) -> bool {
 }
 
 fn pit_elapsed_counts(previous: u32, current: u32, reload: u32) -> u32 {
-    if previous >= current { previous - current } else { reload - current + previous }
+    if previous >= current {
+        previous - current
+    } else {
+        reload - current + previous
+    }
 }
 
 /// Increment the PIT tick count (called from PIT interrupt handler)

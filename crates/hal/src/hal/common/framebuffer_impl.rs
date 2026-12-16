@@ -55,12 +55,18 @@ static FB_CURSOR_X: AtomicU32 = AtomicU32::new(0);
 static FB_CURSOR_Y: AtomicU32 = AtomicU32::new(0);
 static FB_ATTR: AtomicU8 = AtomicU8::new(0x07);
 
-static DISPLAY_DAMAGE: super::display_damage::DisplayDamage = super::display_damage::DisplayDamage::new();
+static DISPLAY_DAMAGE: super::display_damage::DisplayDamage =
+    super::display_damage::DisplayDamage::new();
 
 pub fn mark_damage(x: u32, y: u32, width: u32, height: u32) {
     let w = FB_WIDTH.load(Ordering::Acquire);
     let h = FB_HEIGHT.load(Ordering::Acquire);
-    DISPLAY_DAMAGE.mark(x, y, width.min(w.saturating_sub(x)), height.min(h.saturating_sub(y)));
+    DISPLAY_DAMAGE.mark(
+        x,
+        y,
+        width.min(w.saturating_sub(x)),
+        height.min(h.saturating_sub(y)),
+    );
 }
 
 pub fn take_damage() -> Option<super::display_damage::DamageRect> {
@@ -587,7 +593,10 @@ pub fn attr_bg(attr: u8) -> u32 {
 
 /// Allocation-free glyph rows for the early console and emergency display.
 pub fn bitmap_glyph_row(ch: u8, row: usize) -> u8 {
-    FONT.get(ch as usize).and_then(|glyph| glyph.get(row)).copied().unwrap_or(0)
+    FONT.get(ch as usize)
+        .and_then(|glyph| glyph.get(row))
+        .copied()
+        .unwrap_or(0)
 }
 
 fn draw_glyph_8x16(px: u32, py: u32, ch: u8, fg: u32, bg: u32) {

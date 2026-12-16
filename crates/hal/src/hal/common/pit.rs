@@ -88,8 +88,53 @@ mod loongarch_timer {
     }
 }
 
+#[cfg(target_arch = "mips64")]
+pub use crate::arch::mips64el::timer::{
+    get_system_time_ms, get_system_time_us, get_ticks, increment_ticks,
+};
 #[cfg(target_arch = "loongarch64")]
 pub use loongarch_timer::*;
-#[cfg(target_arch = "mips64")]
-pub use crate::arch::mips64el::timer::{get_system_time_ms, get_system_time_us, get_ticks, increment_ticks};
 
+pub(crate) fn performance_counter() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let low: u32;
+        let high: u32;
+        // Bound the sample with fences so the CPU does not move it across
+        // the operations the driver is measuring.
+        unsafe {
+            core::arch::asm!(
+                "lfence",
+                "rdtsc",
+                "lfence",
+                out("eax") low,
+                out("edx") high,
+                options(nostack, preserves_flags),
+            );
+        }
+        (u64::from(high) << 32) | u64::from(low)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::hal::aarch64::timer::counter()
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        get_system_time_us()
+    }
+}
+
+pub(crate) fn performance_frequency() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        tsc_frequency_hz()
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::hal::aarch64::timer::counter_freq()
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        1_000_000
+    }
+}

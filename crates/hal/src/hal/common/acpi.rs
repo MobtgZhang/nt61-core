@@ -317,10 +317,7 @@ pub struct McfgEntry {
     pub reserved: u32,
 }
 
-/// Returns the base MMIO address of the PCIe ECAM region from the
-/// MCFG table. Returns 0 if MCFG is not available.
-/// Returns the first MCFG entry: (ECAM base, start bus, end bus).
-/// Returns `None` if MCFG is not available.
+/// Returns (ECAM base, start bus, end bus) for the first segment-zero MCFG window.
 pub fn get_mcfg_info() -> Option<(u64, u8, u8)> {
     let sig: [u8; 4] = *b"MCFG";
     let hdr = find_table(&sig)?;
@@ -330,10 +327,17 @@ pub fn get_mcfg_info() -> Option<(u64, u8, u8)> {
         if len < 60 {
             return None;
         }
-        // First entry is always at offset 44 (after AcpiTableHeader + 8 reserved bytes).
-        let entry_ptr = (hdr as *const u8).add(44) as *const McfgEntry;
-        let entry = core::ptr::read_unaligned(entry_ptr);
-        Some((entry.base_address, entry.start_bus, entry.end_bus))
+        let entries = (hdr as *const u8).add(44).cast::<McfgEntry>();
+        for index in 0..(len as usize - 44) / core::mem::size_of::<McfgEntry>() {
+            let entry = core::ptr::read_unaligned(entries.add(index));
+            if entry.segment_group == 0
+                && entry.base_address != 0
+                && entry.start_bus <= entry.end_bus
+            {
+                return Some((entry.base_address, entry.start_bus, entry.end_bus));
+            }
+        }
+        None
     }
 }
 

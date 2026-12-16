@@ -125,7 +125,9 @@ pub fn init(dist_base: u64, cpu_base: u64) {
 /// APs start before the BSP initialises the HAL. Publish their boot progress,
 /// then wait here before enabling IRQs; never reconfigure the distributor.
 pub fn init_secondary() {
-    while !READY.load(Ordering::Acquire) { core::hint::spin_loop(); }
+    while !READY.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
     match soc::interrupt_controller() {
         soc::InterruptController::GICv2 => gicv2::init_cpu_interface(),
         soc::InterruptController::GICv3 | soc::InterruptController::GICv4 => init_gicv3(),
@@ -137,7 +139,9 @@ pub fn init_secondary() {
 /// GIC module has separate, uninitialised state and cannot deliver these IPIs.
 pub fn broadcast_tlb_shootdown() {
     // Publish the request before raising an interrupt on another CPU.
-    unsafe { asm!("dsb ishst", options(nostack)); }
+    unsafe {
+        asm!("dsb ishst", options(nostack));
+    }
     match soc::interrupt_controller() {
         soc::InterruptController::GICv2 => gicv2::broadcast_shootdown(),
         soc::InterruptController::GICv3 | soc::InterruptController::GICv4 => unsafe {
@@ -245,8 +249,8 @@ fn init_gicv3() {
     //    GICR_WAKER lives at GICR base + 0x0014. QEMU's `virt` machine
     //    places the boot CPU redistributor at 0x080A0000; the GICv2
     //    CPU-interface address is invalid in this mode.
-    let gicr_waker = 0x080A_0000 +
-        crate::arch::aarch64::smp::__smp_get_current_cpu_id() as u64 * 0x20000 + 0x14;
+    let gicr_waker =
+        0x080A_0000 + crate::arch::aarch64::smp::__smp_get_current_cpu_id() as u64 * 0x20000 + 0x14;
     let waker = unsafe { read_volatile(gicr_waker as *mut u32) };
     if waker & 0x2 != 0 {
         // ProcessorSleep is set: clear it and wait for ChildrenAsleep.

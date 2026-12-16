@@ -131,7 +131,9 @@ pub fn init() {
     //    pixels, reset the cursor to (0,0), and let the putchar
     //    mirror in `put_byte_vga` keep both surfaces in sync.
     bootvid::force_lfb_console();
-    bootvid::vid_clear_black();
+    if !bootvid::gui_console_active() {
+        bootvid::vid_clear_black();
+    }
     bootvid::vid_set_cursor_position(0, 0);
 
     // 3. Mark the text console ready. `text_console::put_byte`

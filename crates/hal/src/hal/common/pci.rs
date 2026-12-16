@@ -15,12 +15,6 @@
 // HAL PCI helpers follow the WDK naming convention
 // (`PCI_COMMON_HEADER`, `HalGetBusData`, ...).
 //
-//!   On OVMF/q35, the MCFG table maps bus 0 at 0xE0000000 and
-//!   enumerating 64 buses covers all PCIe traffic.
-//
-//!   Clean-room implementation. No code is copied from any
-//!   Microsoft or ReactOS source file.
-
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -31,60 +25,62 @@ use crate::hal::common::acpi::get_mcfg_info;
 // Configuration access method
 // =====================================================================
 
-/// The currently active configuration access method.
+// One segment-zero ECAM window, with configuration mechanism #1 on x86
+// for buses outside that window.
 static PCI_ECAM_BASE: AtomicU64 = AtomicU64::new(0);
+static PCI_ECAM_BUS_RANGE: AtomicUsize = AtomicUsize::new(0);
 
-/// Set up PCI configuration access. Called once during PCI init.
-/// Attempts ECAM (via MCFG ACPI table) first; falls back to
-/// legacy CF8/CFC (address 0).
 pub fn setup_config_method() {
-    // ECAM window: (physical base, byte size). Sourced from MCFG
-    // when the firmware installs ACPI tables, or from the device
-    // tree `pci-host-ecam-generic` node otherwise (generic UEFI
-    // firmwares such as ArmVirtQemu nightly ship DTB-only).
-    let (ecam_base, ecam_size) = if let Some((mcfg_base, start_bus, end_bus)) = get_mcfg_info() {
-        // ECAM provides 1 MiB of config space per bus (32 devices ×
-        // 8 functions × 4096 bytes).
-        let bus_count = u64::from(end_bus.saturating_sub(start_bus)) + 1;
-        (mcfg_base, (bus_count << 20).min(256 << 20))
-    } else if let Some(ecam) = crate::arch::common::device_tree::hardware().pci_ecam {
-        (ecam.base, ecam.size)
-    } else {
-        #[cfg(target_arch = "mips64")]
-        let window = crate::arch::mips64el::QEMU_PCIE_ECAM;
-        #[cfg(not(target_arch = "mips64"))]
+    if ecam_base().is_some() {
         return;
+    }
+    let (base, start_bus, end_bus) = if let Some((base, start, end)) = get_mcfg_info() {
+        (base, start, end)
+    } else {
+        let platform_window = crate::arch::common::device_tree::hardware()
+            .pci_ecam
+            .map(|range| (range.base, range.size));
         #[cfg(target_arch = "mips64")]
-        window
+        let platform_window = platform_window.or(Some(crate::arch::mips64el::QEMU_PCIE_ECAM));
+        let Some((base, size)) = platform_window else {
+            return;
+        };
+        let buses = (size >> 20).min(256);
+        if buses == 0 {
+            return;
+        }
+        (base, 0, (buses - 1) as u8)
     };
-    // Map the whole ECAM window into the kernel address space: on
-    // non-x86 targets there is no firmware identity map, and
-    // reading an unmapped ECAM window would fault.
+    if base == 0 || start_bus > end_bus || base & 0xfffff != 0 {
+        return;
+    }
+    let size = (u64::from(end_bus) - u64::from(start_bus) + 1) << 20;
+    let Some(first_bus_base) = base.checked_add(u64::from(start_bus) << 20) else {
+        return;
+    };
+    if first_bus_base.checked_add(size).is_none() {
+        return;
+    }
     #[cfg(not(target_arch = "mips64"))]
-    if !crate::arch::identity_map_region(ecam_base, ecam_size) {
+    if !crate::arch::identity_map_region(first_bus_base, size) {
         crate::boot_debug_println!(
             "[PCI] ECAM identity map FAILED base=0x{:x} size={}",
-            ecam_base,
-            ecam_size
+            first_bus_base,
+            size
         );
         return;
     }
     #[cfg(target_arch = "mips64")]
-    let ecam_base = {
-        let _ = ecam_size;
-        crate::arch::mips64el::paging::io_alias(ecam_base)
-    };
-    PCI_ECAM_BASE.store(ecam_base, Ordering::Release);
+    let base = crate::arch::mips64el::paging::io_alias(base);
+
+    PCI_ECAM_BUS_RANGE.store(
+        usize::from(start_bus) | (usize::from(end_bus) << 8),
+        Ordering::Relaxed,
+    );
+    PCI_ECAM_BASE.store(base, Ordering::Release);
 }
 
-/// Returns true if ECAM is available.
-fn use_ecam() -> bool {
-    PCI_ECAM_BASE.load(Ordering::Acquire) != 0
-}
-
-/// ECAM window base when ECAM configuration access is active.
-/// Transport layers that walk the ECAM window directly (virtio-pci)
-/// need the same base the configuration helpers use.
+/// Bus-zero reference address for the published ECAM window.
 pub fn ecam_base() -> Option<u64> {
     match PCI_ECAM_BASE.load(Ordering::Acquire) {
         0 => None,
@@ -92,160 +88,234 @@ pub fn ecam_base() -> Option<u64> {
     }
 }
 
-/// Enable memory-space and bus-master decoding for one function so
-/// that BAR MMIO reads succeed before a driver touches the device.
+fn ecam_bus_range() -> core::ops::RangeInclusive<u8> {
+    let range = PCI_ECAM_BUS_RANGE.load(Ordering::Relaxed);
+    (range as u8)..=((range >> 8) as u8)
+}
+
+/// Return the ECAM address for a function, or zero outside the mapped window.
+pub fn ecam_address_for(bus: u8, dev: u8, func: u8) -> u64 {
+    match ecam_base() {
+        Some(base) if dev < 32 && func < 8 && ecam_bus_range().contains(&bus) => {
+            base + (u64::from(bus) << 20) + (u64::from(dev) << 15) + (u64::from(func) << 12)
+        }
+        _ => 0,
+    }
+}
+
+/// Enable memory-space and bus-master decoding for one function.
 pub fn enable_memory_bus_master(bus: u8, device: u8, function: u8) {
     let cmd = read_config_word(bus, device, function, 0x04);
     write_config_word(bus, device, function, 0x04, cmd | 0x02 | 0x04);
 }
 
-// =====================================================================
-// ECAM helpers
-// =====================================================================
-//
-// ECAM address formula:
-// The layout follows the PCIe ECAM standard the host firmware
-// implements:
-// - Standard ECAM (PCI Express Base spec, pci-host-ecam-generic
-//   on QEMU virt, including LoongArch): one 4096-byte window per
-//   function, 32 KiB per device (8 functions), 1 MiB per bus:
-//     address = base + (bus << 20) + (dev << 15) + (func << 12) + offset
-// An MCFG or pci-host-ecam-generic window uses this layout regardless
-// of CPU architecture. Applying LS7A's compressed configuration layout
-// here aliases functions and misses devices (e.g. LoongArch's tablet).
-
-/// ECAM window strides (bytes): bus, device, function.
-struct EcamLayout {
-    bus: u64,
-    device: u64,
-    function: u64,
-}
-
-const ECAM_LAYOUT: EcamLayout = EcamLayout {
-    bus: 1 << 20,
-    device: 8 << 12,
-    function: 1 << 12,
+#[cfg(target_arch = "x86_64")]
+use crate::hal::x86_64::io_port::{
+    read_port_uchar, read_port_ulong, read_port_ushort, write_port_uchar, write_port_ulong,
+    write_port_ushort,
 };
 
-/// Compute the ECAM MMIO address for a config register.
-fn ecam_address(bus: u8, dev: u8, func: u8, offset: u8) -> u64 {
-    let base = PCI_ECAM_BASE.load(Ordering::Acquire);
-    base + ((bus as u64) * ECAM_LAYOUT.bus)
-        + ((dev as u64) * ECAM_LAYOUT.device)
-        + ((func as u64) * ECAM_LAYOUT.function)
-        + ((offset as u64) & !0x03u64)
-}
-
-/// Public wrapper so drivers can compute the same ECAM slot
-/// address as `read_config_*` without duplicating the stride
-/// arithmetic.
-pub fn ecam_address_for(bus: u8, dev: u8, func: u8) -> u64 {
-    ecam_address(bus, dev, func, 0)
-}
-
-/// read 32-bit from MMIO (aligned).
-fn mmio_read32(addr: u64) -> u32 {
-    record_ecam_addr(addr);
-    unsafe { core::ptr::read_volatile(addr as *const u32) }
-}
-
-/// write 32-bit to MMIO (aligned).
-fn mmio_write32(addr: u64, value: u32) {
-    unsafe {
-        core::ptr::write_volatile(addr as *mut u32, value);
-    }
-}
-
-/// read a 32-bit value via ECAM MMIO.
-fn ecam_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
-    let addr = ecam_address(bus, dev, func, offset);
-    mmio_read32(addr)
-}
-
-/// write a 32-bit value via ECAM MMIO.
-fn ecam_write32(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
-    let addr = ecam_address(bus, dev, func, offset);
-    mmio_write32(addr, value);
-}
-
-// =====================================================================
-// Legacy CF8/CFC helpers
-// =====================================================================
-
-#[cfg(target_arch = "x86_64")]
-#[cfg(target_arch = "x86_64")]
-use crate::hal::x86_64::io_port::{read_port_ulong, write_port_ulong};
-
-/// PCI configuration space address / data ports (r#type 1).
 pub const PCI_CONFIG_ADDRESS: u16 = 0xCF8;
 pub const PCI_CONFIG_DATA: u16 = 0xCFC;
 
-/// Encode bus/device/function/offset into a r#type 1 config address.
 #[cfg(target_arch = "x86_64")]
-fn legacy_addr(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
-    (1u32 << 31)
-        | ((bus as u32) << 16)
-        | (((dev & 0x1F) as u32) << 11)
-        | (((func & 0x07) as u32) << 8)
-        | ((offset & 0xFC) as u32)
+static CONFIG_PORT_LOCK: spin::Mutex<()> = spin::Mutex::new(());
+
+#[cfg(target_arch = "x86_64")]
+fn legacy_cycle<T>(slot: u32, offset: u16, operation: impl FnOnce(u16) -> T) -> T {
+    // Keep local interrupt handlers out of the lock and prevent a different
+    // CPU from changing the selected address between the two port operations.
+    let interrupts_enabled = crate::arch::interrupts_enabled();
+    if interrupts_enabled {
+        crate::arch::disable_interrupts();
+    }
+    let result = {
+        let _guard = CONFIG_PORT_LOCK.lock();
+        write_port_ulong(PCI_CONFIG_ADDRESS, slot | (u32::from(offset) & 0xfc));
+        operation(PCI_CONFIG_DATA + (offset & 3))
+    };
+    if interrupts_enabled {
+        crate::arch::enable_interrupts();
+    }
+    result
 }
 
-/// read 32-bit via legacy CF8/CFC.
-#[cfg(target_arch = "x86_64")]
-fn legacy_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
-    write_port_ulong(PCI_CONFIG_ADDRESS, legacy_addr(bus, dev, func, offset));
-    let value = read_port_ulong(PCI_CONFIG_DATA);
-    let shift = (offset & 0x03) * 8;
-    if shift != 0 {
-        value >> shift
-    } else {
-        value
+enum ConfigAccess {
+    Ecam(u64),
+    #[cfg(target_arch = "x86_64")]
+    Legacy(u32),
+}
+
+impl ConfigAccess {
+    fn new(bus: u8, dev: u8, func: u8) -> Option<Self> {
+        if dev >= 32 || func >= 8 {
+            return None;
+        }
+        match ecam_address_for(bus, dev, func) {
+            #[cfg(target_arch = "x86_64")]
+            0 => Some(Self::Legacy(
+                0x8000_0000
+                    | (u32::from(bus) << 16)
+                    | (u32::from(dev) << 11)
+                    | (u32::from(func) << 8),
+            )),
+            #[cfg(not(target_arch = "x86_64"))]
+            0 => None,
+            base => Some(Self::Ecam(base)),
+        }
+    }
+
+    fn limit(&self) -> u16 {
+        match self {
+            Self::Ecam(_) => 4096,
+            #[cfg(target_arch = "x86_64")]
+            Self::Legacy(_) => 256,
+        }
+    }
+
+    // The callers align each transaction to its own width.
+    fn read(&self, offset: u16, width: u16) -> u32 {
+        match *self {
+            Self::Ecam(base) => {
+                let address = base + u64::from(offset);
+                // SAFETY: This address is in the published ECAM MMIO window.
+                unsafe {
+                    match width {
+                        4 => u32::from_le(core::ptr::read_volatile(address as *const u32)),
+                        2 => u32::from(u16::from_le(core::ptr::read_volatile(
+                            address as *const u16,
+                        ))),
+                        _ => u32::from(core::ptr::read_volatile(address as *const u8)),
+                    }
+                }
+            }
+            #[cfg(target_arch = "x86_64")]
+            Self::Legacy(slot) => legacy_cycle(slot, offset, |port| match width {
+                4 => read_port_ulong(port),
+                2 => u32::from(read_port_ushort(port)),
+                _ => u32::from(read_port_uchar(port)),
+            }),
+        }
+    }
+
+    fn write(&self, offset: u16, width: u16, value: u32) {
+        match *self {
+            Self::Ecam(base) => {
+                let address = base + u64::from(offset);
+                // SAFETY: This address is in the published ECAM MMIO window.
+                unsafe {
+                    match width {
+                        4 => core::ptr::write_volatile(address as *mut u32, value.to_le()),
+                        2 => core::ptr::write_volatile(address as *mut u16, (value as u16).to_le()),
+                        _ => core::ptr::write_volatile(address as *mut u8, value as u8),
+                    }
+                }
+            }
+            #[cfg(target_arch = "x86_64")]
+            Self::Legacy(slot) => legacy_cycle(slot, offset, |port| match width {
+                4 => write_port_ulong(port, value),
+                2 => write_port_ushort(port, value as u16),
+                _ => write_port_uchar(port, value as u8),
+            }),
+        }
     }
 }
 
-/// write 32-bit via legacy CF8/CFC.
-#[cfg(target_arch = "x86_64")]
-fn legacy_write32(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
-    let addr = legacy_addr(bus, dev, func, offset);
-    write_port_ulong(PCI_CONFIG_ADDRESS, addr);
-    write_port_ulong(PCI_CONFIG_DATA, value);
-}
-
-// =====================================================================
-// Public API — config access
-// =====================================================================
-
-/// read a 32-bit value from PCI configuration space.
-/// Uses ECAM if available, legacy CF8/CFC otherwise.
+/// Read aligned PCI configuration registers within the first 256 bytes.
 pub fn read_config_dword(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
-    if use_ecam() {
-        ecam_read32(bus, dev, func, offset)
-    } else {
-        #[cfg(target_arch = "x86_64")]
-        {
-            legacy_read32(bus, dev, func, offset)
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            0
-        }
+    ConfigAccess::new(bus, dev, func)
+        .map_or(u32::MAX, |config| config.read(u16::from(offset & !3), 4))
+}
+
+pub fn write_config_dword(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
+    if let Some(config) = ConfigAccess::new(bus, dev, func) {
+        config.write(u16::from(offset & !3), 4, value);
     }
 }
 
-/// write a 32-bit value to PCI configuration space.
-pub fn write_config_dword(bus: u8, dev: u8, func: u8, offset: u8, value: u32) {
-    if use_ecam() {
-        ecam_write32(bus, dev, func, offset, value)
-    } else {
-        #[cfg(target_arch = "x86_64")]
-        {
-            legacy_write32(bus, dev, func, offset, value);
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            let _ = (bus, dev, func, offset, value);
-        }
+/// Decode BUS_DATA_TYPE, BusNumber and PCI_SLOT_NUMBER for the supported segment.
+fn config_slot(bus_data_type: u32, bus_number: u32, slot_number: u32) -> Option<ConfigAccess> {
+    const PCI_CONFIGURATION: u32 = 4;
+    if bus_data_type != PCI_CONFIGURATION || bus_number > 255 || slot_number > 255 {
+        return None;
     }
+    ConfigAccess::new(
+        bus_number as u8,
+        (slot_number & 31) as u8,
+        (slot_number >> 5) as u8,
+    )
+}
+
+fn transfer_config(
+    offset: u32,
+    length: usize,
+    limit: u16,
+    mut transfer: impl FnMut(u16, u16, usize),
+) -> u32 {
+    if offset >= u32::from(limit) {
+        return 0;
+    }
+    let mut register = offset as u16;
+    let end = register + length.min(usize::from(limit - register)) as u16;
+    while register < end {
+        let width = if register & 3 == 0 && end - register >= 4 {
+            4
+        } else if register & 1 == 0 && end - register >= 2 {
+            2
+        } else {
+            1
+        };
+        transfer(register, width, usize::from(register) - offset as usize);
+        register += width;
+    }
+    u32::from(end) - offset
+}
+
+pub fn get_bus_data(
+    bus_data_type: u32,
+    bus: u32,
+    slot: u32,
+    offset: u32,
+    buffer: &mut [u8],
+) -> u32 {
+    let Some(config) = config_slot(bus_data_type, bus, slot) else {
+        return 0;
+    };
+    if buffer.is_empty() || offset >= u32::from(config.limit()) {
+        return 0;
+    }
+    if config.read(0, 2) == 0xffff {
+        if offset != 0 {
+            return 0;
+        }
+        let count = buffer.len().min(2);
+        buffer[..count].fill(0xff);
+        return count as u32;
+    }
+    transfer_config(offset, buffer.len(), config.limit(), |reg, width, index| {
+        let value = config.read(reg, width).to_le_bytes();
+        let width = usize::from(width);
+        buffer[index..index + width].copy_from_slice(&value[..width]);
+    })
+}
+
+pub fn set_bus_data(bus_data_type: u32, bus: u32, slot: u32, offset: u32, buffer: &[u8]) -> u32 {
+    let Some(config) = config_slot(bus_data_type, bus, slot) else {
+        return 0;
+    };
+    if buffer.is_empty() || offset >= u32::from(config.limit()) || config.read(0, 2) == 0xffff {
+        return 0;
+    }
+    // The WDK contract protects the bridge header from native callers.
+    if offset < 256 && config.read(0x0e, 1) & 0x7f == 1 {
+        return 0;
+    }
+    transfer_config(offset, buffer.len(), config.limit(), |reg, width, index| {
+        let mut value = [0; 4];
+        let count = usize::from(width);
+        value[..count].copy_from_slice(&buffer[index..index + count]);
+        config.write(reg, width, u32::from_le_bytes(value));
+    })
 }
 
 /// Decoded PCI base address register.
@@ -337,50 +407,27 @@ pub fn probe_bar(bus: u8, dev: u8, func: u8, index: u8) -> Option<BarInfo> {
     Some(BarInfo { base, size, io })
 }
 
-/// read a 16-bit value from PCI configuration space.
 pub fn read_config_word(bus: u8, dev: u8, func: u8, offset: u8) -> u16 {
-    let aligned = offset & !0x03;
-    let shift = (offset & 0x02) * 8;
-    let dword = read_config_dword(bus, dev, func, aligned);
-    ((dword >> shift) & 0xFFFF) as u16
+    ConfigAccess::new(bus, dev, func).map_or(u16::MAX, |config| {
+        config.read(u16::from(offset & !1), 2) as u16
+    })
 }
 
-/// write a 16-bit value to PCI configuration space.
 pub fn write_config_word(bus: u8, dev: u8, func: u8, offset: u8, value: u16) {
-    let aligned = offset & !0x03;
-    let shift = (offset & 0x02) * 8;
-    let mask = !(0xFFFFu32 << shift);
-    let dword = read_config_dword(bus, dev, func, aligned);
-    write_config_dword(
-        bus,
-        dev,
-        func,
-        aligned,
-        (dword & mask) | (((value as u32) & 0xFFFF) << shift),
-    );
+    if let Some(config) = ConfigAccess::new(bus, dev, func) {
+        config.write(u16::from(offset & !1), 2, u32::from(value));
+    }
 }
 
-/// read an 8-bit value from PCI configuration space.
 pub fn read_config_byte(bus: u8, dev: u8, func: u8, offset: u8) -> u8 {
-    let aligned = offset & !0x03;
-    let shift = (offset & 0x03) * 8;
-    let dword = read_config_dword(bus, dev, func, aligned);
-    ((dword >> shift) & 0xFF) as u8
+    ConfigAccess::new(bus, dev, func)
+        .map_or(u8::MAX, |config| config.read(u16::from(offset), 1) as u8)
 }
 
-/// write an 8-bit value to PCI configuration space.
 pub fn write_config_byte(bus: u8, dev: u8, func: u8, offset: u8, value: u8) {
-    let aligned = offset & !0x03;
-    let shift = (offset & 0x03) * 8;
-    let mask = !(0xFFu32 << shift);
-    let dword = read_config_dword(bus, dev, func, aligned);
-    write_config_dword(
-        bus,
-        dev,
-        func,
-        aligned,
-        (dword & mask) | (((value as u32) & 0xFF) << shift),
-    );
+    if let Some(config) = ConfigAccess::new(bus, dev, func) {
+        config.write(u16::from(offset), 1, u32::from(value));
+    }
 }
 
 // =====================================================================
@@ -395,6 +442,8 @@ pub struct PciDevice {
     pub function: u8,
     pub vendor_id: u16,
     pub device_id: u16,
+    /// Type 0 subsystem vendor and device, respectively.
+    pub subsystem: Option<(u16, u16)>,
     pub class_code: u8,
     pub subclass: u8,
     pub prog_if: u8,
@@ -420,7 +469,7 @@ impl PciDevice {
 // =====================================================================
 
 const MAX_PCI_DEVICES: usize = 64;
-pub const MAX_BUSES: usize = 64;
+pub const MAX_BUSES: usize = 256;
 
 /// PciDevice cache. We use a struct that includes a `valid` flag
 /// rather than `Option<PciDevice>` so the array is a plain
@@ -456,6 +505,7 @@ static PCI_CACHE: PciDeviceCache = PciDeviceCache {
             function: 0,
             vendor_id: 0,
             device_id: 0,
+            subsystem: None,
             class_code: 0,
             subclass: 0,
             prog_if: 0,
@@ -490,74 +540,34 @@ fn published_devices() -> &'static [PciDevice] {
 }
 
 // =====================================================================
-// Diagnostics
-// =====================================================================
-
-static mut PCI_LAST_BUS: u8 = 0;
-static mut PCI_LAST_DEV: u8 = 0;
-static mut PCI_LAST_FUNC: u8 = 0;
-static mut PCI_LAST_REG: u8 = 0;
-pub static mut PCI_LAST_VALUE: u32 = 0;
-static mut PCI_LAST_ECAM_ADDR: u64 = 0;
-
-fn record_config_read(bus: u8, dev: u8, func: u8, reg: u8) {
-    unsafe {
-        PCI_LAST_BUS = bus;
-        PCI_LAST_DEV = dev;
-        PCI_LAST_FUNC = func;
-        PCI_LAST_REG = reg;
-    }
-}
-
-fn record_ecam_addr(addr: u64) {
-    unsafe {
-        PCI_LAST_ECAM_ADDR = addr;
-    }
-}
-
-/// Dump the last access info to the serial console.
-pub fn dump_last_access() {
-    {
-        if use_ecam() {
-            //             // // kprintln!("  [PCI] last ECAM addr=0x{:016x}", PCI_LAST_ECAM_ADDR);
-        } else {
-            //             // // kprintln!("  [PCI] last access: bus={} dev={} func={} reg=0x{:02x}",
-            // //                      PCI_LAST_BUS, PCI_LAST_DEV, PCI_LAST_FUNC, PCI_LAST_REG);
-        }
-    }
-}
-
-// =====================================================================
 // Low-level probe
 // =====================================================================
 
-/// Fast check: is a device present?
-fn is_present(bus: u8, dev: u8, func: u8) -> bool {
-    let id = read_config_dword(bus, dev, func, 0);
-    record_config_read(bus, dev, func, 0);
-    id != 0xFFFF_FFFF
-}
-
 /// Probe one (bus, dev, func) slot.
 fn probe_slot(bus: u8, dev: u8, func: u8) -> Option<PciDevice> {
-    if !is_present(bus, dev, func) {
+    let reg0 = read_config_dword(bus, dev, func, 0);
+    if reg0 as u16 == 0xffff {
         return None;
     }
-    let reg0 = read_config_dword(bus, dev, func, 0);
     let reg2 = read_config_dword(bus, dev, func, 8);
     let reg3 = read_config_dword(bus, dev, func, 0x0C);
     let reg15 = read_config_dword(bus, dev, func, 0x3C);
-    record_config_read(bus, dev, func, 0);
+    let header_type = (reg3 >> 16) as u8;
+    let subsystem = (header_type & 0x7f == 0).then(|| {
+        let id = read_config_dword(bus, dev, func, 0x2c);
+        (id as u16, (id >> 16) as u16)
+    });
     Some(PciDevice {
         bus,
         device: dev,
         function: func,
         vendor_id: (reg0 & 0xFFFF) as u16,
         device_id: ((reg0 >> 16) & 0xFFFF) as u16,
+        subsystem,
         class_code: ((reg2 >> 24) & 0xFF) as u8,
         subclass: ((reg2 >> 16) & 0xFF) as u8,
         prog_if: ((reg2 >> 8) & 0xFF) as u8,
-        header_type: ((reg3 >> 16) & 0xFF) as u8,
+        header_type,
         irq: ((reg15 & 0xFF) as u8).min(23),
         revision: (reg2 & 0xFF) as u8,
     })
@@ -567,41 +577,53 @@ fn probe_slot(bus: u8, dev: u8, func: u8) -> Option<PciDevice> {
 // Enumeration — no heap allocation
 // =====================================================================
 
-/// Scan one bus, collect devices into the cache, and return the count
-/// of P2P bridges found.
-fn scan_bus(bus: u8) -> usize {
-    let mut bridge_count: usize = 0;
+fn scan_bus(bus: u8, mut discovered: impl FnMut(PciDevice)) {
     for dev in 0..32u8 {
-        if is_present(bus, dev, 0) {
-            if let Some(d) = probe_slot(bus, dev, 0) {
-                cache_push(d);
-                if d.is_p2p_bridge() {
-                    bridge_count += 1;
-                }
-                if d.is_multifunction() {
-                    for func in 1..8u8 {
-                        if is_present(bus, dev, func) {
-                            if let Some(mf) = probe_slot(bus, dev, func) {
-                                cache_push(mf);
-                            }
-                        }
-                    }
+        let Some(device) = probe_slot(bus, dev, 0) else {
+            continue;
+        };
+        discovered(device);
+        if device.is_multifunction() {
+            for func in 1..8u8 {
+                if let Some(function) = probe_slot(bus, dev, func) {
+                    discovered(function);
                 }
             }
         }
     }
-    bridge_count
 }
 
-/// BFS enumeration using a fixed-size bridge queue (no heap).
-/// On q35/QEMU there are no P2P bridges, so bridge_count will be 0
-/// and this just scans bus 0..63.
+/// Walk firmware-configured PCI-to-PCI bridges without assigning bus numbers.
 fn enumerate_recursive() {
-    // On q35 the root bus has no P2P bridges, so a fixed walk of
-    // MAX_BUSES is enough. Real hardware enumeration would need a
-    // proper DFS with a bridge queue; for the VM case this is a
-    // no-op stub.
-    let _ = scan_bus(0);
+    let root_bus = ecam_base().map_or(0, |_| *ecam_bus_range().start());
+    let mut seen = [false; MAX_BUSES];
+    let mut queue = [0u8; MAX_BUSES];
+    queue[0] = root_bus;
+    seen[usize::from(root_bus)] = true;
+    let mut queued = 1;
+    let mut next = 0;
+    while next < queued {
+        let bus = queue[next];
+        next += 1;
+        scan_bus(bus, |device| {
+            cache_push(device);
+            if device.is_p2p_bridge() && device.header_type & 0x7f == 1 {
+                let buses = read_config_dword(bus, device.device, device.function, 0x18);
+                let primary = buses as u8;
+                let secondary = (buses >> 8) as u8;
+                let subordinate = (buses >> 16) as u8;
+                if primary == bus
+                    && secondary > bus
+                    && secondary <= subordinate
+                    && !seen[usize::from(secondary)]
+                {
+                    seen[usize::from(secondary)] = true;
+                    queue[queued] = secondary;
+                    queued += 1;
+                }
+            }
+        });
+    }
 }
 
 /// Enumerate all PCI buses and cache results. Safe to call multiple
@@ -704,20 +726,9 @@ pub fn disable_bus_mastering(dev: &PciDevice) {
 // Init
 // =====================================================================
 
-/// Initialize the PCI subsystem. Sets up the configuration access
-/// method (ECAM from MCFG, or legacy CF8/CFC) and flushes the
-/// PCI bridge config space.
+/// Initialize the PCI configuration access method.
 pub fn init() {
     setup_config_method();
-    // Verify the ISA bridge is reachable.
-    let isa_bridge = read_config_dword(0, 31, 0, 0);
-    record_config_read(0, 31, 0, 0);
-    //     // // kprintln!("  [PCI] ISA bridge id=0x{:08x}", isa_bridge);
-    if isa_bridge != 0xFFFF_FFFF {
-        //         // // kprintln!("  [PCI] PCI subsystem ready");
-    } else {
-        //         // // kprintln!("  [PCI] WARNING: ISA bridge not found on bus 0");
-    }
 }
 
 #[cfg(test)]

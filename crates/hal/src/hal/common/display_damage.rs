@@ -28,14 +28,23 @@ impl DisplayDamage {
             let (left, top, right, bottom) = if old == 0 {
                 (x, y, right, bottom)
             } else {
-                (x.min((old & 0xffff) as u32), y.min(((old >> 16) & 0xffff) as u32),
-                 right.max(((old >> 32) & 0xffff) as u32), bottom.max((old >> 48) as u32))
+                (
+                    x.min((old & 0xffff) as u32),
+                    y.min(((old >> 16) & 0xffff) as u32),
+                    right.max(((old >> 32) & 0xffff) as u32),
+                    bottom.max((old >> 48) as u32),
+                )
             };
-            let next = left as u64 | ((top as u64) << 16)
-                | ((right as u64) << 32) | ((bottom as u64) << 48);
+            let next = left as u64
+                | ((top as u64) << 16)
+                | ((right as u64) << 32)
+                | ((bottom as u64) << 48);
             // Release even when already covered: the consumer must observe
             // framebuffer writes made since the previous mark.
-            match self.0.compare_exchange_weak(old, next, Ordering::AcqRel, Ordering::Acquire) {
+            match self
+                .0
+                .compare_exchange_weak(old, next, Ordering::AcqRel, Ordering::Acquire)
+            {
                 Ok(_) => return,
                 Err(current) => old = current,
             }
@@ -44,11 +53,17 @@ impl DisplayDamage {
 
     pub fn take(&self) -> Option<DamageRect> {
         let packed = self.0.swap(0, Ordering::AcqRel);
-        if packed == 0 { return None; }
+        if packed == 0 {
+            return None;
+        }
         let x = (packed & 0xffff) as u32;
         let y = ((packed >> 16) & 0xffff) as u32;
-        Some(DamageRect { x, y, width: ((packed >> 32) & 0xffff) as u32 - x,
-                          height: (packed >> 48) as u32 - y })
+        Some(DamageRect {
+            x,
+            y,
+            width: ((packed >> 32) & 0xffff) as u32 - x,
+            height: (packed >> 48) as u32 - y,
+        })
     }
 }
 
@@ -61,7 +76,15 @@ mod tests {
         assert_eq!(damage.take(), None);
         damage.mark(400, 300, 32, 32);
         damage.mark(404, 302, 32, 32);
-        assert_eq!(damage.take(), Some(DamageRect { x:400, y:300, width:36, height:34 }));
+        assert_eq!(
+            damage.take(),
+            Some(DamageRect {
+                x: 400,
+                y: 300,
+                width: 36,
+                height: 34
+            })
+        );
         assert_eq!(damage.take(), None);
     }
     #[test]
@@ -70,7 +93,15 @@ mod tests {
         damage.mark(0, 0, 1024, 768);
         damage.take();
         damage.mark(10, 20, 1, 1);
-        assert_eq!(damage.take(), Some(DamageRect { x:10,y:20,width:1,height:1 }));
+        assert_eq!(
+            damage.take(),
+            Some(DamageRect {
+                x: 10,
+                y: 20,
+                width: 1,
+                height: 1
+            })
+        );
         damage.mark(u32::MAX, 0, 5, 5);
         damage.mark(1, 1, 0, 20);
         assert_eq!(damage.take(), None);

@@ -21,5 +21,7 @@ pub fn init_cpu_interface() {
 /// No assumption about logical CPU numbering or GIC target bit order is needed.
 pub fn broadcast_shootdown() {
     // SAFETY: SGIR is a write-only device register on this platform.
-    unsafe { write_volatile((DISTRIBUTOR + 0xf00) as *mut u32, (1 << 24) | 15); }
+    unsafe {
+        write_volatile((DISTRIBUTOR + 0xf00) as *mut u32, (1 << 24) | 15);
+    }
 }

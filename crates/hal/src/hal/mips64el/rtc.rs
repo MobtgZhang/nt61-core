@@ -21,16 +21,21 @@ fn transaction<T>(operation: impl FnOnce(usize) -> T) -> Option<T> {
 }
 
 pub fn query_real_time_clock() -> Option<TimeFields> {
-    transaction(|base| rtc::read_goldfish(|offset| unsafe {
-        let value = core::ptr::read_volatile((base + offset) as *const u32);
-        fence(Ordering::SeqCst);
-        value
-    }))?
+    transaction(|base| {
+        rtc::read_goldfish(|offset| unsafe {
+            let value = core::ptr::read_volatile((base + offset) as *const u32);
+            fence(Ordering::SeqCst);
+            value
+        })
+    })?
 }
 
 pub fn set_real_time_clock(time: &TimeFields) -> bool {
-    transaction(|base| rtc::write_goldfish(time, |offset, value| unsafe {
-        core::ptr::write_volatile((base + offset) as *mut u32, value);
-        fence(Ordering::SeqCst);
-    })).unwrap_or(false)
+    transaction(|base| {
+        rtc::write_goldfish(time, |offset, value| unsafe {
+            core::ptr::write_volatile((base + offset) as *mut u32, value);
+            fence(Ordering::SeqCst);
+        })
+    })
+    .unwrap_or(false)
 }
