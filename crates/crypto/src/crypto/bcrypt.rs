@@ -462,7 +462,8 @@ pub unsafe extern "C" fn bcrypt_encrypt(
                 Ok(key) => key,
                 Err(_) => return STATUS_INVALID_PARAMETER,
             };
-            let Ok(ciphertext) = crate::crypto::cipher::tdes_cbc_encrypt(&key, &iv_bytes, input_data)
+            let Ok(ciphertext) =
+                crate::crypto::cipher::tdes_cbc_encrypt(&key, &iv_bytes, input_data)
             else {
                 return STATUS_INVALID_PARAMETER;
             };
@@ -528,7 +529,8 @@ pub unsafe extern "C" fn bcrypt_decrypt(
                 Ok(key) => key,
                 Err(_) => return STATUS_INVALID_PARAMETER,
             };
-            let Ok(plaintext) = crate::crypto::cipher::tdes_cbc_decrypt(&key, &iv_bytes, input_data)
+            let Ok(plaintext) =
+                crate::crypto::cipher::tdes_cbc_decrypt(&key, &iv_bytes, input_data)
             else {
                 return STATUS_INVALID_PARAMETER;
             };

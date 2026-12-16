@@ -220,7 +220,12 @@ impl Aes256 {
             }
         }
         for (round_key, group) in words.as_chunks::<4>().0.iter().enumerate() {
-            for (destination, word) in round_keys[round_key].as_chunks_mut::<4>().0.iter_mut().zip(group) {
+            for (destination, word) in round_keys[round_key]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(group)
+            {
                 destination.copy_from_slice(word);
             }
         }
