@@ -474,12 +474,18 @@ impl OptionalService {
     fn entry(self) -> ServiceEntry {
         let (name, display, image, start, dependencies): (_, _, _, _, &[_]) = match self {
             Self::Telnet => (
-                "TlntSvr", "Telnet", r"C:\Windows\System32\tlntsvr.exe",
-                ServiceStartType::Disabled, &["RPCSS", "TCPIP", "seclogon"],
+                "TlntSvr",
+                "Telnet",
+                r"C:\Windows\System32\tlntsvr.exe",
+                ServiceStartType::Disabled,
+                &["RPCSS", "TCPIP", "seclogon"],
             ),
             Self::Web => (
-                "W3SVC", "World Wide Web Publishing Service", r"C:\Windows\System32\svchost.exe -k iissvcs",
-                ServiceStartType::AutoStart, &[],
+                "W3SVC",
+                "World Wide Web Publishing Service",
+                r"C:\Windows\System32\svchost.exe -k iissvcs",
+                ServiceStartType::AutoStart,
+                &[],
             ),
         };
         let mut entry = ServiceEntry::new();
@@ -1098,7 +1104,8 @@ pub fn enumerate_services_by_state(state_filter: ServiceState) -> Vec<String> {
     let mut result = Vec::new();
 
     for i in 0..state.service_count {
-        if state.services[i].name[0] != 0 && state.services[i].status.current_state == state_filter {
+        if state.services[i].name[0] != 0 && state.services[i].status.current_state == state_filter
+        {
             let name = String::from_utf16_lossy(&state.services[i].name)
                 .trim_end_matches('\0')
                 .into();
@@ -1395,7 +1402,16 @@ pub fn query_service_info(service_name: &str) -> Option<ServiceInfo> {
 }
 
 /// One coherent, lightweight snapshot; no repeated name lookup or entry cloning.
-pub fn service_snapshot() -> Vec<(String, String, String, ServiceStatus, u32, ServiceStartType, String, bool)> {
+pub fn service_snapshot() -> Vec<(
+    String,
+    String,
+    String,
+    ServiceStatus,
+    u32,
+    ServiceStartType,
+    String,
+    bool,
+)> {
     let state = SCM_STATE.lock();
     state.services[..state.service_count]
         .iter()

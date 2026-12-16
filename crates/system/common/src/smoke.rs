@@ -41,7 +41,8 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::ps::process::{
-    process_exists, PID_CSRSS, PID_IDLE, PID_LSASS, PID_SERVICES, PID_SMSS, PID_SYSTEM, PID_WINLOGON,
+    process_exists, PID_CSRSS, PID_IDLE, PID_LSASS, PID_SERVICES, PID_SMSS, PID_SYSTEM,
+    PID_WINLOGON,
 };
 use crate::ps::thread::THREAD_COUNT;
 

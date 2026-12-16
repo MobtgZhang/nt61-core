@@ -50,7 +50,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<FirewallPolicy, u32> {
 }
 
 pub(super) fn decode_rule(bytes: &[u8]) -> Option<(FirewallRule, &[u8])> {
-    let [direction @ (0 | 1), blocked @ (0 | 1), protocol, length, l1, l2, r1, r2, body @ ..] = bytes
+    let [direction @ (0 | 1), blocked @ (0 | 1), protocol, length, l1, l2, r1, r2, body @ ..] =
+        bytes
     else {
         return None;
     };

@@ -17,14 +17,18 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 #[path = "guest_registry.rs"]
 mod guest_registry;
+pub use guest_registry::start_optional_services;
 pub(crate) use guest_registry::{apply_for_restart, restore_points};
 pub(crate) use guest_registry::{
     change_firewall_rule, firewall_policy, firewall_rules, restore_firewall_policy,
     update_firewall_policy,
 };
-pub(crate) use guest_registry::{optional_features, restore_optional_services, set_optional_features};
-pub use guest_registry::start_optional_services;
-pub(crate) use guest_registry::{set_tftp_client_enabled, set_uac_level, tftp_client_enabled, uac_level};
+pub(crate) use guest_registry::{
+    optional_features, restore_optional_services, set_optional_features,
+};
+pub(crate) use guest_registry::{
+    set_tftp_client_enabled, set_uac_level, tftp_client_enabled, uac_level,
+};
 
 /// Read the same Run registrations seen by the guest Win32 registry APIs.
 pub fn startup_registry(token: &crate::se::token::Token) -> Result<Vec<u8>, u32> {
@@ -50,7 +54,8 @@ pub fn startup_registry(token: &crate::se::token::Token) -> Result<Vec<u8>, u32>
                 bytes.extend_from_slice(command.as_bytes());
             }
         }
-    }).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    })
+    .map_err(|_| STATUS_INVALID_PARAMETER)?;
     result.map(|()| bytes)
 }
 
@@ -61,9 +66,16 @@ pub fn desktop_registry(
 ) -> Result<Vec<u8>, u32> {
     use nt61_abi::desktop_bridge::*;
     let (root_name, key) = path.split_once('\\').unwrap_or((path, ""));
-    let roots = ["HKEY_CLASSES_ROOT", "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE",
-        "HKEY_USERS", "HKEY_CURRENT_CONFIG"];
-    let root = roots.iter().position(|name| name.eq_ignore_ascii_case(root_name))
+    let roots = [
+        "HKEY_CLASSES_ROOT",
+        "HKEY_CURRENT_USER",
+        "HKEY_LOCAL_MACHINE",
+        "HKEY_USERS",
+        "HKEY_CURRENT_CONFIG",
+    ];
+    let root = roots
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(root_name))
         .ok_or(STATUS_INVALID_PARAMETER)? as u8;
     if key.starts_with('\\') || key.ends_with('\\') || key.contains("\\\\") || key.contains('\0') {
         return Err(STATUS_INVALID_PARAMETER);
@@ -137,7 +149,8 @@ pub fn desktop_registry(
                 state.desktop_snapshot(root, key, &mut output)
             }
         });
-    }).map_err(status)?;
+    })
+    .map_err(status)?;
     result.map_err(status)?;
     if edit.is_some() {
         if root == 1 {

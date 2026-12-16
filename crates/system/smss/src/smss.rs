@@ -1341,6 +1341,7 @@ pub fn load_and_create_process(
         }
     };
     crate::hal::serial::write_string_always("[SMSS] read PE done\r\n");
+    crate::arch::boot::poll_boot_animation();
     crate::hal::serial::write_string_always("[SMSS] PE len=");
     crate::hal::serial::write_hex_u64_always(pe_data.len() as u64);
     crate::hal::serial::write_string_always("\r\n[SMSS] PE head=");
@@ -1391,6 +1392,7 @@ pub fn load_and_create_process(
         main_thread: process.main_thread,
     };
     crate::hal::serial::write_string_always("[SMSS] load_and_create_process done\r\n");
+    crate::arch::boot::poll_boot_animation();
     boot_println!("[SMSS] Returning Ok result");
     Ok(r)
 }
@@ -1712,12 +1714,18 @@ fn read_pe_from_ntfs_impl(fs: &crate::fs::ntfs::NtfsFileSystem, path: &str) -> O
     boot_println!("[SMSS] NTFS: open_file succeeded");
 
     let total_size = usize::try_from(handle.file_size).ok()?;
-    let mut buffer = PePoolBuffer::allocate(total_size)?;
+    let Some(mut buffer) = PePoolBuffer::allocate(total_size) else {
+        crate::hal::serial::write_string_always("[SMSS] NTFS image buffer allocation failed\r\n");
+        return None;
+    };
     let mut read_total = 0usize;
     while read_total < total_size {
         let end = total_size.min(read_total + 8192);
         let chunk = &mut buffer.as_mut_slice()[read_total..end];
-        let bytes_read = crate::fs::ntfs::read_file(fs, &mut handle, chunk).ok()?;
+        let Ok(bytes_read) = crate::fs::ntfs::read_file(fs, &mut handle, chunk) else {
+            crate::hal::serial::write_string_always("[SMSS] NTFS image data read failed\r\n");
+            return None;
+        };
         if bytes_read == 0 || bytes_read > chunk.len() {
             return None;
         }
@@ -2172,10 +2180,6 @@ pub fn start_boot_sequence() {
     // Phase 6: Launch CMD
     boot_println!("[BOOT] Phase 6: Launching CMD Shell...");
     *BOOT_COMPLETE.lock() = true;
-    // Release the display only after the boot animation's final frame.
-    // Otherwise its system thread overwrites the prompt after CMD starts.
-    crate::arch::boot::mark_boot_animation_complete();
-    crate::arch::boot::wait_boot_animation_finished();
     launch_cmd_shell();
 }
 
@@ -2220,8 +2224,6 @@ pub fn start_desktop_boot_sequence() -> ! {
     crate::rtl::windows_log::write_phase_header(13);
     boot_println!("    EXPLORER: explorer.exe Ring-3 entry");
     *BOOT_COMPLETE.lock() = true;
-    crate::arch::boot::mark_boot_animation_complete();
-    crate::arch::boot::wait_boot_animation_finished();
     crate::hal::serial::write_string_always("[SMSS] desktop launching logon\r\n");
     launch_logonui_then_explorer();
 }
@@ -2459,14 +2461,11 @@ pub fn launch_cmd_shell() -> ! {
                         user_rip,
                         user_rsp
                     );
+                        crate::arch::boot::finish_boot_animation();
                         crate::drivers::bootvid::set_gui_console_active(false);
                         crate::hal::serial::write_string_always("[CMD] clear console\r\n");
                         {
-                            // Give cmd.exe a clean canvas: wipe both the text
-                            // console and the bootvid LFB (which still shows the
-                            // boot menu text and the animation's white progress
-                            // bar) so the banner + C:\> land at the top-left
-                            // instead of being buried under boot-time leftovers.
+                            // Start the banner and prompt at the top left.
                             crate::hal::text_console::clear();
                             crate::drivers::bootvid::vid_clear_black();
                             crate::drivers::bootvid::vid_set_cursor_position(0, 0);
@@ -2581,10 +2580,13 @@ pub fn launch_logonui_then_explorer() -> ! {
                             "[BOOT]   Dispatching logonui.exe into Ring 3 (root=0x{:x} RIP=0x{:x} RSP=0x{:x})",
                             root_table_phys, user_rip, user_rsp
                         );
-                        crate::arch::boot::mark_boot_animation_complete();
-                        crate::hal::text_console::clear();
-                        crate::drivers::bootvid::vid_clear_black();
-                        crate::drivers::bootvid::vid_set_cursor_position(0, 0);
+                        // LogonUI prepares its first frame while playback
+                        // continues. The desktop blit releases the scanout.
+                        if !crate::arch::boot::is_boot_animation_running() {
+                            crate::hal::text_console::clear();
+                            crate::drivers::bootvid::vid_clear_black();
+                            crate::drivers::bootvid::vid_set_cursor_position(0, 0);
+                        }
                         crate::hal::serial::write_string_always("[LOGONUI] enter ring3\r\n");
                         crate::ke::scheduler::setup_bsp(main_thread);
                         crate::servers::start_optional_services();
@@ -2658,7 +2660,7 @@ pub fn launch_explorer_shell() -> ! {
                             user_rip,
                             user_rsp
                         );
-                        crate::arch::boot::mark_boot_animation_complete();
+                        crate::arch::boot::finish_boot_animation();
                         crate::hal::serial::write_string_always("[EXPLORER] clear console\r\n");
                         crate::hal::text_console::clear();
                         crate::drivers::bootvid::vid_clear_black();

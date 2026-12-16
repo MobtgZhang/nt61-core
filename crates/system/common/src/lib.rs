@@ -35,14 +35,14 @@ pub mod libs_smoke;
 pub mod pid1;
 pub mod pid2;
 pub mod server;
-pub mod telnet_client;
-mod web_service;
 #[path = "../../services/src/services.rs"]
 pub mod services;
 #[path = "../../smss/src/smss.rs"]
 pub mod smss;
 #[path = "../../sshd/src/sshd/mod.rs"]
 pub mod sshd;
+pub mod telnet_client;
+mod web_service;
 #[path = "../../wininit/src/wininit.rs"]
 pub mod wininit;
 #[path = "../../winlogon/src/winlogon.rs"]

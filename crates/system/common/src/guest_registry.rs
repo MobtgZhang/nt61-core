@@ -42,7 +42,11 @@ pub(crate) fn change_firewall_rule(add: bool, bytes: &[u8]) -> Result<(), u32> {
             }
             policy.rules.push(rule);
         } else {
-            let index = policy.rules.iter().position(|item| *item == rule).ok_or(1168u32)?;
+            let index = policy
+                .rules
+                .iter()
+                .position(|item| *item == rule)
+                .ok_or(1168u32)?;
             policy.rules.remove(index);
         }
         Ok(())
@@ -52,7 +56,8 @@ pub(crate) fn change_firewall_rule(add: bool, bytes: &[u8]) -> Result<(), u32> {
 fn read_firewall_policy(current: &mut Option<RegistryStore>) -> Result<FirewallPolicy, u32> {
     const REG_BINARY: u32 = 3;
     let store = load_software(current)?;
-    store.machine_software_value(FIREWALL_SETTINGS, "Policy", REG_BINARY)
+    store
+        .machine_software_value(FIREWALL_SETTINGS, "Policy", REG_BINARY)
         .map_or_else(|| Ok(FirewallPolicy::new()), firewall::decode)
 }
 
@@ -218,7 +223,11 @@ fn load_software(current: &mut Option<RegistryStore>) -> Result<&mut RegistrySto
 }
 
 const UAC_POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\System";
-const UAC_VALUES: [&str; 3] = ["ConsentPromptBehaviorAdmin", "PromptOnSecureDesktop", "EnableLUA"];
+const UAC_VALUES: [&str; 3] = [
+    "ConsentPromptBehaviorAdmin",
+    "PromptOnSecureDesktop",
+    "EnableLUA",
+];
 const UAC_LEVELS: [[u32; 3]; 4] = [[2, 1, 1], [5, 1, 1], [5, 0, 1], [0, 0, 0]];
 
 pub(crate) fn uac_level() -> Result<u8, u32> {
@@ -226,7 +235,9 @@ pub(crate) fn uac_level() -> Result<u8, u32> {
     let store = load_software(&mut current).map_err(machine_setting_status)?;
     let defaults = UAC_LEVELS[nt61_abi::session_bridge::UAC_DEFAULT_LEVEL as usize];
     let [consent, secure, enabled] = core::array::from_fn(|index| {
-        store.machine_software_dword(UAC_POLICY, UAC_VALUES[index]).unwrap_or(defaults[index])
+        store
+            .machine_software_dword(UAC_POLICY, UAC_VALUES[index])
+            .unwrap_or(defaults[index])
     });
     Ok(match (consent, secure, enabled) {
         (0, _, _) | (_, _, 0) => 3,
@@ -238,17 +249,19 @@ pub(crate) fn uac_level() -> Result<u8, u32> {
 
 pub(crate) fn set_uac_level(level: u8) -> Result<(), u32> {
     use nt61_abi::desktop_bridge::STATUS_INVALID_PARAMETER;
-    let values = UAC_LEVELS.get(level as usize).ok_or(STATUS_INVALID_PARAMETER)?;
+    let values = UAC_LEVELS
+        .get(level as usize)
+        .ok_or(STATUS_INVALID_PARAMETER)?;
     let updates = core::array::from_fn::<_, 3, _>(|index| (UAC_VALUES[index], values[index]));
     write_machine_settings(UAC_POLICY, &updates)
 }
 
 const OPTIONAL_FEATURES: &str = r"Software\NT61\OptionalFeatures";
+use crate::servers::services::{self, OptionalService};
 use nt61_abi::session_bridge::{
     FEATURE_IIS_WEB_SERVER, FEATURE_TELNET_CLIENT, FEATURE_TELNET_SERVER, FEATURE_TFTP_CLIENT,
     FEATURE_XPS_SERVICES,
 };
-use crate::servers::services::{self, OptionalService};
 const OPTIONAL_COMPONENTS: &[(u8, &str, bool)] = &[
     (FEATURE_TFTP_CLIENT, "TFTPClient", false),
     (FEATURE_TELNET_CLIENT, "TelnetClient", false),
@@ -268,12 +281,14 @@ pub(crate) fn tftp_client_enabled() -> Result<bool, u32> {
 pub(crate) fn optional_features() -> Result<u8, u32> {
     let mut current = lock();
     let store = load_software(&mut current).map_err(machine_setting_status)?;
-    Ok(OPTIONAL_COMPONENTS.iter().fold(0, |mask, &(flag, name, default)| {
-        let enabled = store
-            .machine_software_dword(OPTIONAL_FEATURES, name)
-            .unwrap_or(u32::from(default));
-        mask | if enabled == 1 { flag } else { 0 }
-    }))
+    Ok(OPTIONAL_COMPONENTS
+        .iter()
+        .fold(0, |mask, &(flag, name, default)| {
+            let enabled = store
+                .machine_software_dword(OPTIONAL_FEATURES, name)
+                .unwrap_or(u32::from(default));
+            mask | if enabled == 1 { flag } else { 0 }
+        }))
 }
 
 pub(crate) fn set_tftp_client_enabled(enabled: bool) -> Result<(), u32> {
@@ -297,9 +312,12 @@ pub fn start_optional_services() {
 }
 
 fn optional_service_changes(changed: u8, enabled: u8) -> Vec<(OptionalService, bool)> {
-    OPTIONAL_SERVICES.iter().filter_map(|&(bit, component)| {
-        (changed & bit != 0).then_some((component, enabled & bit != 0))
-    }).collect()
+    OPTIONAL_SERVICES
+        .iter()
+        .filter_map(|&(bit, component)| {
+            (changed & bit != 0).then_some((component, enabled & bit != 0))
+        })
+        .collect()
 }
 
 fn start_installed_web_service() {
@@ -309,27 +327,36 @@ fn start_installed_web_service() {
 }
 
 pub(crate) fn set_optional_features(changed: u8, enabled: u8) -> Result<(), u32> {
-    let supported = OPTIONAL_COMPONENTS.iter().fold(0, |mask, &(flag, _, _)| mask | flag);
+    let supported = OPTIONAL_COMPONENTS
+        .iter()
+        .fold(0, |mask, &(flag, _, _)| mask | flag);
     if changed == 0 || changed & !supported != 0 || enabled & !changed != 0 {
         return Err(nt61_abi::desktop_bridge::STATUS_INVALID_PARAMETER);
     }
     let updates: Vec<_> = OPTIONAL_COMPONENTS
         .iter()
-        .filter_map(|&(flag, name, _)| (changed & flag != 0).then_some((name, u32::from(enabled & flag != 0))))
+        .filter_map(|&(flag, name, _)| {
+            (changed & flag != 0).then_some((name, u32::from(enabled & flag != 0)))
+        })
         .collect();
     let mut current = lock();
     let changes = optional_service_changes(changed, enabled);
-    let restart_on_failure = if changed & FEATURE_IIS_WEB_SERVER != 0 && enabled & FEATURE_IIS_WEB_SERVER == 0 {
-        match services::stop_service_result("W3SVC") {
-            Ok(()) => true,
-            Err(1060 | 1062) => false,
-            Err(_) => return Err(0xc000_0184),
-        }
-    } else { false };
+    let restart_on_failure =
+        if changed & FEATURE_IIS_WEB_SERVER != 0 && enabled & FEATURE_IIS_WEB_SERVER == 0 {
+            match services::stop_service_result("W3SVC") {
+                Ok(()) => true,
+                Err(1060 | 1062) => false,
+                Err(_) => return Err(0xc000_0184),
+            }
+        } else {
+            false
+        };
     let result = services::update_optional_services(&changes, || {
         write_machine_settings_locked(&mut current, OPTIONAL_FEATURES, &updates)
     });
-    if (result.is_ok() && enabled & FEATURE_IIS_WEB_SERVER != 0) || (result.is_err() && restart_on_failure) {
+    if (result.is_ok() && enabled & FEATURE_IIS_WEB_SERVER != 0)
+        || (result.is_err() && restart_on_failure)
+    {
         start_installed_web_service();
     }
     result
@@ -348,7 +375,11 @@ fn write_machine_settings_locked(
         return Err(nt61_abi::desktop_bridge::STATUS_NOT_SUPPORTED);
     }
     let store = load_software(current).map_err(machine_setting_status)?;
-    let mut staged = Some(store.stage_software_dwords(path, updates).map_err(machine_setting_status)?);
+    let mut staged = Some(
+        store
+            .stage_software_dwords(path, updates)
+            .map_err(machine_setting_status)?,
+    );
     flush_software(&mut staged).map_err(machine_setting_status)?;
     staged.as_mut().unwrap().publish_changes();
     *current = staged;
@@ -357,8 +388,8 @@ fn write_machine_settings_locked(
 
 fn machine_setting_status(status: u32) -> u32 {
     match status {
-        8 => 0xc000_009a, // STATUS_INSUFFICIENT_RESOURCES
-        CORRUPT => 0xc000_014c, // STATUS_REGISTRY_CORRUPT
+        8 => 0xc000_009a,         // STATUS_INSUFFICIENT_RESOURCES
+        CORRUPT => 0xc000_014c,   // STATUS_REGISTRY_CORRUPT
         IO_FAILED => 0xc000_014d, // STATUS_REGISTRY_IO_FAILED
         _ => nt61_abi::desktop_bridge::STATUS_INVALID_PARAMETER,
     }

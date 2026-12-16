@@ -106,17 +106,22 @@ pub fn capture_output_byte(byte: u8) -> bool {
 pub(super) fn telnet_console(arguments: &str) -> u32 {
     let thread = crate::ps::thread::get_current_ethread();
     // SAFETY: the caller is the running thread and holds its process alive.
-    let console_owner = !thread.is_null() && unsafe {
-        let process = (*thread).threads_process;
-        !process.is_null() && (*process).unique_process_id == crate::servers::smss::PID_CMD
-    };
+    let console_owner = !thread.is_null()
+        && unsafe {
+            let process = (*thread).threads_process;
+            !process.is_null() && (*process).unique_process_id == crate::servers::smss::PID_CMD
+        };
     if !console_owner || !OUTPUT_CAPTURE.lock().is_empty() {
         serial_print(b"Start Telnet directly from an interactive console.\r\n");
         return 1;
     }
     super::telnet_client::run(arguments, |output| {
         serial_print(output);
-        Some(core::iter::from_fn(crate::hal::keyboard_input::try_read_byte).take(32).collect())
+        Some(
+            core::iter::from_fn(crate::hal::keyboard_input::try_read_byte)
+                .take(32)
+                .collect(),
+        )
     })
 }
 

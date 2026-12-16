@@ -192,7 +192,10 @@ mod tests {
         assert!(services::check_dependencies("RpcSs"));
 
         for handler in handlers {
-            assert!(services::set_service_status(handler, services::ServiceStatus::new()));
+            assert!(services::set_service_status(
+                handler,
+                services::ServiceStatus::new()
+            ));
         }
         assert!(!services::check_dependencies("RpcSs"));
     }

@@ -1,5 +1,5 @@
 //! Command-line Telnet client shared by the machine and desktop consoles.
-use crate::ke::sync::{NotificationEvent, wait_single};
+use crate::ke::sync::{wait_single, NotificationEvent};
 use crate::netstack::telnet::{ConnectError, Connection, DEFAULT_PORT};
 use alloc::{format, vec::Vec};
 use nt61_abi::session_bridge::FEATURE_TELNET_CLIENT;

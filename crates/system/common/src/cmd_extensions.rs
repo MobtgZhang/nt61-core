@@ -9,10 +9,10 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-#[path = "cmd_extensions/firewall.rs"]
-mod firewall;
 #[path = "cmd_extensions/defender.rs"]
 mod defender;
+#[path = "cmd_extensions/firewall.rs"]
+mod firewall;
 
 /// Commands from the Windows 7 A-Z reference recognized by this shell.
 const REFERENCE_COMMANDS: &[&str] = &[
@@ -533,7 +533,9 @@ fn service_command_status(command: &str, arguments: &str) -> u32 {
             )
         }
         _ => {
-            output_line("Supported operations: QUERY and QC (SC), START, STOP, PAUSE/CONTINUE (NET).");
+            output_line(
+                "Supported operations: QUERY and QC (SC), START, STOP, PAUSE/CONTINUE (NET).",
+            );
             return 50;
         }
     };
@@ -1694,16 +1696,42 @@ fn service_config_status(name: &str) -> u32 {
     };
     output_line("[SC] QueryServiceConfig SUCCESS");
     output_line(&format!("\r\nSERVICE_NAME: {}", service.name));
-    output_line(&format!("        TYPE               : {:x}  {type_name}", service.service_type as u32));
-    output_line(&format!("        START_TYPE         : {}   {start_name}", service.start_type as u32));
-    output_line(&format!("        ERROR_CONTROL      : {}   {error_name}", service.error_control as u32));
-    output_line(&format!("        BINARY_PATH_NAME   : {}", service.image_path));
-    output_line(&format!("        LOAD_ORDER_GROUP   : {}", service.load_order_group));
+    output_line(&format!(
+        "        TYPE               : {:x}  {type_name}",
+        service.service_type as u32
+    ));
+    output_line(&format!(
+        "        START_TYPE         : {}   {start_name}",
+        service.start_type as u32
+    ));
+    output_line(&format!(
+        "        ERROR_CONTROL      : {}   {error_name}",
+        service.error_control as u32
+    ));
+    output_line(&format!(
+        "        BINARY_PATH_NAME   : {}",
+        service.image_path
+    ));
+    output_line(&format!(
+        "        LOAD_ORDER_GROUP   : {}",
+        service.load_order_group
+    ));
     output_line(&format!("        TAG                : {}", service.tag_id));
-    output_line(&format!("        DISPLAY_NAME       : {}", service.display_name));
+    output_line(&format!(
+        "        DISPLAY_NAME       : {}",
+        service.display_name
+    ));
     let mut dependencies = service.dependencies;
-    dependencies.extend(service.dependency_groups.iter().map(|group| format!("+{group}")));
-    output_line(&format!("        DEPENDENCIES       : {}", dependencies.join("\r\n                           : ")));
+    dependencies.extend(
+        service
+            .dependency_groups
+            .iter()
+            .map(|group| format!("+{group}")),
+    );
+    output_line(&format!(
+        "        DEPENDENCIES       : {}",
+        dependencies.join("\r\n                           : ")
+    ));
     output_line(&format!("        SERVICE_START_NAME : {}", service.account));
     0
 }
@@ -2542,7 +2570,8 @@ fn cmd_cmdkey(arguments: &str) -> u32 {
     use crate::se::logonsession;
     use crate::se::token::ImpersonationLevel::{SecurityAnonymous, SecurityIdentification};
 
-    const USAGE: &str = "CMDKEY /list[:target] | /generic:target /user:username /pass:password | /delete:target";
+    const USAGE: &str =
+        "CMDKEY /list[:target] | /generic:target /user:username /pass:password | /delete:target";
     let Ok(args) = super::command_tools::arguments(arguments) else {
         output_line(USAGE);
         return 87;
@@ -2592,7 +2621,9 @@ fn cmd_cmdkey(arguments: &str) -> u32 {
                 found = true;
                 let target = String::from_utf16_lossy(&entry.target);
                 let user = String::from_utf16_lossy(&entry.username);
-                output_line(&format!("    Target: {target}\r\n    Type: Generic\r\n    User: {user}\r\n"));
+                output_line(&format!(
+                    "    Target: {target}\r\n    Type: Generic\r\n    User: {user}\r\n"
+                ));
             }
             if !found {
                 output_line("    * NONE *");
@@ -2605,10 +2636,14 @@ fn cmd_cmdkey(arguments: &str) -> u32 {
             let mut password = None;
             for option in options {
                 match option.split_once(':') {
-                    Some((name, value)) if name.eq_ignore_ascii_case("/user") && username.is_none() => {
+                    Some((name, value))
+                        if name.eq_ignore_ascii_case("/user") && username.is_none() =>
+                    {
                         username = Some(value);
                     }
-                    Some((name, value)) if name.eq_ignore_ascii_case("/pass") && password.is_none() => {
+                    Some((name, value))
+                        if name.eq_ignore_ascii_case("/pass") && password.is_none() =>
+                    {
                         password = Some(value);
                     }
                     _ => {
@@ -2647,7 +2682,9 @@ fn cmd_cmdkey(arguments: &str) -> u32 {
             1168
         }
         Err(error) => {
-            output_line(&format!("CMDKEY: The credential operation failed ({error})."));
+            output_line(&format!(
+                "CMDKEY: The credential operation failed ({error})."
+            ));
             error
         }
     }
@@ -2706,7 +2743,9 @@ fn cmd_defrag(arguments: &str) -> bool {
             output_line(&format!("Volume size: {total} bytes"));
             output_line(&format!("Free space: {free} bytes"));
             output_line(&format!("Files inspected: {files}"));
-            output_line(&format!("Fragmented data streams: {fragmented} of {streams}"));
+            output_line(&format!(
+                "Fragmented data streams: {fragmented} of {streams}"
+            ));
             output_line(&format!("Records excluded or skipped: {skipped}"));
         }
         Err(status) => output_line(&format!("Unable to analyze the volume (0x{status:08X}).")),
@@ -3450,7 +3489,9 @@ fn cmd_tftp(arguments: &str, cwd: &[u8]) -> u32 {
         output_line(USAGE);
         return 0;
     }
-    let binary = args.first().is_some_and(|arg| arg.eq_ignore_ascii_case("-i"));
+    let binary = args
+        .first()
+        .is_some_and(|arg| arg.eq_ignore_ascii_case("-i"));
     let args = &args[usize::from(binary)..];
     let [host, operation, source, tail @ ..] = args else {
         output_line(USAGE);
@@ -3459,8 +3500,11 @@ fn cmd_tftp(arguments: &str, cwd: &[u8]) -> u32 {
     let get = operation.eq_ignore_ascii_case("GET");
     let name = source.rsplit(['\\', '/']).next().unwrap_or("");
     let destination = tail.first().map_or(name, String::as_str);
-    if host.is_empty() || source.is_empty() || destination.is_empty()
-        || tail.len() > 1 || !(get || operation.eq_ignore_ascii_case("PUT"))
+    if host.is_empty()
+        || source.is_empty()
+        || destination.is_empty()
+        || tail.len() > 1
+        || !(get || operation.eq_ignore_ascii_case("PUT"))
     {
         output_line(USAGE);
         return 1;
@@ -3536,7 +3580,9 @@ fn read_tftp_source(path: &str, token: &crate::se::token::Token) -> Result<Vec<u
     use crate::arch::common::btl::io::FileLockKey;
     use crate::fs::system_volume;
     let opened = system_volume::open_guest_file(path, 1, 0x60, token, 1, 1)?;
-    let key = opened.identity.map(|record| FileLockKey { record, owner: 0 });
+    let key = opened
+        .identity
+        .map(|record| FileLockKey { record, owner: 0 });
     let mut data = Vec::new();
     let status = (|| {
         loop {

@@ -1,4 +1,6 @@
-use super::{decode_hive, flush_software, lock, read_exact, read_hive_bytes, system_volume, MAX_HIVE, PATH};
+use super::{
+    decode_hive, flush_software, lock, read_exact, read_hive_bytes, system_volume, MAX_HIVE, PATH,
+};
 use alloc::{format, string::String, vec::Vec};
 use nt61_abi::{desktop_bridge::*, session_bridge::*};
 
@@ -81,11 +83,14 @@ fn save_point(id: u64, description: &str, hive: &[u8]) -> Result<(), u32> {
 }
 
 fn next_id(ids: &[u64]) -> u64 {
-    crate::rtl::eventlog::current_filetime().max(ids.first().copied().unwrap_or(0).saturating_add(1))
+    crate::rtl::eventlog::current_filetime()
+        .max(ids.first().copied().unwrap_or(0).saturating_add(1))
 }
 
 fn stored_software() -> Result<Vec<u8>, u32> {
-    let bytes = read_hive_bytes().map_err(|_| REGISTRY_CORRUPT)?.ok_or(STATUS_NOT_FOUND)?;
+    let bytes = read_hive_bytes()
+        .map_err(|_| REGISTRY_CORRUPT)?
+        .ok_or(STATUS_NOT_FOUND)?;
     decode_hive(&bytes).map_err(|_| REGISTRY_CORRUPT)?;
     Ok(bytes)
 }
@@ -157,7 +162,11 @@ pub(crate) fn apply_for_restart(id: u64) -> Result<Vec<u8>, u32> {
     super::import(&mut imported, None, "", root).map_err(|_| REGISTRY_CORRUPT)?;
     flush_software(&mut registry).map_err(|_| REGISTRY_IO_FAILED)?;
     let original = stored_software()?;
-    save_point(next_id(&ids), "Before restoring the machine SOFTWARE hive", &original)?;
+    save_point(
+        next_id(&ids),
+        "Before restoring the machine SOFTWARE hive",
+        &original,
+    )?;
     if let Err(error) = system_volume::write(PATH, hive).and_then(|()| system_volume::flush()) {
         system_volume::write(PATH, &original).and_then(|()| system_volume::flush())?;
         return Err(error);
