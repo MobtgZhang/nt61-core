@@ -832,6 +832,7 @@ name = "nt61-registry"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.14.5",
+ "nt61-abi",
  "nt61-boot-types",
  "ntoskrnl",
  "spin",
