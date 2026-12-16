@@ -188,7 +188,11 @@ impl BatchParser {
                     false_branch,
                 } => {
                     let cond = self.evaluate_condition(&condition, executor)?;
-                    let branch = if cond { Some(true_branch) } else { false_branch };
+                    let branch = if cond {
+                        Some(true_branch)
+                    } else {
+                        false_branch
+                    };
                     if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
                         match self.classify_line(&branch) {
                             LineType::Goto(label) => self.handle_goto(&label)?,

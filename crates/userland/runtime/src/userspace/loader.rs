@@ -81,11 +81,20 @@ impl UserProgramLoader {
 
         // Cross-machine instructions require an owned translated context, never
         // a native IRET/SRET entry point into guest x86 bytes.
-        let (header, _, _, _) = crate::loader::parse_headers(bytes).ok_or(STATUS_INVALID_IMAGE_FORMAT)?;
-        let native_machine = if cfg!(target_arch = "x86_64") { 0x8664 }
-            else if cfg!(target_arch = "aarch64") { 0xaa64 }
-            else if cfg!(target_arch = "loongarch64") { 0x6264 } else { 0x5064 };
-        if header.machine != native_machine { return Err(STATUS_INVALID_IMAGE_FORMAT); }
+        let (header, _, _, _) =
+            crate::loader::parse_headers(bytes).ok_or(STATUS_INVALID_IMAGE_FORMAT)?;
+        let native_machine = if cfg!(target_arch = "x86_64") {
+            0x8664
+        } else if cfg!(target_arch = "aarch64") {
+            0xaa64
+        } else if cfg!(target_arch = "loongarch64") {
+            0x6264
+        } else {
+            0x5064
+        };
+        if header.machine != native_machine {
+            return Err(STATUS_INVALID_IMAGE_FORMAT);
+        }
 
         // ---- 2. Run the complete PE pipeline and map the image ------
         let mapping = crate::loader::load_named_image_into_user_address_space(
@@ -133,33 +142,47 @@ impl UserProgramLoader {
 
 /// Load actual mounted-volume PE bytes for the portable guest executor. The
 /// returned context must be resumed in bounded quanta, not entered natively.
-pub fn load_translated_image(image_path: &str, command_line: &str, directory: &str, observe: impl FnOnce(u16, u16))
-    -> Result<crate::arch::common::btl::pe::GuestImage, GuestLoadError> {
+pub fn load_translated_image(
+    image_path: &str,
+    command_line: &str,
+    directory: &str,
+    observe: impl FnOnce(u16, u16),
+) -> Result<crate::arch::common::btl::pe::GuestImage, GuestLoadError> {
     load_translated_image_with_environment(image_path, command_line, directory, None, observe)
 }
 
 pub fn load_translated_image_with_environment(
-    image_path: &str, command_line: &str, directory: &str, environment: Option<&[u8]>,
+    image_path: &str,
+    command_line: &str,
+    directory: &str,
+    environment: Option<&[u8]>,
     observe: impl FnOnce(u16, u16),
-)
-    -> Result<crate::arch::common::btl::pe::GuestImage, GuestLoadError> {
+) -> Result<crate::arch::common::btl::pe::GuestImage, GuestLoadError> {
     use crate::arch::common::btl::pe::{GuestImage, LinkError};
     let bytes = read_guest_pe(image_path).map_err(GuestLoadError::Read)?;
     if let Some(dos_offset) = bytes.get(0x3c..0x40) {
         let pe = u32::from_le_bytes(dos_offset.try_into().unwrap()) as usize;
         if let Some(header) = bytes.get(pe..).and_then(|tail| tail.get(..26)) {
             if &header[..4] == b"PE\0\0" {
-                observe(u16::from_le_bytes([header[4], header[5]]),
-                        u16::from_le_bytes([header[24], header[25]]));
+                observe(
+                    u16::from_le_bytes([header[4], header[5]]),
+                    u16::from_le_bytes([header[24], header[25]]),
+                );
             }
         }
     }
-    let application_directory = image_path.rsplit_once('\\').map_or(directory, |(parent, _)| parent);
-    let mut resolver = VolumeLibraries { application_directory };
+    let application_directory = image_path
+        .rsplit_once('\\')
+        .map_or(directory, |(parent, _)| parent);
+    let mut resolver = VolumeLibraries {
+        application_directory,
+    };
     let mut image = GuestImage::load_linked(&bytes, &mut resolver).map_err(GuestLoadError::Link)?;
-    image.set_process_parameters_with_environment(image_path, command_line, directory, environment)
+    image
+        .set_process_parameters_with_environment(image_path, command_line, directory, environment)
         .map_err(|error| GuestLoadError::Link(LinkError::Image(error)))?;
-    let language_setting = crate::fs::system_volume::read_at("C:\\Windows\\NT61\\ui-language", 0, 65);
+    let language_setting =
+        crate::fs::system_volume::read_at("C:\\Windows\\NT61\\ui-language", 0, 65);
     if let Ok(bytes) = language_setting {
         if bytes.len() <= 64 {
             if let Ok(language) = core::str::from_utf8(&bytes) {
@@ -179,7 +202,10 @@ pub enum GuestLoadError {
 }
 impl GuestLoadError {
     pub fn ntstatus(&self) -> u32 {
-        match self { Self::Read(status) => *status, Self::Link(error) => error.ntstatus() }
+        match self {
+            Self::Read(status) => *status,
+            Self::Link(error) => error.ntstatus(),
+        }
     }
 }
 impl core::fmt::Display for GuestLoadError {
@@ -200,7 +226,9 @@ fn read_guest_pe(path: &str) -> Result<alloc::vec::Vec<u8>, u32> {
         })
 }
 
-pub struct VolumeLibraries<'a> { pub application_directory: &'a str }
+pub struct VolumeLibraries<'a> {
+    pub application_directory: &'a str,
+}
 impl VolumeLibraries<'_> {
     fn system_directory(mode: crate::arch::common::btl::ir::DecodeMode) -> &'static str {
         use crate::arch::common::btl::ir::DecodeMode;
@@ -211,33 +239,54 @@ impl VolumeLibraries<'_> {
         }
     }
 
-    pub fn resolve_system_library(&self, name: &str, mode: crate::arch::common::btl::ir::DecodeMode)
-        -> Result<crate::arch::common::btl::pe::ResolvedLibrary, u32> {
+    pub fn resolve_system_library(
+        &self,
+        name: &str,
+        mode: crate::arch::common::btl::ir::DecodeMode,
+    ) -> Result<crate::arch::common::btl::pe::ResolvedLibrary, u32> {
         let path = alloc::format!("{}\\{name}", Self::system_directory(mode));
         let bytes = read_guest_pe(&path)?;
-        Ok(crate::arch::common::btl::pe::ResolvedLibrary { bytes, path: Some(path) })
+        Ok(crate::arch::common::btl::pe::ResolvedLibrary {
+            bytes,
+            path: Some(path),
+        })
     }
 }
 impl crate::arch::common::btl::pe::ImportResolver for VolumeLibraries<'_> {
-    fn read_library(&mut self, name: &str, mode: crate::arch::common::btl::ir::DecodeMode)
-        -> Result<alloc::vec::Vec<u8>, u32> {
-        self.resolve_library(name, mode).map(|library| library.bytes)
+    fn read_library(
+        &mut self,
+        name: &str,
+        mode: crate::arch::common::btl::ir::DecodeMode,
+    ) -> Result<alloc::vec::Vec<u8>, u32> {
+        self.resolve_library(name, mode)
+            .map(|library| library.bytes)
     }
 
-    fn resolve_library(&mut self, name: &str, mode: crate::arch::common::btl::ir::DecodeMode)
-        -> Result<crate::arch::common::btl::pe::ResolvedLibrary, u32> {
+    fn resolve_library(
+        &mut self,
+        name: &str,
+        mode: crate::arch::common::btl::ir::DecodeMode,
+    ) -> Result<crate::arch::common::btl::pe::ResolvedLibrary, u32> {
         use crate::arch::common::btl::pe::ResolvedLibrary;
         // Explicit paths must not be prefixed with the application directory.
         // IoServices already selected the caller's WOW64 filesystem view.
         if name.as_bytes().get(1) == Some(&b':') {
             let bytes = read_guest_pe(name)?;
-            return Ok(ResolvedLibrary { bytes, path: Some(name.into()) });
+            return Ok(ResolvedLibrary {
+                bytes,
+                path: Some(name.into()),
+            });
         }
         // A PE32 program must never bind to the host's 64-bit System32 DLLs.
         for directory in [self.application_directory, Self::system_directory(mode)] {
             let path = alloc::format!("{directory}\\{name}");
             match read_guest_pe(&path) {
-                Ok(bytes) => return Ok(ResolvedLibrary { bytes, path: Some(path) }),
+                Ok(bytes) => {
+                    return Ok(ResolvedLibrary {
+                        bytes,
+                        path: Some(path),
+                    })
+                }
                 Err(0xc000_0034 | 0xc000_003a | 0xc000_000f) => continue,
                 Err(status) => return Err(status),
             }
