@@ -10,7 +10,6 @@ pub fn install_kernel_handoff() -> u64 {
     ntoskrnl::arch::x86_64::ntoskrnl_handoff::install_handoff_pointer()
 }
 
-
 /// # Safety
 ///
 /// The entry must be executable mapped kernel code, `bi_ptr` must point to a

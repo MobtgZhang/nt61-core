@@ -1,24 +1,27 @@
 #[path = "mips64el_volume.rs"]
 mod system_volume;
 
+use crate::{HAL_IMAGE_PATH, KERNEL_IMAGE_PATH, SYSTEM_HIVE_PATHS};
 use core::ptr;
-use nt61_boot_types::boot_policy;
 use nt61_arch::mips64el::boot::{
     bochs::{self, Display},
     efi::{
-        self, jump_to_kernel, output, sync_instructions, BootServices, Handle, LoadedImage,
-        Pool, Status, SystemTable,
+        self, jump_to_kernel, output, sync_instructions, BootServices, Handle, LoadedImage, Pool,
+        Status, SystemTable,
     },
+    memory_map,
     pe::Kernel,
-    memory_map, qemu, FIRMWARE_RAM_ALIAS, KSEG0, LOW_RAM_END, PAGE,
+    qemu, FIRMWARE_RAM_ALIAS, KSEG0, LOW_RAM_END, PAGE,
 };
+use nt61_boot_types::boot_policy;
 use nt61_boot_types::{
-    boot_driver::{boot_machine, BOOT_VOLUME_DRIVER_PATH, NATIVE_DRIVER_MAX_PAGES, NATIVE_DRIVER_PAGE},
+    boot_driver::{
+        boot_machine, BOOT_VOLUME_DRIVER_PATH, NATIVE_DRIVER_MAX_PAGES, NATIVE_DRIVER_PAGE,
+    },
     boot_image::Header,
     boot_options::BootOptions,
     boot_types::{BootDriverLoadRecord, BootInfo, BootMode, LoadedHive},
 };
-use crate::{HAL_IMAGE_PATH, KERNEL_IMAGE_PATH, SYSTEM_HIVE_PATHS};
 use system_volume::SystemPartition;
 
 #[global_allocator]
@@ -44,8 +47,16 @@ pub(crate) unsafe fn os_loader_run(image: Handle, system: *const SystemTable) ->
     let console = (*system).console;
     let (mode, options) = load_policy(boot, image).unwrap_or((BootMode::Desktop, BootOptions(0)));
     let framebuffer_active = Display::is_active();
-    let qemu_ram = if framebuffer_active { qemu::installed_ram_bytes() } else { None };
-    let cpu_count = if qemu_ram.is_some() { u32::from(qemu::cpu_count().unwrap_or(1)) } else { 1 };
+    let qemu_ram = if framebuffer_active {
+        qemu::installed_ram_bytes()
+    } else {
+        None
+    };
+    let cpu_count = if qemu_ram.is_some() {
+        u32::from(qemu::cpu_count().unwrap_or(1))
+    } else {
+        1
+    };
     output(console, b"NT6.1 MIPS64EL winload\r\n");
     let partition = match SystemPartition::open(boot, image) {
         Ok(partition) => partition,
@@ -58,7 +69,10 @@ pub(crate) unsafe fn os_loader_run(image: Handle, system: *const SystemTable) ->
     let file = match partition.read_file(KERNEL_IMAGE_PATH, 128 << 20) {
         Ok(file) => file,
         Err(status) => {
-            output(console, b"Cannot read \\Windows\\System32\\ntoskrnl.exe\r\n");
+            output(
+                console,
+                b"Cannot read \\Windows\\System32\\ntoskrnl.exe\r\n",
+            );
             return status;
         }
     };
@@ -79,7 +93,10 @@ pub(crate) unsafe fn os_loader_run(image: Handle, system: *const SystemTable) ->
     let kernel_size = kernel.page_count as u64 * PAGE;
     let entry = kernel.entry;
     drop(file);
-    output(console, b"[WINLOAD] Loaded \\Windows\\System32\\ntoskrnl.exe (MIPS64EL PE32+)\r\n");
+    output(
+        console,
+        b"[WINLOAD] Loaded \\Windows\\System32\\ntoskrnl.exe (MIPS64EL PE32+)\r\n",
+    );
     let hal = match partition.read_file(HAL_IMAGE_PATH, 16 << 20) {
         Ok(file) => {
             let Some(image) = Kernel::parse_kind(file.bytes(), true) else {
@@ -101,15 +118,24 @@ pub(crate) unsafe fn os_loader_run(image: Handle, system: *const SystemTable) ->
         }
     };
     if hal.is_some() {
-        output(console, b"[WINLOAD] Loaded \\Windows\\System32\\hal.dll (MIPS64EL PE32+)\r\n");
+        output(
+            console,
+            b"[WINLOAD] Loaded \\Windows\\System32\\hal.dll (MIPS64EL PE32+)\r\n",
+        );
     }
     let driver = match map_volume_driver(boot, &partition) {
         Ok(driver) => {
-            output(console, b"[WINLOAD] Native BOOT_START mapped: volmgr.sys\r\n");
+            output(
+                console,
+                b"[WINLOAD] Native BOOT_START mapped: volmgr.sys\r\n",
+            );
             Some(driver)
         }
         Err(_) => {
-            output(console, b"[WINLOAD] Native BOOT_START unavailable: volmgr.sys\r\n");
+            output(
+                console,
+                b"[WINLOAD] Native BOOT_START unavailable: volmgr.sys\r\n",
+            );
             None
         }
     };
@@ -125,7 +151,10 @@ pub(crate) unsafe fn os_loader_run(image: Handle, system: *const SystemTable) ->
     };
     if volume.is_some() {
         if hal.is_none() {
-            output(console, b"Cannot find \\Windows\\System32\\hal.dll on the installed system\r\n");
+            output(
+                console,
+                b"Cannot find \\Windows\\System32\\hal.dll on the installed system\r\n",
+            );
             return efi::NOT_FOUND;
         }
         output(
@@ -134,10 +163,7 @@ pub(crate) unsafe fn os_loader_run(image: Handle, system: *const SystemTable) ->
         );
     }
     drop(partition);
-    output(
-        console,
-        b"MIPS64EL exiting EFI Boot Services\r\n",
-    );
+    output(console, b"MIPS64EL exiting EFI Boot Services\r\n");
     match exit_boot_services(boot, image, qemu_ram) {
         Ok((map, entries)) => {
             let handoff_address = kernel_base.add(kernel_size as usize).cast::<Handoff>();
@@ -182,7 +208,11 @@ pub(crate) unsafe fn os_loader_run(image: Handle, system: *const SystemTable) ->
             } else {
                 BootDriverLoadRecord::EMPTY
             };
-            handoff_address.write(Handoff { info, hives, driver: driver_record });
+            handoff_address.write(Handoff {
+                info,
+                hives,
+                driver: driver_record,
+            });
             core::mem::forget(mapped);
             core::mem::forget(hal);
             jump_to_kernel(
@@ -199,25 +229,52 @@ pub(crate) unsafe fn os_loader_run(image: Handle, system: *const SystemTable) ->
     }
 }
 
-unsafe fn map_volume_driver<'boot>(boot: &'boot BootServices, partition: &SystemPartition<'boot>)
-    -> Result<(MappedImage<'boot>, BootDriverLoadRecord), Status>
-{
-    let file = partition.read_file(BOOT_VOLUME_DRIVER_PATH,
-        (NATIVE_DRIVER_MAX_PAGES * NATIVE_DRIVER_PAGE) as u64)?;
+unsafe fn map_volume_driver<'boot>(
+    boot: &'boot BootServices,
+    partition: &SystemPartition<'boot>,
+) -> Result<(MappedImage<'boot>, BootDriverLoadRecord), Status> {
+    let file = partition.read_file(
+        BOOT_VOLUME_DRIVER_PATH,
+        (NATIVE_DRIVER_MAX_PAGES * NATIVE_DRIVER_PAGE) as u64,
+    )?;
     let raw = file.bytes();
     let header = Header::parse(raw, boot_machine()).map_err(|_| efi::LOAD_ERROR)?;
-    let native = header.native_boot_driver(raw, boot_machine()).map_err(|_| efi::LOAD_ERROR)?;
+    let native = header
+        .native_boot_driver(raw, boot_machine())
+        .map_err(|_| efi::LOAD_ERROR)?;
     let pages = header.image_size / NATIVE_DRIVER_PAGE;
     let mut allocation = FIRMWARE_RAM_ALIAS + LOW_RAM_END - 1;
-    let status = (boot.allocate_pages)(efi::ALLOCATE_MAX_ADDRESS, efi::LOADER_DATA, pages, &mut allocation);
-    if status != 0 { return Err(status); }
-    let mapped = MappedImage { boot, allocation, pages };
-    let physical = allocation.checked_sub(FIRMWARE_RAM_ALIAS).ok_or(efi::LOAD_ERROR)?;
-    if physical > LOW_RAM_END - header.image_size as u64 { return Err(efi::LOAD_ERROR); }
-    header.map(raw, core::slice::from_raw_parts_mut(mapped.base(), header.image_size))
+    let status = (boot.allocate_pages)(
+        efi::ALLOCATE_MAX_ADDRESS,
+        efi::LOADER_DATA,
+        pages,
+        &mut allocation,
+    );
+    if status != 0 {
+        return Err(status);
+    }
+    let mapped = MappedImage {
+        boot,
+        allocation,
+        pages,
+    };
+    let physical = allocation
+        .checked_sub(FIRMWARE_RAM_ALIAS)
+        .ok_or(efi::LOAD_ERROR)?;
+    if physical > LOW_RAM_END - header.image_size as u64 {
+        return Err(efi::LOAD_ERROR);
+    }
+    header
+        .map(
+            raw,
+            core::slice::from_raw_parts_mut(mapped.base(), header.image_size),
+        )
         .map_err(|_| efi::LOAD_ERROR)?;
     sync_instructions(mapped.base(), header.image_size);
-    Ok((mapped, BootDriverLoadRecord::native_volume_driver(physical, header.image_size, native)))
+    Ok((
+        mapped,
+        BootDriverLoadRecord::native_volume_driver(physical, header.image_size, native),
+    ))
 }
 
 struct MappedImage<'boot> {
@@ -227,18 +284,31 @@ struct MappedImage<'boot> {
 }
 
 impl<'boot> MappedImage<'boot> {
-    unsafe fn load(boot: &'boot BootServices, image: &Kernel<'_>, extra: usize) -> Result<Self, Status> {
+    unsafe fn load(
+        boot: &'boot BootServices,
+        image: &Kernel<'_>,
+        extra: usize,
+    ) -> Result<Self, Status> {
         let pages = image.page_count + extra;
         if image.physical_base + pages as u64 * PAGE > LOW_RAM_END {
             return Err(efi::LOAD_ERROR);
         }
         let requested = FIRMWARE_RAM_ALIAS + image.physical_base;
         let mut allocation = requested;
-        let status = (boot.allocate_pages)(efi::ALLOCATE_ADDRESS, efi::LOADER_DATA, pages, &mut allocation);
+        let status = (boot.allocate_pages)(
+            efi::ALLOCATE_ADDRESS,
+            efi::LOADER_DATA,
+            pages,
+            &mut allocation,
+        );
         if status & efi::ERROR != 0 {
             return Err(status);
         }
-        let mapped = Self { boot, allocation, pages };
+        let mapped = Self {
+            boot,
+            allocation,
+            pages,
+        };
         if allocation != requested {
             return Err(efi::LOAD_ERROR);
         }
@@ -247,7 +317,11 @@ impl<'boot> MappedImage<'boot> {
         ptr::copy_nonoverlapping(image.header_data.as_ptr(), base, image.header_data.len());
         for section in image.sections() {
             let destination = base.add(section.rva);
-            ptr::copy_nonoverlapping(section.contents.as_ptr(), destination, section.contents.len());
+            ptr::copy_nonoverlapping(
+                section.contents.as_ptr(),
+                destination,
+                section.contents.len(),
+            );
             if section.executable {
                 sync_instructions(destination, section.contents.len());
             }
@@ -267,7 +341,9 @@ impl Drop for MappedImage<'_> {
 }
 
 unsafe fn load_policy(boot: &BootServices, image: Handle) -> Option<(BootMode, BootOptions)> {
-    let loaded = &*boot.protocol::<LoadedImage>(image, &efi::LOADED_IMAGE).ok()?;
+    let loaded = &*boot
+        .protocol::<LoadedImage>(image, &efi::LOADED_IMAGE)
+        .ok()?;
     if loaded.load_options_size as usize != boot_policy::SIZE || loaded.load_options.is_null() {
         return None;
     }
@@ -318,7 +394,11 @@ unsafe fn exit_boot_services(
             {
                 if let Some(bytes) = qemu_ram {
                     entries = memory_map::append_unreported_ram(
-                        map, entries, capacity, qemu::HIGH_RAM_BASE, bytes - LOW_RAM_END,
+                        map,
+                        entries,
+                        capacity,
+                        qemu::HIGH_RAM_BASE,
+                        bytes - LOW_RAM_END,
                     );
                 }
                 attempted = true;

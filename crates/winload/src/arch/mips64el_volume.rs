@@ -137,7 +137,6 @@ impl OpenFile {
         }
         Ok((pages, read))
     }
-
 }
 
 impl Drop for OpenFile {
@@ -161,10 +160,7 @@ pub struct SystemPartition<'boot> {
 }
 
 impl<'boot> SystemPartition<'boot> {
-    pub unsafe fn open(
-        boot: &'boot BootServices,
-        image: Handle,
-    ) -> Result<Self, Status> {
+    pub unsafe fn open(boot: &'boot BootServices, image: Handle) -> Result<Self, Status> {
         let loaded = boot.protocol::<LoadedImage>(image, &efi::LOADED_IMAGE)?;
         let device = (*loaded).device;
         let io = PartitionIo::open(boot, device)?;
@@ -240,8 +236,14 @@ impl<'boot> SystemPartition<'boot> {
         }))
     }
 
-    unsafe fn read_hive(&self, name: &str, path: &str) -> Result<(LoadedHive, Pages<'boot>), Status> {
-        let (pages, bytes) = self.read_file(path, MAX_HIVE_BYTES)?.into_pages(self.boot)?;
+    unsafe fn read_hive(
+        &self,
+        name: &str,
+        path: &str,
+    ) -> Result<(LoadedHive, Pages<'boot>), Status> {
+        let (pages, bytes) = self
+            .read_file(path, MAX_HIVE_BYTES)?
+            .into_pages(self.boot)?;
         if bytes < 4096 {
             return Err(efi::LOAD_ERROR);
         }

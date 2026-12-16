@@ -47,6 +47,9 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 mod block_read;
+mod boot_animation;
+#[path = "../../boot-types/src/uefi_progress.rs"]
+mod uefi_progress;
 mod ext4_boot;
 mod fat32_boot;
 mod fat_lfn;
@@ -871,7 +874,7 @@ static mut KERNEL_BOOT_INFO: BootInfo = BootInfo {
     framebuffer_height: 0,
     framebuffer_stride: 0,
     framebuffer_format: 0,
-    _reserved_gfx: 0,
+    boot_animation_elapsed_ms: 0,
     // Memory diagnostic fields
     memtest_base: 0,
     memtest_size: 0,
@@ -1743,9 +1746,10 @@ const SP1_KERNEL_DEPENDENCIES: &[(&str, &str)] = &[
     ("ci.dll", "\\Windows\\System32\\ci.dll"),
 ];
 
-fn load_kernel_images() -> Result<(u64, u64, u64, u64, u64), (&'static str, &'static str)> {
+fn load_kernel_images(animation: &mut Option<boot_animation::Animation>) -> Result<(u64, u64, u64, u64, u64), (&'static str, &'static str)> {
     debug_println!("[WINLOAD] L03: loading ntoskrnl.exe + hal.dll from NTFS system partition");
     let (hal_raw, hal_header, hal_base) = map_kernel_image(HAL_IMAGE_PATH)?;
+    boot_animation::Animation::poll(animation);
     let (kernel_raw, kernel_header, ntoskrnl_base) = map_kernel_image(KERNEL_IMAGE_PATH)?;
     if kernel_header.entry_rva == 0 {
         return Err((KERNEL_IMAGE_PATH, "missing kernel entry point"));
@@ -1870,7 +1874,7 @@ fn map_native_volume_driver(raw: &[u8]) -> Result<DriverLoadRecord, &'static str
     Ok(DriverLoadRecord::native_volume_driver(base, header.image_size, native))
 }
 
-fn load_boot_drivers() {
+fn load_boot_drivers(animation: &mut Option<boot_animation::Animation>) {
     debug_println!("[LOAD] Phase 4: loading BOOT_START drivers");
     let count_total = BOOT_DRIVER_PATHS.len();
     let mut loaded_count: u32 = 0;
@@ -1879,6 +1883,7 @@ fn load_boot_drivers() {
     let pd = unsafe { &mut *core::ptr::addr_of_mut!(PERSISTENT) };
 
     for (i, path) in BOOT_DRIVER_PATHS.iter().enumerate() {
+        boot_animation::Animation::poll(animation);
         if i >= MAX_BOOT_DRIVERS {
             break;
         }
@@ -2235,7 +2240,7 @@ struct FramebufferInfo {
 // The host packager enforces the same 2 GiB per-volume boot memory budget.
 const MAX_BOOT_VOLUME_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 static mut ESP_CAPTURE_HANDLE: usize = 0;
-const ESP_BLOCKS_PER_CHUNK: usize = 64; // 64 * 512 = 32 KiB per read
+const BOOT_VOLUME_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 /// Snapshot the ESP partition into a contiguous physical buffer.
 /// The buffer uses `EfiRuntimeServicesData` so the kernel excludes it
@@ -2246,7 +2251,11 @@ const ESP_BLOCKS_PER_CHUNK: usize = 64; // 64 * 512 = 32 KiB per read
 /// the physical address, byte size, and block size of the
 /// snapshot. On failure (no BlockIO, allocation failed, I/O
 /// error) the fields stay zero; there is no synthetic filesystem fallback.
-fn capture_esp_partition() {
+fn capture_esp_partition(
+    animation: &mut Option<boot_animation::Animation>,
+    framebuffer: Option<FramebufferInfo>,
+    normal_display: bool,
+) {
     use uefi::boot::OpenProtocolAttributes;
     use uefi::boot::OpenProtocolParams;
     use uefi::proto::media::block::BlockIO;
@@ -2354,21 +2363,45 @@ fn capture_esp_partition() {
     let buffer_ptr = buffer.as_ptr() as *mut u8;
     debug_println!("[LOADER] ESP capture: buffer @ 0x{:x}", buffer_ptr as u64);
 
-    // Stream the partition into the buffer in `ESP_BLOCKS_PER_CHUNK`
-    // LBA chunks. Using a smaller chunk reduces the pressure on
-    // the UEFI pool allocator (each read_blocks call needs a
-    // stack of metadata in the firmware) and lets us log progress
-    // every MiB or so.
-    let chunks = (blocks_to_read + ESP_BLOCKS_PER_CHUNK - 1) / ESP_BLOCKS_PER_CHUNK;
+    use uefi::proto::device_path::{DevicePath, DevicePathNodeEnum};
+    let device_path = unsafe {
+        uefi::boot::open_protocol::<DevicePath>(
+            OpenProtocolParams {
+                handle: esp_handle,
+                agent: uefi::boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    }.ok();
+    let optical = device_path.as_ref().and_then(|path| path.get()).is_some_and(|path| {
+        path.node_iter().any(|node| matches!(node.as_enum(), Ok(DevicePathNodeEnum::MediaCdRom(_))))
+    });
+    let mut bar = if normal_display && optical {
+        boot_animation::gop_from_boot_manager().and_then(uefi_progress::LoadingBar::start)
+    } else {
+        None
+    };
+    if normal_display && bar.is_none() {
+        *animation = boot_animation::Animation::start(framebuffer);
+    }
+    if bar.is_some() {
+        uefi::println!("[ANIM] optical loading bar started");
+    }
+
+    // Bound each firmware read so playback gets a chance to run between reads.
+    // Larger reads also amortize the Block I/O overhead under emulation.
+    let blocks_per_chunk = (BOOT_VOLUME_CHUNK_BYTES / block_size).max(1);
+    let chunks = blocks_to_read.div_ceil(blocks_per_chunk);
     let mut total_ok: u64 = 0;
     let mut first_err: Option<u64> = None;
     for chunk in 0..chunks {
-        let lba_start = (chunk * ESP_BLOCKS_PER_CHUNK) as u64;
+        let lba_start = (chunk * blocks_per_chunk) as u64;
         let blocks_here = core::cmp::min(
-            ESP_BLOCKS_PER_CHUNK,
-            blocks_to_read - chunk * ESP_BLOCKS_PER_CHUNK,
+            blocks_per_chunk,
+            blocks_to_read - chunk * blocks_per_chunk,
         );
-        let byte_offset = chunk * ESP_BLOCKS_PER_CHUNK * block_size;
+        let byte_offset = chunk * blocks_per_chunk * block_size;
         let slice = unsafe {
             core::slice::from_raw_parts_mut(buffer_ptr.add(byte_offset), blocks_here * block_size)
         };
@@ -2384,6 +2417,11 @@ fn capture_esp_partition() {
             break;
         }
         total_ok = lba_start + blocks_here as u64;
+        if let Some(bar) = &mut bar {
+            bar.update(total_ok as usize * block_size, mirror_bytes);
+        } else {
+            boot_animation::Animation::poll(animation);
+        }
     }
     debug_println!(
         "[LOADER] ESP capture: {} MiB read ({} blocks), first_err={:?}",
@@ -2399,31 +2437,17 @@ fn capture_esp_partition() {
     pd.esp_block_size = block_size as u32;
     // BlockIO on a partition uses relative LBAs. The kernel needs its
     // position on the whole disk to update files on the live ESP.
-    use uefi::proto::device_path::{DevicePath, DevicePathNodeEnum};
     pd.esp_partition_lba = if media.is_logical_partition() && block_size == 512 {
-        // SAFETY: the firmware partition handle outlives this protocol read.
-        unsafe {
-            uefi::boot::open_protocol::<DevicePath>(
-                OpenProtocolParams {
-                    handle: esp_handle,
-                    agent: uefi::boot::image_handle(),
-                    controller: None,
-                },
-                OpenProtocolAttributes::GetProtocol,
-            )
-        }
-            .ok()
-            .and_then(|path| {
-                path.node_iter().find_map(|node| match node.as_enum().ok()? {
-                    DevicePathNodeEnum::MediaHardDrive(partition)
-                        if partition.partition_size() == total_blocks =>
-                    {
-                        Some(partition.partition_start())
-                    }
-                    _ => None,
-                })
+        device_path.as_ref().and_then(|path| path.get()).and_then(|path| {
+            path.node_iter().find_map(|node| match node.as_enum().ok()? {
+                DevicePathNodeEnum::MediaHardDrive(partition)
+                    if partition.partition_size() == total_blocks =>
+                {
+                    Some(partition.partition_start())
+                }
+                _ => None,
             })
-            .unwrap_or(0)
+        }).unwrap_or(0)
     } else {
         0
     };
@@ -2454,7 +2478,7 @@ fn capture_esp_partition() {
 
 /// Snapshot the complete system volume before ExitBootServices and publish it
 /// through PERSISTENT -> BootInfo. Optical boot reuses the captured FAT volume.
-fn capture_system_partition() {
+fn capture_system_partition(animation: &mut Option<boot_animation::Animation>) {
     use uefi::boot::OpenProtocolAttributes;
     use uefi::boot::OpenProtocolParams;
     use uefi::proto::media::block::BlockIO;
@@ -2634,16 +2658,17 @@ fn capture_system_partition() {
     };
     let buffer_ptr = buffer.as_ptr() as *mut u8;
 
-    let chunks = (blocks_to_read + ESP_BLOCKS_PER_CHUNK - 1) / ESP_BLOCKS_PER_CHUNK;
+    let blocks_per_chunk = (BOOT_VOLUME_CHUNK_BYTES / block_size).max(1);
+    let chunks = blocks_to_read.div_ceil(blocks_per_chunk);
     let mut total_ok: u64 = 0;
     let mut first_err: Option<u64> = None;
     for chunk in 0..chunks {
-        let lba_start = (chunk * ESP_BLOCKS_PER_CHUNK) as u64;
+        let lba_start = (chunk * blocks_per_chunk) as u64;
         let blocks_here = core::cmp::min(
-            ESP_BLOCKS_PER_CHUNK,
-            blocks_to_read - chunk * ESP_BLOCKS_PER_CHUNK,
+            blocks_per_chunk,
+            blocks_to_read - chunk * blocks_per_chunk,
         );
-        let byte_offset = chunk * ESP_BLOCKS_PER_CHUNK * block_size;
+        let byte_offset = chunk * blocks_per_chunk * block_size;
         let slice = unsafe {
             core::slice::from_raw_parts_mut(buffer_ptr.add(byte_offset), blocks_here * block_size)
         };
@@ -2659,6 +2684,7 @@ fn capture_system_partition() {
             break;
         }
         total_ok = lba_start + blocks_here as u64;
+        boot_animation::Animation::poll(animation);
     }
     debug_println!(
         "[LOADER] SYS capture: {} MiB read ({} blocks), first_err={:?}",
@@ -2860,16 +2886,6 @@ fn read_bcd_boot_options() -> Option<alloc::string::String> {
     Some(alloc::string::String::from(options))
 }
 
-/// Map a BCD entry GUID (as written by the boot manager) to the
-/// kernel `BootMode` enum. Falls back to `Desktop` for unknown
-/// GUIDs, matching the default boot entry.
-fn bcd_guid_to_boot_mode(
-    guid: &[u8; 16],
-    boot_options: Option<&str>,
-) -> nt61_boot_types::boot_types::BootMode {
-    nt61_boot_types::boot_options::BootOptions::parse(boot_options.unwrap_or("")).mode(guid)
-}
-
 /// Read the framebuffer hand-off through the UEFI Configuration Table.
 /// Boot managers on generic ARM64/RISC-V/LoongArch firmware install this
 /// table entry after opening the GOP, avoiding runtime variable services.
@@ -3008,7 +3024,7 @@ fn build_boot_info(kernel_pa: u64, kernel_size: u64) -> BootInfo {
         framebuffer_height: 0,
         framebuffer_stride: 0,
         framebuffer_format: 0,
-        _reserved_gfx: 0,
+        boot_animation_elapsed_ms: 0,
         // Memory diagnostic fields
         memtest_base: memory_result.0,
         memtest_size: memory_result.1,
@@ -3158,7 +3174,7 @@ const OFF_NAME_LEN: usize = 32;
 const OFF_PTR: usize = 40;
 const OFF_LEN: usize = 48;
 
-fn build_loaded_hive_list() -> (u64, u32) {
+fn build_loaded_hive_list(animation: &mut Option<boot_animation::Animation>) -> (u64, u32) {
     let region_ptr = unsafe { HIVE_REGION_PTR };
     if region_ptr == 0 {
         debug_println!("  [HIVE] not loaded: no region");
@@ -3179,6 +3195,7 @@ fn build_loaded_hive_list() -> (u64, u32) {
     );
     let mut count: usize = 0;
     for (i, (name, path)) in hives.take(max).enumerate() {
+        boot_animation::Animation::poll(animation);
         // SAFETY: HIVE_REGION_PTR was set by allocate_hive_region
         // and is valid for the whole boot.
         let slot_base = unsafe { (region_ptr as *mut u8).add(i * ESP_FILE_BUF_SIZE) };
@@ -3297,13 +3314,21 @@ fn build_loaded_hive_list() -> (u64, u32) {
 // OS Loader main
 // =====================================================================
 
-/// Re-open the GOP and call `body` with `&mut GraphicsOutput`,
+/// Use the boot manager's GOP or open it for a standalone loader, call `body`,
 /// then mark a winload progress segment. Used by the per-phase
 /// helper `mark_winload_phase` below.
 ///
 /// `phase` is 0-indexed; `WINLOAD_TOTAL_PHASES - 1` means
 /// "almost full bar before ExitBootServices".
 fn with_gop<F: FnOnce(&mut uefi::proto::console::gop::GraphicsOutput)>(phase: u32, body: F) {
+    if let Some(mut gop) = boot_animation::gop_from_boot_manager() {
+        // The boot manager is suspended and diagnostics never run alongside
+        // the animation, so the loader has exclusive access here.
+        let gop = unsafe { gop.as_mut() };
+        body(gop);
+        gop_display::mark_phase_global(phase, gop);
+        return;
+    }
     let handles = match uefi::boot::find_handles::<uefi::proto::console::gop::GraphicsOutput>() {
         Ok(h) if !h.is_empty() => h,
         _ => return,
@@ -3347,11 +3372,13 @@ fn gop_panel_init() {
 }
 
 /// Helper that updates the loader-wide progress bar.
-fn mark_winload_phase(phase: u32) {
-    with_gop(
-        phase,
-        |_gop| { /* nothing extra: mark_phase handled in with_gop */ },
-    );
+fn mark_winload_phase(phase: u32, mode: nt61_boot_types::boot_types::BootMode) {
+    if !mode.suppress_boot_log() {
+        with_gop(
+            phase,
+            |_gop| { /* nothing extra: mark_phase handled in with_gop */ },
+        );
+    }
 }
 
 /// OS Loader main — marked #[inline(never)] to prevent LTO from optimizing away the call.
@@ -3364,16 +3391,24 @@ fn active_boot_options() -> nt61_boot_types::boot_options::BootOptions {
 fn os_loader_run() -> ! {
     uefi::println!("[WINLOAD] os_loader_run pre-header");
     boot_loader_header!();
-    let options = nt61_boot_types::boot_options::BootOptions::parse(read_bcd_boot_options().as_deref().unwrap_or(""));
-    BOOT_FLAGS.store(options.0, core::sync::atomic::Ordering::Relaxed);
-    gop_panel_init();
+    let options = nt61_boot_types::boot_options::BootOptions::parse(
+        read_bcd_boot_options().as_deref().unwrap_or(""),
+    );
+    BOOT_FLAGS.store(options.0, Ordering::Relaxed);
+    let selected_mode = options.mode(&read_bcd_mailbox().unwrap_or_default());
+    let fb_capture = read_fb_mailbox();
     uefi::println!("[WINLOAD] os_loader_run entered");
+    let normal_display = selected_mode.suppress_boot_log();
+    if !normal_display {
+        gop_panel_init();
+    }
+    let mut animation = None;
 
     // =====================================================================
     // Phase L00 — Loader entry
     // =====================================================================
     debug_println!("--- Phase L00 ---");
-    mark_winload_phase(0);
+    mark_winload_phase(0, selected_mode);
     uefi::println!("[WINLOAD] before memory map");
 
     // Collect the UEFI memory map before we fill in the
@@ -3390,7 +3425,7 @@ fn os_loader_run() -> ! {
     // eventual `ExitBootServices` call (Phase L10) can pass it
     // back to the firmware.
     debug_println!("--- Phase L02 ---");
-    mark_winload_phase(1);
+    mark_winload_phase(1, selected_mode);
     capture_device_tree();
     capture_acpi_rsdp();
     uefi::println!("[WINLOAD] before collect_memory_map");
@@ -3422,10 +3457,13 @@ fn os_loader_run() -> ! {
     // any hang in the kernel-side mount code.
     // =================================================================
     debug_println!("--- Phase L01 ---");
-    mark_winload_phase(2);
+    mark_winload_phase(2, selected_mode);
     debug_println!("[LOADER] capture: phase 0 begin (ESP / SYS / ISO)");
     uefi::println!("[WINLOAD] capture ESP begin");
-    capture_esp_partition();
+    capture_esp_partition(&mut animation, fb_capture, normal_display);
+    if normal_display && animation.is_none() {
+        animation = boot_animation::Animation::start(fb_capture);
+    }
     uefi::println!("[WINLOAD] capture ESP end");
     debug_println!(
         "[LOADER] capture: ESP done (esp_image_base=0x{:x}, size={})",
@@ -3433,7 +3471,7 @@ fn os_loader_run() -> ! {
         unsafe { (*core::ptr::addr_of!(PERSISTENT)).esp_image_size }
     );
     uefi::println!("[WINLOAD] capture SYS begin");
-    capture_system_partition();
+    capture_system_partition(&mut animation);
     uefi::println!("[WINLOAD] capture SYS end");
     let captured = unsafe { &*core::ptr::addr_of!(PERSISTENT) };
     uefi::println!("[WINLOAD] live volumes ESP=0x{:x}/{} SYS=0x{:x}/{}",
@@ -3452,10 +3490,10 @@ fn os_loader_run() -> ! {
     // window and the kernel needs them in place by the time it
     // runs `PsCreateSystemThread` for `smss.exe`.
     debug_println!("--- Phase L03 ---");
-    mark_winload_phase(3);
+    mark_winload_phase(3, selected_mode);
     uefi::println!("[WINLOAD] load kernel begin");
     let (ntoskrnl_base_l03, ntoskrnl_size_l03, hal_base_l03, hal_size_l03, kernel_entry_rva_l03) =
-        load_kernel_images().unwrap_or_else(|(image, reason)| panic!("[WINLOAD] {image}: {reason}"));
+        load_kernel_images(&mut animation).unwrap_or_else(|(image, reason)| panic!("[WINLOAD] {image}: {reason}"));
     uefi::println!("[WINLOAD] load kernel end");
     if ntoskrnl_base_l03 == 0 || ntoskrnl_size_l03 == 0
         || kernel_entry_rva_l03 == 0 || hal_base_l03 == 0 || hal_size_l03 == 0
@@ -3471,52 +3509,18 @@ fn os_loader_run() -> ! {
     );
 
     debug_println!("--- Phase L06 ---");
-    mark_winload_phase(4);
+    mark_winload_phase(4, selected_mode);
     debug_println!("[LOADER] Phase 4: invoking load_boot_drivers()");
     uefi::println!("[WINLOAD] load drivers begin");
-    load_boot_drivers();
+    load_boot_drivers(&mut animation);
     uefi::println!("[WINLOAD] load drivers end");
     debug_println!("[LOADER] Phase 4: load_boot_drivers() returned");
 
     debug_println!("--- Phase L05 ---");
-    mark_winload_phase(5);
+    mark_winload_phase(5, selected_mode);
     publish_bootvid_into_boot_info();
 
-    // Read the framebuffer mailbox so the GUI side of the boot
-    // (bootvid splash + CmdShell panel) has something to draw onto.
-    // Falls back to text-mode boot when the mailbox is absent.
-    //
-    // The mailbox data is *not* written into `KERNEL_BOOT_INFO` here
-    // because `build_boot_info` immediately below builds a fresh
-    // BootInfo from scratch and the subsequent `*bi = bi_value`
-    // assignment would clobber any fields we set early. Instead, the
-    // framebuffer is captured into a local `Option<FramebufferInfo>`
-    // and re-applied *after* `build_boot_info` so the kernel receives
-    // a fully populated BootInfo (esp/sys/ramdisk + framebuffer).
-    let fb_capture: Option<FramebufferInfo> = if let Some(fb) = read_fb_mailbox() {
-        debug_println!(
-            "[LOADER] framebuffer mailbox: {}x{} stride={} @ 0x{:x} ({} KiB)",
-            fb.width,
-            fb.height,
-            fb.stride,
-            fb.base,
-            fb.size / 1024
-        );
-        Some(fb)
-    } else {
-        None
-    };
-
-    // Build the BootInfo that the kernel will read. `build_boot_info`
-    // copies the captured ESP/SYS/RAMDISK addresses from `PERSISTENT`
-    // into the canonical `BootInfo` struct that the kernel and the
-    // EFI stub both define. boot_mode is overwritten afterwards so
-    // Safe-Mode / Normal selection still works.
-    //
-    // NOTE: `build_boot_info` zero-initialises the framebuffer fields
-    // because they live in the kernel-maintained struct rather than
-    // `PERSISTENT`. We restore them right after the assignment so the
-    // GPU mailbox survives the copy.
+    // Restore the selected mode and captured framebuffer after building BootInfo.
     let bi_value = build_boot_info(ntoskrnl_base_l03, ntoskrnl_size_l03);
     let bootvid_capture: (u64, u64) = unsafe {
         let pd = &*core::ptr::addr_of!(PERSISTENT);
@@ -3531,16 +3535,6 @@ fn os_loader_run() -> ! {
     unsafe {
         let bi = &mut *core::ptr::addr_of_mut!(KERNEL_BOOT_INFO);
         *bi = bi_value;
-        // Read the BCD mailbox that the boot manager wrote and map
-        // the selected entry GUID to the kernel `BootMode`. This
-        // replaces the previous hard-coded `Desktop` — the four
-        // boot menu entries (Desktop / CMD / Debug CMD / Safe Mode)
-        // now propagate correctly to the kernel.
-        let boot_options = read_bcd_boot_options();
-        let selected_mode = match read_bcd_mailbox() {
-            Some(guid) => bcd_guid_to_boot_mode(&guid, boot_options.as_deref()),
-            None => nt61_boot_types::boot_types::BootMode::Desktop,
-        };
         debug_println!("[LOAD] boot mode from BCD mailbox: {:?}", selected_mode);
         bi.boot_mode = selected_mode as u32;
         bi.boot_flags = active_boot_options().0;
@@ -3576,14 +3570,15 @@ fn os_loader_run() -> ! {
     // boot_info pointer). The mark ensures the cm layer bypasses its
     // "hive missing" fatal and proceeds straight into parsing.
     debug_println!("--- Phase L07 ---");
-    mark_winload_phase(6);
+    mark_winload_phase(6, selected_mode);
     load_system_hive();
     debug_println!("[LOADER] L07: SYSTEM hive entry marked in PERSISTENT");
 
     // Phase L08 — fill BootInfo with kernel/driver/hive counts.
     debug_println!("--- Phase L08 ---");
-    mark_winload_phase(7);
-    let (hive_ptr, hive_count) = build_loaded_hive_list();
+    mark_winload_phase(7, selected_mode);
+    uefi::println!("[WINLOAD] load hives begin");
+    let (hive_ptr, hive_count) = build_loaded_hive_list(&mut animation);
     unsafe {
         let bi = &mut *core::ptr::addr_of_mut!(KERNEL_BOOT_INFO);
         let pd = &*core::ptr::addr_of!(PERSISTENT);
@@ -3669,7 +3664,7 @@ fn os_loader_run() -> ! {
     // We install the pointer *now* (before ExitBootServices) so the
     // value is definitely visible by the time we reach Phase L11.
     debug_println!("--- Phase L09 ---");
-    mark_winload_phase(8);
+    mark_winload_phase(8, selected_mode);
     uefi::println!("[WINLOAD] L09 enter");
     let trampoline_addr = arch::current::install_kernel_handoff();
     uefi::println!("[WINLOAD] L09 trampoline=0x{:x}", trampoline_addr);
@@ -3733,7 +3728,7 @@ fn os_loader_run() -> ! {
     // the firmware here, otherwise ExitBootServices returns
     // EFI_INVALID_PARAMETER.
     debug_println!("--- Phase L10 ---");
-    mark_winload_phase(9);
+    mark_winload_phase(9, selected_mode);
     uefi::println!("[WINLOAD] L10 enter");
     // QEMU/OVMF frequently rejects the first ExitBootServices call
     // with INVALID_PARAMETER because some background firmware work
@@ -3749,6 +3744,12 @@ fn os_loader_run() -> ! {
     // INVALID_PARAMETER as the start of service teardown, so retrying the
     // same function pointer can fault.  The reliable fix is to obtain a
     // fresh map/key just before the single ExitBootServices call.
+    boot_animation::Animation::poll(&mut animation);
+    if let Some(animation) = animation {
+        let elapsed = animation.finish();
+        unsafe { (*(bi_ptr as *mut BootInfo)).boot_animation_elapsed_ms = elapsed };
+        uefi::println!("[ANIM] loader released display");
+    }
     uefi::println!("[WINLOAD] L10 refreshing memory map");
     let (fresh_entries, fresh_key, fresh_descriptor_size) = unsafe {
         let pd = &mut *core::ptr::addr_of_mut!(PERSISTENT);
@@ -3866,7 +3867,7 @@ fn os_loader_run() -> ! {
     // Enter the on-disk kernel using the private BootInfo contract.
     debug_println!("--- Phase L11 ---");
     if !EXIT_BOOT_SERVICES_DONE.load(Ordering::Acquire) {
-        mark_winload_phase(10);
+        mark_winload_phase(10, selected_mode);
     }
     let ki_va = ntoskrnl_base_l03 + kernel_entry_rva_l03;
     debug_println!(
