@@ -167,8 +167,12 @@ pub fn capture(
         };
         let mut prefix = [0; 8];
         read(&mut prefix, location)?;
-        let length = if index < 2 { sid_length(&prefix) } else { acl_length(&prefix) }
-            .ok_or(invalid_descriptor)?;
+        let length = if index < 2 {
+            sid_length(&prefix)
+        } else {
+            acl_length(&prefix)
+        }
+        .ok_or(invalid_descriptor)?;
         total += length;
         if total > MAXIMUM_SIZE || relative && value + length as u64 > MAXIMUM_SIZE as u64 {
             return Err(invalid_descriptor);

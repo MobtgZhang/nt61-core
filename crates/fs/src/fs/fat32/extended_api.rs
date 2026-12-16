@@ -150,7 +150,13 @@ pub fn query_space_bytes(fs: &Fat32FileSystem) -> Result<(u64, u64), NTSTATUS> {
     let mut sector = [0; 512];
     for index in 0..entries.div_ceil(ENTRIES_PER_SECTOR) {
         // The mount establishes the FAT's sector range and device lifetime.
-        unsafe { read_sector(fs.base.device, fs.fat_data.fat_start_sector + index, &mut sector)? };
+        unsafe {
+            read_sector(
+                fs.base.device,
+                fs.fat_data.fat_start_sector + index,
+                &mut sector,
+            )?
+        };
         let start = if index == 0 { 2 } else { 0 };
         let end = (entries - index * ENTRIES_PER_SECTOR).min(ENTRIES_PER_SECTOR) as usize;
         free += sector[start * 4..end * 4]

@@ -13,19 +13,30 @@ pub(crate) fn attribute(record: &[u8]) -> Option<(usize, &[u8])> {
     named_attribute(record, 0x80, b"$\0S\0D\0S\0")
 }
 
-pub(crate) fn named_attribute<'a>(record: &'a [u8], kind: u32, name: &[u8; 8]) -> Option<(usize, &'a [u8])> {
+pub(crate) fn named_attribute<'a>(
+    record: &'a [u8],
+    kind: u32,
+    name: &[u8; 8],
+) -> Option<(usize, &'a [u8])> {
     let mut at = u16::from_le_bytes(record.get(0x14..0x16)?.try_into().ok()?) as usize;
     let mut found = None;
     loop {
         let attr_kind = u32::from_le_bytes(record.get(at..at + 4)?.try_into().ok()?);
-        if attr_kind == u32::MAX { return found; }
+        if attr_kind == u32::MAX {
+            return found;
+        }
         let length = u32::from_le_bytes(record.get(at + 4..at + 8)?.try_into().ok()?) as usize;
-        if length < 24 { return None; }
+        if length < 24 {
+            return None;
+        }
         let attr = record.get(at..at.checked_add(length)?)?;
         let name_offset = u16::from_le_bytes(attr[10..12].try_into().ok()?) as usize;
-        if attr_kind == kind && attr[9] == 4 && name_offset >= 24
+        if attr_kind == kind
+            && attr[9] == 4
+            && name_offset >= 24
             && attr.get(name_offset..name_offset + name.len()) == Some(name)
-            && found.replace((at, attr)).is_some() {
+            && found.replace((at, attr)).is_some()
+        {
             return None;
         }
         at += length;
@@ -38,11 +49,15 @@ pub fn stream(record: &[u8]) -> Option<(usize, usize, &[u8])> {
 }
 
 fn resident_value(attr: &[u8]) -> Option<&[u8]> {
-    if attr.len() < 24 || attr[8] != 0 || attr[12..14] != [0, 0] { return None; }
+    if attr.len() < 24 || attr[8] != 0 || attr[12..14] != [0, 0] {
+        return None;
+    }
     let name_offset = u16::from_le_bytes(attr[10..12].try_into().ok()?) as usize;
     let size = u32::from_le_bytes(attr[16..20].try_into().ok()?) as usize;
     let start = u16::from_le_bytes(attr[20..22].try_into().ok()?) as usize;
-    if name_offset < 24 || start < name_offset + NAME.len() * 2 { return None; }
+    if name_offset < 24 || start < name_offset + NAME.len() * 2 {
+        return None;
+    }
     attr.get(start..start.checked_add(size)?)
 }
 
@@ -80,9 +95,13 @@ fn index_entry(
 ) -> Option<[u8; 20]> {
     let (_, root_attr) = named_attribute(record, 0x90, SII)?;
     let root = resident_value(root_attr)?;
-    if root.get(..8)? != [0, 0, 0, 0, 0x10, 0, 0, 0] { return None; }
+    if root.get(..8)? != [0, 0, 0, 0, 0x10, 0, 0, 0] {
+        return None;
+    }
     let page_size = u32::from_le_bytes(root.get(8..12)?.try_into().ok()?) as usize;
-    if !(512..=65536).contains(&page_size) || !page_size.is_power_of_two() { return None; }
+    if !(512..=65536).contains(&page_size) || !page_size.is_power_of_two() {
+        return None;
+    }
     let mut result = find_index_key(root.get(16..)?, id)?;
     for _ in 0..32 {
         match result {
@@ -90,9 +109,12 @@ fn index_entry(
             IndexMatch::Missing => return None,
             IndexMatch::Child(vcn) => {
                 let page = read_index_page(vcn, page_size)?;
-                if page.len() != page_size || page.get(..4)? != b"INDX"
+                if page.len() != page_size
+                    || page.get(..4)? != b"INDX"
                     || page.get(16..24)? != vcn.to_le_bytes()
-                { return None; }
+                {
+                    return None;
+                }
                 result = find_index_key(page.get(24..)?, id)?;
             }
         }
@@ -105,7 +127,8 @@ fn find_index_key(node: &[u8], id: u32) -> Option<IndexMatch> {
     let used = u32::from_le_bytes(node.get(4..8)?.try_into().ok()?) as usize;
     let allocated = u32::from_le_bytes(node.get(8..12)?.try_into().ok()?) as usize;
     let node_flags = *node.get(12)?;
-    if first < 16 || first % 8 != 0 || used > allocated || allocated > node.len() || node_flags > 1 {
+    if first < 16 || first % 8 != 0 || used > allocated || allocated > node.len() || node_flags > 1
+    {
         return None;
     }
     let mut entries = node.get(first..used)?;
@@ -121,19 +144,27 @@ fn find_index_key(node: &[u8], id: u32) -> Option<IndexMatch> {
         let (entry, rest) = entries.split_at_checked(length)?;
         entries = rest;
         let child = if flags & 1 != 0 {
-            if length < 24 { return None; }
+            if length < 24 {
+                return None;
+            }
             IndexMatch::Child(u64::from_le_bytes(entry[length - 8..].try_into().ok()?))
         } else {
             IndexMatch::Missing
         };
         if flags & 2 != 0 {
-            return (entries.is_empty() && key_length == 0 && length == 16 + 8 * usize::from(node_flags))
-                .then(|| result.unwrap_or(child));
+            return (entries.is_empty()
+                && key_length == 0
+                && length == 16 + 8 * usize::from(node_flags))
+            .then(|| result.unwrap_or(child));
         }
         let payload_end = if flags & 1 == 0 { length } else { length - 8 };
         let data_offset = u16::from_le_bytes(entry[..2].try_into().ok()?) as usize;
         let data_size = u16::from_le_bytes(entry[2..4].try_into().ok()?) as usize;
-        if key_length != 4 || data_size != 20 || data_offset < 20 || data_offset + data_size > payload_end {
+        if key_length != 4
+            || data_size != 20
+            || data_offset < 20
+            || data_offset + data_size > payload_end
+        {
             return None;
         }
         let key = u32::from_le_bytes(entry[16..20].try_into().ok()?);
@@ -143,7 +174,11 @@ fn find_index_key(node: &[u8], id: u32) -> Option<IndexMatch> {
         }
         previous = Some(key);
         if result.is_none() && id <= key {
-            result = Some(if id == key { IndexMatch::Entry(header.try_into().ok()?) } else { child });
+            result = Some(if id == key {
+                IndexMatch::Entry(header.try_into().ok()?)
+            } else {
+                child
+            });
         }
     }
 }
@@ -158,9 +193,15 @@ pub(crate) fn read_indexed(
 ) -> Option<Vec<u8>> {
     let header = index_entry(record, id, |vcn, page_size| {
         let (_, allocation) = named_attribute(record, 0xa0, SII)?;
-        let vcn_unit = if cluster_size <= page_size as u64 { cluster_size } else { 512 };
+        let vcn_unit = if cluster_size <= page_size as u64 {
+            cluster_size
+        } else {
+            512
+        };
         let offset = vcn.checked_mul(vcn_unit)?;
-        if vcn_unit == 0 || !offset.is_multiple_of(page_size as u64) { return None; }
+        if vcn_unit == 0 || !offset.is_multiple_of(page_size as u64) {
+            return None;
+        }
         let mut page = alloc::vec![0; page_size];
         read_range(allocation, offset, &mut page)?;
         fixup(&mut page).then_some(page)
@@ -190,13 +231,18 @@ fn indexed_descriptor(
 fn scan(data: &[u8], id: u32) -> Option<Option<&[u8]>> {
     let mut found = None;
     for_each_descriptor(data, |entry_id, bytes| {
-        if entry_id == id && found.replace(bytes).is_some() { return None; }
+        if entry_id == id && found.replace(bytes).is_some() {
+            return None;
+        }
         Some(())
     })?;
     Some(found)
 }
 
-fn for_each_descriptor<'a>(data: &'a [u8], mut visit: impl FnMut(u32, &'a [u8]) -> Option<()>) -> Option<()> {
+fn for_each_descriptor<'a>(
+    data: &'a [u8],
+    mut visit: impl FnMut(u32, &'a [u8]) -> Option<()>,
+) -> Option<()> {
     let mut at = 0usize;
     while at < data.len() {
         let remaining = &data[at..];
@@ -222,18 +268,26 @@ pub(super) fn intern_resident(record: &[u8], descriptor: &[u8]) -> Option<(u32, 
     let mut highest = 255;
     let mut found = None;
     for_each_descriptor(data, |id, bytes| {
-        if id <= highest { return None; }
+        if id <= highest {
+            return None;
+        }
         highest = id;
-        if bytes == descriptor { found.get_or_insert(id); }
+        if bytes == descriptor {
+            found.get_or_insert(id);
+        }
         Some(())
     })?;
-    if let Some(id) = found { return Some((id, None)); }
+    if let Some(id) = found {
+        return Some((id, None));
+    }
     let id = highest.checked_add(1)?;
     Some((id, Some(upsert(record, id, descriptor)?)))
 }
 
 pub fn new_record(size: usize) -> Option<Vec<u8>> {
-    if !(512..=4096).contains(&size) || !size.is_multiple_of(512) { return None; }
+    if !(512..=4096).contains(&size) || !size.is_multiple_of(512) {
+        return None;
+    }
     let fixups = size / 512 + 1;
     let start = (48 + fixups * 2 + 7) & !7;
     let mut record = alloc::vec![0; size];
@@ -269,11 +323,15 @@ pub fn upsert(record: &[u8], id: u32, sd: &[u8]) -> Option<Vec<u8>> {
     attribute[9] = 4;
     attribute[10..12].copy_from_slice(&24u16.to_le_bytes());
     let next_id = u16::from_le_bytes(record.get(40..42)?.try_into().ok()?);
-    let attr_id = existing.map_or(next_id, |(at, _, _)| u16::from_le_bytes([record[at + 14], record[at + 15]]));
+    let attr_id = existing.map_or(next_id, |(at, _, _)| {
+        u16::from_le_bytes([record[at + 14], record[at + 15]])
+    });
     attribute[14..16].copy_from_slice(&attr_id.to_le_bytes());
     attribute[16..20].copy_from_slice(&(data.len() as u32).to_le_bytes());
     attribute[20..22].copy_from_slice(&32u16.to_le_bytes());
-    for (i, b) in NAME.iter().enumerate() { attribute[24 + i * 2] = *b; }
+    for (i, b) in NAME.iter().enumerate() {
+        attribute[24 + i * 2] = *b;
+    }
     attribute[32..32 + data.len()].copy_from_slice(&data);
     let start = u16::from_le_bytes(record.get(20..22)?.try_into().ok()?) as usize;
     let mut rebuilt = record.get(..start)?.to_vec();
@@ -281,9 +339,13 @@ pub fn upsert(record: &[u8], id: u32, sd: &[u8]) -> Option<Vec<u8>> {
     loop {
         let header = record.get(at..at + 8)?;
         let kind = u32::from_le_bytes(header[..4].try_into().ok()?);
-        if kind == u32::MAX { break; }
+        if kind == u32::MAX {
+            break;
+        }
         let length = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
-        if length < 24 { return None; }
+        if length < 24 {
+            return None;
+        }
         let attr = record.get(at..at.checked_add(length)?)?;
         // Do not create a second SDS attribute when the existing one is
         // nonresident or malformed; this bounded writer cannot grow it.
@@ -293,20 +355,27 @@ pub fn upsert(record: &[u8], id: u32, sd: &[u8]) -> Option<Vec<u8>> {
                 return None;
             }
         }
-        if existing.is_none_or(|(old, _, _)| old != at) { rebuilt.extend_from_slice(attr); }
+        if existing.is_none_or(|(old, _, _)| old != at) {
+            rebuilt.extend_from_slice(attr);
+        }
         at += length;
     }
     rebuilt.extend_from_slice(&attribute);
     rebuilt.extend_from_slice(&[255, 255, 255, 255, 0, 0, 0, 0]);
-    if rebuilt.len() > record.len() { return None; }
+    if rebuilt.len() > record.len() {
+        return None;
+    }
     let used = rebuilt.len() as u32;
     rebuilt[24..28].copy_from_slice(&used.to_le_bytes());
-    if existing.is_none() { rebuilt[40..42].copy_from_slice(&next_id.checked_add(1)?.to_le_bytes()); }
+    if existing.is_none() {
+        rebuilt[40..42].copy_from_slice(&next_id.checked_add(1)?.to_le_bytes());
+    }
     rebuilt.resize(record.len(), 0);
     Some(rebuilt)
 }
 
-#[cfg(test)] mod tests {
+#[cfg(test)]
+mod tests {
     use super::*;
 
     #[test]
@@ -322,7 +391,8 @@ pub fn upsert(record: &[u8], id: u32, sd: &[u8]) -> Option<Vec<u8>> {
         assert_eq!(intern_resident(&record, &[2; 80]), Some((257, None)));
         assert_eq!(intern_resident(&record, &[3; 1024]), None);
     }
-    #[test] fn repeated_file_creation_keeps_valid_record_and_one_default() {
+    #[test]
+    fn repeated_file_creation_keeps_valid_record_and_one_default() {
         for size in [1024, 4096] {
             let original = new_record(size).unwrap();
             let updated = upsert(&original, 256, &[1; 120]).unwrap();
@@ -331,11 +401,14 @@ pub fn upsert(record: &[u8], id: u32, sd: &[u8]) -> Option<Vec<u8>> {
             let (_, _, data) = stream(&updated).unwrap();
             assert_eq!(descriptor(data, 256), Some(&[1; 120][..]));
             assert_eq!(u32::from_le_bytes(data[16..20].try_into().unwrap()), 140);
-            for _ in 0..1000 { assert_eq!(upsert(&updated, 256, &[1; 120]).unwrap(), updated); }
+            for _ in 0..1000 {
+                assert_eq!(upsert(&updated, 256, &[1; 120]).unwrap(), updated);
+            }
             assert!(upsert(&updated, 256, &[2; 120]).is_none());
         }
     }
-    #[test] fn adding_descriptor_keeps_existing_entries_and_offsets() {
+    #[test]
+    fn adding_descriptor_keeps_existing_entries_and_offsets() {
         let record = upsert(&new_record(1024).unwrap(), 256, &[1; 80]).unwrap();
         let updated = upsert(&record, 257, &[2; 100]).unwrap();
         let (_, _, data) = stream(&updated).unwrap();
@@ -344,7 +417,8 @@ pub fn upsert(record: &[u8], id: u32, sd: &[u8]) -> Option<Vec<u8>> {
         assert_eq!(u64::from_le_bytes(data[120..128].try_into().unwrap()), 112);
         assert!(upsert(&updated, 258, &[0; 1024]).is_none());
     }
-    #[test] fn corrupt_streams_fail_without_panicking() {
+    #[test]
+    fn corrupt_streams_fail_without_panicking() {
         assert!(stream(&[]).is_none());
         assert!(upsert(&[0; 128], 256, &[1; 80]).is_none());
         let mut data = entry(256, 0, &[1; 80]).unwrap();
@@ -389,7 +463,8 @@ pub fn upsert(record: &[u8], id: u32, sd: &[u8]) -> Option<Vec<u8>> {
         assert!(indexed_descriptor(&header, |_, dest| {
             dest.copy_from_slice(&bytes[..dest.len()]);
             Some(())
-        }).is_none());
+        })
+        .is_none());
     }
 
     #[test]

@@ -119,9 +119,16 @@ fn writeback(pending_only: bool) -> Result<(), u32> {
     if dirty.bits[0] & 1 != 0 || dirty.bits[backup_sector / 64] & (1 << (backup_sector % 64)) != 0 {
         return Err(UNSUPPORTED);
     }
-    let (records, record_bytes) = writeback_volume_records(&buffer, mirror.size).ok_or(UNSUPPORTED)?;
+    let (records, record_bytes) =
+        writeback_volume_records(&buffer, mirror.size).ok_or(UNSUPPORTED)?;
     let mut backup = [0; SECTOR];
-    if disk::disk_read(device, offset + (backup_sector * SECTOR) as u64, SECTOR, &mut backup) != SECTOR {
+    if disk::disk_read(
+        device,
+        offset + (backup_sector * SECTOR) as u64,
+        SECTOR,
+        &mut backup,
+    ) != SECTOR
+    {
         return Err(IO_ERROR);
     }
     if backup != buffer {

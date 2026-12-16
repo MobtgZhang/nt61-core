@@ -859,7 +859,15 @@ pub fn replace_guest_file(path: &str, data: &[u8], token: &Token) -> Result<(), 
     }
     let fs = ntfs::get_mounted_fs().ok_or(NOT_FOUND)?;
     open_ntfs_file(
-        fs, &path, 5, 0x60, token, 2, 0, true, Some(InitialFileData::Bytes(data)),
+        fs,
+        &path,
+        5,
+        0x60,
+        token,
+        2,
+        0,
+        true,
+        Some(InitialFileData::Bytes(data)),
     )?;
     super::system_mirror::flush()
 }

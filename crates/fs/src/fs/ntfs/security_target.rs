@@ -10,9 +10,7 @@ pub(crate) struct FileSecurityTarget {
 
 fn active_sequence(record: &[u8]) -> Option<u16> {
     let header = record.get(..0x30)?;
-    if header.get(..4)? != b"FILE" || header[0x16] & 1 == 0
-        || header[0x20..0x28] != [0; 8]
-    {
+    if header.get(..4)? != b"FILE" || header[0x16] & 1 == 0 || header[0x20..0x28] != [0; 8] {
         return None;
     }
     let sequence = u16::from_le_bytes(header[0x10..0x12].try_into().ok()?);

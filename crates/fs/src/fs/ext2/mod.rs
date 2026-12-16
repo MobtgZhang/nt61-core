@@ -506,8 +506,11 @@ pub unsafe fn read_whole_file_limited(
         None => return Err("ext2: read_inode failed"),
     };
 
-    let file_size = usize::try_from(inode.get_size(&fs.superblock)).map_err(|_| "ext2: file too large")?;
-    if file_size > limit { return Err("ext2: file exceeds read limit"); }
+    let file_size =
+        usize::try_from(inode.get_size(&fs.superblock)).map_err(|_| "ext2: file too large")?;
+    if file_size > limit {
+        return Err("ext2: file exceeds read limit");
+    }
     if file_size == 0 {
         return Ok(Vec::new());
     }

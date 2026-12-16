@@ -9,8 +9,8 @@
 //! and $SII (Security Id Index) of the $Secure system file.
 //
 //! Each file/directory has a SecurityId that indexes into these structures.
-use crate::libs::ntdll::types::NTSTATUS;
 use super::security_target::FileSecurityTarget;
+use crate::libs::ntdll::types::NTSTATUS;
 
 #[path = "secure_stream.rs"]
 mod secure_stream;
@@ -149,13 +149,19 @@ impl NtfsSecurityDescriptor {
         let mut owner = [0u8; 64];
         owner[..16].copy_from_slice(&bootstrap_security::ADMINISTRATORS);
         let mut dacl = [0; 512];
-        dacl[..bootstrap_security::DACL_LENGTH].copy_from_slice(&bootstrap_security::default_dacl());
+        dacl[..bootstrap_security::DACL_LENGTH]
+            .copy_from_slice(&bootstrap_security::default_dacl());
         Self {
             id: DEFAULT_SECURITY_ID,
-            owner, owner_size: 16,
-            group: owner, group_size: 16,
-            dacl, dacl_size: bootstrap_security::DACL_LENGTH as u32,
-            sacl: [0; 512], sacl_size: 0, hash: 0,
+            owner,
+            owner_size: 16,
+            group: owner,
+            group_size: 16,
+            dacl,
+            dacl_size: bootstrap_security::DACL_LENGTH as u32,
+            sacl: [0; 512],
+            sacl_size: 0,
+            hash: 0,
         }
     }
 
@@ -642,7 +648,10 @@ fn read_descriptor_bytes(
     }
     let (_, attr) = secure_stream::attribute(&record)?;
     secure_stream::read_indexed(
-        &record, attr, security_id, u64::from(ntfs.cluster_size),
+        &record,
+        attr,
+        security_id,
+        u64::from(ntfs.cluster_size),
         |attr, offset, buffer| super::read_nonresident_range(ntfs, attr, offset, buffer),
         super::apply_fixup,
     )
@@ -759,9 +768,7 @@ pub(crate) fn intern_security_descriptor(
     use secure_stream::append::Insertion;
     let unsupported = 0xc00000bbu32 as NTSTATUS;
     let io_error = super::STATUS_UNSUCCESSFUL;
-    if !valid_stored_descriptor(descriptor)
-        || parse_sds_descriptor(0, descriptor).is_none()
-    {
+    if !valid_stored_descriptor(descriptor) || parse_sds_descriptor(0, descriptor).is_none() {
         return Err(0xc000000du32 as NTSTATUS);
     }
     let ntfs = &fs.ntfs_data;
@@ -770,13 +777,16 @@ pub(crate) fn intern_security_descriptor(
     let commit_record = |mft_record: &[u8], persist: &mut dyn FnMut() -> Result<(), NTSTATUS>| {
         let committed = super::write_mft_record(ntfs, number, mft_record).and_then(|()| persist());
         if let Err(error) = committed {
-            if super::write_mft_record(ntfs, number, &record).is_ok() { let _ = persist(); }
+            if super::write_mft_record(ntfs, number, &record).is_ok() {
+                let _ = persist();
+            }
             return Err(error);
         }
         Ok(())
     };
     if secure_stream::stream(&record).is_some() {
-        let (id, updated) = secure_stream::intern_resident(&record, descriptor).ok_or(unsupported)?;
+        let (id, updated) =
+            secure_stream::intern_resident(&record, descriptor).ok_or(unsupported)?;
         if let Some(updated) = updated {
             commit_record(&updated, &mut persist)?;
         } else {
@@ -786,26 +796,50 @@ pub(crate) fn intern_security_descriptor(
     }
     let plan = secure_stream::append::plan(&record, descriptor, |attr, offset, out| {
         super::read_nonresident_range(ntfs, attr, offset, out)
-    }).ok_or(unsupported)?;
+    })
+    .ok_or(unsupported)?;
     let (id, mft_record, primary, mirror, bytes) = match plan {
         Insertion::Existing(id) => {
             persist()?;
             return Ok(id);
         }
-        Insertion::Append { id, mft_record, primary, mirror, bytes } => (id, mft_record, primary, mirror, bytes),
+        Insertion::Append {
+            id,
+            mft_record,
+            primary,
+            mirror,
+            bytes,
+        } => (id, mft_record, primary, mirror, bytes),
     };
     let (_, attr) = secure_stream::attribute(&record).ok_or(io_error)?;
     let cluster_size = u64::from(ntfs.cluster_size);
-    let volume_end = fs.base.total_clusters.checked_mul(cluster_size / 512)
-        .and_then(|sectors| ntfs.hidden_sectors.checked_add(sectors)).ok_or(io_error)?;
+    let volume_end = fs
+        .base
+        .total_clusters
+        .checked_mul(cluster_size / 512)
+        .and_then(|sectors| ntfs.hidden_sectors.checked_add(sectors))
+        .ok_or(io_error)?;
     let mut sectors = alloc::collections::BTreeMap::new();
     for offset in [primary, mirror] {
-        super::nonresident_stream::stage_write(attr, cluster_size, ntfs.hidden_sectors, offset, &bytes, &mut sectors,
-            |sector, out| sector > ntfs.hidden_sectors && sector < volume_end && super::read_mounted_sector(ntfs, sector, out),
-        ).ok_or(unsupported)?;
+        super::nonresident_stream::stage_write(
+            attr,
+            cluster_size,
+            ntfs.hidden_sectors,
+            offset,
+            &bytes,
+            &mut sectors,
+            |sector, out| {
+                sector > ntfs.hidden_sectors
+                    && sector < volume_end
+                    && super::read_mounted_sector(ntfs, sector, out)
+            },
+        )
+        .ok_or(unsupported)?;
     }
     for (sector, bytes) in sectors {
-        if !super::write_mounted_sector(ntfs, sector, &bytes) { return Err(io_error); }
+        if !super::write_mounted_sector(ntfs, sector, &bytes) {
+            return Err(io_error);
+        }
     }
     persist()?;
     commit_record(&mft_record, &mut persist)?;
@@ -919,18 +953,38 @@ pub fn serialize_sds_descriptor(descriptor: &NtfsSecurityDescriptor) -> alloc::v
     bytes[0] = 1;
     let mut control = 0x8000u16;
     for (field, component) in [
-        (4, &descriptor.owner[..(descriptor.owner_size as usize).min(descriptor.owner.len())]),
-        (8, &descriptor.group[..(descriptor.group_size as usize).min(descriptor.group.len())]),
-        (12, &descriptor.sacl[..(descriptor.sacl_size as usize).min(descriptor.sacl.len())]),
-        (16, &descriptor.dacl[..(descriptor.dacl_size as usize).min(descriptor.dacl.len())]),
+        (
+            4,
+            &descriptor.owner[..(descriptor.owner_size as usize).min(descriptor.owner.len())],
+        ),
+        (
+            8,
+            &descriptor.group[..(descriptor.group_size as usize).min(descriptor.group.len())],
+        ),
+        (
+            12,
+            &descriptor.sacl[..(descriptor.sacl_size as usize).min(descriptor.sacl.len())],
+        ),
+        (
+            16,
+            &descriptor.dacl[..(descriptor.dacl_size as usize).min(descriptor.dacl.len())],
+        ),
     ] {
-        if component.is_empty() { continue; }
-        if field == 12 { control |= 0x10; }
-        if field == 16 { control |= 4; }
+        if component.is_empty() {
+            continue;
+        }
+        if field == 12 {
+            control |= 0x10;
+        }
+        if field == 16 {
+            control |= 4;
+        }
         let offset = bytes.len() as u32;
         bytes[field..field + 4].copy_from_slice(&offset.to_le_bytes());
         bytes.extend_from_slice(component);
-        while !bytes.len().is_multiple_of(4) { bytes.push(0); }
+        while !bytes.len().is_multiple_of(4) {
+            bytes.push(0);
+        }
     }
     bytes[2..4].copy_from_slice(&control.to_le_bytes());
     bytes
@@ -947,11 +1001,14 @@ pub fn update_secure_sds(
     descriptor: &[u8],
 ) -> Result<(), NTSTATUS> {
     if parse_sds_descriptor(security_id, descriptor).is_none() {
-
         return Err(super::STATUS_UNSUCCESSFUL);
     }
     if let Some(stored) = read_descriptor_bytes(&ntfs.ntfs_data, security_id) {
-        return if stored == descriptor { Ok(()) } else { Err(super::STATUS_UNSUCCESSFUL) };
+        return if stored == descriptor {
+            Ok(())
+        } else {
+            Err(super::STATUS_UNSUCCESSFUL)
+        };
     }
     let record = match super::read_mft_record(&ntfs.ntfs_data, super::system_records::SECURE) {
         Some(record) => record.to_vec(),
@@ -960,7 +1017,9 @@ pub fn update_secure_sds(
     };
     let rebuilt = secure_stream::upsert(&record, security_id, descriptor)
         .ok_or(super::STATUS_UNSUCCESSFUL)?;
-    if rebuilt == record { return Ok(()); }
+    if rebuilt == record {
+        return Ok(());
+    }
     super::write_mft_record(&ntfs.ntfs_data, super::system_records::SECURE, &rebuilt)
 }
 

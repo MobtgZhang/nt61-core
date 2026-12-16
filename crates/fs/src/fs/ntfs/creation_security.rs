@@ -120,7 +120,12 @@ pub(crate) fn protected_directory_descriptor(bytes: &[u8], token: &Token) -> Res
     descriptor.validate_discretionary_acl().ok_or(UNSUPPORTED)?;
     let owner = sid_bytes(&token.user)?;
     let group = sid_bytes(&token.primary_group)?;
-    encode(&owner, &group, acl, descriptor.control & (PROTECTED_DACL | AUTO_INHERITED_DACL))
+    encode(
+        &owner,
+        &group,
+        acl,
+        descriptor.control & (PROTECTED_DACL | AUTO_INHERITED_DACL),
+    )
 }
 
 fn inherit_dacl(acl: &[u8], owner: &[u8], group: &[u8], directory: bool) -> Result<Dacl, u32> {

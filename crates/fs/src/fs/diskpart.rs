@@ -11,10 +11,7 @@ use alloc::vec::Vec;
 // Serialize table changes with the desktop disk inventory.
 static COMMAND_LOCK: spin::Mutex<()> = spin::Mutex::new(());
 
-pub fn with_partition_snapshot<T>(
-    rescan: bool,
-    capture: impl FnOnce() -> T,
-) -> T {
+pub fn with_partition_snapshot<T>(rescan: bool, capture: impl FnOnce() -> T) -> T {
     let _guard = COMMAND_LOCK.lock();
     if rescan {
         rescan_devices();

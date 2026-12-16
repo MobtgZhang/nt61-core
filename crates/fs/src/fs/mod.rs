@@ -1709,7 +1709,9 @@ pub fn schedule_memory_diagnostic() -> Result<(), u32> {
     }
     let boot_offset = start.checked_mul(REQUEST_SIZE as u64).ok_or(UNSUPPORTED)?;
     let end = start.checked_add(count).ok_or(UNSUPPORTED)?;
-    let offset = (start + sector).checked_mul(REQUEST_SIZE as u64).ok_or(UNSUPPORTED)?;
+    let offset = (start + sector)
+        .checked_mul(REQUEST_SIZE as u64)
+        .ok_or(UNSUPPORTED)?;
     let mut sector_bytes = [0; REQUEST_SIZE];
     let mut backing = None;
     for index in 0..disk::disk_count() {
@@ -1729,7 +1731,9 @@ pub fn schedule_memory_diagnostic() -> Result<(), u32> {
         if *relative >= count {
             return Err(UNSUPPORTED);
         }
-        let physical = (start + relative).checked_mul(REQUEST_SIZE as u64).ok_or(UNSUPPORTED)?;
+        let physical = (start + relative)
+            .checked_mul(REQUEST_SIZE as u64)
+            .ok_or(UNSUPPORTED)?;
         if disk::disk_read(device, physical, REQUEST_SIZE, &mut sector_bytes) != REQUEST_SIZE {
             return Err(IO_ERROR);
         }
@@ -1749,7 +1753,8 @@ pub fn schedule_memory_diagnostic() -> Result<(), u32> {
     if !disk::flush(device) {
         return Err(UNSUPPORTED);
     }
-    if disk::write_unflushed(device, offset, &REQUEST_ARMED) != REQUEST_SIZE || !disk::flush(device) {
+    if disk::write_unflushed(device, offset, &REQUEST_ARMED) != REQUEST_SIZE || !disk::flush(device)
+    {
         return Err(IO_ERROR);
     }
     if disk::disk_read(device, offset, REQUEST_SIZE, &mut sector_bytes) != REQUEST_SIZE
