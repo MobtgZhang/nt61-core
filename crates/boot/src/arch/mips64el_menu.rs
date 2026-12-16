@@ -6,6 +6,7 @@ use nt61_arch::mips64el::boot::{
     keyboard::Keyboard,
 };
 
+use super::log;
 use crate::{
     bcd::{BcdStore, BootEntry},
     bcd_parser::BcdHive,
@@ -15,7 +16,6 @@ use crate::{
     menu_screen::{self, AdvancedAction, AdvancedOption},
     renderer::Framebuffer,
 };
-use super::log;
 
 enum Screen {
     Main { tools: bool },

@@ -230,6 +230,22 @@ const FB_MAILBOX_TABLE_GUID: uefi::Guid = uefi::Guid::from_bytes([
     0x9d, 0x0f, 0x7e, 0x8a, 0x8d, 0x21, 0x4f, 0x7f, 0x98, 0x7f, 0x3c, 0x9d, 0x0c, 0x5f, 0x4b, 0x61,
 ]);
 
+const BOOT_GOP_TABLE_GUID: uefi::Guid =
+    uefi::Guid::from_bytes(nt61_boot_types::BOOT_GOP_TABLE_GUID);
+
+struct BootGopTable;
+
+impl Drop for BootGopTable {
+    fn drop(&mut self) {
+        // The manager still owns the interface if an attempted boot returns.
+        unsafe {
+            let _ = boot::install_configuration_table(
+                &BOOT_GOP_TABLE_GUID,
+                core::ptr::null_mut(),
+            );
+        }
+    }
+}
 
 fn write_fb_mailbox(info: &FramebufferInfo) {
     let mut payload = [0u8; 40];
@@ -543,6 +559,18 @@ fn efi_main_inner() -> Status {
         let _ = gop.set_mode(&mode);
     }
 
+    // The boot manager is suspended while its manually loaded Winload runs.
+    // Lend it the open GOP so it can blit even on firmware without a linear
+    // framebuffer. This pointer is consumed only before ExitBootServices.
+    let _gop_table = unsafe {
+        ub::install_configuration_table(
+            &BOOT_GOP_TABLE_GUID,
+            core::ptr::from_mut::<GraphicsOutput>(&mut gop).cast(),
+        )
+    }
+    .ok()
+    .map(|()| BootGopTable);
+
     // VirtioGpuDxe commonly exposes only BLT. Drawing a linear buffer or
     // falling back to serial here leaves the user looking at a black screen.
     let mut fb = if gop.current_mode_info().pixel_format() == PixelFormat::BltOnly {
@@ -572,7 +600,10 @@ fn efi_main_inner() -> Status {
     // this, winload fails to open GOP (`ACCESS_DENIED` because
     // bootmgr already opened it exclusively) and the kernel
     // has no way to know the LFB address.
-    write_fb_mailbox(&fb_info);
+    // BLT-only modes expose a boot-manager staging buffer, not a scanout.
+    if gop.current_mode_info().pixel_format() != PixelFormat::BltOnly {
+        write_fb_mailbox(&fb_info);
+    }
 
     // After entering graphics mode, suppress all text output
 
@@ -827,7 +858,17 @@ fn efi_main_inner() -> Status {
                                                 ptr,
                                             )
                                         };
-                                        write_fb_mailbox(&fb.info());
+                                        if gop.current_mode_info().pixel_format() != PixelFormat::BltOnly {
+                                            write_fb_mailbox(&fb.info());
+                                        } else {
+                                            // A null pointer removes the previous linear framebuffer entry.
+                                            unsafe {
+                                                let _ = uefi::boot::install_configuration_table(
+                                                    &FB_MAILBOX_TABLE_GUID,
+                                                    core::ptr::null_mut(),
+                                                );
+                                            }
+                                        }
                                         Ok(())
                                     };
                                     let mut state = BootApplicationState {
@@ -1366,6 +1407,45 @@ fn read_loaded_volume_file(path: &str) -> Result<Vec<u8>, &'static str> {
     let path = uefi::CString16::try_from(path).map_err(|_| "invalid Windows boot media path")?;
     uefi::fs::FileSystem::new(volume).read(path.as_ref())
         .map_err(|_| "Windows boot application file is unavailable on its media")
+}
+
+#[cfg(target_arch = "x86_64")]
+#[path = "../../boot-types/src/uefi_progress.rs"]
+mod uefi_progress;
+
+/// The file-loading screen belongs to the boot-media WIM prefetch. An
+/// ordinary disk boot can proceed straight from the menu to the animation.
+#[cfg(target_arch = "x86_64")]
+fn read_boot_media_wim(path: &str) -> Result<Vec<u8>, &'static str> {
+    let mut volume = boot::get_image_file_system(boot::image_handle())
+        .map_err(|_| "Windows boot application volume is unavailable")?;
+    let path = CString16::try_from(path).map_err(|_| "invalid Windows boot media path")?;
+    let mut file = volume.open_volume().map_err(|_| "cannot open Windows boot media")?
+        .open(path.as_ref(), FileMode::Read, FileAttribute::empty())
+        .map_err(|_| "cannot open Windows boot WIM")?
+        .into_regular_file().ok_or("Windows boot WIM is not a regular file")?;
+    let size = file.get_boxed_info::<FileInfo>().map_err(|_| "Windows boot WIM size is unavailable")?
+        .file_size().try_into().map_err(|_| "Windows boot WIM is too large")?;
+    if size == 0 {
+        return Err("Windows boot WIM is empty");
+    }
+    let mut bytes = try_alloc_zeroed(size).ok_or("cannot allocate Windows boot WIM")?;
+
+    // The menu is suspended while reading. Text-mode boot has no GOP loan.
+    let gop = uefi::system::with_config_table(|entries| {
+        let entry = entries.iter().find(|entry| entry.guid == BOOT_GOP_TABLE_GUID)?;
+        core::ptr::NonNull::<GraphicsOutput>::new(entry.address.cast_mut().cast())
+    });
+    let mut bar = gop.and_then(uefi_progress::LoadingBar::start);
+    let mut loaded = 0;
+    for chunk in bytes.chunks_mut(512 * 1024) {
+        read_exact_file(&mut file, chunk)?;
+        loaded += chunk.len();
+        if let Some(bar) = &mut bar {
+            bar.update(loaded, size);
+        }
+    }
+    Ok(bytes)
 }
 
 /// Some OVMF FAT32 drivers do not properly resolve long filenames (LFN)

@@ -323,7 +323,11 @@ impl Application {
         if !sdi.starts_with(b"$SDI0001") || sdi.len() % PAGE_SIZE != 0 {
             return Err("invalid Windows recovery SDI image");
         }
-        let wim = read_ramdisk_file(wim_partition, &wim_path)?;
+        let wim = if is_boot_partition(wim_partition) {
+            crate::read_boot_media_wim(&wim_path)?
+        } else {
+            read_ramdisk_file(wim_partition, &wim_path)?
+        };
         let image = crate::windows_wim::read_boot_file(&wim, path)
             .ok_or("cannot read the Windows recovery loader from the WIM boot image")?;
         let size = sdi

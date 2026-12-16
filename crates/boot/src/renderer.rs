@@ -118,7 +118,9 @@ impl Framebuffer {
             return;
         }
         #[cfg(not(target_arch = "mips64"))]
-        { self.dirty = true; }
+        {
+            self.dirty = true;
+        }
 
         let offset = (y as usize) * (self.info.stride as usize) + (x as usize) * 4;
 
@@ -157,7 +159,9 @@ impl Framebuffer {
             return;
         }
         #[cfg(not(target_arch = "mips64"))]
-        { self.dirty = true; }
+        {
+            self.dirty = true;
+        }
 
         let x_end = x.saturating_add(w).min(self.info.width);
         let y_end = y.saturating_add(h).min(self.info.height);

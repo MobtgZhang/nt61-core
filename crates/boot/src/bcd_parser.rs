@@ -39,9 +39,13 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::bcd::BcdStore;
-use crate::bcd_registry::{Hive, HiveError, REG_DWORD};
-#[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
+#[cfg(any(
+    test,
+    target_arch = "mips64",
+    all(target_arch = "x86_64", target_os = "uefi")
+))]
 use crate::bcd_registry::KeyNode;
+use crate::bcd_registry::{Hive, HiveError, REG_DWORD};
 
 pub(crate) const BCD_PATHS: [&str; 3] = ["EFI/Microsoft/Boot/BCD", "BCD", "EFI/Boot/BCD"];
 
@@ -167,11 +171,16 @@ impl<'a> BcdHive<'a> {
         let Ok(order) = self.hive.open_at(&manager, "Elements/24000010") else {
             return Ok(None);
         };
-        let value = self.hive.get_value(&order, "Element")?.ok_or(BcdError::MissingObject)?;
+        let value = self
+            .hive
+            .get_value(&order, "Element")?
+            .ok_or(BcdError::MissingObject)?;
         if value.value_type != 7 || value.data.len() % 2 != 0 {
             return Err(BcdError::Truncated);
         }
-        let words: Vec<u16> = value.data.chunks_exact(2)
+        let words: Vec<u16> = value
+            .data
+            .chunks_exact(2)
             .map(|word| u16::from_le_bytes([word[0], word[1]]))
             .collect();
         let listed = words.split(|&word| word == 0).any(|name| {
@@ -181,7 +190,10 @@ impl<'a> BcdHive<'a> {
         if !listed {
             return Ok(None);
         }
-        Ok(Some((MEMORY_DIAGNOSTIC_GUID, self.memory_diagnostic_path()?)))
+        Ok(Some((
+            MEMORY_DIAGNOSTIC_GUID,
+            self.memory_diagnostic_path()?,
+        )))
     }
 
     #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
@@ -200,8 +212,12 @@ impl<'a> BcdHive<'a> {
         let Ok(sequence) = self.hive.open_at(&manager, "Elements/24000002") else {
             return Ok(None);
         };
-        let value = self.hive.get_value(&sequence, "Element")?.ok_or(BcdError::MissingObject)?;
-        if value.value_type != 7 || value.data.len() != (MEMORY_DIAGNOSTIC_NAME.len() + 2) * 2
+        let value = self
+            .hive
+            .get_value(&sequence, "Element")?
+            .ok_or(BcdError::MissingObject)?;
+        if value.value_type != 7
+            || value.data.len() != (MEMORY_DIAGNOSTIC_NAME.len() + 2) * 2
             || !value.data.ends_with(&[0; 4])
             || !decode_utf16(&value.data)
                 .is_some_and(|name| name.eq_ignore_ascii_case(MEMORY_DIAGNOSTIC_NAME))
@@ -218,22 +234,34 @@ impl<'a> BcdHive<'a> {
 
     #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
     pub fn scheduled_resume(&self) -> BcdResult<Option<([u8; 16], String, usize)>> {
-        let Some(manager) = self.try_open_boot_manager() else { return Ok(None) };
-        let Ok(request) = self.hive.open_at(&manager, "Elements/26000005") else { return Ok(None) };
-        let Some(value) = self.hive.get_value(&request, "Element")? else { return Ok(None) };
+        let Some(manager) = self.try_open_boot_manager() else {
+            return Ok(None);
+        };
+        let Ok(request) = self.hive.open_at(&manager, "Elements/26000005") else {
+            return Ok(None);
+        };
+        let Some(value) = self.hive.get_value(&request, "Element")? else {
+            return Ok(None);
+        };
         if value.value_type != 3 || value.data != [1] {
             return Ok(None);
         }
         let mut guid = [0; 16];
-        let Some(target) = self.get_element_string(&manager, "23000006")
+        let Some(target) = self
+            .get_element_string(&manager, "23000006")
             .and_then(|name| parse_guid_braced(&name, &mut guid))
             .and_then(|_| self.try_open_objects())
             .and_then(|objects| self.find_object(&objects, guid))
-        else { return Ok(None) };
+        else {
+            return Ok(None);
+        };
         if self.get_object_type(&target) != OBJECT_TYPE_WINDOWS_RESUME {
             return Ok(None);
         }
-        let Some(path) = self.get_element_string(&target, "12000002").filter(|path| !path.is_empty()) else {
+        let Some(path) = self
+            .get_element_string(&target, "12000002")
+            .filter(|path| !path.is_empty())
+        else {
             return Ok(None);
         };
         if !self.hive.has_clean_header() {
@@ -252,14 +280,16 @@ impl<'a> BcdHive<'a> {
         let node = self.find_object(&objects, guid)?;
         let mut options = Vec::new();
         self.collect_application_options(&objects, &node, &mut options, &mut Vec::new())?;
-        if ![0x11000001, 0x12000002].iter().all(|required| {
-            options.iter().any(|(id, _)| id == required)
-        }) {
+        if ![0x11000001, 0x12000002]
+            .iter()
+            .all(|required| options.iter().any(|(id, _)| id == required))
+        {
             return None;
         }
         options.sort_by_key(|(id, _)| *id);
 
-        let ramdisk_options = options.iter()
+        let ramdisk_options = options
+            .iter()
             .find(|(kind, _)| *kind == 0x1100_0001)
             .and_then(|(_, device)| self.windows_ramdisk_options(device));
         let boot_device = self.windows_boot_manager_device().or_else(|| {
@@ -270,7 +300,13 @@ impl<'a> BcdHive<'a> {
         })?;
         let guid = windows_guid(guid);
         let resume = self.get_object_type(&node) == OBJECT_TYPE_WINDOWS_RESUME;
-        Some(crate::windows_boot_application::Application { guid, options, boot_device, ramdisk_options, resume })
+        Some(crate::windows_boot_application::Application {
+            guid,
+            options,
+            boot_device,
+            ramdisk_options,
+            resume,
+        })
     }
 
     #[cfg(any(test, all(target_arch = "x86_64", target_os = "uefi")))]
@@ -287,29 +323,49 @@ impl<'a> BcdHive<'a> {
         let mut options = Vec::new();
         self.collect_application_options(&objects, &node, &mut options, &mut Vec::new())?;
         options.retain(|(kind, _)| matches!(kind, 0x1200_0004 | 0x3100_0003 | 0x3200_0004));
-        if ![0x3100_0003, 0x3200_0004].iter().all(|required| {
-            options.iter().any(|(kind, _)| kind == required)
-        }) {
+        if ![0x3100_0003, 0x3200_0004]
+            .iter()
+            .all(|required| options.iter().any(|(kind, _)| kind == required))
+        {
             return None;
         }
         options.sort_by_key(|(kind, _)| *kind);
         Some(options)
     }
 
-    #[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
-    pub fn windows_recovery_entries(&self, guid: [u8; 16], automatic: bool) -> Option<Vec<([u8; 16], String)>> {
+    #[cfg(any(
+        test,
+        target_arch = "mips64",
+        all(target_arch = "x86_64", target_os = "uefi")
+    ))]
+    pub fn windows_recovery_entries(
+        &self,
+        guid: [u8; 16],
+        automatic: bool,
+    ) -> Option<Vec<([u8; 16], String)>> {
         self.windows_boot_manager_device()?;
         let mut entries = Vec::new();
-        let Some(objects) = self.try_open_objects() else { return Some(entries) };
-        let Some(loader) = self.find_object(&objects, guid) else { return Some(entries) };
+        let Some(objects) = self.try_open_objects() else {
+            return Some(entries);
+        };
+        let Some(loader) = self.find_object(&objects, guid) else {
+            return Some(entries);
+        };
         if automatic && self.get_object_type(&loader) != OBJECT_TYPE_WINDOWS_BOOT_LOADER {
             return Some(entries);
         }
         let mut options = Vec::new();
-        if self.collect_application_options(&objects, &loader, &mut options, &mut Vec::new()).is_none() {
+        if self
+            .collect_application_options(&objects, &loader, &mut options, &mut Vec::new())
+            .is_none()
+        {
             return Some(entries);
         }
-        if automatic && !options.iter().any(|(kind, data)| *kind == 0x1600_0009 && data == &[1, 0]) {
+        if automatic
+            && !options
+                .iter()
+                .any(|(kind, data)| *kind == 0x1600_0009 && data == &[1, 0])
+        {
             return Some(entries);
         }
         let Some((_, sequence)) = options.iter().find(|(kind, _)| *kind == 0x1400_0008) else {
@@ -320,18 +376,27 @@ impl<'a> BcdHive<'a> {
             if guid == target_guid || entries.iter().any(|(id, _)| *id == target_guid) {
                 continue;
             }
-            let Some(target) = self.find_object(&objects, target_guid) else { continue };
+            let Some(target) = self.find_object(&objects, target_guid) else {
+                continue;
+            };
             if self.get_object_type(&target) != OBJECT_TYPE_WINDOWS_BOOT_LOADER {
                 continue;
             }
-            if let Some(path) = self.get_element_string(&target, "12000002").filter(|path| !path.is_empty()) {
+            if let Some(path) = self
+                .get_element_string(&target, "12000002")
+                .filter(|path| !path.is_empty())
+            {
                 entries.push((target_guid, path));
             }
         }
         Some(entries)
     }
 
-    #[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
+    #[cfg(any(
+        test,
+        target_arch = "mips64",
+        all(target_arch = "x86_64", target_os = "uefi")
+    ))]
     fn windows_boot_manager_device(&self) -> Option<Vec<u8>> {
         let manager = self.try_open_boot_manager()?;
         let device = self.hive.open_at(&manager, "Elements/11000001").ok()?;
@@ -343,7 +408,11 @@ impl<'a> BcdHive<'a> {
         Some(device.data.get(16..16usize.checked_add(size)?)?.to_vec())
     }
 
-    #[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
+    #[cfg(any(
+        test,
+        target_arch = "mips64",
+        all(target_arch = "x86_64", target_os = "uefi")
+    ))]
     fn find_object(&self, objects: &KeyNode, guid: [u8; 16]) -> Option<KeyNode> {
         self.hive.subkeys(objects).ok()?.into_iter().find(|node| {
             let mut raw = [0; 16];
@@ -351,7 +420,11 @@ impl<'a> BcdHive<'a> {
         })
     }
 
-    #[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
+    #[cfg(any(
+        test,
+        target_arch = "mips64",
+        all(target_arch = "x86_64", target_os = "uefi")
+    ))]
     fn collect_application_options(
         &self,
         objects: &crate::bcd_registry::KeyNode,
@@ -359,7 +432,10 @@ impl<'a> BcdHive<'a> {
         options: &mut Vec<(u32, Vec<u8>)>,
         visited: &mut Vec<String>,
     ) -> Option<()> {
-        if visited.iter().any(|name| name.eq_ignore_ascii_case(&node.name)) {
+        if visited
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&node.name))
+        {
             return Some(());
         }
         if visited.len() == 32 {
@@ -369,8 +445,12 @@ impl<'a> BcdHive<'a> {
         let elements = self.hive.open_at(node, "Elements").ok()?;
         let mut inherits = Vec::new();
         for element in self.hive.subkeys(&elements).ok()? {
-            let Ok(kind) = u32::from_str_radix(&element.name, 16) else { continue };
-            let Some(value) = self.hive.get_value(&element, "Element").ok()? else { continue };
+            let Ok(kind) = u32::from_str_radix(&element.name, 16) else {
+                continue;
+            };
+            let Some(value) = self.hive.get_value(&element, "Element").ok()? else {
+                continue;
+            };
             let mut data = value.data;
             match (kind >> 24) & 0xf {
                 3 => {
@@ -383,10 +463,15 @@ impl<'a> BcdHive<'a> {
                     data = guid.to_vec();
                 }
                 4 => {
-                    let words: Vec<u16> = data.chunks_exact(2)
-                        .map(|part| u16::from_le_bytes([part[0], part[1]])).collect();
+                    let words: Vec<u16> = data
+                        .chunks_exact(2)
+                        .map(|part| u16::from_le_bytes([part[0], part[1]]))
+                        .collect();
                     data.clear();
-                    for name in words.split(|&word| word == 0).filter(|name| !name.is_empty()) {
+                    for name in words
+                        .split(|&word| word == 0)
+                        .filter(|name| !name.is_empty())
+                    {
                         let name = String::from_utf16(name).ok()?;
                         let mut guid = [0; 16];
                         parse_guid_braced(&name, &mut guid)?;
@@ -506,7 +591,9 @@ impl<'a> BcdHive<'a> {
                 guid,
                 description,
                 application_path,
-                load_options: self.get_element_string(node, "22000001").unwrap_or_default(),
+                load_options: self
+                    .get_element_string(node, "22000001")
+                    .unwrap_or_default(),
             });
         }
 
@@ -654,7 +741,11 @@ impl<'a> BcdHive<'a> {
     pub fn timeout_seconds(&self) -> u32 {
         if let Some(bm) = self.try_open_boot_manager() {
             if let Ok(timeout) = self.hive.open_at(&bm, "Elements/25000004") {
-                return self.hive.get_value(&timeout, "Element").ok().flatten()
+                return self
+                    .hive
+                    .get_value(&timeout, "Element")
+                    .ok()
+                    .flatten()
                     .filter(|value| value.value_type == 3)
                     .and_then(|value| value.data.as_slice().try_into().ok())
                     .map(u64::from_le_bytes)
@@ -689,24 +780,39 @@ impl<'a> BcdHive<'a> {
                 if let Ok(Some(value)) = self.hive.get_value(&order, "Element") {
                     let mut guids = Vec::new();
                     if value.value_type == 7 && value.data.len() % 2 == 0 {
-                        let words: Vec<u16> = value.data.chunks_exact(2)
-                            .map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+                        let words: Vec<u16> = value
+                            .data
+                            .chunks_exact(2)
+                            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                            .collect();
                         for name in words.split(|&c| c == 0).filter(|s| !s.is_empty()) {
                             if let Ok(name) = String::from_utf16(name) {
                                 let mut raw = [0; 16];
-                                if parse_guid_braced(&name, &mut raw).is_some() { guids.push(raw); }
+                                if parse_guid_braced(&name, &mut raw).is_some() {
+                                    guids.push(raw);
+                                }
                             }
                         }
                     } else if value.value_type == 3 && value.data.len() % 16 == 0 {
                         for raw in value.data.chunks_exact(16) {
                             let mut guid: [u8; 16] = raw.try_into().unwrap();
-                            guid[..4].reverse(); guid[4..6].reverse(); guid[6..8].reverse();
+                            guid[..4].reverse();
+                            guid[4..6].reverse();
+                            guid[6..8].reverse();
                             guids.push(guid);
                         }
                     }
-                    if !guids.is_empty() && (!legacy_order || entries.iter().any(|entry| guids.contains(&entry.guid))) {
+                    if !guids.is_empty()
+                        && (!legacy_order
+                            || entries.iter().any(|entry| guids.contains(&entry.guid)))
+                    {
                         entries.retain(|entry| guids.contains(&entry.guid));
-                        entries.sort_by_key(|entry| guids.iter().position(|g| g == &entry.guid).unwrap_or(usize::MAX));
+                        entries.sort_by_key(|entry| {
+                            guids
+                                .iter()
+                                .position(|g| g == &entry.guid)
+                                .unwrap_or(usize::MAX)
+                        });
                     }
                 }
             }
@@ -792,14 +898,20 @@ fn parse_guid_braced(s: &str, out: &mut [u8; 16]) -> Option<()> {
     Some(())
 }
 
-#[cfg(any(test, target_arch = "mips64", all(target_arch = "x86_64", target_os = "uefi")))]
+#[cfg(any(
+    test,
+    target_arch = "mips64",
+    all(target_arch = "x86_64", target_os = "uefi")
+))]
 fn decode_utf16(bytes: &[u8]) -> Option<String> {
     if bytes.len() % 2 != 0 {
         return None;
     }
-    let words: Vec<u16> = bytes.chunks_exact(2)
+    let words: Vec<u16> = bytes
+        .chunks_exact(2)
         .map(|part| u16::from_le_bytes([part[0], part[1]]))
-        .take_while(|word| *word != 0).collect();
+        .take_while(|word| *word != 0)
+        .collect();
     String::from_utf16(&words).ok()
 }
 

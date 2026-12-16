@@ -508,7 +508,10 @@ impl<'a> Hive<'a> {
             if data_len > 4 {
                 return Err(HiveError::Truncated);
             }
-            (data_offset_raw.to_le_bytes()[..data_len].to_vec(), Some(offset + VK_DATA_OFFSET))
+            (
+                data_offset_raw.to_le_bytes()[..data_len].to_vec(),
+                Some(offset + VK_DATA_OFFSET),
+            )
         } else if data_len == 0 {
             (Vec::new(), None)
         } else {
@@ -525,7 +528,10 @@ impl<'a> Hive<'a> {
             {
                 return Err(HiveError::Truncated);
             }
-            (self.data[data_off..data_off + data_len].to_vec(), Some(data_off))
+            (
+                self.data[data_off..data_off + data_len].to_vec(),
+                Some(data_off),
+            )
         };
 
         Ok(Value {

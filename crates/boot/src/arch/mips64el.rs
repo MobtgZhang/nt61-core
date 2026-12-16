@@ -6,7 +6,10 @@ mod boot_menu;
 use alloc::{string::String, vec::Vec};
 use core::{fmt::Write, ptr};
 use nt61_arch::mips64el::boot::{
-    efi::{self, BootServices, Handle, LoadedImage, PartitionIo, Pool, SimpleFileSystem, Status, SystemTable},
+    efi::{
+        self, BootServices, Handle, LoadedImage, PartitionIo, Pool, SimpleFileSystem, Status,
+        SystemTable,
+    },
     write_virt_uart,
 };
 use nt61_boot_types::{boot_image::Header, boot_options::BootOptions, boot_policy};
@@ -63,15 +66,22 @@ unsafe fn run(image: Handle, system: &SystemTable) -> Result<Status, Status> {
     let (device, device_path) = find_partition(boot, partition).ok_or(efi::LOAD_ERROR)?;
     let partition_io = PartitionIo::open(boot, device)?;
     let source = if partition_io.is_ntfs()? {
-        nt61_bootfs::ntfs::read_file_with_limit(&partition_io, &application, LOADER_FILE_LIMIT as u64)
+        nt61_bootfs::ntfs::read_file_with_limit(
+            &partition_io,
+            &application,
+            LOADER_FILE_LIMIT as u64,
+        )
     } else {
         let fs = boot.protocol::<SimpleFileSystem>(device, &efi::SIMPLE_FILE_SYSTEM)?;
         read_fat_file(fs, &application, LOADER_FILE_LIMIT)
-    }.ok_or(efi::NOT_FOUND)?;
+    }
+    .ok_or(efi::NOT_FOUND)?;
     match Header::parse(&source, MIPS64EL_PE_MACHINE) {
         Ok(header) if header.subsystem == 10 && header.entry_rva != 0 && !header.is_dll => {}
         Ok(_) => {
-            log(format_args!("Rejected {application}: not an EFI application"));
+            log(format_args!(
+                "Rejected {application}: not an EFI application"
+            ));
             return Err(efi::LOAD_ERROR);
         }
         Err(reason) => {
@@ -91,7 +101,10 @@ unsafe fn read_fat_file(fs: *mut SimpleFileSystem, path: &str, limit: usize) -> 
     let separator = u16::from(b'\\');
     let path = path.trim_start_matches(['/', '\\']);
     let path: Vec<_> = core::iter::once(separator)
-        .chain(path.encode_utf16().map(|unit| if unit == slash { separator } else { unit }))
+        .chain(
+            path.encode_utf16()
+                .map(|unit| if unit == slash { separator } else { unit }),
+        )
         .chain([0])
         .collect();
     let mut file = ptr::null_mut();
@@ -122,13 +135,7 @@ unsafe fn read_fat_file(fs: *mut SimpleFileSystem, path: &str, limit: usize) -> 
 unsafe fn find_partition(boot: &BootServices, partition: Partition) -> Option<(Handle, *mut u8)> {
     let mut handles = ptr::null_mut();
     let mut count = 0;
-    if (boot.locate_handle_buffer)(
-        2,
-        &efi::BLOCK_IO,
-        ptr::null(),
-        &mut count,
-        &mut handles,
-    ) != 0
+    if (boot.locate_handle_buffer)(2, &efi::BLOCK_IO, ptr::null(), &mut count, &mut handles) != 0
         || handles.is_null()
     {
         return None;
@@ -166,7 +173,10 @@ unsafe fn start_loader(
     }
     let mut file_path = [0u8; 512];
     let file_len = 4 + (path.len() + 1) * 2;
-    let limit = file_path.len().checked_sub(file_len + END.len()).ok_or(efi::LOAD_ERROR)?;
+    let limit = file_path
+        .len()
+        .checked_sub(file_len + END.len())
+        .ok_or(efi::LOAD_ERROR)?;
     let (offset, _) = path_nodes(device, limit, |_, _| false).ok_or(efi::LOAD_ERROR)?;
     ptr::copy_nonoverlapping(device, file_path.as_mut_ptr(), offset);
     file_path[offset..offset + 2].copy_from_slice(&[4, 4]);
@@ -176,7 +186,14 @@ unsafe fn start_loader(
     }
     file_path[offset + file_len..][..END.len()].copy_from_slice(&END);
     let mut child = ptr::null_mut();
-    let status = (boot.load_image)(0, image, file_path.as_ptr(), source.as_ptr(), source.len(), &mut child);
+    let status = (boot.load_image)(
+        0,
+        image,
+        file_path.as_ptr(),
+        source.as_ptr(),
+        source.len(),
+        &mut child,
+    );
     if status & efi::ERROR != 0 {
         return Err(status);
     }

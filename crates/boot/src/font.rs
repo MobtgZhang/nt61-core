@@ -3,8 +3,8 @@
 extern crate alloc;
 
 use crate::renderer::{Color, Framebuffer};
-use alloc::vec::Vec;
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use core::cell::{Ref, RefCell};
 use nt61_fonts::{FontFace, TERMINAL_FONT};
 
@@ -76,7 +76,9 @@ impl BitmapFont {
     }
 
     #[cfg(not(target_arch = "mips64"))]
-    pub fn size(&self) -> u32 { self.size }
+    pub fn size(&self) -> u32 {
+        self.size
+    }
 
     pub fn set_size(&mut self, size: u32) {
         let size = size.max(1);
@@ -117,14 +119,17 @@ impl BitmapFont {
             .face
             .line_metrics(self.size)
             .map_or(self.size as i32, |metrics| metrics.ascent);
-        self.glyphs.borrow_mut().insert(ch, BitmapGlyph {
-            width: glyph.metrics.width,
-            height: glyph.metrics.height,
-            xmin: glyph.metrics.xmin,
-            ymin: glyph.metrics.ymin,
-            baseline_offset,
-            coverage: glyph.coverage,
-        });
+        self.glyphs.borrow_mut().insert(
+            ch,
+            BitmapGlyph {
+                width: glyph.metrics.width,
+                height: glyph.metrics.height,
+                xmin: glyph.metrics.xmin,
+                ymin: glyph.metrics.ymin,
+                baseline_offset,
+                coverage: glyph.coverage,
+            },
+        );
         Ref::filter_map(self.glyphs.borrow(), |cache| cache.get(&ch)).ok()
     }
 
