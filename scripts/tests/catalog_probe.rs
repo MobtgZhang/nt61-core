@@ -145,6 +145,101 @@ fn main() {
             assert_eq!(verified.driver_path("TEST"), Some(r"\Windows\System32\drivers\driver.sys"));
             return Ok("resolved package validated".into());
         }
+        if args[1] == "sp1-display" {
+            use std::{collections::BTreeMap, path::Path};
+            let directory = Path::new(&args[7]);
+            let inf_name = &args[8];
+            let ids: Vec<_> = args[9..].iter().map(String::as_str).collect();
+            let mut files = BTreeMap::<String, Vec<u8>>::new();
+            for entry in std::fs::read_dir(directory).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                if entry.path().is_file() {
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    let contents = std::fs::read(entry.path()).map_err(|error| error.to_string())?;
+                    if files.insert(name, contents).is_some() {
+                        return Err("duplicate source file".into());
+                    }
+                }
+            }
+            let inf_bytes = files.get(&inf_name.to_ascii_lowercase()).ok_or("missing INF")?;
+            let inf = package::Inf::parse(inf_bytes).map_err(|error| format!("{error:?}"))?;
+            let model = inf
+                .matching_models(package::Target::SP1_AMD64, &ids)
+                .map_err(|error| format!("{error:?}"))?
+                .into_iter()
+                .next()
+                .ok_or("no matching model")?;
+            let package = signed_package::verify_sp1_amd64_display(
+                &[(inf_name, inf_bytes)], inf_name, &model, &ids,
+                |_, name| {
+                    if name == signed_package::SP1_AMD64_DISPLAY_CATALOG {
+                        Some(bytes.as_slice())
+                    } else {
+                        files.get(&name.to_ascii_lowercase()).map(Vec::as_slice)
+                    }
+                },
+                &policy,
+            ).map_err(|error| format!("{error:?}"))?;
+            let paths: Vec<_> = package.resolved_copies().map(|(path, _, _)| path).collect();
+            return Ok(format!("SP1 display package validated {paths:?}"));
+        }
+        if args[1] == "sp1-display-pci" {
+            use std::{collections::BTreeMap, path::Path};
+            let store = Path::new(&args[7]);
+            let parts: Vec<_> = args[8]
+                .split(':')
+                .map(|part| u32::from_str_radix(part, 16).map_err(|err| err.to_string()))
+                .collect::<Result<_, _>>()?;
+            let &[vendor, device, subsystem, revision, class] = parts.as_slice() else {
+                return Err("expected VEN:DEV:SUBSYS:REV:CLASS".into());
+            };
+            let pci = package::PciIdentity {
+                vendor: vendor.try_into().map_err(|_| "invalid vendor")?,
+                device: device.try_into().map_err(|_| "invalid device")?,
+                subsystem: (subsystem != 0).then_some((subsystem as u16, (subsystem >> 16) as u16)),
+                revision: revision.try_into().map_err(|_| "invalid revision")?,
+                class,
+            };
+            let mut files = BTreeMap::new();
+            for entry in std::fs::read_dir(store).map_err(|err| err.to_string())? {
+                let entry = entry.map_err(|err| err.to_string())?;
+                let folder = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let Some((inf, _)) = folder.split_once("_amd64_neutral_") else {
+                    continue;
+                };
+                if !matches!(inf, "display.inf" | "igdlh.inf" | "atiilhag.inf" | "nv_lh.inf") {
+                    continue;
+                }
+                for source in std::fs::read_dir(entry.path()).map_err(|err| err.to_string())? {
+                    let source = source.map_err(|err| err.to_string())?;
+                    if !source.path().is_file() {
+                        continue;
+                    }
+                    let name = source.file_name().to_string_lossy().to_ascii_lowercase();
+                    let contents = std::fs::read(source.path()).map_err(|err| err.to_string())?;
+                    if files.insert((inf.to_owned(), name), contents).is_some() {
+                        return Err("duplicate source file".into());
+                    }
+                }
+            }
+            let verified = signed_package::verify_sp1_amd64_display_for_pci(
+                pci,
+                |inf, source| {
+                    if source == signed_package::SP1_AMD64_DISPLAY_CATALOG {
+                        Some(bytes.as_slice())
+                    } else {
+                        files.get(&(inf.to_ascii_lowercase(), source.to_ascii_lowercase()))
+                            .map(Vec::as_slice)
+                    }
+                },
+                &policy,
+            ).map_err(|err| format!("{err:?}"))?;
+            let section = verified.plan().sections.first().ok_or("missing selected section")?;
+            let service = section.plan.services.iter().find(|service| service.flags & 2 != 0)
+                .ok_or("missing associated display service")?;
+            return Ok(format!("{} {} {}", section.inf, section.plan.install_section,
+                verified.driver_path(&service.name).ok_or("missing verified KMD")?));
+        }
         if args.len() > 7 && args[7] != "-" {
             let image = read(&args[7]);
             return ci::validate_pe_image_with_catalog(&image, &bytes, &policy)

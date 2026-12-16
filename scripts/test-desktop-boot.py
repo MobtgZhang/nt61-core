@@ -83,9 +83,10 @@ def start_menu_shutdown_point(screen):
     menu = metrics["start_menu"]
     menu_width = min(menu["width"], screen["width"] - 4)
     left = menu_width * menu["left_pane_width"] // menu["width"]
-    button = min(menu["power_button_width"], max(0, menu_width - left - 24 - menu["power_arrow_width"]))
-    return (14 + left + button // 2,
-            screen["height"] - metrics["screen"]["taskbar_height"] - 36 + menu["power_button_height"] // 2)
+    button = min(menu["power_button_width"], max(0, menu_width - left - 16 - menu["power_arrow_width"]))
+    return (left + 8 + button // 2,
+            screen["height"] - metrics["screen"]["taskbar_height"]
+            - menu["power_bottom_offset"] + menu["power_button_height"] // 2)
 
 
 def check_start_menu(qmp, out, screen, rounds=1):
@@ -213,18 +214,28 @@ def check_login_ui(qmp, out, serial_path, width, height):
                 {"type": "btn", "data": {"button": "left", "down": down}}])
             time.sleep(0.5)
 
-    # The initial page may be an account gallery. Enter selects the highlighted
-    # Administrator tile; no password keys may be sent before credentials exist.
+    # The default image has an Administrator tile with a blank password.
     serial = serial_path.read_text(errors="replace")
     if "[LOGONUI] user selection ready" in serial and "[LOGONUI] credentials ready" not in serial:
-        qmp.call("human-monitor-command", **{"command-line": "sendkey ret"})
-        deadline = time.monotonic() + 15
-        while "[LOGONUI] credentials ready" not in serial_path.read_text(errors="replace"):
+        power_x, power_y = width - 44, height - 48
+        move(power_x, power_y)
+        picker = capture("login-account-picker")
+        click(power_x, power_y)
+        popup = capture("login-account-picker-power-menu")
+        qmp.call("human-monitor-command", **{"command-line": "sendkey esc"})
+        restored = capture("login-account-picker-power-dismissed")
+        if picker == popup or restored != picker or "[EXPLORER] startup" in serial_path.read_text(errors="replace"):
+            raise RuntimeError("Account picker power menu did not open and dismiss cleanly")
+        records.append({"name": "account picker power menu keeps login", "passed": True})
+        click(width // 2, height // 2 + 70)
+        deadline = time.monotonic() + 45
+        while "[EXPLORER] startup" not in serial_path.read_text(errors="replace"):
             if time.monotonic() >= deadline:
-                raise RuntimeError("Account selection did not open credentials")
+                raise RuntimeError("Administrator tile did not start Explorer")
             time.sleep(.2)
-        capture("login-credentials")
-        records.append({"name": "account selection opens credentials", "passed": True})
+        records.append({"name": "mouse account selection starts Explorer", "passed": True})
+        (out / "login-ui.json").write_text(json.dumps(records, indent=2) + "\n")
+        return {"passed": True, "checks": records}
 
     field_height = max(height * 30 // 768, 26)
     bottom = height - field_height - height // 28
@@ -432,17 +443,22 @@ def check_shell_ui(qmp, out, screen):
     start = capture("shell-start")
     changed("Start opens", base, start)
     metrics = tomllib.loads((ROOT / "docs/desktop/win7-metrics.toml").read_text())
-    menu_height = min(metrics["start_menu"]["height"], height - 52)
-    menu_top = height - metrics["screen"]["taskbar_height"] - menu_height
-    left_width = metrics["start_menu"]["left_pane_width"]
+    menu = metrics["start_menu"]
+    taskbar_height = metrics["screen"]["taskbar_height"]
+    menu_height = min(menu["height"], height - taskbar_height - 12)
+    menu_width = min(menu["width"], width - 4)
+    menu_top = height - taskbar_height - menu_height
+    left_width = menu_width * menu["left_pane_width"] // menu["width"]
+    program_height = min(menu["item_height"], max(0, menu_height - 128) // 7)
+    link_height = min(35, max(0, menu_height - 152) // 7)
     previous = start
     for index in (1, 2, 3, 0):
-        move(100, menu_top + 12 + index * 38 + 18)
+        move(100, menu_top + 10 + index * program_height + program_height // 2)
         current = capture(f"shell-start-program-{index}-hover")
         changed(f"Start program {index} hover", previous, current, 1000)
         previous = current
     for index in range(7):
-        move(left_width + 45, menu_top + 80 + index * 38 + 18)
+        move(left_width + 45, menu_top + 110 + index * link_height + link_height // 2)
         current = capture(f"shell-start-link-{index}-hover")
         changed(f"Start link {index} hover", previous, current, 1000)
         previous = current
@@ -481,10 +497,13 @@ def check_shell_ui(qmp, out, screen):
     click(width - 5, height - 20)
     capture("shell-show-desktop-restored", (300, 220, dark))
     click(26, height - 20)
-    start_over_window = capture("shell-start-over-window", (20, 300, lambda rgb: min(rgb) > 220))
+    start_over_window = capture(
+        "shell-start-over-window", (left_width - 18, menu_top + 47, lambda rgb: min(rgb) > 220)
+    )
     # The split power arrow is at the bottom of the right pane.
-    power_arrow_x = 2 + left_width + 12 + metrics["start_menu"]["power_button_width"] + metrics["start_menu"]["power_arrow_width"] // 2
-    power_arrow_y = height - metrics["screen"]["taskbar_height"] - 36 + metrics["start_menu"]["power_button_height"] // 2
+    button_width = min(menu["power_button_width"], max(0, menu_width - left_width - 16 - menu["power_arrow_width"]))
+    power_arrow_x = left_width + 8 + button_width + menu["power_arrow_width"] // 2
+    power_arrow_y = height - taskbar_height - menu["power_bottom_offset"] + menu["power_button_height"] // 2
     click(power_arrow_x, power_arrow_y)
     power = capture("shell-power", (460, height - 100, lambda rgb: min(rgb) > 200))
     changed("power split menu", start_over_window, power)
@@ -584,6 +603,45 @@ def record_monitor_replies(qmp, requests, destination):
                 target.write(json.dumps({"command": command, "error": str(error)}) + "\n")
                 raise
             target.write(json.dumps({"command": command, "reply": reply}) + "\n")
+
+
+def check_boot_animation_order(serial, *, require_loader=False, optical=False):
+    markers = [
+        ("kernel first frame", "[ANIM] first paint done"),
+        ("session initialization", "[SMSS] desktop sequence enter"),
+        ("Explorer image load", "[SMSS] load explorer.exe"),
+        ("LogonUI image load", "[SMSS] load logonui.exe"),
+        ("LogonUI user mode", "[LOGONUI] enter ring3"),
+        ("LogonUI ready to paint", "[ANIM] display target ready"),
+        ("final animation frame", "[ANIM] sequence complete"),
+        ("LogonUI first frame", "[LOGONUI] assets loaded"),
+    ]
+    if require_loader or "[ANIM] loader first paint done" in serial:
+        loader_markers = []
+        if require_loader:
+            loader_markers.append(("partition loading started", "[WINLOAD] capture ESP begin"))
+        if optical:
+            loader_markers.append(("optical loading bar", "[ANIM] optical loading bar started"))
+        loader_markers.append(("loader first frame", "[ANIM] loader first paint done"))
+        if require_loader and not optical:
+            loader_markers.append(("loader frame during partition loading", "[ANIM] loader playback advanced"))
+        if require_loader:
+            loader_markers.append(("partition loading completed", "[WINLOAD] capture SYS end"))
+        markers[:0] = loader_markers + [
+            ("kernel image load", "[WINLOAD] load kernel begin"),
+            ("boot driver load", "[WINLOAD] load drivers begin"),
+            ("registry hive load", "[WINLOAD] load hives begin"),
+            ("loader display release", "[ANIM] loader released display"),
+            ("kernel resumed playback", "[ANIM] kernel resumed loader frame"),
+        ]
+
+    previous = -1
+    for name, marker in markers:
+        index = serial.find(marker, previous + 1)
+        if index == -1:
+            raise RuntimeError(f"Boot display milestone missing or out of order: {name}")
+        previous = index
+    return [name for name, _ in markers]
 
 
 def command_for(arch, out, qmp_path, cpus, gpu="ramfb", disk_copy=None, image_format="ntfs", images_dir=None,
@@ -763,8 +821,11 @@ def run(arch, options):
                     now = time.monotonic()
                     milestones = result.setdefault("milestones_seconds", {})
                     for name, marker in [
-                            ("winload", "[WINLOAD] entered"),
-                            ("animation", "[ANIM] first paint done"),
+                            ("winload", "[WINLOAD] os_loader_run entered"),
+                            ("loader_animation", "[ANIM] loader first paint done"),
+                            ("loader_animation_advanced", "[ANIM] loader playback advanced"),
+                            ("kernel_animation", "[ANIM] first paint done"),
+                            ("display_target_ready", "[ANIM] display target ready"),
                             ("animation_complete", "[ANIM] sequence complete"),
                             ("login", "[LOGONUI] assets loaded"),
                             ("desktop", "[EXPLORER] desktop frame ready")]:
@@ -773,7 +834,15 @@ def run(arch, options):
                     if not boot_selected and "[BOOT] keyboard wait timeout" in serial:
                         qmp.call("human-monitor-command", **{"command-line": "sendkey ret"})
                         boot_selected = True
-                    animating = "[ANIM] first paint done" in serial and "[ANIM] sequence complete" not in serial
+                    for marker in ("[ANIM] loader first paint done", "[ANIM] first paint done"):
+                        if marker in serial:
+                            milestones.setdefault("animation", round(now - boot_started, 3))
+                            break
+                    animating = "animation" in milestones and "animation_complete" not in milestones
+                    if (options.format == "iso" and "[ANIM] optical loading bar started" in serial
+                            and not animating and "animation" not in milestones
+                            and not (out / "optical-loading.ppm").exists()):
+                        qmp.call("screendump", filename=str(out / "optical-loading.ppm"))
                     if animating and now - last_capture >= 0.5:
                         frame = out / "animation-current.ppm"
                         qmp.call("screendump", filename=str(frame))
@@ -827,6 +896,10 @@ def run(arch, options):
                             name: inspect_screen(out / f"{name}.ppm")
                             for name in ("login", "desktop") if (out / f"{name}.ppm").exists()
                         }
+                        if arch != "mips64el":
+                            result["boot_animation_order"] = check_boot_animation_order(
+                                serial, require_loader=arch == "x86_64" and options.launcher == "qemu",
+                                optical=arch == "x86_64" and options.format == "iso")
                         result["passed"] = ("[ANIM] sequence complete" in serial and len(frames) >= 3
                                             and login_captured and len(result["screens"]) == 2
                                             and all(screen["passed"] for screen in result["screens"].values()))

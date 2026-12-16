@@ -69,7 +69,26 @@ def check(qmp, out, _screen, *_):
     c.key('ret')
     c.label('english-category-shortcut', "Review your computer's status", 263, 256, maximum=225)
     capture('control-panel-category')
-    click(300, 264)
+    click(318, 241)
+    categories = (
+        ('system-and-security', 207, 'Action Center', 'Review your computer’s status and resolve issues'),
+        ('network-and-internet', 231, 'Network and Sharing Center', 'View network status and tasks'),
+        ('hardware-and-sound', 255, 'Devices and Printers', 'Add a device'),
+        ('programs', 279, 'Programs and Features', 'Uninstall a program'),
+        ('user-accounts', 303, 'User Accounts', 'Change your account picture'),
+        ('appearance', 337, 'Personalization', 'Change the theme'),
+        ('clock-language-region', 371, 'Date and Time', 'Set the time and date'),
+        ('ease-of-access', 405, 'Ease of Access Center', 'Let Windows suggest settings'),
+    )
+    for name, y, heading, task in categories:
+        click(195, y)
+        c.label('category-heading-' + name, heading, 370, 172, maximum=225, size=15)
+        c.label('category-task-' + name, task, 370, 192, maximum=225, size=12)
+    # Return to the top-level page to keep the navigation history used below.
+    click(195, 176)
+    click(318, 241)
+    capture('control-panel-system-and-security')
+    click(395, 306)
     c.label('system-information', 'View basic information about your computer', 376, 174, maximum=225)
     c.label('live-system-processor-count', 'x64 · 4 logical processors', 554, 420)
     capture('control-panel-system')
@@ -96,17 +115,28 @@ def check(qmp, out, _screen, *_):
     c.label('forward-restores-selected-tab', 'Protection Settings', 176, 286)
     c.key('alt-left')
     c.key('alt-left')
+    c.key('alt-left')
     c.label('back-to-category', "Review your computer's status", 263, 256, maximum=225)
     # View-by menu and English search must remain in this window.
     click(865, 183)
     click(825, 237)
+    c.label('large-icons-selected', 'Large icons', 826, 177, maximum=225, size=12)
     capture('control-panel-large-icons')
+    click(865, 183)
+    click(825, 263)
+    c.label('small-icons-selected', 'Small icons', 826, 177, maximum=225, size=12)
+    capture('control-panel-small-icons')
+    c.key('alt-left')
+    c.label('back-restores-large-icons', 'Large icons', 826, 177, maximum=225, size=12)
+    c.key('alt-right')
+    c.label('forward-restores-small-icons', 'Small icons', 826, 177, maximum=225, size=12)
+    c.key('alt-left')
     click(750, 138)
     for char in 'resolution':
         c.key(char)
     c.key('ret')
-    c.label('english-search-result', 'Screen Resolution', 200, 234, maximum=225)
-    click(260, 242)
+    c.label('english-search-result', 'Screen Resolution', 444, 255, maximum=225, size=16)
+    click(494, 266)
     c.label('screen-resolution', 'Change the appearance of your display', 196, 172, maximum=225)
     capture('control-panel-resolution')
     # Breadcrumb geometry is shared with its hit regions; Back/Forward are real
@@ -191,7 +221,7 @@ def main():
     boot.check_shell_ui = lambda *_: {'passed': True}
     options = SimpleNamespace(output=args.output, images_dir=args.images_dir, timeout=300,
                               cpus=4, gpu='virtio', format='ntfs', launcher='qemu',
-                              input_rounds=1, shell_ui=True, allow_reboot=True)
+                              input_rounds=1, shell_ui=True, allow_reboot=True, memory_gib=4)
     return 0 if boot.run('x86_64', options) else 1
 
 

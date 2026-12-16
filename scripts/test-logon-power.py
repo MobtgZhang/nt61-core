@@ -21,7 +21,7 @@ def check(qmp, out, serial_path, width, height, limit_ms=100):
         data = target.read_bytes()[-width * height * 3:]
         # Include menu, shadow, and cursor at menu destinations; exclude button.
         return b''.join(data[(y * width + 800) * 3:(y * width + 1014) * 3]
-                        for y in range(600, 712))
+                        for y in range(600, 706))
 
     def move(x, y):
         qmp.call('input-send-event', events=[
@@ -57,7 +57,7 @@ def check(qmp, out, serial_path, width, height, limit_ms=100):
         (out / 'power-response.json').write_text(json.dumps(result, indent=2) + '\n')
         return result
 
-    move(990, 725)
+    move(982, 720)
     time.sleep(.7)
     closed = capture('power-closed')
     click()
@@ -80,7 +80,7 @@ def check(qmp, out, serial_path, width, height, limit_ms=100):
         targets[x, y] = capture()
     for x, y in points * 3:
         measure('hover' if x == 920 else 'same-row-move', lambda: move(x, y), targets[x, y])
-    move(990, 725)
+    move(982, 720)
     time.sleep(.5)
     measure('second-arrow-dismiss', click, closed)
     click()
@@ -89,7 +89,7 @@ def check(qmp, out, serial_path, width, height, limit_ms=100):
     time.sleep(.5)
     click()
     time.sleep(.5)
-    move(990, 725)
+    move(982, 720)
     time.sleep(.5)
     assert capture() == closed, 'Outside click left menu pixels behind'
     assert '[EXPLORER] startup' not in serial_path.read_text(errors='replace')

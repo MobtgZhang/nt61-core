@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Measure cursor latency over real application buttons with overlapping windows."""
 import json
+import pathlib
 import time
+import tomllib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def check(qmp, out, screen):
@@ -82,5 +86,11 @@ def check(qmp, out, screen):
     measure('six-windows-button-hover', [(90,235),(160,235)])
     click(26, height-20)
     time.sleep(1)
-    measure('six-windows-start-menu', [(90,115),(90,155)])
+    layout = tomllib.loads((ROOT / 'docs/desktop/win7-metrics.toml').read_text())
+    menu = layout['start_menu']
+    taskbar_top = height - layout['screen']['taskbar_height']
+    menu_height = min(menu['height'], taskbar_top - 12)
+    row_height = min(menu['item_height'], max(0, menu_height - 128) // 7)
+    first = taskbar_top - menu_height + 10 + row_height // 2
+    measure('six-windows-start-menu', [(90, first + row_height), (90, first + 2 * row_height)])
     return {'passed': all(item['maximum_ms'] < 350 for item in metrics.values()), 'metrics': metrics}

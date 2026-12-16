@@ -83,8 +83,13 @@ def check(qmp, out, *_):
     key('ret')
     wait('category', started)
     for _ in range(3):
-        for name, point in [('system', (300, 264)), ('properties', (212, 310)),
+        click(318, 241)
+        time.sleep(.3)
+        for name, point in [('system', (395, 306)), ('properties', (212, 310)),
                             ('system', (153, 138)), ('category', (153, 138))]:
+            if name == 'category':
+                click(*point)
+                time.sleep(.25)
             started = time.monotonic()
             click(*point)
             wait(name, started)

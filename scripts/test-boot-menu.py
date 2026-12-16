@@ -25,14 +25,14 @@ def menu_visible(path):
     return all(gray(int(width * x), int(height * .026) + 2) for x in (.2, .4, .6, .8))
 
 
-def run(arch, scenario, out, gpu):
+def run(arch, scenario, out, gpu, images_dir, memory_gib):
     out.mkdir(parents=True, exist_ok=False)
     serial = out / 'serial.log'
     result = {'arch': arch, 'scenario': scenario, 'passed': False}
     with tempfile.TemporaryDirectory(prefix='nt61-menu-') as temporary:
         socket = pathlib.Path(temporary) / 'qmp'
-        command = boot.command_for(arch, out, socket, 4, gpu=gpu)
-        if scenario == 'memory-complete': command[command.index('-m') + 1] = '512M'
+        command = boot.command_for(arch, out, socket, 4, gpu=gpu, images_dir=images_dir)
+        command[command.index('-m') + 1] = '512M' if scenario == 'memory-complete' else f'{memory_gib}G'
         with (out / 'qemu.log').open('w') as log:
             process = subprocess.Popen(command, stdout=log, stderr=log)
             qmp = None
@@ -140,7 +140,16 @@ def run(arch, scenario, out, gpu):
                     text = serial.read_text(errors='replace')
                     assert not any(marker in text for marker in ('[FATAL]', 'PANIC', '[GP] err=', '[DF]')), 'Kernel crashed'
                     time.sleep(.2)
-                assert target in serial.read_text(errors='replace'), f'Boot did not reach {target}'
+                text = serial.read_text(errors='replace')
+                assert target in text, f'Boot did not reach {target}'
+                if scenario == 'entry-1':
+                    markers = ('[ANIM] first paint done', '[CMD] main thread ok',
+                               '[ANIM] display target ready', '[ANIM] sequence complete', target)
+                    positions = [text.find(marker) for marker in markers]
+                    assert -1 not in positions and positions == sorted(positions), 'CMD display handoff out of order'
+                elif scenario in ('entry-2', 'entry-3'):
+                    assert '[ANIM] loader first paint done' not in text, 'Loader showed animation in diagnostic mode'
+                    assert '[ANIM] first paint done' not in text, 'Kernel showed animation in diagnostic mode'
                 time.sleep(.5)
                 qmp.call('screendump', filename=str(out / 'booted.ppm'))
                 if mode in (0, 3) and not flags & 4:
@@ -199,6 +208,9 @@ if __name__ == '__main__':
     parser.add_argument('--arch', choices=boot.ARCHES, default='x86_64')
     parser.add_argument('--scenario', choices=['auto', 'cancel', 'f8', 'memory', 'memory-complete', 'repair', 'directory'] + [f'entry-{i}' for i in range(4)] + [f'advanced-{i}' for i in (1,2,3,4,5,6,8,9,10,11)], default='auto')
     parser.add_argument('--gpu', choices=['ramfb', 'virtio'], default='ramfb')
+    parser.add_argument('--images-dir', type=pathlib.Path, help='directory containing the built NTFS disk and firmware')
+    parser.add_argument('--memory-gib', type=int, choices=(4, 8), default=8)
     parser.add_argument('--output', type=pathlib.Path, required=True)
     args = parser.parse_args()
-    raise SystemExit(0 if run(args.arch, args.scenario, args.output.resolve(), args.gpu) else 1)
+    raise SystemExit(0 if run(args.arch, args.scenario, args.output.resolve(), args.gpu,
+                              args.images_dir, args.memory_gib) else 1)

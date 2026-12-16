@@ -404,18 +404,22 @@ def check(qmp, out, screen):
     # including an empty Startup folder. Compare only the application pane so
     # a clock update cannot satisfy or invalidate these assertions.
     metrics=tomllib.loads((ROOT/'docs/desktop/win7-metrics.toml').read_text())
-    top=height-metrics['screen']['taskbar_height']-min(metrics['start_menu']['height'],height-52)
-    left=metrics['start_menu']['left_pane_width']
+    menu=metrics['start_menu']
+    taskbar_top=height-metrics['screen']['taskbar_height']
+    menu_height=min(menu['height'],taskbar_top-12)
+    top=taskbar_top-menu_height
+    left=min(menu['width'],width-4)*menu['left_pane_width']//menu['width']
+    row_height=min(menu['item_height'],max(0,menu_height-128)//7)
     def menu_pane(name):
         # Normalize keyboard focus as well as pointer hover. Entering a folder
         # focuses its row; returning focuses Back. Neither changes its contents.
-        click(100,height-metrics['screen']['taskbar_height']-24)
+        click(100,taskbar_top-menu['power_bottom_offset']+menu['search_height']//2)
         move(600,180)
         return region(capture(name),8,top+8,left-16,270)
     def program_row(index):
-        click(100,top+12+index*38+18)
+        click(100,top+10+index*row_height+row_height//2)
     def menu_back():
-        click(100,height-metrics['screen']['taskbar_height']-78+15)
+        click(100,taskbar_top-menu['all_programs_bottom_offset']+15)
     click(26,height-20)
     capture('catalog-start')
     menu_back()  # All Programs at the same location as Back.

@@ -4,9 +4,11 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 import pefile
@@ -16,6 +18,11 @@ from sp1_reference import ROOT, WIM, WIM_HASH
 
 IMAGE = "4/Windows"
 STORE = f"{IMAGE}/System32/DriverStore/FileRepository"
+DISPLAY_CATALOG = (
+    f"{IMAGE}/System32/catroot/{{F750E6C3-38EE-11D1-85E5-00C04FC295EE}}/"
+    "Microsoft-Windows-Client-Drivers-Package~31bf3856ad364e35~amd64~~6.1.7601.17514.cat"
+)
+DISPLAY_CATALOG_SHA256 = "94d68407eeaa51dcc3bef9e6490774ba56e90e0dbea738858e3bc559670cda67"
 # Folder, INF, model counts, service and KMD, native/WOW64 D3D9 and D3D10 UMDs.
 PACKAGES = (
     ("display.inf_amd64_neutral_ea1c8215e52777a6", "display.inf", 3, 0,
@@ -272,12 +279,110 @@ def inspect_inf(planner, root, folder, name, total, excluded, service_name, kmd,
             "excluded_models": plan.get("excluded_models", [])}
 
 
+def audit_catalog_members(root, probe, packages):
+    catalog = root / DISPLAY_CATALOG
+    digest = hashlib.sha256(catalog.read_bytes()).hexdigest()
+    if digest != DISPLAY_CATALOG_SHA256:
+        raise ValueError(f"unexpected display catalog SHA-256: {digest}")
+    output = subprocess.check_output([probe, "members", catalog], text=True, timeout=30)
+    lines = set(output.splitlines())
+    if "OK integrity only; trust NOT_EVALUATED" not in lines:
+        raise ValueError("catalog signature integrity missing")
+
+    def member(path):
+        contents = path.read_bytes()
+        if path.suffix.lower() in {".dll", ".sys", ".exe"}:
+            hashes = subprocess.check_output([probe, "hash", path], text=True, timeout=30)
+            sha1 = re.fullmatch(r"Ok\(\[([0-9a-f, ]+)\]\)", hashes.splitlines()[0])
+            if not sha1:
+                raise ValueError(f"could not compute the PE SIP digest for {path.name}")
+            kind = "PeImage"
+            value = "".join(sha1[1].split(", "))
+        else:
+            # This CBS catalog uses the Cabinet SIP OID for ordinary INF and
+            # resource bytes. Confirm the observed digest in that exact kind.
+            kind = "Cabinet"
+            value = hashlib.sha1(contents).hexdigest()
+        if f"{kind} Sha1 {value}" not in lines:
+            raise ValueError(f"{path.name} is missing from the original display catalog")
+        return {"sha256": hashlib.sha256(contents).hexdigest(), "member_kind": kind,
+                "member_sha1": value}
+
+    files = {}
+    for name, package in packages.items():
+        inf = root / package["member"]
+        if package["version"]["catalog"] is not None:
+            raise ValueError(f"{name} declares an unexpected per-INF catalog")
+        sources = {copy["source"].lower() for profile in package["ddinstall"].values()
+                   for copy in profile["copy_files"]}
+        by_name = {path.name.lower(): path for path in inf.parent.iterdir() if path.is_file()}
+        missing = sources - by_name.keys()
+        if missing:
+            raise ValueError(f"{name} is missing CopyFiles sources: {sorted(missing)}")
+        files[name] = {path.name: member(path)
+                       for path in (inf, *(by_name[source] for source in sorted(sources)))}
+    return {"sha256": digest, "member": DISPLAY_CATALOG, "signature_integrity_verified": True,
+            "trust_policy_evaluated": False, "packages": files}
+
+
+def match_pci_device(planner, root, packages, pci_argument):
+    device = None
+    matches = {}
+    ranked = []
+    for name, package in packages.items():
+        result = subprocess.run(
+            [str(planner), "--inf", str(root / package["member"]), *pci_argument],
+            check=True, stdout=subprocess.PIPE, timeout=30,
+        )
+        report = json.loads(result.stdout)
+        if device is not None and device != report["pci_match"]:
+            raise ValueError(f"PCI device identity changed during the audit: {pci_argument[-1]}")
+        device = report["pci_match"]
+        version = package["version"]
+        driver_date = datetime.strptime(version["driver_date"], "%m/%d/%Y").date()
+        selected = []
+        for selection in report.get("selected", []):
+            section = selection["plan"]["install_section"]
+            profile = package["ddinstall"][section]
+            raw_score = profile["feature_score"]
+            if len(raw_score) != 1 or len(raw_score[0]) != 1 or len(raw_score[0][0]) != 2:
+                raise ValueError(f"expected one byte of FeatureScore: {name}/{section}")
+            feature_score = int(raw_score[0][0], 16)
+            identifier_score = selection["pci_identifier_score"]
+            candidate = {
+                "model": selection["model"],
+                "install_section": section,
+                "associated_services": [item["name"] for item in profile["services"]
+                                        if item["flags"] & 2],
+                "effective_umd_registry": profile["effective_umd_registry"],
+                "feature_score": feature_score,
+                "identifier_score": identifier_score,
+            }
+            selected.append(candidate)
+            # This comparison is scoped to the four INF packages extracted
+            # from the same WIM. There is no catalog-policy signing score here.
+            rank = (feature_score, identifier_score, -driver_date.toordinal(),
+                    tuple(-part for part in version["driver_version"]))
+            ranked.append((rank, {"inf": name, **candidate}))
+        matches[name] = {"candidates": selected, "excluded_models": report.get("excluded_models", [])}
+    best = min((rank for rank, _ in ranked), default=None)
+    return {**device, "packages": matches,
+            "preferred_candidates": [candidate for rank, candidate in ranked if rank == best]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--planner", type=Path, default=ROOT / "target/debug/driver-package-plan",
                         help="built with cargo build -p nt61-tools --bin driver-package-plan")
     parser.add_argument("--nt61-system32", type=Path,
                         help="compare direct kernel imports against PE exports in this NT61 staging directory")
+    parser.add_argument("--catalog-probe", type=Path,
+                        help="verify original display catalog signatures and INF/CopyFiles membership "
+                             "with the production CI host probe")
+    pci = parser.add_mutually_exclusive_group()
+    pci.add_argument("--pci-device", help="match a Linux host PCI device at DOMAIN:BUS:DEVICE.FUNCTION")
+    pci.add_argument("--pci-identity", action="append",
+                     help="match VENDOR:DEVICE:CLASS:REV[:SUBVENDOR:SUBDEVICE] in hex (repeatable)")
     args = parser.parse_args()
     try:
         seven = shutil.which("7z") or shutil.which("7zz")
@@ -296,7 +401,10 @@ def main():
                     members[f"{STORE}/{folder}/{umd}"] = machine
         with tempfile.TemporaryDirectory(prefix="display-", dir=WIM.parent) as directory:
             root = Path(directory)
-            subprocess.run([seven, "x", "-y", f"-o{root}", str(WIM), *inf_members, *members],
+            display_inputs = inf_members
+            if args.catalog_probe:
+                display_inputs = [DISPLAY_CATALOG, *(f"{STORE}/{folder}/*" for folder, *_ in PACKAGES)]
+            subprocess.run([seven, "x", "-y", f"-o{root}", str(WIM), *display_inputs, *members],
                            stdout=subprocess.DEVNULL, check=True, timeout=120)
             packages = {package[1].lower(): inspect_inf(args.planner.resolve(), root, *package)
                         for package in PACKAGES}
@@ -311,8 +419,21 @@ def main():
                                    if not export["forwarder"]}
                         if not required <= exports:
                             raise ValueError(f"missing UMD entry point in {member}: {required - exports}")
+            pci_arguments = [("--pci-identity", identity) for identity in args.pci_identity or ()]
+            if args.pci_device:
+                pci_arguments.append(("--pci-device", args.pci_device))
+            pci_matches = [match_pci_device(args.planner.resolve(), root, packages, argument)
+                           for argument in pci_arguments]
+            catalog = (audit_catalog_members(root, args.catalog_probe.resolve(), packages)
+                       if args.catalog_probe else None)
         report = {"wim_sha256": WIM_HASH, "wim_index": 4, "scope": "Static INF and PE inspection",
                   "packages": packages, "images": images}
+        if len(pci_matches) == 1:
+            report["pci_match"] = pci_matches[0]
+        elif pci_matches:
+            report["pci_matches"] = dict(zip((argument[1] for argument in pci_arguments), pci_matches))
+        if catalog is not None:
+            report["original_display_catalog"] = catalog
         if args.nt61_system32 is not None:
             report["nt61_kernel_imports"] = compare_kernel_imports(args.nt61_system32.resolve(), images)
         print(json.dumps(report, ensure_ascii=False, indent=2))
