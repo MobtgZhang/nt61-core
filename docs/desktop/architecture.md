@@ -4,9 +4,15 @@
 
 ## 参考依据
 
-原盘为 `cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso`，SHA-256 为 `70cdfb0cdcbeb2659163e9417d5c242b37ae564da810e7da21dac5c8492ab72f`，使用 install.wim 第 4 项 Windows 7 Ultimate AMD64 SP1。原版文件、行为和 NT61 产物分别保存，避免项目自建实现互相验证同一错误。
+窗口放置的历史样本来自 `cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso`，SHA-256 为 `70cdfb0cdcbeb2659163e9417d5c242b37ae564da810e7da21dac5c8492ab72f`，使用 install.wim 第 4 项 Windows 7 Ultimate AMD64 SP1。
 
 `baselines/win7-sp1-window-placement/provenance.json` 记录原版 VM、采集脚本和文件摘要。该 VM 为单屏、800×600、96 DPI、Windows 7 Basic，DWM composition 关闭。已采集窗口放置、36 组最大化拖动、52 个系统指标和 31 个系统色；这些记录不构成 Aero 外观或动画基线。
+
+开机动画、登录会话、控制面板和开始菜单使用从英文 `en_windows_7_ultimate_with_sp1_x64_dvd_u_677332.iso` 启动和安装的来宾作为视觉参考。光盘文件加载条按读取字节计数。Winload 在加载系统卷、内核、驱动和注册表 hive 期间沿 UEFI 时钟绘制，退出 UEFI 服务时将播放进度交给内核。SMSS 准备会话期间继续播放，待 LogonUI 首次提交绘制或普通 CMD 就绪时淡出。 [开机动画报告](../../reports/boot-desktop-multiarch.md#四架构开机动画)
+
+开始菜单对照英文来宾的初始程序列表、右栏、Getting Started 和电源菜单。Getting Started 使用英文来宾采集的九个任务图标。All Programs 在左栏内展开嵌套文件夹，滚轮、滚动箭头、滑块拖动和键盘选中项共用滚动位置。部分原版快捷方式仍缺对应的 NT61 程序。 [开始菜单样本](../../build/boot-animation-english/reference/installed/start-main.png) · [程序树样本](../../build/boot-animation-english/reference/installed/programs-collapsed.png)
+
+冷启动登录、切换用户和注销后都显示账号选择页。无密码账号选中后直接提交系统认证，有密码的账号进入凭据页。冷启动认证成功后提交 `Welcome` 首帧并交接预加载的 Explorer。当前会话的账号在切换用户时标有 `Logged on`。会话画面共用英文资源、电源控件和底部 Windows 7 Ultimate 标识。注销和关机的进度页隐藏鼠标指针，各保留 250 ms 绘制窗口后提交系统会话服务。注销成功后先显示 `Please wait...`，再重新加载账号并显示磁贴。 [切换用户样本](../../build/boot-animation-english/reference/installed/switch-user.png) · [注销样本](../../build/boot-animation-english/reference/installed-slow-boot-10m/logoff-00.85.png) · [注销过渡样本](../../build/boot-animation-english/reference/installed-slow-boot-10m/logoff-01.73.png) · [关机样本](../../build/boot-animation-english/reference/installed/shutting-down-b.png)
 
 ## 实际生产路径
 

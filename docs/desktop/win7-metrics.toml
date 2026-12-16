@@ -105,17 +105,19 @@ window_inactive_body = [0xF5, 0xF5, 0xF5]
 # Start menu (Win7 two-column layout)
 # ---------------------------------------------------------------------
 [start_menu]
-power_button_width = 82
-power_arrow_width = 18
-power_button_height = 24
-width = 440
-height = 640
-left_pane_width = 260
-right_pane_width = 180
+power_button_width = 67
+power_arrow_width = 22
+power_button_height = 22
+power_bottom_offset = 42
+all_programs_bottom_offset = 84
+width = 411
+height = 485
+left_pane_width = 259
+right_pane_width = 152
 header_height = 58
 footer_height = 46
-search_height = 24
-item_height = 32
+search_height = 22
+item_height = 38
 recent_items = 17
 separator_height = 1
 radius = 8
